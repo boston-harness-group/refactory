@@ -2488,8 +2488,6 @@ def prepare_check(ctx: Any) -> Any:
             from refactory_dsh import package_check
 
             ctx.set_fact("package_view", package_check.open_review_window(ctx, _prepared_attempt(ctx)))
-        if str(verdict) == "proceed":
-            repo_change.prepare_check_copy(ctx, int(ctx.knob("check_timeout_s", 180)))
         if str(verdict) == "reloop" and not str(ctx.facts.get("fix_now") or "").strip():
             # A reloop the self-check's fix-up did not word (a refused emission, an empty
             # diff): the builder's next session fixes what it says (`fix_tier`).
@@ -2622,8 +2620,31 @@ def _prepare_attempt(ctx: Any) -> Any:
             }
             _record_self_check(ctx, {**entry, "outcome": "import_error_fixup"})
             return Verdict("reloop", import_problem)
-    return _fixup_self_check(ctx, command, check_timeout, prev_record, saved_base_unavailable,
-                             attempt)
+    # Start the check copy preparation in a background thread so it overlaps with
+    # the self-check's model calls and targeted tests.  After node_modules seeding
+    # (_seed_node_modules), the install is a fast validation; the overlap hides what
+    # remains (generate/setup commands).  A failure here is benign: check_beside_reviews
+    # retries _check_copy and surfaces the failure as the check's.
+    import concurrent.futures
+
+    copy_future = None
+    try:
+        copy_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        copy_future = copy_executor.submit(
+            repo_change.prepare_check_copy, ctx, check_timeout)
+    except Exception:
+        pass
+    try:
+        verdict = _fixup_self_check(ctx, command, check_timeout, prev_record,
+                                    saved_base_unavailable, attempt)
+    finally:
+        if copy_future is not None:
+            try:
+                copy_future.result(timeout=check_timeout)
+            except Exception:
+                pass
+            copy_executor.shutdown(wait=False)
+    return verdict
 
 
 def _fixups_used(ctx: Any) -> int:

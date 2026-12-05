@@ -1381,6 +1381,24 @@ def prepare_attempt(ctx: Any, timeout: float) -> list[str]:
 CHECK_COPY_PREFIX = "check-"
 
 
+def _seed_node_modules(source: Path, dest: Path) -> None:
+    """Hard-link node_modules from source into dest so pnpm install is a fast validation.
+
+    The check copy and the run's worktree are at the same commit with the same lockfile,
+    so the installed packages are identical. Hard-linking reuses the content without
+    copying; pnpm install --frozen-lockfile then validates the existing tree in seconds
+    instead of recreating it from the global store (~20 min on a cold worktree).
+    """
+    src = source / "node_modules"
+    dst = dest / "node_modules"
+    if not src.is_dir() or dst.exists():
+        return
+    try:
+        shutil.copytree(src, dst, copy_function=os.link, symlinks=True)
+    except OSError:
+        shutil.rmtree(dst, ignore_errors=True)
+
+
 def _check_copy_path(target: Path, run_id: str) -> Path:
     return worktree.slot(target) / f"{CHECK_COPY_PREFIX}{run_id}"
 
@@ -1422,6 +1440,7 @@ def _check_copy(ctx: Any, found: worktree.Worktree, timeout: float
     if not path.exists():
         worktree.git(target, *worktree.NO_HOOKS, "worktree", "add", "-q", "--detach",
                      str(path), found.head)
+        _seed_node_modules(Path(found.path), path)
     worktree._isolate_hooks(target, path)
     copy, env, problems, prep_fail = prepare_check_environment(
         copy, ctx.facts, amend=False, commit_lockfiles=False, run=ctx.workdir, home=home,
@@ -1432,13 +1451,16 @@ def _check_copy(ctx: Any, found: worktree.Worktree, timeout: float
 
 
 def prepare_check_copy(ctx: Any, timeout: float) -> None:
-    """Create and prepare the check copy's environment early, before the review fork.
+    """Create and prepare the check copy's environment in the background.
 
-    Called from `prepare_check` when the attempt proceeds to the fork: the check copy's
-    worktree is created and its dependencies installed here, so that when
-    `check_beside_reviews` calls `_check_copy`, it finds the copy already prepared and
-    skips the install (~20 min on a cold store). The reviews and the check then all start
-    at the same time.
+    Called from a background thread inside ``_prepare_attempt``, in parallel with the
+    self-check's model calls and targeted tests.  The check copy's worktree is created,
+    its ``node_modules`` seeded from the run's worktree (hard-link copy, so ``pnpm install
+    --frozen-lockfile --prefer-offline`` validates in seconds), and its environment
+    prepared.  When ``check_beside_reviews`` later calls ``_check_copy``, it finds the copy
+    already marked prepared and returns immediately.  A failure here is benign:
+    ``check_beside_reviews`` retries ``_check_copy`` and surfaces the failure as the
+    check's own.
     """
     found = worktree.recorded(ctx.workdir)
     if found is None:
