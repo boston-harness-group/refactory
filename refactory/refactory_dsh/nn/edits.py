@@ -363,9 +363,10 @@ def _add_node(state: State, edit: dict) -> State:
         graph.connect(node.id, target.id)
         if graph.start == target.id:
             graph.start = node.id
-        # Likewise a node added before a data pass's entry is its new first node.
+        # Likewise a node added before a data pass's entry is its new first node (a
+        # pass's own data node, added here, keeps the entry it names).
         for data_id, data in list(graph.nodes.items()):
-            if data.kind == "data" and data.subgraph_entry == target.id:
+            if data.kind == "data" and data_id != node.id and data.subgraph_entry == target.id:
                 graph.nodes[data_id] = replace(data, subgraph_entry=node.id)
     out = _finish(state, graph)
     out["knobs"].update(own_knobs)
@@ -382,9 +383,10 @@ def _data_pass_nodes(graph: Graph) -> set[str]:
 
 
 def _move_exits(graph: Graph, old_exit: str, new_exit: str) -> None:
-    """Make ``new_exit`` the exit of every data pass that ended at ``old_exit``."""
+    """Make ``new_exit`` the exit of every data pass that ended at ``old_exit`` (never
+    ``new_exit``'s own pass: a data node is not its own exit)."""
     for data_id, node in list(graph.nodes.items()):
-        if node.kind == "data" and node.subgraph_exit == old_exit:
+        if node.kind == "data" and data_id != new_exit and node.subgraph_exit == old_exit:
             graph.nodes[data_id] = replace(node, subgraph_exit=new_exit)
 
 
