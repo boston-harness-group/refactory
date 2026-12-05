@@ -1012,3 +1012,107 @@ def test_all_fields_synthetic_round_trip() -> None:
             assert rebuilt_node[field_name] == orig_node[field_name], (
                 f"node {node_id!r} field {field_name!r} differs"
             )
+
+
+# ── parse_source: a patched text parses only from its first changed statement ──
+
+_SPLICE_BASE = textwrap.dedent('''\
+    """Doc."""
+    import os
+
+    PROMPT = "a\\u2028b \\x0c c"  # a line separator and a form feed in a string
+
+
+    class A:
+        def build(self):
+            graph = 1
+            return graph
+
+
+    @staticmethod
+    def helper():
+        return 2
+
+
+    x = 1; y = 2
+    class B:
+        def build(self):
+            graph = 2
+            return graph
+    ''').replace("\\u2028", "\u2028").replace("\\x0c", "\x0c")
+
+
+def _fresh_parse_cache() -> None:
+    from refactory_dsh import render_mode
+
+    render_mode.parse_source.cache_clear()
+    render_mode._RECENT_PARSES.clear()
+
+
+@pytest.mark.parametrize("old, new, reused", [
+    # A line added in a class: the statements before it come from the earlier parse.
+    ("        graph = 1\n", "        graph = 1\n        graph.x = 3\n", 3),
+    # A line added in the last class, behind ``x = 1; y = 2`` (no cut between those two).
+    ("        graph = 2\n", "        graph = 2\n        graph.y = 4\n", 7),
+    # A change to ``y``, which shares its line with ``x``: cut before ``x``.
+    ("x = 1; y = 2\n", "x = 1; y = 3\n", 5),
+    # A changed decorated function: cut at its ``@``.
+    ("    return 2\n", "    return 22\n", 4),
+    # A new top-level statement after a class.
+    ("@staticmethod\n", "z = 9\n@staticmethod\n", 4),
+    # Lines deleted across statements.
+    ("x = 1; y = 2\nclass B:\n", "class B:\n", 5),
+])
+def test_a_patched_text_parses_as_a_fresh_parse(old, new, reused) -> None:
+    from refactory_dsh.render_mode import _reparse_tail, parse_source
+
+    assert _SPLICE_BASE.count(old) == 1
+    patched = _SPLICE_BASE.replace(old, new)
+    _fresh_parse_cache()
+    base_tree = parse_source(_SPLICE_BASE)
+    spliced = _reparse_tail(patched)
+    assert spliced is not None
+    assert ast.dump(spliced, include_attributes=True) == ast.dump(
+        ast.parse(patched), include_attributes=True)
+    # The statements before the change are the earlier tree's own.
+    assert spliced.body[:reused] == base_tree.body[:reused]
+    assert spliced.body[reused] is not base_tree.body[reused]
+    assert ast.dump(parse_source(patched), include_attributes=True) == ast.dump(
+        ast.parse(patched), include_attributes=True)
+
+
+@pytest.mark.parametrize("base, patched", [
+    # A decorator written ``@(`` with its name on the next line: no cut at the name.
+    ("import os\n\n@(\n    staticmethod)\ndef f():\n    return 1\n",
+     "import os\n\n@(\n    staticmethod)\ndef f():\n    return 2\n"),
+    # A lone backslash joins the next line: no cut after it.
+    ("x = 1\n\\\nclass B:\n    pass\n", "x = 1\n\\\nclass B:\n    z = 1\n"),
+    ("x = 1 \\\n\nclass B:\n    pass\n", "x = 1 \\\n\nclass B:\n    z = 1\n"),
+    # ``\r`` ends lines for the parser too: always a whole parse.
+    ("x = 1\r\nclass B:\r\n    pass\r\n", "x = 1\r\nclass B:\r\n    z = 1\r\n"),
+])
+def test_a_text_that_cannot_be_cut_parses_whole(base, patched) -> None:
+    from refactory_dsh.render_mode import _reparse_tail, parse_source
+
+    _fresh_parse_cache()
+    parse_source(base)
+    spliced = _reparse_tail(patched)
+    if spliced is not None:
+        assert ast.dump(spliced, include_attributes=True) == ast.dump(
+            ast.parse(patched), include_attributes=True)
+    assert ast.dump(parse_source(patched), include_attributes=True) == ast.dump(
+        ast.parse(patched), include_attributes=True)
+
+
+def test_a_patch_that_breaks_the_code_raises_what_a_whole_parse_raises() -> None:
+    from refactory_dsh.render_mode import parse_source
+
+    _fresh_parse_cache()
+    parse_source(_SPLICE_BASE)
+    broken = _SPLICE_BASE.replace("graph = 2\n", "graph = (2\n")
+    with pytest.raises(SyntaxError) as whole:
+        ast.parse(broken)
+    with pytest.raises(SyntaxError) as kept:
+        parse_source(broken)
+    assert (kept.value.msg, kept.value.lineno, kept.value.offset) == (
+        whole.value.msg, whole.value.lineno, whole.value.offset)
