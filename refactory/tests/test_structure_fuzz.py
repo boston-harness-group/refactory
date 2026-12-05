@@ -116,11 +116,18 @@ CORE_EDITS = 1500
 CORE_SHARES = 13
 
 
-def test_the_core_operators_own_checks_are_reached_and_sound():
+#: The static run in halves (even and odd walks): each half reaches every check below
+#: on its own, and together they are the whole run.
+CORE_HALVES = 2
+
+
+@pytest.mark.parametrize("half", range(CORE_HALVES))
+def test_the_core_operators_own_checks_are_reached_and_sound(half):
     """'takes_over' (taken and refused), a field an operator would ignore, a route that
     loses an input and a 'fallback' outside a pass are drawn and reached, and every edit
     accepted on the way is sound: here statically, and on the walker in the test below."""
-    stats = sf.Fuzzer(QUICK_SEED, walker=False).run(CORE_EDITS)
+    stats = sf.Fuzzer(QUICK_SEED, walker=False).run_walks(CORE_EDITS // 12,
+                                                          share=(half, CORE_HALVES))
     assert not stats.findings, _report(stats)
     for path in ("ignored field refused", "lost input refused", "takes_over accepted",
                  "takes_over: target not first", "fallback: outside a pass"):

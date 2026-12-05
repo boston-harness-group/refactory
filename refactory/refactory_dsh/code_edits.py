@@ -879,14 +879,26 @@ def _remove_dict_entry(source: str, class_name: str, knob_name: str) -> str | No
             return source if changed else None
 
 
-def remove_knob(source: str, class_name: str, knob_name: str) -> str:
+def remove_knob(source: str, class_name: str, knob_name: str, *,
+                package: str | None = None) -> str:
     """Remove a knob entry from ``declare()``'s return dict.
 
     Falls back to inserting ``knobs.pop("name", None)`` before the return
-    when the knob is declared dynamically (e.g. in a loop).
+    when the knob is declared dynamically (e.g. in a loop). With ``package`` given, a
+    knob a parent class declares as well (the class's own entry overrode it) is
+    filtered out of the returned dict too, so the knob is gone, not the parent's
+    version of it put back.
     """
     spanned = _remove_dict_entry(source, class_name, knob_name)
     if spanned is not None:
+        if package is not None and knob_name in _declared_knobs(spanned, class_name, package):
+            from refactory_dsh.render_mode import remove_knob_around_return
+
+            filtered = remove_knob_around_return(spanned, class_name, knob_name)
+            if filtered is None:
+                raise AnchorError(f"knob {knob_name!r} not removable from "
+                                  f"{class_name}.declare(): a parent class declares it too")
+            return filtered
         return spanned
     method, _cls = _find_declare_body(source, class_name)
     ret_dict = _find_return_dict_node(method)
@@ -1479,8 +1491,10 @@ def _apply_remove_knob(
         return Refusal("E-frozen", f"knob {name!r} is frozen for this run")
     try:
         source = _ensure_declare_override(source, class_name)
-        new_source = remove_knob(source, class_name, name)
-    except AnchorError:
+        new_source = remove_knob(source, class_name, name, package=package)
+    except AnchorError as exc:
+        if exc.code == "E-load":
+            return Refusal("E-load", str(exc))
         return Refusal("E-code-anchor",
                        f"knob {name!r} not removable from {class_name}.declare()")
     return _load_and_check(new_source, class_name, source,
@@ -1801,7 +1815,7 @@ def _apply_code_primitive(
     if op == "remove_knob":
         name = prim["name"]
         try:
-            return remove_knob(source, class_name, name)
+            return remove_knob(source, class_name, name, package=package)
         except AnchorError:
             return source
     raise ValueError(f"unknown primitive {op!r}")
@@ -1820,7 +1834,14 @@ def _code_add_node(
     from refactory_dsh.nn.edits import _own_bindings, _position
     from refactory_dsh.nn.graph import Edge
 
-    from refactory_dsh.nn.edits import EditError, _check_new_node_texts, _resolve_knob_pointers
+    from refactory_dsh.nn.edits import (
+        EditError,
+        _check_new_node_texts,
+        _require,
+        _resolve_knob_pointers,
+        _sole_out_edge,
+    )
+    from refactory_dsh.nn.graph import GraphError
 
     node_state = prim.get("node")
     if not isinstance(node_state, dict):
@@ -1831,9 +1852,21 @@ def _code_add_node(
     _check_new_node_texts(node_state)
     if node_state.get("kind") == "agent" and "tool_policy" not in node_state:
         node_state["tool_policy"] = "none"
-    node = Node.from_state(node_state)
+    try:
+        node = Node.from_state(node_state)
+    except GraphError as exc:
+        raise EditError(str(exc)) from exc
     kind, value = _position(prim.get("position"))
     graph = Graph.from_state(running_state["graph"])
+    # Refused as the graph primitive refuses them, before any code is written: a taken
+    # id, a position naming no step, and an "after" whose step has several ways out
+    # (which one to splice is the optimizer's to say, not the operator's).
+    if node.id in graph.nodes:
+        raise EditError(f"node {node.id!r} already exists")
+    if kind in ("after", "before"):
+        _require(graph, value)
+    if kind == "after":
+        _sole_out_edge(graph, value)
 
     node, own_knobs = _own_bindings(
         node, graph, running_state,
