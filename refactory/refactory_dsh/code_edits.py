@@ -2067,3 +2067,55 @@ _build_scopes_uncached = _build_scopes
 
 def _build_scopes(source: str, class_name: str) -> list[ast.FunctionDef]:  # noqa: F811
     return list(_kept_build_scopes(source, class_name))
+
+
+# ── one edit, as the attempt path applies it ─────────────────────────────
+
+
+def apply_edit_via_code(
+    edit: dict[str, Any],
+    state: dict[str, Any],
+    source: str,
+    class_name: str,
+    package: str,
+    *,
+    knob_values: dict[str, Any] | None = None,
+    source_file: str = "",
+) -> tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any]]:
+    """Apply one edit via ``apply_code_op``, returning (state, source, reports, the run
+    inputs that still apply after it).
+
+    For ``set_knob`` with ``patch``, resolves the patch to a plain value first
+    using the text-patch helper, then sets the resolved value via code.
+    Raises ``nn_edits.EditError`` on refusal so the caller's error handling works.
+    """
+
+    from refactory_dsh.nn import edits as nn_edits
+
+    token = source_file_ctx.set(source_file)
+    try:
+        reports: list[dict[str, Any]] = []
+        if edit.get("op") == "set_knob" and "patch" in edit:
+            from refactory_dsh.nn.edits import _patch_knob
+            from refactory_dsh.nn.knob import Knob
+
+            name = edit["name"]
+            entries = dict(state.get("knobs") or {})
+            knob = Knob.from_spec(entries[name]["spec"])
+            patched = _patch_knob(state, edit, name, knob, entries)
+            report = patched.pop("_patch_report", None)
+            if report is not None:
+                reports.append(report)
+            value = patched["knobs"][name]["value"]
+            resolved = {k: v for k, v in edit.items() if k not in ("patch", "config")}
+            resolved["value"] = value
+            result = apply_code_op(source, class_name, resolved, package=package,
+                                   knob_values=knob_values)
+        else:
+            result = apply_code_op(source, class_name, edit, package=package,
+                                   knob_values=knob_values)
+        if isinstance(result, Refusal):
+            raise nn_edits.EditError(result.message, code=result.code)
+        return result.state, result.source, reports, (result.run_inputs or {})
+    finally:
+        source_file_ctx.reset(token)

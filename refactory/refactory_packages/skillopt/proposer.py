@@ -70,7 +70,7 @@ from typing import Any, Callable
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.edits import SKILLOPT_PATCH_CONFIG
 from refactory_dsh.optim import Candidate, Proposal, candidate_id
-from refactory_dsh.optim.base import _apply_via_code
+from refactory_dsh.code_edits import apply_edit_via_code as _apply_via_code
 from refactory_dsh.outerloop import train_batch_seed
 
 from refactory_packages.skillopt import analysts, merge, prompts, schedule
