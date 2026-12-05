@@ -1014,8 +1014,9 @@ def review_window_damage(ctx: Any, attempt: str) -> str:
 
 
 def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str, Any]) -> None:
-    """Put `COMMAND`, and ``python``/``python3`` that run refactory's interpreter, on the
-    PATH of the clone that ``prepared`` describes (`clones.prepare`).
+    """Put `COMMAND`, ``refactory-graph-op`` (`graph_op.install_command`), and
+    ``python``/``python3`` that run refactory's interpreter, on the PATH of the clone that
+    ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
     project, the clone, and what the package is held to.
@@ -1063,6 +1064,10 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
             "# imports refactory_dsh.\n"
             f"exec {shlex.quote(sys.executable)} \"$@\"\n")
         shim.chmod(0o755)
+    # `refactory-graph-op`: the outer loop's operators on the package's modes, as code.
+    from refactory_dsh.graph_op import install_command
+
+    install_command(directory)
     env = prepared.setdefault("env", {})
     ambient = env.get("PATH") or ""
     if str(directory) not in ambient.split(":"):

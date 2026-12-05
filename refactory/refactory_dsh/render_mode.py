@@ -18,9 +18,10 @@ Designed to be SHARED: the outer loop's ``adopt`` and the create stack's
 from __future__ import annotations
 
 import ast
+import functools
 from collections import deque
 from dataclasses import MISSING, fields
-from typing import Any
+from typing import Any, Iterator
 
 from refactory_dsh.nn.graph import Edge, Graph, Node
 from refactory_dsh.nn.knob import Knob
@@ -52,6 +53,121 @@ _GRAPH_IMPORT = "from refactory_dsh.nn.graph import Graph, Node\n"
 _KNOB_IMPORT = "from refactory_dsh.nn.knob import Knob\n"
 
 
+
+@functools.lru_cache(maxsize=64)
+def parse_source(source: str) -> ast.Module:
+    """``ast.parse(source)``, kept per source text: a code edit reads the same text many
+    times (each primitive finds its anchors again). The tree is shared, so callers only
+    read it, never change it (tests/test_code_edits_standalone.py checks the edits
+    leave every kept tree as a fresh parse would be).
+
+    A patch changes a few lines of a text parsed just before, so only the text from
+    the first top-level statement it touches to the end is parsed again; the
+    statements before it are the earlier parse's (`_reparse_tail`)."""
+    tree = _reparse_tail(source)
+    if tree is None:
+        tree = ast.parse(source)
+    if "\r" not in source and "barry_as_FLUFL" not in source:
+        _RECENT_PARSES.append((source, tree))
+    return tree
+
+
+#: The last texts parsed and their trees: the texts a new one is most likely a patch of.
+_RECENT_PARSES: "deque[tuple[str, ast.Module]]" = deque(maxlen=8)
+
+
+def _common_prefix(a: str, b: str) -> int:
+    """The length of the longest common prefix of ``a`` and ``b``: equal blocks of
+    doubling size first, then a halving search inside the first block that differs."""
+    n = min(len(a), len(b))
+    lo, step = 0, 1024
+    while lo < n:
+        hi = min(lo + step, n)
+        if a[lo:hi] != b[lo:hi]:
+            break
+        lo, step = hi, step * 2
+    else:
+        return n
+    # a[:lo] == b[:lo] and a[:hi] != b[:hi]
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if a[lo:mid] == b[lo:mid]:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _reparse_tail(source: str) -> ast.Module | None:
+    """``ast.parse(source)`` from the recently parsed text that ``source`` shares the
+    longest beginning with, or ``None`` when that does not help.
+
+    The module's top-level statements before the first changed line, and before any
+    line that could carry into the next one, are taken from the earlier tree; the rest
+    of the text is parsed on its own, behind as many blank lines as it starts after, so
+    every line and column is what the whole parse gives. A top-level statement starts
+    at column 0 with nothing open (no bracket, string, indented block or backslash
+    continuation), so the tokens and tree of what follows do not depend on the lines
+    before it. Anything unusual (a ``\\r``, a parse error, a backslash before the cut,
+    a future import that changes the grammar) parses the whole text instead."""
+    if not _RECENT_PARSES or "\r" in source or "barry_as_FLUFL" in source:
+        return None
+    same, base, tree = max(((_common_prefix(base, source), base, tree)
+                            for base, tree in reversed(_RECENT_PARSES)), key=lambda c: c[0])
+    cut = _tail_cut(base, tree, same)
+    if cut is None:
+        return None
+    offset, line, index = cut
+    try:
+        tail = ast.parse("\n" * (line - 1) + source[offset:])
+    except Exception:  # noqa: BLE001 - the whole parse says what is wrong
+        return None
+    return ast.Module(body=[*tree.body[:index], *tail.body], type_ignores=[])
+
+
+def _tail_cut(base: str, tree: ast.Module, same: int) -> tuple[int, int, int] | None:
+    """Where the part to parse again starts: ``(offset, line, statement index)`` of the
+    last top-level statement of ``tree`` that starts at or before the line of ``base``
+    holding offset ``same`` (its first change) and can be cut at, or ``None``. Line 1 is
+    no cut (all is parsed). Only ``\\n`` ends a line, as for the parser (no ``\\r``
+    here; a form feed or ``\\u2028`` in a string is no line end)."""
+    # Line offsets, found backwards from the changed line (statements are visited last
+    # first, so the lines asked for only go back).
+    at_line = base.count("\n", 0, same) + 1
+    at = base.rfind("\n", 0, same) + 1
+
+    def offset_of(line: int) -> int:
+        nonlocal at_line, at
+        while at_line > line:
+            at = base.rfind("\n", 0, at - 1) + 1
+            at_line -= 1
+        return at
+
+    body = tree.body
+    first_changed = at_line
+    for index in range(len(body) - 1, 0, -1):
+        stmt = body[index]
+        line = min([stmt.lineno, *(d.lineno for d in getattr(stmt, "decorator_list", ()))])
+        if line > first_changed or line <= 1:
+            continue
+        prev_end = body[index - 1].end_lineno or body[index - 1].lineno
+        if prev_end >= line:
+            continue  # ``a = 1; b = 2``: two statements on one line
+        offset = offset_of(line)
+        # The statement's first line starts it, at column 0 (a decorator's ``@``).
+        head = base[offset:offset + 1]
+        decorated = line != stmt.lineno
+        if (decorated and head != "@") or (not decorated and (
+                stmt.col_offset != 0 or not head or head.isspace())):
+            continue
+        # No line between the two statements continues onto the next (``\\``).
+        if any(gap.endswith("\\") for gap in base[offset_of(prev_end):offset].split("\n")):
+            continue
+        return offset, line, index
+    return None
+
+
+@functools.lru_cache(maxsize=1024)
 def _has_bare_name(source: str, name: str) -> bool:
     """True when *name* is importable as a bare name in *source*.
 
@@ -60,8 +176,8 @@ def _has_bare_name(source: str, name: str) -> bool:
     ``Graph``/``Node``/``Knob`` — but those come through ``nn.Graph``, not
     bare ``Graph``, so this returns False and the import is added.
     """
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
+    tree = parse_source(source)
+    for node in _module_level(tree.body):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 bound = alias.asname or alias.name
@@ -75,6 +191,26 @@ def _has_bare_name(source: str, name: str) -> bool:
     return False
 
 
+def _module_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """The statements that run when the module is imported: the module body and the
+    blocks of its top-level ``if``/``try``, never a function's or class's body (an
+    import there binds a local name only) nor an ``if TYPE_CHECKING:`` block."""
+    for stmt in body:
+        yield stmt
+        if isinstance(stmt, ast.If):
+            test = stmt.test
+            if (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                    isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"):
+                yield from _module_level(stmt.orelse)
+                continue
+            yield from _module_level(stmt.body)
+            yield from _module_level(stmt.orelse)
+        elif isinstance(stmt, ast.Try):
+            for block in (stmt.body, stmt.orelse, stmt.finalbody,
+                          *(h.body for h in stmt.handlers)):
+                yield from _module_level(block)
+
+
 def _ensure_imports(source: str, needed: dict[str, str]) -> str:
     """Add import lines for names not already importable as bare names."""
     missing_lines: list[str] = []
@@ -85,7 +221,7 @@ def _ensure_imports(source: str, needed: dict[str, str]) -> str:
             seen.add(import_line)
     if not missing_lines:
         return source
-    tree = ast.parse(source)
+    tree = parse_source(source)
     last_import_line = 0
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -209,53 +345,167 @@ def add_knob_to_declare(source: str, class_name: str, knob_name: str,
     If ``declare()`` does not exist, it is created.  If the knob already
     exists, the source is returned unchanged.
     """
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise ValueError(f"class {class_name!r} not found")
     method = _find_method(cls, "declare")
     if method is None:
+        rendered = _render_knob(knob.spec(), knob.default)
         new_declare = (
             "    @classmethod\n"
             "    def declare(cls) -> dict[str, Knob]:\n"
-            f"        return {{{knob_name!r}: {_render_knob(knob.spec(), knob.default)}}}"
+            f"        return {{\n"
+            f"            {knob_name!r}: {rendered},\n"
+            f"        }}"
         )
         return _insert_method(source, cls, new_declare)
+    if isinstance(_find_return_dict(method), ast.Name):
+        # A ``var.pop(name)`` left by an earlier removal would undo the knob again.
+        dropped = drop_knob_stmts(source, class_name, knob_name)
+        if dropped != source:
+            return add_knob_to_declare(dropped, class_name, knob_name, knob)
     if _knob_exists_in_declare(method, knob_name):
         return source
     ret = _find_return_dict(method)
-    if ret is not None and isinstance(ret, ast.DictComp):
-        raise ValueError(
-            f"{class_name}.declare() uses a dict comprehension; "
-            "add_knob_to_declare cannot insert into it"
-        )
+    if ret is not None and not isinstance(ret, (ast.Dict, ast.Name)):
+        # Any other expression (a comprehension, a call, a merge): the new knob is
+        # added around it, ``{**(expr), name: Knob(...)}``, so whatever the author
+        # wrote still builds the rest.
+        return _wrap_return(source, ret, lambda expr: (
+            f"{{**({expr}), {knob_name!r}: {_render_knob(knob.spec(), knob.default)}}}"))
     source_lines = source.splitlines(keepends=True)
-    # Find the closing brace of the return dict and insert before it
     start_line = method.lineno - 1
     end_line = method.end_lineno or len(source_lines)
-    for i in range(end_line - 1, start_line - 1, -1):
-        line = source_lines[i]
-        stripped = line.rstrip()
-        if stripped.endswith("}"):
-            leading_ws = line[: len(line) - len(line.lstrip())]
-            indent = leading_ws + "    "
-            prefix_len = len(indent) + len(repr(knob_name)) + 2
-            entry_line = f"{indent}{knob_name!r}: {_render_knob(knob.spec(), knob.default, line_budget=100 - prefix_len - 1)},\n"
-            # Single-line return dict: rewrite to multi-line
-            trimmed = stripped.lstrip()
-            if trimmed.startswith("return") and "{" in trimmed:
-                inner = trimmed[trimmed.index("{") + 1 : trimmed.rindex("}")]
-                prefix = trimmed[: trimmed.index("{")]
-                parts = [f"{leading_ws}{prefix}{{\n"]
-                if inner.strip():
-                    parts.append(f"{indent}{inner.strip()},\n")
-                parts.append(entry_line)
-                parts.append(f"{leading_ws}}}\n")
-                source_lines[i] = "".join(parts)
+    # declare() returns a variable — insert ``var[knob] = Knob(...)``
+    # before the return.  Must be checked FIRST because a method that
+    # returns a Name may still contain ``}`` from other dict literals.
+    if ret is not None and isinstance(ret, ast.Name):
+        for i in range(end_line - 1, start_line - 1, -1):
+            line = source_lines[i]
+            if line.lstrip().startswith("return "):
+                leading_ws = line[: len(line) - len(line.lstrip())]
+                prefix_len = len(leading_ws) + len(ret.id) + 2 + len(repr(knob_name)) + 4
+                rendered = _render_knob(knob.spec(), knob.default,
+                                        line_budget=100 - prefix_len - 1)
+                update_line = f"{leading_ws}{ret.id}[{knob_name!r}] = {rendered}\n"
+                source_lines.insert(i, update_line)
                 return "".join(source_lines)
-            source_lines.insert(i, entry_line)
-            return "".join(source_lines)
+    if isinstance(ret, ast.Dict):
+        # Placed by the dict's own syntax tree, never by scanning text for a brace: the
+        # entry goes right after the last value (or inside an empty ``{}``), so any
+        # layout -- one line, many, a ``**`` merge, nested calls -- stays valid.
+        if ret.values:
+            last = ret.values[-1]
+            line_text = source_lines[(ret.keys[-1] or last).lineno - 1]
+            indent = line_text[: len(line_text) - len(line_text.lstrip())]
+            multi = (ret.end_lineno or ret.lineno) > ret.lineno
+            rendered = _render_knob(knob.spec(), knob.default,
+                                    line_budget=100 - len(indent) - len(repr(knob_name)) - 3)
+            entry = (f",\n{indent}{knob_name!r}: {rendered}" if multi
+                     else f", {knob_name!r}: {rendered}")
+            at = value_end(source, last)  # after any ``)`` the value is written in
+            return source[:at] + entry + source[at:]
+        rendered = _render_knob(knob.spec(), knob.default)
+        return _insert_at(source, ret.lineno, ret.col_offset + 1,
+                          f"{knob_name!r}: {rendered}")
     return source
+
+
+
+def _knob_stmts(method: ast.FunctionDef, var: str, knob_name: str) -> list[ast.stmt]:
+    """The top-level statements of ``method`` that set ``var[knob_name] = ...`` or call
+    ``var.pop(knob_name, ...)``: the lines a later add or remove of that knob replaces."""
+    found: list[ast.stmt] = []
+    for stmt in method.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Subscript)
+                and isinstance(stmt.targets[0].value, ast.Name)
+                and stmt.targets[0].value.id == var
+                and isinstance(stmt.targets[0].slice, ast.Constant)
+                and stmt.targets[0].slice.value == knob_name):
+            found.append(stmt)
+        elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+              and isinstance(stmt.value.func, ast.Attribute)
+              and stmt.value.func.attr == "pop"
+              and isinstance(stmt.value.func.value, ast.Name)
+              and stmt.value.func.value.id == var
+              and stmt.value.args and isinstance(stmt.value.args[0], ast.Constant)
+              and stmt.value.args[0].value == knob_name):
+            found.append(stmt)
+    return found
+
+
+def drop_knob_stmts(source: str, class_name: str, knob_name: str) -> str:
+    """``source`` without the whole-line ``var[knob_name] = ...`` / ``var.pop(knob_name)``
+    statements of a ``declare()`` that returns a variable, so a knob removed and then
+    added again (or added and then removed) ends as one statement, never an assignment
+    that a later ``pop`` silently undoes."""
+    tree = parse_source(source)
+    cls = _find_class(tree, class_name)
+    method = _find_method(cls, "declare") if cls is not None else None
+    if method is None:
+        return source
+    ret = _find_return_dict(method)
+    if not isinstance(ret, ast.Name):
+        return source
+    lines = source.splitlines(keepends=True)
+    for stmt in sorted(_knob_stmts(method, ret.id, knob_name),
+                       key=lambda s: s.lineno, reverse=True):
+        del lines[stmt.lineno - 1:(stmt.end_lineno or stmt.lineno)]
+    return "".join(lines)
+
+
+
+def value_end(source: str, value: ast.expr) -> int:
+    """The character offset just past ``value`` as written, with the closing parentheses
+    it is written in (``**(expr)``, ``(2)``): between a dict value's end and the comma or
+    brace after it only whitespace and ``)`` can come."""
+    lines = source.splitlines(keepends=True)
+    line = (value.end_lineno or value.lineno) - 1
+    at = sum(len(lines[i]) for i in range(line)) + len(
+        lines[line].encode()[: value.end_col_offset or 0].decode())
+    scan = at
+    while scan < len(source) and (source[scan].isspace() or source[scan] == ")"):
+        if source[scan] == ")":
+            at = scan + 1
+        scan += 1
+    return at
+
+
+def _insert_at(source: str, lineno: int, col_offset: int, text: str) -> str:
+    """``source`` with ``text`` inserted at an AST position (1-based line, byte column)."""
+    lines = source.splitlines(keepends=True)
+    col = len(lines[lineno - 1].encode()[:col_offset].decode())
+    at = sum(len(lines[i]) for i in range(lineno - 1)) + col
+    return source[:at] + text + source[at:]
+
+
+def _wrap_return(source: str, ret: ast.expr, wrap: Any) -> str:
+    """``source`` with the expression ``ret`` replaced by ``wrap(its text)``."""
+    lines = source.splitlines(keepends=True)
+    encoded = [line.encode() for line in lines]
+    start = sum(len(lines[i]) for i in range(ret.lineno - 1)) + len(
+        encoded[ret.lineno - 1][: ret.col_offset].decode())
+    end_line = (ret.end_lineno or ret.lineno) - 1
+    end = sum(len(lines[i]) for i in range(end_line)) + len(
+        encoded[end_line][: ret.end_col_offset or 0].decode())
+    return source[:start] + wrap(source[start:end]) + source[end:]
+
+
+def remove_knob_around_return(source: str, class_name: str, knob_name: str) -> str | None:
+    """``source`` with ``knob_name`` filtered out of ``declare()``'s returned dict, for a
+    knob that is not one literal entry of it (made by a comprehension, a call, a ``**``
+    merge): ``{k: v for k, v in (expr).items() if k != name}``. ``None`` when declare()
+    returns a variable (the caller pops from it instead)."""
+    tree = parse_source(source)
+    cls = _find_class(tree, class_name)
+    method = _find_method(cls, "declare") if cls is not None else None
+    ret = _find_return_dict(method) if method is not None else None
+    if ret is None or isinstance(ret, ast.Name):
+        return None
+    return _wrap_return(source, ret, lambda expr: (
+        f"{{_k: _v for _k, _v in ({expr}).items() if _k != {knob_name!r}}}"))
 
 
 # ── rendering helpers ─────────────────────────────────────────────────────
@@ -399,7 +649,8 @@ def _wrap_dict(d: dict) -> str:
     return "\n".join(result_lines)
 
 
-def _render_node_add(node: Node) -> str:
+def _render_node_add(node: Node, *, graph_var: str = "graph",
+                     indent: str = "        ") -> str:
     entries: list[tuple[str | None, Any]] = [
         (None, node.id),
         (None, node.kind),
@@ -418,11 +669,12 @@ def _render_node_add(node: Node) -> str:
         for name, val in entries
     ]
     joined = ", ".join(parts)
-    single_line = f"        graph.add(Node({joined}))"
+    single_line = f"{indent}{graph_var}.add(Node({joined}))"
     if len(single_line) <= 100:
         return single_line
 
-    threshold = _WRAP_WIDTH - len(_ARG_INDENT)
+    arg_indent = indent + "    "
+    threshold = _WRAP_WIDTH - len(arg_indent)
     wrapped: list[str] = []
     for (name, val), part in zip(entries, parts):
         if len(part) <= threshold:
@@ -437,16 +689,17 @@ def _render_node_add(node: Node) -> str:
             wrapped.append(part)
 
     return (
-        f"        graph.add(Node(\n{_ARG_INDENT}"
-        + f",\n{_ARG_INDENT}".join(wrapped)
-        + ",\n        ))"
+        f"{indent}{graph_var}.add(Node(\n{arg_indent}"
+        + f",\n{arg_indent}".join(wrapped)
+        + f",\n{indent}))"
     )
 
 
-def _render_connect(edge: Edge) -> str:
+def _render_connect(edge: Edge, *, graph_var: str = "graph",
+                    indent: str = "        ") -> str:
     if edge.condition:
-        return f"        graph.connect({edge.source!r}, {edge.target!r}, condition={edge.condition!r})"
-    return f"        graph.connect({edge.source!r}, {edge.target!r})"
+        return f"{indent}{graph_var}.connect({edge.source!r}, {edge.target!r}, condition={edge.condition!r})"
+    return f"{indent}{graph_var}.connect({edge.source!r}, {edge.target!r})"
 
 
 def _render_value(value: Any) -> str:
@@ -549,6 +802,15 @@ def _knob_exists_in_declare(method: ast.FunctionDef, knob_name: str) -> bool:
         for key in ret.keys:
             if isinstance(key, ast.Constant) and key.value == knob_name:
                 return True
+    if isinstance(ret, ast.Name):
+        for stmt in method.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Subscript)):
+                sub = stmt.targets[0]
+                if (isinstance(sub.value, ast.Name) and sub.value.id == ret.id
+                        and isinstance(sub.slice, ast.Constant)
+                        and sub.slice.value == knob_name):
+                    return True
     return False
 
 
@@ -565,7 +827,7 @@ def _find_return_dict(method: ast.FunctionDef) -> ast.expr | None:
 
 def _replace_method(source: str, class_name: str, method_name: str,
                     new_source: str) -> str:
-    tree = ast.parse(source)
+    tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
         raise ValueError(f"class {class_name!r} not found")

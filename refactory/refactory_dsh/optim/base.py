@@ -336,6 +336,9 @@ from .types import (  # noqa: F401, E402
 )
 
 
+from refactory_dsh.code_edits import apply_edit_via_code as _apply_via_code  # noqa: E402
+
+
 class Optimizer:
     """Base class: one ``propose``, and the validating loop around it."""
 
@@ -715,7 +718,7 @@ class Optimizer:
         either, and two code paths would eventually disagree about that.
 
         ``protected`` is the mode's ``protected_nodes()``: an edit that removes,
-        rewires or replaces one is refused with ``E-protected``. An agent node the
+        rewires or replaces one is refused with ``E-protected``.  An agent node the
         search added may run with tools only sealed (``E-new-node-tools``). ``graders`` is the mode's ``grader_nodes()``: with the
         protected nodes, the only nodes besides the data nodes that may consume
         grader-derived data (V17).
@@ -736,7 +739,9 @@ class Optimizer:
                 seed_state=seed_state, protected=protected,
                 graders=graders, record=False,
                 check_hints=False, dry_run_code=False))
-        refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state)
+        refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state,
+                                   parent_source=parent.source, parent_class_name=parent.class_name,
+                                   parent_package=parent.package)
         if refusal:
             return refusal
         frozen = set(frozen or ())
@@ -750,6 +755,7 @@ class Optimizer:
         # combined state too: "remove a step, then add one in its place" passes through
         # a state where the run skips a protected node, and only the end state runs.
         state = parent.state
+        source = parent.source
         edit_reports: list[dict[str, Any] | None] = []
         prefixes: list[dict[str, Any]] = []  # the state after each edit, for E-protected
         # The edits as applied: each with the fixes whose meaning is unambiguous
@@ -761,6 +767,9 @@ class Optimizer:
         wired: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
         from refactory_dsh.nn import core_ops
 
+        # The launch values that still apply: one whose knob an edit changes gives way to
+        # the edit (`code_edits.apply_code_op`), for the later edits and the child.
+        run_inputs: dict[str, Any] = dict(parent.run_inputs or {})
         for index, edit in enumerate(steps):
             edit, fixed, ambiguous = repair.fix_edit(edit, state, steps, index)
             if ambiguous:
@@ -770,7 +779,7 @@ class Optimizer:
                 repairs.append(f"edit {index + 1} (set_knob) sets knob {edit.get('name')!r} to "
                                "the value it already holds, so it was dropped")
                 continue
-            if edit.get("op") == "set_knob" and edit.get("name") in frozen:
+            if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in frozen:
                 return [_at(f"E-frozen: knob {edit.get('name')!r} is frozen for this run",
                             index, steps)]
             if edit.get("op") in ("set_knob", "remove_knob") and edit.get("name") in guarded:
@@ -780,21 +789,47 @@ class Optimizer:
             # An operation that is not in the catalogue is not a failed precondition
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
-            reason = nn_edits.precheck(edit, state)
+            before_source = source
+            # The operator plans on the candidate's code (`code_edits.simulate_with_code`),
+            # never by editing graph data.
+            from refactory_dsh.code_edits import simulate_with_code
+
+            try:
+                with simulate_with_code(source, parent.class_name, package=parent.package,
+                                        knob_values=run_inputs or None):
+                    reason = nn_edits.precheck(edit, state)
+            except ValueError as exc:  # a plan the code cannot take (EditError, AnchorError,
+                # GraphError) is refused; any other exception is an operator bug and raises
+                reason = str(exc) or type(exc).__name__
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
-                state = nn_edits.apply(edit, state, edit_reports=reports)
-                # A node object written out whole that runs its tools sealed in a pass and
-                # names no reads takes the item's input files, as a core operator's new
-                # tool step does; the edit recorded is the one with them.
-                defaulted = (core_ops.default_item_inputs(edit, before_step, state)
-                             if getattr(self, "new_step_tools", True) else None)
-                if defaulted is not None:
-                    edit, reports = defaulted, []
-                    state = nn_edits.apply(edit, before_step, edit_reports=reports)
+                if source:
+                    before_inputs = run_inputs
+                    state, source, reports, run_inputs = _apply_via_code(
+                        edit, state, source, parent.class_name, parent.package,
+                        knob_values=run_inputs or None,
+                        source_file=parent.source_file)
+                    defaulted = (core_ops.default_item_inputs(edit, before_step, state)
+                                 if getattr(self, "new_step_tools", True) else None)
+                    if defaulted is not None:
+                        first_reports = reports
+                        edit, reports = defaulted, []
+                        state, source, reports, run_inputs = _apply_via_code(
+                            edit, before_step, before_source,
+                            parent.class_name, parent.package,
+                            knob_values=before_inputs or None,
+                            source_file=parent.source_file)
+                        reports = first_reports + reports
+                else:
+                    # The harness's code is its only source of truth: an edit is a code
+                    # patch, never a change to graph data. A candidate without code has
+                    # nothing to patch.
+                    return [_at("E-code-source: this candidate carries no source code, so "
+                                "the edit has nothing to patch (edits change the harness's "
+                                "code, never its graph)", index, steps)]
             except nn_edits.EditError as exc:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"{exc.code}: {exc}", cause, steps)]
@@ -825,7 +860,9 @@ class Optimizer:
                 return [f"E-protected: node {grader!r} grades, and the edit changes its "
                         "declaration"]
         # A bundle that changes nothing at all is refused below as one no-op.
-        dead = (_dead_edit(applied, parent.state, state)
+        dead = (_dead_edit(applied, parent.state, state, source=parent.source,
+                          class_name=parent.class_name, package=parent.package,
+                          knob_values=parent.run_inputs or None)
                 if candidate_id(state) != parent.id else None)
         if dead is not None:
             return [_at(f"E-noop: {applied[dead].get('op')} has no effect on the result: the "
@@ -835,9 +872,13 @@ class Optimizer:
         # The wired state is held to the protected nodes again: a file_text op put in front
         # of a step must not rewire a protected one (as the same edit written by hand
         # would be refused). Then it is not made, and the validator says why (V15).
-        wired_state, wiring, wired_fixes = repair.wire_file_slots(parent.state, state)
+        wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
+            parent.state, state, source=source, class_name=parent.class_name,
+            package=parent.package, knob_values=run_inputs or None)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
+            if wired_source:
+                source = wired_source
             applied += wiring
             edit_reports += [None] * len(wiring)
             repairs += wired_fixes
@@ -869,7 +910,7 @@ class Optimizer:
 
         fixed = frozen | set(guarded) | {name for name, value in parent.state.get("knobs", {}).items()
                                          if (value.get("spec") or {}).get("frozen")}
-        for name in fixed:
+        for name in sorted(fixed):  # one order, so the refusal names one knob
             if state.get("knobs", {}).get(name) != parent.state.get("knobs", {}).get(name):
                 return [f"E-frozen: knob {name!r} must retain its value and declaration"]
 
@@ -951,6 +992,11 @@ class Optimizer:
             edit_reports=[*parent_reports, *edit_reports],
             step_edits=len(applied),
         )
+        candidate.source = source
+        candidate.source_file = parent.source_file
+        candidate.class_name = parent.class_name
+        candidate.package = parent.package
+        candidate.run_inputs = run_inputs
         # What a core operator wired beside the steps it names, said with the candidate: what
         # each edit did, and what is true of the candidate judged on its own state, after
         # every edit (a reader a later edit adds is a reader).

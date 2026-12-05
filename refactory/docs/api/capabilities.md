@@ -7910,6 +7910,33 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:graph-op
+
+Apply one of the outer loop's structural operators (loop, route, insert, parallelize, fallback, map, ...) to a package's mode as a change to its code, with the outer loop's checks; prints the diff and records the op, or prints why it was refused and changes nothing.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "add structure to a mode with one of the outer loop's operators, as a change to its code; `graph-op --help` lists them",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {},
+      "explanation": "Add a judge that sends a step's work back, as a change to the mode's code: refactory graph-op my_pkg/my_mode loop --args '{\"step\": \"draft\", \"judge\": \"agent\", \"text\": \"Is the draft complete?\"}'. Add --dry-run to see the diff first; a refusal prints its reasons and changes nothing."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation: it rewrites a package's code; use the documented CLI route from the package's or project's folder.",
+    "cli": "refactory graph-op <package>/<mode> <operator> --args '<json>' [--dry-run]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {},
+  "purpose": "Apply one of the outer loop's structural operators (loop, route, insert, parallelize, fallback, map, ...) to a package's mode as a change to its code, with the outer loop's checks; prints the diff and records the op, or prints why it was refused and changes nothing.",
+  "reviewed_schema": "0c50462962e1e3854026349d3c0c92f514dd71d747e3bec96818c4b99c424d18"
+}
+```
+
 ## cli:list
 
 List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.
@@ -10118,6 +10145,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -10935,6 +10963,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -10992,7 +11032,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "e3e21ec9823a91a37317f70df3f3a129479375965a37c032dae0741d49df9771"
+    "reviewed_schema": "449d27c1c03d7e1d079a443c14d028ede16baa54c8e65319a4a53d99987a416e"
   }
 }
 ```
@@ -11184,6 +11224,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "emit",
       "kind": "agent",
       "knobs": [
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -11661,6 +11702,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -11706,7 +11759,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "1e6704bb54ef9d7bba02743a98c41d1f5d7e23b9ad29b1dad717ae8afaf79176"
+    "reviewed_schema": "4621628150cdcf2b067097f9b0a72fec7679ab22b6fb9905f3c7ff6674679180"
   }
 }
 ```
@@ -14154,6 +14207,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -14971,6 +15025,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -15028,7 +15094,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "91f17290bad93bf50901a996865684c73957f5b42b604782fa6fd465d7607228"
+    "reviewed_schema": "524058964afdbf41db474f317490da4597468bcf63f129bab116c2471994e2a7"
   }
 }
 ```
@@ -15156,6 +15222,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "emit",
       "kind": "agent",
       "knobs": [
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -15557,6 +15624,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -15602,7 +15681,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "bc676435938a93909f4b6718c2bbababd71ecd3b065c23fb263e499ba991e09f"
+    "reviewed_schema": "749c99d071353dc0ec0ab8bbe132f6c44d50c0f6a7f86527f3ad5493ca3eaa2f"
   }
 }
 ```
@@ -15657,7 +15736,7 @@ sealed-script candidate for C2 (second autocorrelation inequality). The candidat
       "default": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
       "description": "the candidate Python program (defines main(inp) and writes construction.json)",
       "frozen": false,
-      "kind": "str",
+      "kind": "code",
       "range": [
         null,
         null
@@ -15682,7 +15761,7 @@ sealed-script candidate for C2 (second autocorrelation inequality). The candidat
       "panel": "Mode picker; sealed-script candidate for the second autocorrelation inequality."
     },
     "purpose": "sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).",
-    "reviewed_schema": "a384f2d63f24cf7dd09ac528ef37822bc219579c7fcd815f465c6fd6f51aecef"
+    "reviewed_schema": "964a3656d582a4ca36232e2b1dfd008c266b9eb515f05d2bd19a4eb56054cd24"
   }
 }
 ```
@@ -15737,7 +15816,7 @@ sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum 
       "default": "import numpy as np, json\n\ndef main(inp):\n    n = 26\n    centers = np.zeros((n, 2))\n    centers[0] = [0.5, 0.5]\n    for i in range(8):\n        angle = 2 * np.pi * i / 8\n        centers[i + 1] = [0.5 + 0.3 * np.cos(angle), 0.5 + 0.3 * np.sin(angle)]\n    for i in range(16):\n        angle = 2 * np.pi * i / 16\n        centers[i + 9] = [0.5 + 0.7 * np.cos(angle), 0.5 + 0.7 * np.sin(angle)]\n    centers = np.clip(centers, 0.01, 0.99)\n    radii = np.ones(n)\n    for i in range(n):\n        x, y = centers[i]\n        radii[i] = min(x, y, 1 - x, 1 - y)\n    for i in range(n):\n        for j in range(i + 1, n):\n            dist = np.sqrt(np.sum((centers[i] - centers[j]) ** 2))\n            if radii[i] + radii[j] > dist:\n                scale = dist / (radii[i] + radii[j])\n                radii[i] *= scale\n                radii[j] *= scale\n    circles = [[float(centers[i][0]), float(centers[i][1]), float(radii[i])]\n               for i in range(n)]\n    content = json.dumps({\"circles\": circles})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
       "description": "the candidate Python program (defines main(inp) and writes construction.json)",
       "frozen": false,
-      "kind": "str",
+      "kind": "code",
       "range": [
         null,
         null
@@ -15762,7 +15841,7 @@ sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum 
       "panel": "Mode picker; sealed-script candidate for circle packing in the unit square."
     },
     "purpose": "sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).",
-    "reviewed_schema": "e4ae32887f2f21b59a2d5d0c35a820cac44d4a4e1a9927181dfea7977597b1c7"
+    "reviewed_schema": "cd2ece62e916377f8e3a04b97957516092edb8206c9ff0cbb3137329e9fcc8e1"
   }
 }
 ```
@@ -15817,7 +15896,7 @@ sealed-script candidate for Heilbronn (13 points in a convex region, maximise mi
       "default": "import numpy as np, json\n\ndef main(inp):\n    rng = np.random.default_rng(seed=42)\n    points = rng.random((13, 2))\n    pts = [[float(p[0]), float(p[1])] for p in points]\n    content = json.dumps({\"points\": pts})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
       "description": "the candidate Python program (defines main(inp) and writes construction.json)",
       "frozen": false,
-      "kind": "str",
+      "kind": "code",
       "range": [
         null,
         null
@@ -15842,7 +15921,7 @@ sealed-script candidate for Heilbronn (13 points in a convex region, maximise mi
       "panel": "Mode picker; sealed-script candidate for the Heilbronn problem (13 points, convex)."
     },
     "purpose": "sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).",
-    "reviewed_schema": "dcbaefc8d184463c2deacf17f303324f531bc6c5ae7909fd3dc63344418562c6"
+    "reviewed_schema": "437e6e1e74de8d883afa433931839fcbcee3919e1bcecf33f323a54b5b9fd7be"
   }
 }
 ```

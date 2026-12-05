@@ -189,8 +189,9 @@ def _project(ctx: Any) -> Path:
 
 def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     """The installed package's ``.origin.json``: what the package there had (an edit
-    replacing it keeps its history), the run that installed it, its smoke passed, and an
-    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`). Its trust is
+    replacing it keeps its history), the run that installed it, its smoke passed, an
+    edit's comparison as ``revision.json`` recorded it (`create_ops._revision`), and the
+    ``graph_ops`` recorded before (checked again at install, `install_package`). Its trust is
     ``generated``, whatever the package an edit revises had: a model wrote it."""
     from refactory_dsh.create_ops import _invocation_run_id
 
@@ -239,7 +240,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     provenance (`_origin`) and its smoke recorded as passed, and read back from the
     registry.
     """
-    from refactory_dsh import delivery, sandbox
+    from refactory_dsh import delivery, graph_op, sandbox
     from refactory_dsh.create_ops import install_conflict, swap_in
     from refactory_dsh.package_check import _archive
 
@@ -273,8 +274,15 @@ def install_package(ctx: Any) -> dict[str, Any]:
     try:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
-        (package / registry.ORIGIN).write_text(json.dumps(_origin(ctx, shared), indent=2,
-                                                          default=str))
+        origin = _origin(ctx, shared)
+        # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
+        # before included, checked in the sandbox; the record never stops an install, and
+        # what it leaves out is said in the install's note.
+        ops, dropped = graph_op.run_records(Path(ctx.workdir), package, name,
+                                            origin.pop(graph_op.ORIGIN_KEY, None))
+        if ops:
+            origin[graph_op.ORIGIN_KEY] = ops
+        (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
         swap_in(package, shared)
     finally:
         shutil.rmtree(built, ignore_errors=True)
@@ -296,7 +304,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
     registered = ", ".join(described.payload["ids"])
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
                             package_path=str(shared), registered=registered)
-    return {"install_result": INSTALLED, "install_note": f"installed at {shared}",
+    return {"install_result": INSTALLED,
+            "install_note": f"installed at {shared}" + (f"; {dropped}" if dropped else ""),
             "package_path": str(shared), "registered": registered,
             "created": json.dumps(report, default=str), **smoke_facts(ctx)}
 

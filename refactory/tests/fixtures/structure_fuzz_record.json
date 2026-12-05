@@ -183,7 +183,7 @@
         "takes_over": "load"
       },
       "seed_name": "fuzz_dataflow",
-      "state_id": "7293bce88d8d",
+      "state_id": "352786ac7a3e",
       "step": 1
     },
     {
@@ -270,7 +270,7 @@
         "takes_over": "summarise"
       },
       "seed_name": "fuzz_dataflow",
-      "state_id": "6f3d0c8a77d3",
+      "state_id": "11c993ca6754",
       "step": 6
     },
     {
@@ -352,7 +352,7 @@
         "step": "review"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "b83d4bb50352",
+      "state_id": "1b528c4651d0",
       "step": 3
     },
     {
@@ -405,7 +405,7 @@
         "target": "finalize"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "8e49316482d6",
+      "state_id": "0219c0338cd1",
       "step": 5
     },
     {
@@ -553,7 +553,7 @@
         "text": "Is the work complete?"
       },
       "seed_name": "fuzz_file_output",
-      "state_id": "0198f2a1ce1d",
+      "state_id": "d80ed8f825db",
       "step": 3
     },
     {
@@ -631,10 +631,10 @@
         "target": "intake"
       },
       "reason_codes": [
-        "E-edge"
+        "E-noop"
       ],
       "reasons": [
-        "E-edge: no edge 'describe_check_judge' -> 'intake' to remove"
+        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_file_output",
       "step": 7
@@ -724,7 +724,7 @@
         "takes_over": "right_a"
       },
       "seed_name": "fuzz_fork_join",
-      "state_id": "f3c9318cb32a",
+      "state_id": "1f63aca7c004",
       "step": 4
     },
     {
@@ -752,7 +752,7 @@
         "takes_over": "right_a"
       },
       "seed_name": "fuzz_fork_join",
-      "state_id": "7a94fa728477",
+      "state_id": "a54534a5a418",
       "step": 6
     },
     {
@@ -922,7 +922,7 @@
         "target": "check"
       },
       "seed_name": "fuzz_gates",
-      "state_id": "ca14b007df74",
+      "state_id": "45826d71776f",
       "step": 0
     },
     {
@@ -1012,7 +1012,7 @@
         "step": "redo"
       },
       "seed_name": "fuzz_gates",
-      "state_id": "4eb5457757d7",
+      "state_id": "b7dfb89bfb33",
       "step": 5
     },
     {
@@ -1073,7 +1073,7 @@
         "value": "You are the escalate step.\nexplain each step"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "a46165e8c924",
+      "state_id": "950fe5f5f4d9",
       "step": 0
     },
     {
@@ -1116,7 +1116,7 @@
         "target": "classify"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "e50e5c790d4e",
+      "state_id": "cc73ae0e1dd5",
       "step": 2
     },
     {
@@ -1161,7 +1161,7 @@
         "target": "accept"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "0bb076bfcaca",
+      "state_id": "d28af86f0ea9",
       "step": 5
     },
     {
@@ -1194,7 +1194,7 @@
         "target": "classify"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "1efbb7e4cd09",
+      "state_id": "b068310aaceb",
       "step": 6
     },
     {
@@ -1240,7 +1240,7 @@
         "op": "serialize"
       },
       "seed_name": "fuzz_nested_fork",
-      "state_id": "1e9c77de7a70",
+      "state_id": "b7d632ebc2da",
       "step": 1
     },
     {
@@ -1320,12 +1320,10 @@
         "op": "remove_knob"
       },
       "reason_codes": [
-        "V14",
-        "V7"
+        "E-noop"
       ],
       "reasons": [
-        "V14 [deep_b]: field binding references undeclared knob 'deep_b__system_prompt'",
-        "V7 [deep_b]: consumes undeclared knob 'deep_b__system_prompt'"
+        "E-noop: remove_knob leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_nested_fork",
       "step": 6
@@ -1356,7 +1354,7 @@
         "takes_over": "finalize"
       },
       "seed_name": "fuzz_skip_path",
-      "state_id": "8b417d7205fb",
+      "state_id": "a4362e43eaac",
       "step": 0
     },
     {
@@ -1499,10 +1497,10 @@
         "target": "finalize"
       },
       "reason_codes": [
-        "V5"
+        "E-noop"
       ],
       "reasons": [
-        "V5 [has_case]: a gate needs at least two conditioned out-edges, has 1"
+        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
       ],
       "seed_name": "fuzz_skip_path",
       "step": 7
@@ -1535,7 +1533,7 @@
         "target": "intake"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "4cc8b8316c0f",
+      "state_id": "2f1cc79b714a",
       "step": 0
     },
     {
@@ -1568,7 +1566,7 @@
         "takes_over": "gather"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "b74313ccda71",
+      "state_id": "e55ddbd2aee0",
       "step": 2
     },
     {
@@ -1597,10 +1595,10 @@
         "target": "reason"
       },
       "reason_codes": [
-        "E-shape"
+        "E-load"
       ],
       "reasons": [
-        "E-shape: edge ('gather_next', 'reason', '') already exists"
+        "E-load: patched source cannot be loaded: edge ('gather_next', 'reason', '') already exists"
       ],
       "seed_name": "fuzz_tool_step",
       "step": 4
@@ -1614,7 +1612,7 @@
         "takes_over": "gather_next"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "5ea2705158ab",
+      "state_id": "2303a46310ba",
       "step": 5
     },
     {
@@ -1648,7 +1646,7 @@
         "takes_over": "gather_next_inputs"
       },
       "seed_name": "fuzz_tool_step",
-      "state_id": "6c4b8d5bdd5f",
+      "state_id": "0676f96a55d2",
       "step": 7
     },
     {
@@ -1792,7 +1790,7 @@
         "op": "branch"
       },
       "seed_name": "livemath_skill_graph",
-      "state_id": "352c65328fc0",
+      "state_id": "7faf63ec29c9",
       "step": 6
     },
     {
@@ -1804,7 +1802,7 @@
         "takes_over": "compare"
       },
       "seed_name": "livemath_skill_graph",
-      "state_id": "4301c11403c8",
+      "state_id": "341c0218b6f5",
       "step": 7
     }
   ],

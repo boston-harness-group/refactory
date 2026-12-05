@@ -145,7 +145,7 @@ function scalar(value: unknown): string {
 }
 
 /** The knob kinds `refactory_dsh.nn.knob` declares. */
-const KNOB_KINDS: readonly RefactoryKnobKind[] = ['int', 'float', 'bool', 'str', 'enum']
+const KNOB_KINDS: readonly RefactoryKnobKind[] = ['int', 'float', 'bool', 'str', 'enum', 'code']
 
 /**
  * One knob as the catalogue declared it.

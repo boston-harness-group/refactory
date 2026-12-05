@@ -20,12 +20,17 @@ def finish(ctx):
     ctx.write_text('validated.txt', 'ran\n')
 
 
+#: This module, by its import name: the loop loads a mode from its source file under a
+#: loader module name of its own, so the graph names its ops' module literally.
+MODULE = 'test_nested_budget_scope'
+
+
 class MeteredControl(nn.Mode):
     name = 'metered'
     def build(self):
         graph = nn.Graph()
-        graph.add(nn.Node('work', 'op', call=f'{__name__}:spend', writes=('proof.txt',)))
-        graph.add(nn.Node('validation', 'op', role='validation', call=f'{__name__}:finish', writes=('validated.txt',)))
+        graph.add(nn.Node('work', 'op', call=f'{MODULE}:spend', writes=('proof.txt',)))
+        graph.add(nn.Node('validation', 'op', role='validation', call=f'{MODULE}:finish', writes=('validated.txt',)))
         graph.connect('work', 'validation')
         return graph
     def score(self, run):

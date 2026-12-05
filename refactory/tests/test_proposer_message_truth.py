@@ -7,6 +7,7 @@ builder), plus a completeness test for no-answer causes.
 
 from __future__ import annotations
 
+from conftest import seed_candidate
 from test_pipeline_view import _mode
 
 
@@ -14,10 +15,10 @@ from test_pipeline_view import _mode
 
 
 def _attempt(*edits):
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
+    from refactory_dsh.optim import Optimizer, Proposal
 
     mode = _mode("livemath/skill_graph")
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode)
     return Optimizer().attempt(
         Proposal(edits=list(edits)),
         seed,

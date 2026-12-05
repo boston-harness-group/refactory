@@ -16,7 +16,7 @@
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 
 /** The knob kinds `refactory_dsh.nn.knob` declares. */
-export type RefactoryKnobKind = 'int' | 'float' | 'bool' | 'str' | 'enum'
+export type RefactoryKnobKind = 'int' | 'float' | 'bool' | 'str' | 'enum' | 'code'
 
 /** One declared knob of a mode, as the console's catalogue describes it. */
 export interface RefactoryKnob {

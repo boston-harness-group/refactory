@@ -14,6 +14,7 @@ import json
 import pytest
 
 import structure_fuzz as sf
+from conftest import candidate_with_source, seed_candidate
 from refactory_dsh.nn import core_ops, validate_state
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.graph import Graph
@@ -23,13 +24,35 @@ from test_pipeline_view import _mode
 
 
 def _solver(*edits: dict) -> tuple[object, dict]:
-    mode = _mode("livemath/solver")
-    state = mode.state_dict()
-    for edit in edits:
-        state = nn_edits.apply(edit, state)
-    assert validate_state(state) == [], validate_state(state)
-    mode.load_state_dict(state)
-    return mode, state
+    """S1 with ``edits`` made as one proposal on its code: the mode that code builds, and
+    its state."""
+    out = _s1(*edits)
+    assert not isinstance(out, list), out
+    assert validate_state(out.state) == [], validate_state(out.state)
+    return _code_mode(out), out.state
+
+
+def _attempt_on(mode, *edits: dict, parent=None):
+    """`Optimizer.attempt` of ``edits`` as one proposal on ``parent`` (default: ``mode``'s
+    own code), with the mode's invariants and protection."""
+    from refactory_dsh.optim import Optimizer, Proposal
+
+    seed = parent if parent is not None else seed_candidate(mode)
+    return Optimizer().attempt(Proposal(edits=list(edits)), seed, mode.invariants(), True, (),
+                               protected=mode.edit_protected())
+
+
+def _code_mode(out):
+    """The mode an accepted candidate's code builds (its code is the harness; its state is
+    only what that code builds), checked to build exactly the candidate's state."""
+    from refactory_dsh.code_edits import load_mode_from_source
+
+    assert out.source, "an accepted candidate carries its code"
+    mode, built = load_mode_from_source(out.source, out.class_name, package=out.package,
+                                        source_file=out.source_file,
+                                        knob_values=out.run_inputs or None)
+    assert built == out.state, "the candidate's state is what its code builds"
+    return mode
 
 
 def _walk(mode, model, tmp_path, monkeypatch, name="walker"):
@@ -224,9 +247,15 @@ def test_many_producers_are_capped_in_the_refusal():
 
 # ── 2. a copy is sent what the step is sent ────────────────────────────────
 
+#: One copy of solve, and a step reading both that takes solve over, so the copy changes a
+#: result (the attempt refuses a copy nothing reads, E-unread).
+COPY = [{"op": "parallelize", "steps": ["solve"], "copies": 1},
+        {"op": "insert", "after": "solve_join", "kind": "agent", "id": "choose",
+         "text": "Pick the best.", "sees": ["solve", "solve_copy1"], "takes_over": "solve"}]
+
 
 def test_a_copy_is_sent_exactly_what_the_step_is_sent_on_the_walker(tmp_path, monkeypatch):
-    mode, state = _solver({"op": "parallelize", "steps": ["solve"], "copies": 1})
+    mode, state = _solver(*COPY)
     knobs = state["knobs"]
     assert knobs["solve_copy1__system_prompt"]["value"] == knobs["solve__system_prompt"]["value"]
     assert knobs["solve_copy1__system_prompt"]["spec"].get("frozen") \
@@ -241,7 +270,7 @@ def test_a_copy_is_sent_exactly_what_the_step_is_sent_on_the_walker(tmp_path, mo
 
 @needs_spine
 def test_a_copy_is_sent_exactly_what_the_step_is_sent_on_the_spine(tmp_path, monkeypatch):
-    mode, state = _solver({"op": "parallelize", "steps": ["solve"], "copies": 1})
+    mode, state = _solver(*COPY)
     _patch_task(monkeypatch)
     spine_dir = tmp_path / "spine"
     assert _spine(mode.graph(), spine_dir, tmp_path, agent_responses={}, mode_state=state) == 0
@@ -380,10 +409,9 @@ def test_a_protected_reader_or_target_comes_back_e_protected():
 
 
 def test_a_grading_reader_is_never_rewired():
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
+    from refactory_dsh.optim import Optimizer, Proposal
 
-    state = _fuzz("fuzz_draft_review")
-    seed = Candidate.from_state(state)
+    seed = sf.Applier(sf.seeds()["fuzz_draft_review"]).seed_candidate()
     refused = Optimizer().attempt(
         Proposal(edit={"op": "insert", "after": "review", "kind": "code", "id": "pick",
                        "takes_over": "draft"}),
@@ -428,12 +456,7 @@ S4_BUNDLE = [{"op": "branch", "fork": "step_fork", "kind": "agent", "id": "indep
 
 
 def _s4_attempt(*more: dict):
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
-
-    mode = _mode("livemath/skill_graph")
-    seed = Candidate.from_state(mode.state_dict())
-    return Optimizer().attempt(Proposal(edits=[*S4_BUNDLE, *more]), seed, mode.invariants(),
-                               True, (), protected=mode.edit_protected())
+    return _attempt_on(_mode("livemath/skill_graph"), *S4_BUNDLE, *more)
 
 
 def test_a_whole_value_that_drops_the_new_step_s_slot_is_refused():
@@ -448,11 +471,7 @@ def _reaches(tmp_path, monkeypatch):
     patched = _s4_attempt({"op": "set_knob", "name": "decide_task",
                            "patch": [{"kind": "append", "content": "Weigh the independent answer."}]})
     assert not isinstance(patched, list), patched
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
-    mode = SkillGraph()
-    mode.load_state_dict(patched.state)
-    return mode, patched.state
+    return _code_mode(patched), patched.state
 
 
 def test_with_a_patch_the_new_step_reaches_decide_on_the_walker(tmp_path, monkeypatch):
@@ -639,12 +658,7 @@ def test_a_judge_is_not_split_into_code_that_cannot_answer_its_verdict():
 
 
 def _s4(*edits: dict):
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
-
-    mode = _mode("livemath/skill_graph")
-    seed = Candidate.from_state(mode.state_dict())
-    return Optimizer().attempt(Proposal(edits=list(edits)), seed, mode.invariants(), True, (),
-                               protected=mode.edit_protected())
+    return _attempt_on(_mode("livemath/skill_graph"), *edits)
 
 
 def test_an_insert_whose_output_nothing_reads_is_refused_naming_where_it_could_go():
@@ -712,13 +726,9 @@ SEES_FILE = {"op": "insert", "after": "compare", "kind": "agent", "id": "check",
 
 
 def _sees_file_mode():
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
     out = _s4(SEES_FILE)
     assert not isinstance(out, list), out
-    mode = SkillGraph()
-    mode.load_state_dict(out.state)
-    return mode, out.state
+    return _code_mode(out), out.state
 
 
 def test_a_file_named_in_sees_reaches_the_step_and_its_output_decide_on_the_walker(
@@ -754,7 +764,7 @@ def test_a_to_inside_a_parallel_or_route_step_is_honoured_never_ignored():
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
     from refactory_dsh.optim import Candidate
 
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     routed = applier.attempt(parent, {
         "op": "route", "after": "compare", "judge": "agent", "text": "Which?",
         "to": {"proceed": "notes_prompts",
@@ -783,12 +793,7 @@ def test_a_to_inside_a_parallel_or_route_step_is_honoured_never_ignored():
 
 
 def _s1(*edits: dict):
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
-
-    mode = _mode("livemath/solver")
-    seed = Candidate.from_state(mode.state_dict())
-    return Optimizer().attempt(Proposal(edits=list(edits)), seed, mode.invariants(), True, (),
-                               protected=mode.edit_protected())
+    return _attempt_on(_mode("livemath/solver"), *edits)
 
 
 def test_a_step_ending_the_run_with_names_of_its_own_is_refused_naming_the_take_over():
@@ -866,15 +871,11 @@ REVISE = {"op": "route", "after": "decide", "judge": "agent", "text": "Good enou
 
 
 def _revise_mode():
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
     out = _s4(REVISE)
     assert not isinstance(out, list), out
     nodes = out.state["graph"]["nodes"]
     assert nodes["rev"]["writes"] == ["answer.txt"] == nodes["decide"]["writes"]
-    mode = SkillGraph()
-    mode.load_state_dict(out.state)
-    return mode, out.state
+    return _code_mode(out), out.state
 
 
 #: decide answers A; the revise way's step answers C.
@@ -923,16 +924,12 @@ TAKE_DECIDE = {"op": "insert", "before": "extract_answer", "kind": "agent", "id"
 
 
 def _revised_then_taken():
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
     out = _s4(REVISE, TAKE_DECIDE)
     assert not isinstance(out, list), out
     nodes = out.state["graph"]["nodes"]
     assert nodes["decide"]["writes"] == nodes["rev"]["writes"] == ["decide.txt"]
     assert nodes["x"]["writes"] == ["answer.txt"]
-    mode = SkillGraph()
-    mode.load_state_dict(out.state)
-    return mode, out.state
+    return _code_mode(out), out.state
 
 
 @pytest.mark.parametrize("verdict,seen", [("revise", "<answer>C</answer>"),
@@ -992,8 +989,6 @@ TAKE_REV = {"op": "insert", "after": "rev", "kind": "agent", "id": "y",
 
 
 def _rev_taken():
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
     out = _s4(REVISE, TAKE_REV)
     assert not isinstance(out, list), out
     nodes = out.state["graph"]["nodes"]
@@ -1001,9 +996,7 @@ def _rev_taken():
     assert nodes["decide"]["writes"] == ["answer.txt"] == nodes["y"]["writes"]
     assert nodes["rev"]["writes"] == ["rev.txt"] and nodes["y_inputs"]["reads"] == ["rev.txt"]
     assert "answer.txt" in nodes["rev_inputs"]["reads"]
-    mode = SkillGraph()
-    mode.load_state_dict(out.state)
-    return mode, out.state
+    return _code_mode(out), out.state
 
 
 @pytest.mark.parametrize("verdict,label", [("revise", "D"), ("proceed", "A")])
@@ -1076,32 +1069,26 @@ def _knob_value(out, name: str) -> str:
     return str(out.state["knobs"][name]["value"])
 
 
-def _mode_of(state: dict):
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
-    mode = SkillGraph()
-    mode.load_state_dict(state)
-    return mode
-
-
-def _walker_prompts(state: dict, tmp_path, monkeypatch) -> list[dict[str, list[str]]]:
-    """Each model step's prompts on the walker, as one record (all items together)."""
+def _walker_prompts(out, tmp_path, monkeypatch) -> list[dict[str, list[str]]]:
+    """Each model step's prompts on the walker, as one record (all items together), for
+    the accepted candidate ``out`` (the mode its code builds)."""
     model = _StepModel(REPLIES)
-    _walk(_mode_of(state), model, tmp_path, monkeypatch)
+    _walk(_code_mode(out), model, tmp_path, monkeypatch)
     prompts: dict[str, list[str]] = {}
     for node, prompt, _system in model.log:
         prompts.setdefault(node, []).append(prompt)
     return [prompts]
 
 
-def _spine_prompts(state: dict, tmp_path, monkeypatch) -> list[dict[str, list[str]]]:
+def _spine_prompts(out, tmp_path, monkeypatch) -> list[dict[str, list[str]]]:
     """Each model step's prompts on the spine, one record per item."""
     from refactory_dsh import lowering
 
+    state = out.state
     _patch_task(monkeypatch)
     monkeypatch.setenv(lowering.KNOBS_ENV, lowering.knob_environment(state)[lowering.KNOBS_ENV])
     spine_dir = tmp_path / "spine"
-    assert _spine(_mode_of(state).graph(), spine_dir, tmp_path, agent_responses=REPLIES,
+    assert _spine(_code_mode(out).graph(), spine_dir, tmp_path, agent_responses=REPLIES,
                   mode_state=state) == 0
     out = []
     for record in json.loads((spine_dir / "item_records.json").read_text()):
@@ -1134,7 +1121,7 @@ def test_a_rewire_with_text_keeps_a_branch_in_its_fork_seeing_the_task_only():
 
 @pytest.mark.parametrize("prompts_of", RUNTIMES)
 def test_the_rewired_branch_works_from_the_task(prompts_of, tmp_path, monkeypatch):
-    for prompts in prompts_of(_accepted(BRANCH_REWIRE).state, tmp_path, monkeypatch):
+    for prompts in prompts_of(_accepted(BRANCH_REWIRE), tmp_path, monkeypatch):
         assert prompts["hypotheses"] and all(OWN in p and "COMPARE-NOTES" not in p
                                              for p in prompts["hypotheses"])
         assert prompts["precision"] and all("COMPARE-NOTES" in p for p in prompts["precision"])
@@ -1211,13 +1198,13 @@ def test_a_knob_left_reaching_no_step_is_said_and_never_offered():
 ])
 def test_a_knob_reaching_no_step_is_neither_set_nor_a_to(more, code, reason):
     for bundle in ([BRANCH_REWIRE, more], [more]):
-        state = None if len(bundle) == 2 else _accepted(BRANCH_REWIRE).state
-        if state is None:
+        if len(bundle) == 2:
             refused = _s4(*bundle)
         else:
-            from refactory_dsh.optim import Candidate, Optimizer, Proposal
+            # A later round: the rewire's accepted candidate (its code) is the parent.
+            from refactory_dsh.optim import Optimizer, Proposal
 
-            refused = Optimizer().attempt(Proposal(edits=bundle), Candidate.from_state(state),
+            refused = Optimizer().attempt(Proposal(edits=bundle), _accepted(BRANCH_REWIRE),
                                           (), True, (), protected=("data", "extract_answer",
                                                                    "finish"))
         assert isinstance(refused, list) and refused[0].startswith(code), refused
@@ -1260,13 +1247,15 @@ def _shared_decide_task() -> dict:
      "to": "decide_task"},
 ])
 def test_a_knob_is_dead_only_when_no_reader_of_it_reaches_a_step(edit):
-    from refactory_dsh.optim import Candidate, Optimizer, Proposal
+    from refactory_dsh.optim import Optimizer, Proposal
 
-    state = _shared_decide_task()
+    # The hand-made variant adopted as code once; from here on the candidate is that code.
+    parent = candidate_with_source(_shared_decide_task())
+    state = parent.state
     graph = Graph.from_state(state["graph"])
     assert "decide_task" in core_ops._dead_in(graph, graph.nodes["decide_prompt2"], state)
     assert core_ops.dead_text_knobs(state) == {}
-    out = Optimizer().attempt(Proposal(edits=[edit]), Candidate.from_state(state), (), True, (),
+    out = Optimizer().attempt(Proposal(edits=[edit]), parent, (), True, (),
                               protected=("data", "extract_answer", "finish"))
     assert not isinstance(out, list), out
 
@@ -1286,7 +1275,7 @@ def test_text_without_sees_keeps_what_the_step_sees():
 
 @pytest.mark.parametrize("prompts_of", RUNTIMES)
 def test_text_without_sees_runs_with_the_step_s_inputs(prompts_of, tmp_path, monkeypatch):
-    for prompts in prompts_of(_accepted(TEXT_ONLY).state, tmp_path, monkeypatch):
+    for prompts in prompts_of(_accepted(TEXT_ONLY), tmp_path, monkeypatch):
         assert prompts["decide"] and all(
             TEXT_ONLY["text"] in p and "HYPOTHESES-REPLY" in p and "COMPARE-NOTES" in p
             for p in prompts["decide"]), prompts["decide"]
@@ -1314,7 +1303,7 @@ def test_a_tuned_own_prompt_knob_takes_the_rewire_s_new_slots(rewire):
 def test_a_tuned_and_rewired_branch_runs(prompts_of, tmp_path, monkeypatch):
     out = _accepted(INDEP, TUNED, INDEP_READ,
                     {"op": "rewire", "step": "indep", "sees": ["task", "compare"]})
-    for prompts in prompts_of(out.state, tmp_path, monkeypatch):
+    for prompts in prompts_of(out, tmp_path, monkeypatch):
         assert prompts["indep"] and all("Solve it carefully." in p and "COMPARE-NOTES" in p
                                         for p in prompts["indep"]), prompts["indep"]
         assert all("INDEP-REPLY" in p for p in prompts["decide"])
@@ -1324,9 +1313,7 @@ def test_a_rewire_with_text_on_a_step_with_a_mode_prompt_knob_sets_that_knob():
     """L4: fuzz_draft_review's review reads its prompt from the mode's knob review_task:
     the new text lands in that knob, with the slots for what it sees."""
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    from refactory_dsh.optim import Candidate
-
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     out = applier.attempt(parent, {"op": "rewire", "step": "review", "sees": ["task"],
                                    "text": "Review the brief alone."}, {parent.id})
     assert not isinstance(out, list), out

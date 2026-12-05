@@ -14,9 +14,11 @@ from dataclasses import replace
 
 from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
-                                  PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
-                                  CreateMode, DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
+from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, GRAPH_OP_GUIDANCE,
+                                  HARNESS_RULES, REFERENCE_LINE, PACKAGE_RULES,
+                                  PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
+                                  STRUCTURE_VIA_OPERATORS, CreateMode,
+                                  DESIGN_LAYOUT, DESIGN_TASK, STRATEGY_TASK,
                                   create_delivery_nodes)
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
@@ -397,9 +399,11 @@ class CreateFastMode(CreateMode):
                 + BUILT_TOOL_RULES
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
+                + GRAPH_OP_GUIDANCE
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "design.md", "survey.json", "repair.txt", "check-record.json",
-                      "api.md", "reference.md"),
+            ), knobs=(STRUCTURE_VIA_OPERATORS,),
+            reads=("brief.json", "design.md", "survey.json", "repair.txt", "check-record.json",
+                   "api.md", "reference.md"),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),
@@ -490,9 +494,11 @@ class EditFastMode(CreateFastMode):
                 + BUILT_TOOL_RULES
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
+                + GRAPH_OP_GUIDANCE
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
-                      "reference.md"),
+            ), knobs=(STRUCTURE_VIA_OPERATORS,),
+            reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                   "reference.md"),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),

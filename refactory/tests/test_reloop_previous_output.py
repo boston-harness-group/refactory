@@ -41,7 +41,7 @@ def _seeds() -> dict[str, sf.Seed]:
 
 def _looped(seed: sf.Seed, edit: dict) -> dict:
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     out = applier.attempt(parent, edit, {parent.id})
     assert isinstance(out, Candidate), out
     return out.state

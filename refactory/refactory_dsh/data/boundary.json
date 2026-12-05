@@ -12,6 +12,7 @@
     "refactory_dsh.agent_json",
     "refactory_dsh.attempt_processes",
     "refactory_dsh.budgets",
+    "refactory_dsh.code_edits",
     "refactory_dsh.control",
     "refactory_dsh.delegation",
     "refactory_dsh.dsh_profile",
@@ -276,7 +277,8 @@
     "refactory_dsh.data.examples.repro_test.ops",
     "refactory_dsh.platform_cases",
     "refactory_dsh.success_author",
-    "refactory_dsh.success_check"
+    "refactory_dsh.success_check",
+    "refactory_dsh.graph_op"
   ],
   "allowed_leaks": {
     "refactory_dsh.steering": [

@@ -32,7 +32,7 @@ The mode library: the ``nn`` of the harness world.
 | class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
 | class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
 | class | `Memory` | `(namespace: 'str', kind: 'str' = 'log', retention: 'str' = 'run', description: 'str' = '') -> None` |
-| class | `Mode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
+| class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None) -> None` |
 | class | `Package` | `(name: 'str', description: 'str' = '', version: 'str' = '0.1.0', modes: "tuple[type['Mode'], ...]" = (), ops: 'tuple[str, ...]' = (), extends: 'str' = '', requires: 'tuple[str, ...]' = (), trust: 'str' = 'trusted', origin: 'str' = '', strategies: 'tuple[type, ...]' = (), optimizers: 'tuple[type, ...]' = (), rankers: 'tuple[type, ...]' = ()) -> None` |
 | class | `Port` | `(name: 'str', path: 'str', media_type: 'str' = 'text/markdown', description: 'str' = '') -> None` |
@@ -152,11 +152,11 @@ Typed parameters: the only thing an optimizer may write.
 
 ## `refactory_dsh.nn.mode`
 
-A mode: a Python class whose architecture and parameters are serializable.
+A mode: a Python class whose code is the definition of its architecture.
 
 | kind | name | signature |
 |---|---|---|
-| class | `Mode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
+| class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `RunResult` | `(facts: 'dict[str, Any]' = <factory>, iterations: 'int' = 0, duration_s: 'float' = 0.0, exit_ok: 'bool' = True, error: 'str \| None' = None, workdir: 'Path \| None' = None, score: 'float' = 0.0, model_calls: 'int' = 0, gate_stop: 'str \| None' = None, halted: 'bool' = False, gate_verdicts: 'dict[str, str]' = <factory>, gate_exhausted: 'list[str]' = <factory>, item_records: 'list[dict[str, Any]]' = <factory>, timeout_kind: 'str \| None' = None, verified: 'bool \| None' = None) -> None` |
 | class | `StateError` | `` |
 | function | `graph_identity` | `(state: 'dict') -> 'dict'` |
@@ -203,6 +203,7 @@ The edit algebra: every structural change is typed data.
 | function | `apply` | `(edit: 'dict', state: 'Mapping[str, Any]', *, edit_reports: 'list[dict[str, Any]] \| None' = None, protected: 'Iterable[str]' = ()) -> 'State'` |
 | function | `apply_many` | `(edits: 'Iterable[dict]', state: 'Mapping[str, Any]') -> 'State'` |
 | function | `catalogue` | `(preset: 'str' = 'broad') -> 'list[dict[str, Any]]'` |
+| function | `checked_knob_value` | `(state: 'Mapping[str, Any]', edit: 'dict') -> 'Any'` |
 | function | `configure` | `(state: 'Mapping[str, Any]', name: 'str', value: 'Any') -> 'State'` |
 | function | `core_ops_calls` | `() -> 'dict[str, str]'` |
 | function | `core_wiring_notes` | `(edit: 'Any', before: 'Mapping[str, Any]', after: 'Mapping[str, Any]', final: 'Mapping[str, Any] \| None' = None) -> 'list[str]'` |
@@ -220,6 +221,7 @@ The edit algebra: every structural change is typed data.
 - **`EditSpec`** — One operation in the catalogue.
 - **`apply`** — Apply ``edit`` and return a new state, leaving ``state`` untouched.
 - **`catalogue`** — The enabled operations, described for an optimizer's prompt.
+- **`checked_knob_value`** — The value a whole-value ``set_knob`` gives its knob, held to every rule the knob
 - **`configure`** — Set a knob for the run being made, refusing a bad name or value but not a freeze.
 - **`core_ops_calls`** — The plain ops a core operator's step may name by callable.
 - **`core_wiring_notes`** — What a core operator wired beside the steps it names (`core_ops.wiring_notes`).
@@ -983,7 +985,7 @@ create-mode: a mode whose output is a whole package.
 |---|---|---|
 | class | `CreateConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, fast: 'bool' = False, repair_attempts: 'int' = 2, check: 'str' = '', check_timeout_s: 'int' = 60, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>) -> None` |
 | class | `CreateError` | `` |
-| class | `CreateMode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
+| class | `CreateMode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `CreateResult` | `(package: 'str', mode: 'str', path: 'Path', files: 'list[str]' = <factory>, smoke_score: 'float \| None' = None, iterations: 'int' = 0, duration_s: 'float' = 0.0) -> None` |
 | function | `create` | `(config: 'CreateConfig', client: 'Any' = None, *, enable_recovery: 'bool' = False) -> 'CreateResult'` |
 | function | `create_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
@@ -1011,7 +1013,7 @@ Revise an existing mode from a brief.
 | kind | name | signature |
 |---|---|---|
 | class | `EditConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, fast: 'bool' = False, repair_attempts: 'int' = 2, check: 'str' = '', check_timeout_s: 'int' = 60, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>, mode: 'str' = '', allow_regression: 'bool' = False) -> None` |
-| class | `EditMode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
+| class | `EditMode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `edit` | `(config: 'EditConfig', client: 'Any' = None, *, enable_recovery: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 
@@ -1029,7 +1031,7 @@ design-v2: a brief in, a checked software artifact out.
 
 | kind | name | signature |
 |---|---|---|
-| class | `DesignMode` | `(state: 'dict[str, Any] \| None' = None) -> 'None'` |
+| class | `DesignMode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `design_delivery_nodes` | `() -> 'tuple[Node, Node]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 

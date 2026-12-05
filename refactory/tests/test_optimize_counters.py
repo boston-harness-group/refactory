@@ -68,11 +68,14 @@ def test_proposals_are_the_accepted_and_the_refused_of_the_epoch(tmp_path):
     for record in lines:
         assert record["proposed"] == record["accepted"] + record["refused"], record
         assert sum(record["epoch_refusal_codes"].values()) >= record["refused"]
-    # The README's second epoch: four accepted after one duplicate was refused.
+    # The README's second epoch: three accepted after three duplicates were refused.
+    # (Was 5/4/1 before candidate ids stopped hashing declared defaults: equal scores
+    # then break ties in a different order. Main with only that id change gives this
+    # same run, candidate for candidate.)
     second = next(r for r in lines if r["epoch"] == 2)
-    assert (second["proposed"], second["accepted"], second["refused"]) == (5, 4, 1)
+    assert (second["proposed"], second["accepted"], second["refused"]) == (6, 3, 3)
     assert events.render(second) == (
-        "epoch 2 · proposals 5 this epoch: accepted 4 for evaluation, refused 1 (E-duplicate 1)")
+        "epoch 2 · proposals 6 this epoch: accepted 3 for evaluation, refused 3 (E-duplicate 3)")
 
 
 class _Repeating(Optimizer):
@@ -120,6 +123,8 @@ def test_the_json_epoch_summary_counts_what_the_progress_line_counts(tmp_path):
     for summary in report["epochs_summary"]:
         assert {k: summary[k] for k in keys} == {k: lines[summary["epoch"]][k] for k in keys}
     second = report["epochs_summary"][1]
+    # 6/3/3 since candidate ids stopped hashing declared defaults (ties break in another
+    # order; see test_proposals_are_the_accepted_and_the_refused_of_the_epoch).
     assert {k: second[k] for k in (*keys, "population", "refused_total")} == {
-        "proposed": 5, "accepted": 4, "refused": 1, "population": 12, "refused_total": 1}
+        "proposed": 6, "accepted": 3, "refused": 3, "population": 11, "refused_total": 3}
     assert not {"rejected", "structural_accepted"} & set(second), "the old, misleading keys"

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import patch_in_package
+from conftest import patch_in_package, seed_candidate
 
 from refactory_dsh import nn, optim, registry
 from refactory_dsh.optim import Candidate, Optimizer, Proposal, ProposalContext
@@ -37,6 +37,23 @@ MODE = "circle_packing/adaptive"
 def _mode() -> nn.Mode:
     _package, mode_class = registry.resolve(Path("."), MODE)
     return mode_class()
+
+
+def _sourced(state: dict, mode: nn.Mode | None = None) -> Candidate:
+    """Candidate.from_state with source from the test mode."""
+    import inspect
+
+    mode = mode or _mode()
+    cls = type(mode)
+    candidate = Candidate.from_state(state)
+    src_path = inspect.getfile(cls)
+    with open(src_path) as f:
+        candidate.source = f.read()
+    candidate.source_file = src_path
+    candidate.class_name = cls.__name__
+    mod = cls.__module__
+    candidate.package = mod.rsplit(".", 1)[0] if "." in mod else ""
+    return candidate
 
 
 def _context(mode: nn.Mode | None = None, *, preset: str = "broad") -> ProposalContext:
@@ -82,7 +99,7 @@ class ScriptedOptimizer(Optimizer):
 # ── proposal ───────────────────────────────────────────────────────────────
 def test_the_random_optimizer_proposes_valid_candidates():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = optim.RandomOptimizer(seed=1)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 4, parents=parents, invariants=mode.invariants()
@@ -97,7 +114,7 @@ def test_the_random_optimizer_proposes_valid_candidates():
 
 def test_the_random_optimizer_respects_the_batch_size():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = optim.RandomOptimizer(seed=3)
     candidates, _ = optimizer.propose_valid(
         _context(mode), 2, parents=parents, invariants=mode.invariants()
@@ -107,7 +124,7 @@ def test_the_random_optimizer_respects_the_batch_size():
 
 def test_the_random_optimizer_is_reproducible():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     first, _ = optim.RandomOptimizer(seed=11).propose_valid(
         _context(mode), 3, parents=parents, invariants=mode.invariants()
     )
@@ -129,7 +146,7 @@ def test_a_candidate_id_is_a_function_of_the_state():
 # ── the loop ───────────────────────────────────────────────────────────────
 def test_an_invalid_proposal_becomes_a_rejection_with_reasons():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "remove_node", "id": "exit"}], k=1)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -141,7 +158,7 @@ def test_an_invalid_proposal_becomes_a_rejection_with_reasons():
 
 def test_a_frozen_knob_is_refused_with_a_reason():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "set_knob", "name": "seed", "value": 9}], k=1)
     _candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -152,7 +169,7 @@ def test_a_frozen_knob_is_refused_with_a_reason():
 
 def test_an_unknown_operation_is_refused_with_the_catalogue():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "levitate", "target": "eval"}], k=1)
     _candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -163,7 +180,7 @@ def test_an_unknown_operation_is_refused_with_the_catalogue():
 
 def test_the_loop_regenerates_up_to_k_times():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "remove_node", "id": "exit"}], k=3)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -175,7 +192,7 @@ def test_the_loop_regenerates_up_to_k_times():
 def test_the_loop_feeds_refusal_reasons_back():
     """The second attempt is told exactly what was wrong with the first."""
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "remove_node", "id": "exit"}], k=3)
     optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -189,7 +206,7 @@ def test_the_loop_feeds_refusal_reasons_back():
 
 def test_the_loop_stops_as_soon_as_enough_candidates_are_valid():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "set_knob", "name": "order", "value": "asc"}], k=3)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -201,7 +218,7 @@ def test_the_loop_stops_as_soon_as_enough_candidates_are_valid():
 
 def test_a_valid_edit_after_a_refused_one_still_produces_a_candidate():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer(
         [{"op": "remove_node", "id": "exit"},
          {"op": "set_knob", "name": "order", "value": "asc"}],
@@ -227,7 +244,7 @@ def test_rejection_codes_group_by_rule():
 def test_an_operator_frozen_knob_is_refused_for_the_run():
     """Freezing is a property of the run: no candidate can edit it away."""
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     ctx = _context(mode)
     ctx.frozen = ["order"]
     optimizer = ScriptedOptimizer([{"op": "set_knob", "name": "order", "value": "asc"}], k=1)
@@ -241,7 +258,7 @@ def test_an_operator_frozen_knob_is_refused_for_the_run():
 
 def test_a_structural_edit_marks_the_candidate():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     block = {node.id: node for node in mode.insertable()}["observe"].to_state()
     optimizer = ScriptedOptimizer(
         [{"op": "insert_after", "target": "eval", "node": block}], k=1
@@ -275,7 +292,7 @@ def test_the_autoresearch_optimizer_parses_a_fenced_answer():
     )
     model = FakeModel([answer])
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = optim.AutoresearchOptimizer(model, k=1)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -288,7 +305,7 @@ def test_the_autoresearch_optimizer_parses_a_fenced_answer():
 def test_the_autoresearch_prompt_carries_the_gradient_and_the_blocks():
     model = FakeModel(["{}"])
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optim.AutoresearchOptimizer(model, k=1).propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
     )
@@ -307,7 +324,7 @@ def test_the_autoresearch_prompt_lists_the_refusals_on_a_retry():
         '{"proposals": [{"edit": {"op": "set_knob", "name": "order", "value": "asc"}}]}',
     ])
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = optim.AutoresearchOptimizer(model, k=2)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -320,7 +337,7 @@ def test_the_autoresearch_prompt_lists_the_refusals_on_a_retry():
 
 def test_a_model_that_returns_nothing_is_a_failed_round_not_a_crash():
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     # Every attempt of both rounds answers with no JSON (each round's proposal call
     # makes 3 attempts): an empty object would be an answer with no proposals list,
     # which is refused (E-proposal-shape), not a failed round.
@@ -380,7 +397,7 @@ def test_a_proposal_call_that_fails_or_answers_no_json_is_tried_again(monkeypatc
     optimizer, model, waits = _proposer(monkeypatch, tmp_path, [
         RuntimeError("model completion failed (exit 1): dsh: worker failed"),
         "I could not decide.", ANSWER])
-    [proposal] = optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+    [proposal] = optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert proposal.edit["value"] == "asc"
     assert model.calls == 3 and waits == [1, 2]
     lines = [line for line in _trace(tmp_path) if line["kind"] == "proposal"]
@@ -395,7 +412,7 @@ def test_a_proposal_call_that_fails_every_attempt_raises_the_last_error(monkeypa
     optimizer, model, waits = _proposer(monkeypatch, tmp_path, [
         RuntimeError("one"), RuntimeError("two"), "", ANSWER])
     with pytest.raises(ValueError, match="the model returned nothing"):
-        optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+        optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert model.calls == 3 and waits == [1, 2]
 
 
@@ -426,7 +443,7 @@ def test_tool_markup_reply_retries_with_correction(monkeypatch, tmp_path):
         return original_complete(prompt, system=system)
 
     model.complete = recording_complete
-    [proposal] = optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+    [proposal] = optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert proposal.edit["value"] == "asc"
     assert model.calls == 2
     assert "You have no tools" in prompts[1]
@@ -441,7 +458,7 @@ def test_a_malformed_proposal_answer_is_refused_and_re_asked_not_retried(monkeyp
     mode = _mode()
     optimizer, model, waits = _proposer(monkeypatch, tmp_path, [
         '{"diagnosis": "d", "proposals": [{"edit": {"op": "set_knob",, }]}', ANSWER])
-    [proposal] = optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+    [proposal] = optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert UNREADABLE_PROPOSAL in proposal.edit
     assert model.calls == 1 and waits == []
     [line] = _trace(tmp_path)
@@ -460,7 +477,7 @@ def test_fatal_and_context_failures_of_a_proposal_call_are_not_retried(monkeypat
     mode = _mode()
     optimizer, model, waits = _proposer(monkeypatch, tmp_path, [error, ANSWER])
     with pytest.raises(type(error)):
-        optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+        optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert model.calls == 1 and waits == []
 
 
@@ -471,7 +488,7 @@ def test_a_person_stop_during_a_proposal_retry_wait_is_a_stop(monkeypatch, tmp_p
     optimizer, model, waits = _proposer(monkeypatch, tmp_path, [RuntimeError("one"), ANSWER])
     optimizer.stop_check = lambda: True
     with pytest.raises(RunStopped):
-        optimizer.propose(_context(mode), 1, [Candidate.from_state(mode.state_dict())])
+        optimizer.propose(_context(mode), 1, [seed_candidate(mode)])
     assert model.calls == 1
 
 
@@ -721,7 +738,7 @@ def test_a_no_op_edit_is_refused_rather_than_re_evaluated():
     mode = _mode()
     seed = mode.state_dict()
     currently = seed["knobs"]["order"]["value"]
-    parents = [Candidate.from_state(seed)]
+    parents = [_sourced(seed, mode)]
     optimizer = ScriptedOptimizer(
         [{"op": "set_knob", "name": "order", "value": currently}], k=1
     )
@@ -736,7 +753,7 @@ def test_a_no_op_edit_is_refused_rather_than_re_evaluated():
 def test_a_real_change_is_still_accepted():
     """The no-op guard must not refuse a knob move that actually moves."""
     mode = _mode()
-    parents = [Candidate.from_state(mode.state_dict())]
+    parents = [seed_candidate(mode)]
     optimizer = ScriptedOptimizer([{"op": "set_knob", "name": "order", "value": "asc"}], k=1)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=parents, invariants=mode.invariants()
@@ -750,8 +767,8 @@ def test_a_proposal_that_recreates_an_existing_state_is_refused():
     mode = _mode()
     seed = mode.state_dict()
     moved = nn.edits.apply({"op": "set_knob", "name": "order", "value": "asc"}, seed)
-    parent = Candidate.from_state(moved)
-    existing = Candidate.from_state(seed)
+    parent = _sourced(moved, mode)
+    existing = _sourced(seed, mode)
     optimizer = ScriptedOptimizer(
         [{"op": "set_knob", "name": "order", "value": seed["knobs"]["order"]["value"]}],
         k=1,
@@ -769,7 +786,7 @@ def test_a_duplicate_is_still_refused_without_the_seen_set():
     """Defence in depth: the loop always passes seen, but the gate stands alone."""
     mode = _mode()
     seed = mode.state_dict()
-    parent = Candidate.from_state(seed)
+    parent = _sourced(seed, mode)
     currently = seed["knobs"]["order"]["value"]
     optimizer = ScriptedOptimizer(
         [{"op": "set_knob", "name": "order", "value": currently}], k=1
@@ -785,7 +802,7 @@ def test_a_duplicate_is_still_refused_without_the_seen_set():
 def test_a_new_state_is_not_refused_as_a_duplicate():
     mode = _mode()
     seed = mode.state_dict()
-    parent = Candidate.from_state(seed)
+    parent = _sourced(seed, mode)
     optimizer = ScriptedOptimizer([{"op": "set_knob", "name": "order", "value": "asc"}], k=1)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 1, parents=[parent], invariants=mode.invariants(),
@@ -1178,7 +1195,7 @@ def test_an_answer_may_say_what_it_considered_and_it_is_traced(tmp_path, conside
     optimizer = optim.AutoresearchOptimizer(FakeModel([answer]), k=1)
     optimizer.trace_path = tmp_path / "trace.jsonl"
     candidates, rejections = optimizer.propose_valid(
-        _context(mode), 1, parents=[Candidate.from_state(mode.state_dict())],
+        _context(mode), 1, parents=[seed_candidate(mode)],
         invariants=mode.invariants())
     assert candidates and not rejections, [r.reasons for r in rejections]
     assert optimizer.last_considered == recorded

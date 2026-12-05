@@ -66,7 +66,7 @@
   "knob_specs": {
     "program": {
       "default": "import numpy as np, json\n\ndef main(inp):\n    n = 50\n    values = [1.0] * n\n    content = json.dumps({\"values\": values, \"length\": n})\n    return {\"facts\": {}, \"files\": {\"construction.json\": content}}\n",
-      "kind": "str",
+      "kind": "code",
       "lo": null,
       "hi": null,
       "enum": [],

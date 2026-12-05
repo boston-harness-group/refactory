@@ -77,7 +77,7 @@ class OneKnob(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"instruction": nn.Knob(default=cls.seed_text, kind="str", description="instruction")}
+        return {"instruction": nn.Knob(cls.seed_text, "str", description="instruction")}
 
     def build(self) -> nn.Graph:
         return _graph(("instruction",))
@@ -92,8 +92,8 @@ class TwoKnobs(OneKnob):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"alpha_rule": nn.Knob(default="Rule one.", kind="str", description="A rule"),
-                "beta_rule": nn.Knob(default="Rule two.", kind="str", description="B rule")}
+        return {"alpha_rule": nn.Knob("Rule one.", "str", description="A rule"),
+                "beta_rule": nn.Knob("Rule two.", "str", description="B rule")}
 
     def build(self) -> nn.Graph:
         return _graph(("alpha_rule", "beta_rule"))
@@ -552,7 +552,7 @@ def test_seed_defaults_to_the_runs_and_val_uses_it(tmp_path, monkeypatch):
 class FiveKnobs(OneKnob):
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {f"rule_{i}": nn.Knob(default=f"Rule {i}.", kind="str", description="rule")
+        return {f"rule_{i}": nn.Knob(f"Rule {i}.", "str", description="rule")
                 for i in range(5)}
 
     def build(self) -> nn.Graph:

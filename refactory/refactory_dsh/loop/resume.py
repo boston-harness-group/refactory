@@ -82,15 +82,53 @@ class _ResumeMixin:
             return
         Ledger.seed(self.root, self.config.intent)
 
+    def _load_seed_code(self) -> tuple[tuple[str, str, str, str], dict[str, Any]]:
+        """``((source, source_file, class_name, package), state)`` for the seed: the
+        mode's source file, loaded with this run's inputs as values."""
+        import inspect
+
+        from refactory_dsh.code_edits import load_mode_from_source
+        from refactory_dsh.nn.mode import StateError
+
+        cls = type(self.mode)
+        try:
+            source_file = inspect.getfile(cls)
+            with open(source_file) as handle:
+                source = handle.read()
+        except (OSError, TypeError) as exc:
+            raise LoopError(
+                f"E-code-source: the code of {self.mode_id} ({cls.__qualname__}) cannot be "
+                f"read ({exc}); the outer loop edits a harness's code, so it needs the "
+                "mode's source file") from exc
+        package = cls.__module__.rsplit(".", 1)[0] if "." in cls.__module__ else ""
+        try:
+            _, state = load_mode_from_source(
+                source, cls.__name__, package=package, source_file=source_file,
+                knob_values=dict(self.config.knobs) or None)
+        except StateError as exc:
+            # A bad `--knob` is the caller's input, said as the editor said it.
+            raise nn_edits.EditError(str(exc), code="E-knob") from exc
+        except Exception as exc:  # noqa: BLE001 - a mode that cannot load is said
+            raise LoopError(
+                f"E-code-source: {self.mode_id}'s code ({source_file}) does not load on "
+                f"its own: {type(exc).__name__}: {exc}") from exc
+        own = self.mode.state_dict()
+        if state.get("graph") != own.get("graph"):
+            raise LoopError(
+                f"E-code-source: the {self.mode_id} instance given to the loop builds a "
+                f"different graph from its code ({source_file}); the code is the source "
+                "of truth, so change the code rather than the instance")
+        return (source, source_file, cls.__name__, package), state
+
     def init(self) -> None:
         """Seed the population and refuse to search a mode that cannot be run."""
         if self._start_time is None:
             self._start_time = time.time()
-        seed_state = self.mode.state_dict()
-        for name, value in self.config.knobs.items():
-            # `configure`, not the editor: the search may not move a frozen knob, but
-            # the caller deciding what this run operates on is not the search.
-            seed_state = nn_edits.configure(seed_state, name, value)
+        # The seed is what the mode's CODE builds, with this run's inputs passed as
+        # values at load (`Mode(knobs=...)`): the code is the harness's only source of
+        # truth, and every candidate after it is a patch of that code. A mode whose
+        # code cannot be read is refused here, said, never searched on graph data.
+        self._seed_code, seed_state = self._load_seed_code()
         if self.config.knobs:
             # The loop's own mode is what the report and the seed candidate's parent
             # read, so it has to carry the same configuration as the population.
@@ -270,6 +308,8 @@ class _ResumeMixin:
         if tools_not_offered:
             self._journal("tools_not_offered", reason=tools_not_offered)
         seed = Candidate.from_state(seed_state)
+        seed.source, seed.source_file, seed.class_name, seed.package = self._seed_code
+        seed.run_inputs = dict(self.config.knobs)
         # Persist the original seed state for tool-policy admission checks.
         # Anchored here and restored on resume, not derived from population[0].
         self._original_seed_state = seed_state
@@ -704,6 +744,11 @@ class _ResumeMixin:
                     # A journal written before compound proposals: one edit each.
                     step_edits=int(record.get("step_edits", 1)),
                 )
+                candidate.source = str(record.get("source") or "")
+                candidate.class_name = str(record.get("class_name") or "")
+                candidate.package = str(record.get("package") or "")
+                candidate.source_file = str(record.get("source_file") or "")
+                candidate.run_inputs = dict(record.get("run_inputs") or {})
                 candidate.repairs = list(record.get("repairs") or ())
                 candidate.notes = list(record.get("notes") or ())
                 if candidate.id not in by_id:
@@ -852,6 +897,15 @@ class _ResumeMixin:
         if not order:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]
+        import inspect as _insp
+        try:
+            _sf = _insp.getfile(self.mode_class)
+        except (TypeError, OSError):
+            _sf = ""
+        if _sf:
+            for c in self.population:
+                if c.source and not c.source_file:
+                    c.source_file = _sf
         self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
         self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
                              + rescore_measurements)

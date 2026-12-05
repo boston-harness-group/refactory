@@ -349,9 +349,12 @@ def test_the_strategy_decision_reaches_the_optimizer(tmp_path):
     from refactory_dsh.outerloop import Run
 
     loop = _loop("reflective", tmp_path / "run", epochs=1)
+    loop.init()  # the seed is the mode's code: the request describes what that code builds
     loop.strategy_decision = {"branch": "merge", "note": "combine"}
     context = loop._context()  # noqa: SLF001 - the test drives the real builder
-    assert context.strategy == {"branch": "merge", "note": "combine"}, (
+    # Beside the decision, the strategy carries the search contract `init` resolved.
+    decision = {k: v for k, v in context.strategy.items() if k != "search_contract"}
+    assert decision == {"branch": "merge", "note": "combine"}, (
         "the loop's own decision does not reach the proposer"
     )
 
@@ -361,6 +364,7 @@ def test_research_then_optimize_publishes_its_note(tmp_path):
     from refactory_dsh.outerloop import Run
 
     loop = _loop("research_then_optimize", tmp_path / "run", epochs=2)
+    loop.init()  # the seed is the mode's code: the request describes what that code builds
     loop.research_note = ""
     loop.strategy_decision = {"research": "grid=18 looked best in the prior run"}
     assert loop._context().strategy["research"].startswith("grid=18"), (

@@ -235,6 +235,7 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
     if synced == "reset":
         # What setup made in the working tree went with the reset: it runs again.
         state.update(ready=False, prepared={})
+
     state["base"] = want
     base, conflicts = want, ()
     if of == "attempt":
@@ -285,10 +286,32 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
     # dispatch prepares in full again.
     state.update(deps=deps, ready=not problems)
     _write_json(state_path, state)
-    return {"path": str(repo), "base": base, "env": agent_environment(env, found.path, home),
+    # The clone, named to every backend's agent (`agent_env` keeps it), so `refactory-graph-op`
+    # edits only this copy of the package (`graph_op.BUILDER_CLONE`).
+    agent_env = {**agent_environment(env, found.path, home), BUILDER_CLONE: str(repo)}
+    return {"path": str(repo), "base": base, "env": agent_env,
             "synced": synced, "conflicts": list(conflicts), "prepared": prepared,
             "problems": list(problems), "skip": dict(state["prepared"]),
             "generate_owned": dict(state["generate_owned"])}
+
+
+#: The variable naming a node's clone to the agent working in it (`_prepare`): outside
+#: `workspace.RUN_VARIABLES`, so the workspace's shell keeps it, and kept by every backend.
+BUILDER_CLONE = "GRAPH_OP_BUILDER_CLONE"
+
+
+def is_workspace_clone(path: Path) -> bool:
+    """Whether ``path`` is a node's clone as `_prepare` makes one: ``<root>/repo``, a git
+    repository, with the clone's ``state.json`` (the run's target) beside it.
+
+    A seeded clone (`_prepare_detached`, a run without a worktree) has no target and is
+    not one. No package-building run gets one: `create_ops.prepare_create` opens the run's
+    worktree with ``in_worktree=True`` always (for create, edit and their fast variants,
+    whose prepare is `fast_ops.prepare_package` over it), and `package_delivery._kept`
+    refuses an install without a worktree (`worktree.require_current`)."""
+    path = Path(path)
+    return (path.name == "repo" and (path / ".git").exists()
+            and bool(_json(path.parent / "state.json").get("target")))
 
 
 def _holds(repo: Path, rev: str, prepared: dict[str, str]) -> bool:

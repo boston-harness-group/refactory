@@ -53,7 +53,7 @@ class Tokens(nn.Mode):
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
-        return {"instruction": nn.Knob(default="", kind="str", description="instruction")}
+        return {"instruction": nn.Knob("", "str", description="instruction")}
 
     def build(self) -> nn.Graph:
         graph = nn.Graph()

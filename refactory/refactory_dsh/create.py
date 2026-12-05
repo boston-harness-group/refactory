@@ -506,6 +506,18 @@ PACKAGE_SELF_CHECK_FAST = (
     + "Never run the mode on the person's input itself.\n"
 )
 
+STRUCTURE_VIA_OPERATORS = "structure_via_operators"
+
+GRAPH_OP_GUIDANCE = (
+    "{% if " + STRUCTURE_VIA_OPERATORS + " %}"
+    "For structure (a judge or check with a send-back, a retry loop, parallel steps, a "
+    "fallback, an extra step), apply it with `refactory-graph-op <pkg>/<mode> <operator> "
+    "--args '<json>'` (`--dry-run` first if unsure). Write only the step contents "
+    "yourself: prompts, op functions, the scorer. If it refuses, read the reason, which is "
+    "the same rule the outer loop enforces, and change the request. Don't hand-write that "
+    "wiring instead. `refactory-graph-op --help` lists the operators.\n\n"
+    "{% endif %}"
+)
 
 #: How create's builder uses a merged plan's code spec (C49, TEMPORARY): its first round
 #: starts from it, everything else still checks it, and the design and the brief win.
@@ -582,6 +594,7 @@ CREATE_EMIT_PROMPT = (
     + BUILT_TOOL_RULES
     + WORKSPACE_INTRO
     + PACKAGE_SELF_CHECK
+    + GRAPH_OP_GUIDANCE
     + WORKSPACE_STOP
 )
 
@@ -779,6 +792,13 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 False, "bool",
                 description="for an edit: skip original-mode execution and score comparison; "
                             "still validate the revised mode (default false)",
+            ),
+            STRUCTURE_VIA_OPERATORS: Knob(
+                False, "bool",
+                description="tell the builder to add structure (judges, send-backs, steps, "
+                            "parallel steps, fallbacks) with `refactory graph-op`, the outer "
+                            "loop's operators applied as code; off (the default) leaves the "
+                            "builder's prompt as it was",
             ),
         }
 
@@ -993,6 +1013,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
             codespec=True,
         )
 
+        emit = graph.nodes["emit"]
+        graph.nodes["emit"] = replace(emit, knobs=(*emit.knobs, STRUCTURE_VIA_OPERATORS))
 
         # ── edges ──
         graph.connect("prepare", "survey")

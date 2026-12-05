@@ -1,41 +1,41 @@
 {
   "paired_flat": {
     "accepted": [
-      "9441de79c2d9"
+      "0b801a1c3cde"
     ],
-    "final_winner": "9441de79c2d9",
+    "final_winner": "0b801a1c3cde",
     "final_winner_val": 0.5,
     "n_accepted": 1,
     "n_rejected": 2,
     "rejected": [
-      "99eae461a313",
-      "3f3830b61f2b"
+      "cc3ffce4e08a",
+      "94814c55d33d"
     ]
   },
   "paired_monotone": {
     "accepted": [
-      "9441de79c2d9",
-      "99eae461a313"
+      "0b801a1c3cde",
+      "cc3ffce4e08a"
     ],
-    "final_winner": "99eae461a313",
+    "final_winner": "cc3ffce4e08a",
     "final_winner_val": 1.0,
     "n_accepted": 2,
     "n_rejected": 1,
     "rejected": [
-      "3f3830b61f2b"
+      "94814c55d33d"
     ]
   },
   "paired_regression": {
     "accepted": [
-      "9441de79c2d9"
+      "0b801a1c3cde"
     ],
-    "final_winner": "9441de79c2d9",
+    "final_winner": "0b801a1c3cde",
     "final_winner_val": 1.0,
     "n_accepted": 1,
     "n_rejected": 2,
     "rejected": [
-      "99eae461a313",
-      "3f3830b61f2b"
+      "cc3ffce4e08a",
+      "94814c55d33d"
     ]
   }
 }

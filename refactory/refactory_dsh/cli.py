@@ -806,6 +806,9 @@ def build_parser() -> argparse.ArgumentParser:
     projects = sub.add_parser("projects", help="list the projects design runs work on; `projects prune` cleans up")
     projects.add_argument("what", nargs="?", choices=("list", "prune"), help="its own arguments pass through")
 
+    # `refactory graph-op` takes its own arguments (`graph_op.main`), forwarded before argparse.
+    sub.add_parser("graph-op", help="add structure to a mode with one of the outer loop's "
+                                    "operators, as a change to its code; `graph-op --help` lists them")
     package = sub.add_parser("package", help="manage packages of modes")
     package.add_argument(
         "what", nargs="?", choices=PACKAGE_VERBS,
@@ -987,6 +990,9 @@ def main(argv: list[str] | None = None) -> int:
         return _forward('refactory_dsh.console', argv)
     if argv and argv[0] == "projects":
         return _forward("refactory_dsh.projects", argv[1:])
+    if argv and argv[0] == "graph-op":
+        from refactory_dsh.graph_op import main as graph_op_main
+        return graph_op_main(argv[1:])
     if argv and argv[0] == "package" and len(argv) >= 2:
         if argv[1] == "smoke" and len(argv) >= 3 and "--model" not in argv:
             problem = _smoke_without_a_model(argv[2])

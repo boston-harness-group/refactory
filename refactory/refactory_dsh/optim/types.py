@@ -15,15 +15,29 @@ from refactory_dsh.nn import edits as nn_edits
 NODE_OBJECT_FIELDS = ("node", "into", "gate", "branches")
 
 
+def _knobs_without_defaults(knobs: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not knobs:
+        return knobs
+    out: dict[str, Any] = {}
+    for name, entry in knobs.items():
+        spec = entry.get("spec")
+        if spec and "default" in spec:
+            entry = {**entry, "spec": {k: v for k, v in spec.items() if k != "default"}}
+        out[name] = entry
+    return out
+
+
 def candidate_id(state: dict[str, Any]) -> str:
     """A stable id for a state, so two candidates that are the same state agree.
 
     Derived from the canonical state rather than from the edit that produced it:
     the same architecture reached two ways is the same candidate, and evaluating
-    it twice is exactly the waste this loop exists to avoid.
+    it twice is exactly the waste this loop exists to avoid.  Spec defaults are
+    excluded: they come from code (``declare()``) and do not affect evaluation.
     """
     payload = json.dumps(
-        {"graph": state.get("graph"), "knobs": state.get("knobs")}, sort_keys=True, default=str
+        {"graph": state.get("graph"), "knobs": _knobs_without_defaults(state.get("knobs"))},
+        sort_keys=True, default=str,
     )
     return hashlib.sha1(payload.encode()).hexdigest()[:12]
 
@@ -171,6 +185,15 @@ class Candidate:
     #: for a single edit, the list's length for a compound proposal (``Proposal.edits``),
     #: 0 for the seed. ``own_edits()`` is that tail.
     step_edits: int = 1
+    #: The candidate's mode.py source text. When set, the state is what
+    #: loading this source gives; edits are applied via ``apply_code_op``.
+    source: str = ""
+    source_file: str = ""
+    class_name: str = ""
+    package: str = ""
+    #: Run-input knob values (from ``--knob``).  Applied at load time so the
+    #: loaded state carries the run's inputs without baking them into source.
+    run_inputs: dict[str, Any] = field(default_factory=dict)
     #: The score the search compares: the evaluator's number minus the run's size
     #: cost. Set by the loop, which is the only place the cost is known.
     score: float | None = None

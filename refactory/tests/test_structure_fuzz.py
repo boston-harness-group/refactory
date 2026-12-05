@@ -127,10 +127,17 @@ def test_the_core_operators_own_checks_are_reached_and_sound():
         assert stats.paths[path] > 0, (path, dict(stats.paths))
 
 
+#: The walks of the core-operator run checked on the walker: ``CORE_EDITS`` edits at
+#: full walk length (12 edits a walk).
+CORE_WALKS = CORE_EDITS // 12
+
+
 @pytest.mark.parametrize("share", range(CORE_SHARES))
 def test_every_edit_the_core_operators_walk_accepts_runs_on_the_walker(share):
-    """The same walk, every accepted state on the walker: a fixed share of its walks each."""
-    stats = sf.Fuzzer(QUICK_SEED, walker=True).run(CORE_EDITS, share=(share, CORE_SHARES))
+    """The same walks, every accepted state on the walker: a fixed share of the walks
+    each, so the shares together check all of them and none replays another's."""
+    stats = sf.Fuzzer(QUICK_SEED, walker=True).run_walks(CORE_WALKS,
+                                                         share=(share, CORE_SHARES))
     assert stats.walker_runs > 0 and not stats.findings, _report(stats)
 
 
@@ -150,7 +157,7 @@ def test_every_map_a_seed_takes_is_sound(name, edit):
     """Each map the edit layer takes keeps every invariant on the walker, and removing it
     by its elements step gives back the seed's graph and knobs."""
     applier = sf.Applier(sf.seeds()[name])
-    seed = Candidate.from_state(applier.seed_state)
+    seed = applier.seed_candidate()
     outcome = applier.attempt(seed, edit, set())
     if isinstance(outcome, list):
         return
@@ -185,7 +192,7 @@ def test_every_fallback_a_seed_takes_is_sound(name, edit):
     """Each fallback the edit layer takes on a seed with a per-item pass keeps every
     invariant on the walker (the protected grader steps are refused, never broken)."""
     applier = sf.Applier(sf.seeds()[name])
-    outcome = applier.attempt(Candidate.from_state(applier.seed_state), edit, set())
+    outcome = applier.attempt(applier.seed_candidate(), edit, set())
     if isinstance(outcome, list):
         assert outcome[0].startswith(("E-protected", "E-precondition")), outcome
         return
@@ -420,7 +427,7 @@ def test_compound_attribution_blames_the_remove_not_the_set_knob():
     must name edit 1 (the remove that destroyed the prerequisite), not edit 2
     (the set_knob that can no longer find its knob) (#806 B.3)."""
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edits = [
         {"op": "remove", "step": "hypotheses"},
         {"op": "set_knob", "name": "hypotheses__system_prompt", "value": "new prompt"},
@@ -503,7 +510,7 @@ def test_takes_over_anchor_suggestions_satisfy_the_precedence_check():
 
     seed = sf.seeds()["fuzz_fork_join"]
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     result = applier.attempt(parent,
         {"op": "insert", "after": "right_b", "kind": "agent",
          "takes_over": "right_b"}, set())
@@ -527,7 +534,7 @@ def test_sees_step_refusal_is_recognised_by_the_harness():
 
     seed = sf.seeds()["fuzz_data_pass"]
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edit = {"op": "insert", "before": "check", "kind": "agent",
             "sees": ["report"], "takes_over": "solve"}
     outcome = applier.attempt(parent, edit, set())
@@ -544,7 +551,7 @@ def test_map_over_empty_there_says_nothing_not_none():
 
     seed = sf.seeds()["fuzz_data_pass"]
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     e1 = {"op": "loop", "step": "report",
           "judge": "structure_fuzz_graphs:proceed"}
     r1 = applier.attempt(parent, e1, set())
@@ -572,7 +579,7 @@ def test_walker_runs_sealed_claude_code_agent(tmp_path):
 
     seed = sf.seeds()["fuzz_draft_review"]
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     e1 = {"op": "insert", "before": "draft", "kind": "agent",
           "text": "Check the work so far.", "takes_over": "intake",
           "tools": ["Bash"]}
@@ -592,7 +599,7 @@ def test_spine_runs_a_graph_with_step_routes(tmp_path):
 
     seed = sf.seeds()["fuzz_draft_review"]
     applier = sf.Applier(seed)
-    parent = Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edit = {"op": "insert", "after": "draft", "kind": "agent",
             "takes_over": "draft", "route": {"model": "m-small"}}
     r1 = applier.attempt(parent, edit, set())
@@ -627,7 +634,7 @@ def test_a_compound_refusal_of_a_knob_a_protected_node_reads_names_that_edit():
     """The attempt path refuses an edit to a knob a protected or grading node reads
     (E-frozen) at that edit; the harness's model of it named a later edit instead."""
     applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edits = [{"op": "remove_knob", "name": "data_parallelism"}, {"op": "remove", "step": "check"}]
     outcome = applier.attempt(parent, {"edits": edits}, {parent.id})
     assert isinstance(outcome, list) and outcome[0].startswith("E-frozen"), outcome
@@ -721,6 +728,22 @@ def test_mutation_spine_without_distinct_gate_verdicts_is_caught(monkeypatch):
 
 def test_mutation_knobs_without_own_system_prompts_is_caught(monkeypatch):
     monkeypatch.setattr(edits_mod, "_own_bindings", lambda node, graph, state, **_: (node, {}))
+    from refactory_dsh.nn.mode import Mode
+    from refactory_dsh import code_edits as ce_mod
+    import contextvars
+    _suppress = contextvars.ContextVar("_suppress_auto", default=False)
+    orig_auto = Mode._auto_system_prompt_knobs
+    orig_load = ce_mod.load_mode_from_source
+    monkeypatch.setattr(Mode, "_auto_system_prompt_knobs",
+                        lambda self: None if _suppress.get() else orig_auto(self))
+
+    def _load_no_auto(*a, **kw):
+        tok = _suppress.set(True)
+        try:
+            return orig_load(*a, **kw)
+        finally:
+            _suppress.reset(tok)
+    monkeypatch.setattr(ce_mod, "load_mode_from_source", _load_no_auto)
     _finds("knobs", seeds=("fuzz_dataflow", "livemath_skill_graph"))
 
 
@@ -828,15 +851,22 @@ def test_mutation_compound_combined_state_unvalidated_is_caught(monkeypatch):
                            parent, invariants, *args, **kwargs)
         if not isinstance(outcome, base_mod.Candidate) or len(proposal.steps) == 1:
             return outcome
-        state = outcome.state
+        # The sabotage: the rest of the bundle patched straight into the code, with
+        # none of the attempt's checks.
+        from refactory_dsh.code_edits import CodeEdit, apply_code_op
+
+        state, source = outcome.state, outcome.source
         for edit in proposal.steps[1:]:
-            try:
-                state = edits_mod.apply(edit, state)
-            except Exception:  # noqa: BLE001
+            result = apply_code_op(source, outcome.class_name, edit, package=outcome.package)
+            if not isinstance(result, CodeEdit):
                 return ["E-precondition: mutated"]
-        return base_mod.Candidate.from_state(state, parent=parent.id,
-                                             edits=[*parent.edits, *proposal.steps],
-                                             step_edits=len(proposal.steps))
+            state, source = result.state, result.source
+        child = base_mod.Candidate.from_state(state, parent=parent.id,
+                                              edits=[*parent.edits, *proposal.steps],
+                                              step_edits=len(proposal.steps))
+        child.source, child.class_name, child.package = (
+            source, outcome.class_name, outcome.package)
+        return child
 
     monkeypatch.setattr(base_mod.Optimizer, "attempt", first_only)
     stats = sf.Fuzzer(3, seed_names=("fuzz_dataflow", "livemath_skill_graph"), walker=False,
@@ -850,7 +880,7 @@ def test_mutation_compound_cause_doing_nothing_is_caught(monkeypatch):
     product names the wrong edit, and the fuzz's independent attribution disagrees."""
     monkeypatch.setattr(base_mod, "_compound_cause", lambda index, *a, **kw: index)
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edits = [
         {"op": "remove", "step": "hypotheses"},
         {"op": "set_knob", "name": "hypotheses__system_prompt", "value": "new prompt"},
@@ -920,7 +950,7 @@ def test_node_item_hides_grader_fields():
 
 def test_a_new_agent_runs_without_tools_unless_they_run_sealed():
     applier = sf.Applier(sf.seeds()["fuzz_dataflow"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     node = {"id": "probe", "kind": "agent", "prompt_template": "Look.", "writes": ["probe.txt"]}
     # summarise reads what the probe writes: a new step nothing reads is refused (E-unread).
     reader = {"op": "rewire", "step": "summarise", "sees": ["source", "clean", "probe"]}
@@ -998,7 +1028,7 @@ def test_v17_refuses_an_agent_that_reads_the_graded_records(how):
     that filled them into a prompt was sent the answers (found by the compound long
     tier). However it asks for them, the agent is refused (V17, provenance-based)."""
     applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
-    seed = sf.Candidate.from_state(applier.seed_state)
+    seed = applier.seed_candidate()
     graded = sorted(n for node in sf._graph_of(seed.state).nodes.values() if node.kind == "data"
                     for n in node.produces)[0]
     node = {"id": "peek", "kind": "agent", "role": "solver", "writes": ["peek.txt"],
@@ -1084,7 +1114,7 @@ def test_livemath_ops_require_their_reads_and_the_optimizer_sees_it():
 
 def _split(seed_name: str, target: str, first: dict, second: dict) -> tuple[sf.Applier, Any]:
     applier = sf.Applier(sf.seeds()[seed_name])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     return applier, applier.attempt(parent, {"op": "split", "target": target,
                                              "into": [first, second]}, {parent.id})
 
@@ -1207,7 +1237,7 @@ def test_v19_refuses_a_step_whose_output_is_overwritten_before_anyone_reads_it()
     """The audit's case: a new agent writing answer.txt in front of decide, which writes
     it again without reading it, on a straight path. V19 names the lost step."""
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     early = _agent("early", "{{decide_prompt}}", "answer.txt")
     out = applier.attempt(parent, {"op": "insert_before", "target": "decide", "node": early},
                           {parent.id})
@@ -1229,7 +1259,7 @@ def test_v19_refuses_a_step_whose_output_is_overwritten_before_anyone_reads_it()
 ])
 def test_v19_keeps_a_write_something_can_still_see(why, edit):
     applier = sf.Applier(sf.seeds()["livemath_skill_graph"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     out = applier.attempt(parent, {"edits": edit} if len(edit) > 1 else edit[0], {parent.id})
     assert not (isinstance(out, list) and any(r.startswith("V19") for r in out)), (why, out)
 
@@ -1618,7 +1648,7 @@ class TestRefusalSuggestionCheckers:
     def test_check_insert_suggestion_true_and_false(self):
         seed = sf.seeds()["fuzz_gates"]
         applier = sf.Applier(seed)
-        parent = Candidate.from_state(seed.state())
+        parent = applier.seed_candidate()
         edit = {"op": "insert", "after": "draft", "kind": "agent",
                 "sees": ["draft"]}
         outcome = ["step 'draft''s outputs are not there on every path; "
@@ -1640,7 +1670,7 @@ class TestRefusalSuggestionCheckers:
     def test_check_takeover_suggestion_true_and_false(self):
         seed = sf.seeds()["fuzz_gates"]
         applier = sf.Applier(seed)
-        parent = Candidate.from_state(seed.state())
+        parent = applier.seed_candidate()
         edit = {"op": "insert", "after": "ship", "kind": "agent",
                 "takes_over": "draft"}
         outcome = ["'draft' does not run before the new step on every path "
@@ -1662,7 +1692,7 @@ class TestRefusalSuggestionCheckers:
     def test_check_route_suggestion_true_and_false(self):
         seed = sf.seeds()["fuzz_gates"]
         applier = sf.Applier(seed)
-        parent = Candidate.from_state(seed.state())
+        parent = applier.seed_candidate()
         edit = {"op": "route", "after": "ship",
                 "to": {"proceed": "archive", "other": {"kind": "agent",
                        "takes_over": "draft"}}}

@@ -308,7 +308,7 @@ def _node_environment(
     # The same mode with the same knob overrides `interactive.prepare` lowered,
     # through the same owner, so the environment cannot disagree with the graph.
     Mode = registry.resolve(project, mode)[1]
-    state = interactive.with_knobs(Mode().state_dict(), list(knobs or []))
+    state = interactive.with_knobs(Mode, list(knobs or []))
     interpreter = str(venv_bin())
     ambient = os.environ.get("PATH", "")
     return lowering.knob_environment(state, extra={

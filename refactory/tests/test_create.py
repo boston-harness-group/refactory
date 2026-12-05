@@ -4129,7 +4129,7 @@ def test_c18_revision_source_gets_fresh_copies(tmp_path, monkeypatch):
 
     class _NoAgentMode(Mode):
         def declare(self):
-            return {"input_path": Knob(default=str(data_dir), kind="str")}
+            return {"input_path": Knob(str(data_dir), "str")}
 
         def build(self) -> Graph:
             g = Graph()

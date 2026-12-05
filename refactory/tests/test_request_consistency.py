@@ -325,12 +325,23 @@ def test_a_core_operator_builds_what_its_line_says(op):
 
 
 def _request(tmp_path: Path, mode: str, edit: dict | None = None) -> tuple[str, dict]:
+    """The loop's request for ``mode``, and the state of the candidate it describes: the
+    seed (the mode's code), or with ``edit`` the child that edit makes as a patch of that
+    code, the parent the request edits."""
+    from refactory_dsh.optim import Optimizer, Proposal
+
     loop = Loop(mode, LoopConfig(runs_root=tmp_path / "run", optimizer="random"),
                 project=Path("."))
+    loop.init()
+    parent = loop.population[0]
     if edit is not None:
-        state = nn_edits.apply(edit, loop.mode.state_dict())
-        loop.mode.load_state_dict(state)
-    return loop._context().render(), loop.mode.state_dict()
+        parent = Optimizer().attempt(Proposal(edits=[edit]), parent, loop.invariants, True,
+                                     (), protected=list(loop.protected))
+        assert not isinstance(parent, list), parent
+        assert parent.source, "the child is a patch of the seed's code"
+        loop.population.append(parent)
+        loop._editing_parent = parent.id
+    return loop._context().render(), parent.state
 
 
 def _section(text: str, heading: str) -> str:
@@ -385,6 +396,7 @@ def test_a_loop_s_cap_agrees_across_the_view_the_settings_and_the_node(tmp_path,
 def test_protected_steps_agree_across_the_view_and_the_fit_table(tmp_path):
     loop = Loop("livemath/skill_graph",
                 LoopConfig(runs_root=tmp_path / "run", optimizer="random"), project=Path("."))
+    loop.init()  # the seed is the mode's code: the request describes what that code builds
     text = loop._context().render()
     view = _fenced(_section(text, "## The pipeline you may edit"))
     marked = {m for m in re.findall(r"^\s*(?:\(fallback\) )?(\S+) .*\[protected\]", view, re.M)}
@@ -496,7 +508,7 @@ def test_a_map_agrees_across_the_operator_section_the_legend_and_the_view(tmp_pa
     same: its runs, the list, the most elements; and the line and the form are said once."""
     text, state = _request(tmp_path, "livemath/skill_graph",
                            {"op": "map", "after": "compare", "over": "compare", "max": 3,
-                            "text": "Check this note."})
+                            "text": "Check this note.", "to": "precision_task"})
     section = _section(text, "### The operations you may use")
     line = next(row for row in section.splitlines() if row.startswith("- `map` ("))
     assert core_ops.OPERATORS["map"]["line"] in line

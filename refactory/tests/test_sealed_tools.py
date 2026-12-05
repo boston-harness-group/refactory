@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 import structure_fuzz as sf
+from conftest import seed_candidate
 from refactory_dsh import lowering, seal, seal_reaper, workers, workspace
 from refactory_dsh.model import DshModelClient
 from refactory_dsh.nn import Graph, Node, pipeline_view
@@ -78,7 +79,7 @@ def test_a_listed_tool_makes_a_sealed_step_that_reads_its_files_in_its_workspace
 
 def test_a_sealed_step_is_a_candidate_with_no_run_switch():
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = sf.Candidate.from_state(applier.seed_state)
+    parent = applier.seed_candidate()
     edit = {"op": "insert", "after": "draft", "kind": "agent", "text": "Check it.", "tools": ["bash"]}
     if seal.available()[0]:
         out = applier.attempt(parent, edit, set())
@@ -525,7 +526,7 @@ def test_without_dsh_a_tool_step_is_never_offered_and_is_refused_on_the_same_ans
     from test_pipeline_view import _mode
 
     mode = _mode("livemath/skill_graph")
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode)
     edit = {"op": "insert", "after": "compare", "kind": "agent", "text": "Check it.",
             "tools": ["bash"], "to": "decide_task"}
     clients = {"": _claude_code_client(tmp_path, dsh_cli="/bin/true"),
@@ -1075,7 +1076,7 @@ def test_a_sealed_step_is_judged_on_its_own_route_as_its_dispatch_takes_it(tmp_p
     from test_pipeline_view import _mode
 
     mode = _mode("livemath/skill_graph")
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode)
     client = _claude_code_client(tmp_path, dsh_cli="/bin/true",
                                  role_routes={"solver": {"model": "claude-sonnet-4-6"}})
     loop = Loop("livemath/skill_graph", LoopConfig(runs_root=tmp_path / "runs"),

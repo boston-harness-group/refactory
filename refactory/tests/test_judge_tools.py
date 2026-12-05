@@ -21,6 +21,7 @@ from refactory_dsh.nn import core_ops
 from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from refactory_dsh.workspace import is_sealed
+from conftest import seed_candidate
 from test_livemath_blocks import _spine, needs_spine
 
 RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
@@ -37,7 +38,7 @@ def _attempt(edits: list[dict], *, sealed: bool = True, mode=None):
     mode = mode or ifo.AgentPass()
     optimizer = Optimizer()
     optimizer.sealed_tools = (sealed, "" if sealed else "no sandbox here")
-    seed = Candidate.from_state(mode.state_dict())
+    seed = seed_candidate(mode)
     return optimizer.attempt(Proposal(edits=edits), seed, mode.invariants(), True, (),
                              protected=mode.edit_protected(), record=False)
 
@@ -45,6 +46,19 @@ def _attempt(edits: list[dict], *, sealed: bool = True, mode=None):
 def _nodes(out) -> dict:
     assert isinstance(out, Candidate), out
     return out.state["graph"]["nodes"]
+
+
+def _code_mode(out):
+    """The mode an accepted candidate's code builds, checked to build exactly the
+    candidate's state (its code is the harness; its state only what that code builds)."""
+    from refactory_dsh.code_edits import load_mode_from_source
+
+    assert out.source, "an accepted candidate carries its code"
+    mode, built = load_mode_from_source(out.source, out.class_name, package=out.package,
+                                        source_file=out.source_file,
+                                        knob_values=out.run_inputs or None)
+    assert built == out.state, "the candidate's state is what its code builds"
+    return mode
 
 
 def test_a_loop_judge_with_tools_is_a_sealed_step_with_the_item_input_and_the_step_s_output():
@@ -143,10 +157,9 @@ def test_a_sealed_loop_judge_reads_the_item_and_the_answer_and_its_verdict_route
     from refactory_dsh.model import DshModelClient
 
     _sealable()
-    mode = ifo.AgentPass()
-    out = _attempt([LOOP], mode=mode)
+    out = _attempt([LOOP], mode=ifo.AgentPass())
     assert isinstance(out, Candidate), out
-    mode.load_state_dict(out.state)
+    mode = _code_mode(out)
     script = tmp_path / "agent-cli"
     script.write_text(f"#!{sys.executable}\n" + JUDGE_AGENT)
     script.chmod(0o755)

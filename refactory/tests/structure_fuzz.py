@@ -191,18 +191,25 @@ class Applier:
     """Applies edits to one seed's states exactly as the outer loop's attempt does."""
 
     def __init__(self, seed: Seed) -> None:
+        import inspect
+
         self.seed = seed
         mode = seed.mode()
         self.seed_state = mode.state_dict()
+        self._code_state = mode.state_dict()
         self.invariants = mode.invariants()
         self.protected = tuple(mode.edit_protected())
         self.graders = tuple(mode.grader_nodes())
         self.optimizer = Optimizer()
         self.optimizer.step_routes = StepRoutes(ROUTE_BASE, node_routes=ROUTE_MAPS)
-        # The harness's walker answers every gate (`_verdicts`), so edits may add gates a
-        # person or an agent answers here; the outer loop's candidates run headless and
-        # refuse them (``E-gate-kind``, `optim.checks`), which its own tests check.
         self.optimizer.answered_gates = True
+        # The seed is its mode's code (the file the class is in), never the graph.
+        self._source_file = inspect.getfile(seed.mode_class)
+        with open(self._source_file) as handle:
+            self._source = handle.read()
+        self._class_name = seed.mode_class.__name__
+        module = seed.mode_class.__module__
+        self._package = module.rsplit(".", 1)[0] if "." in module else ""
 
     def attempt(self, parent: Candidate, edit: Any, seen: set[str]) -> Candidate | list[str]:
         """`Run.attempt`'s checks, then `Optimizer.attempt` with this mode's protection.
@@ -219,9 +226,21 @@ class Applier:
             graders=self.graders,
         )
 
+    def seed_candidate(self) -> Candidate:
+        """The seed as a candidate: its mode's code and what that code builds. A test
+        that put its own seed graph in ``seed_state`` gets that graph adopted as code."""
+        if self.seed_state != self._code_state:
+            from conftest import candidate_with_source
+
+            return candidate_with_source(self.seed_state)
+        candidate = Candidate.from_state(self.seed_state)
+        candidate.source, candidate.source_file = self._source, self._source_file
+        candidate.class_name, candidate.package = self._class_name, self._package
+        return candidate
+
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:
         """Apply ``edits`` in order: the states accepted, and the refusal that stopped it."""
-        current = Candidate.from_state(self.seed_state)
+        current = self.seed_candidate()
         seen = {current.id}
         states = [current]
         for edit in edits:
@@ -2227,39 +2246,36 @@ class Fuzzer:
         self.code_nodes = code_nodes
         self.stats = Stats()
 
-    def run(self, edits: int, *, share: tuple[int, int] | None = None) -> Stats:
-        """Walk until ``edits`` edits are tried. With ``share=(i, k)``, only every k-th
-        walk from the i-th is checked and counted: the others are still walked (without the
-        walker) so each walk starts where it does in the whole run, and the k shares
-        together check exactly the walks the whole run checks while none of them fails."""
+    def run(self, edits: int) -> Stats:
+        """Walk until ``edits`` edits are tried."""
         names = sorted(self.seeds)
         NOTES.clear()
         walk = 0
         while self.stats.tried < edits and not self._stopped():
-            name = names[walk % len(names)]
-            if share is None or walk % share[1] == share[0]:
-                self._walk(self.seeds[name], walk, edits)
-            else:
-                self._skip(self.seeds[name], walk, edits)
+            self._walk(self.seeds[names[walk % len(names)]], walk, edits)
             walk += 1
         self.stats.notes.update(NOTES)
         return self.stats
 
-    def _skip(self, seed: Seed, walk: int, budget: int) -> None:
-        """Walk another share's walk for its count of tried edits alone."""
-        kept, walker, shrink = self.stats, self.walker, self.shrink
-        self.stats, self.walker, self.shrink = Stats(tried=kept.tried), False, False
-        try:
-            self._walk(seed, walk, budget)
-        finally:
-            kept.tried = self.stats.tried
-            self.stats, self.walker, self.shrink = kept, walker, shrink
+    def run_walks(self, walks: int, *, share: tuple[int, int]) -> Stats:
+        """Walk the first ``walks`` walks of the whole run, checking and counting only
+        every k-th from the i-th (``share=(i, k)``). Each walk is the same walk the whole
+        run makes (its own seed and start), so the k shares together check every one of
+        them, and no share replays another's (a replay costs as much as the walk)."""
+        names = sorted(self.seeds)
+        NOTES.clear()
+        for walk in range(share[0], walks, share[1]):
+            if self._stopped():
+                break
+            self._walk(self.seeds[names[walk % len(names)]], walk, budget=10**9)
+        self.stats.notes.update(NOTES)
+        return self.stats
 
     def _walk(self, seed: Seed, walk: int, budget: int) -> None:
         rng = random.Random(f"{self.seed}:{seed.name}:{walk}")
         applier = Applier(seed)
         generator = EditGenerator(rng, code_nodes=self.code_nodes)
-        current = Candidate.from_state(applier.seed_state)
+        current = applier.seed_candidate()
         seen = {current.id}
         accepted: list[Any] = []
         for _ in range(self.walk_length):
@@ -2430,7 +2446,13 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
     from refactory_dsh.nn.core_ops.placement import dead_knob_reason
     from refactory_dsh.optim import repair
 
+    from refactory_dsh.code_edits import Refusal, apply_code_op
+
     state = parent.state
+    # The candidate's code beside its state: an edit "changes nothing" when the code it
+    # makes builds what the code before it built (removing an agent's automatic
+    # system-prompt knob, which the code declares again on every build, is one).
+    code, code_state = parent.source, parent.state
     fixed: list[Any] = []
     # Knobs a protected or grading node reads hold for every edit (E-frozen), judged on
     # the parent, as the attempt path judges them.
@@ -2457,6 +2479,19 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
             return index, state, fixed
         if len(edits) > 1 and candidate_id(after) == candidate_id(state):
             return index, state, fixed  # an edit of a bundle that changes nothing
+        code_edit = edit
+        if edit.get("op") == "set_knob" and "patch" in edit:
+            # A text patch reaches the code as the text it makes (as the attempt path
+            # resolves it before patching the code).
+            code_edit = {"op": "set_knob", "name": edit.get("name"),
+                         "value": ((after.get("knobs") or {}).get(edit.get("name")) or {})
+                         .get("value")}
+        patched = apply_code_op(code, parent.class_name, code_edit, package=parent.package,
+                                knob_values=parent.run_inputs or None)
+        if not isinstance(patched, Refusal):
+            if len(edits) > 1 and candidate_id(patched.state) == candidate_id(code_state):
+                return index, state, fixed
+            code, code_state = patched.source, patched.state
         state = after
         fixed.append(edit)
     if nn_edits.protected_violation(parent.state, state, applier.protected):
@@ -2469,7 +2504,9 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
                 != (parent.state.get("knobs") or {}).get(name):
             if dead_knob_reason(name, state, parent.state) is not None:
                 return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
-    dead = (_dead_edit(fixed, parent.state, state)
+    dead = (_dead_edit(fixed, parent.state, state, source=parent.source,
+                      class_name=parent.class_name, package=parent.package,
+                      knob_values=parent.run_inputs or None)
             if candidate_id(state) != parent.id else None)
     return dead, state, fixed
 
@@ -2532,7 +2569,7 @@ def violations_of(applier: Applier, edits: list[Any], *, spine: bool = False,
     ``refusal_raises`` violation.  When ``only`` includes a refusal invariant and the
     last edit is refused, that edit's refusal is checked too.
     """
-    current = Candidate.from_state(applier.seed_state)
+    current = applier.seed_candidate()
     seen = {current.id}
     for index, edit in enumerate(edits):
         try:
@@ -2635,7 +2672,7 @@ def generate_record(seed: int = RECORD_SEED,
         rng = random.Random(f"{seed}:{s.name}:{walk}")
         applier = Applier(s)
         generator = EditGenerator(rng, code_nodes=CODE_NODES)
-        current = Candidate.from_state(applier.seed_state)
+        current = applier.seed_candidate()
         seen = {current.id}
         for step_index in range(edits_per_walk):
             edit = generator.edit(current.state)
