@@ -13,12 +13,29 @@ edit request ──► plan (reads the LOADED graph, read-only) ──► code p
                      same checks as today ◄── load the patched code ◄┘
 ```
 
-* **Candidate = code.** A candidate holds the source of its `mode.py` (and its parent id); its
-  graph and knobs are whatever loading that source gives. The journal records the source
-  (or a diff against the parent's), so a run is reproducible from code alone.
-* **Plan, then patch.** An operator's existing decision logic (where a judge goes, how a loop
-  is wired, which inputs are guaranteed at a join) runs **read-only** on the loaded graph and
-  returns a list of **code-patch primitives**. It never mutates a graph.
+* **Candidate = code.** A candidate holds the source of its `mode.py`, its class and package
+  (and its parent id); its graph and knobs are whatever loading that source gives. The journal
+  records each candidate's full source and the launch values that still apply (`run_inputs`)
+  beside the state that code builds, so a run is reproducible from code alone. A run journaled
+  before code edits resumes, but its candidates carry no code, so further edits on them are
+  refused (`E-code-source`); start a new run.
+* **Plan on the code, then patch.** An operator's decision logic (where a judge goes, how a
+  loop is wired, which inputs are guaranteed at a join) plans on the candidate's code: each
+  step of its plan is applied as a code patch and the patched code is loaded to see what it
+  builds (`code_edits.simulate_with_code`). Strategies plan the same way: SkillOpt's proposer
+  routes a multi-knob patch, spots a patch that changes nothing and finds a duplicate by
+  patching the parent's code. Nothing plans by editing graph data, not even a copy; without
+  code there is nothing to plan on, and the edit is refused (`E-code-source`).
+  `tests/test_no_state_writes.py` forbids state edits in `loop/`, `optim/`, `code_edits.py`
+  and the SkillOpt proposer.
+* **Launch values.** A knob given a value at launch (`--knob`, `Mode(knobs=…)`) keeps it while
+  edits leave that knob's own `declare()` entry alone. An edit that rewrites the entry writes
+  the result into the code, and that launch value no longer applies (`CodeEdit.run_inputs`
+  are the ones that still do).
+* **Loads are kept.** Planning loads the same text several times (precheck, plan, final
+  check), so the state a text builds is kept per exact text, class, package, file and launch
+  values, and reused only while every file that build read (a program, a prompt) is unchanged.
+  Each caller gets its own copy.
 * **Load and check.** The patched source is loaded (`Mode` from source), and the result goes
   through exactly today's checks: `validate_state`, protected and grader nodes, frozen knobs,
   the exam guard, `E-new-node-tools`, the integrity judge. A refusal names the edit, as now.
@@ -48,32 +65,43 @@ code directly. All shipped modes must be patchable (a test runs every operator o
 ## Settings
 
 A setting change is `set_knob_default` in `declare()`. The search changes what a candidate's
-`declare()` says; `adopt` keeps the winner's values as defaults (as #847 does). `graph-op`
+`declare()` says; `adopt` writes the winner's own code, followed by an `Adopted` subclass that
+makes the run's launch values its defaults. Only a run journaled before code edits, whose
+winner carries no code, is adopted by rendering `build()`/`declare()` from the recorded state,
+and the adopt result says so (`note`). `graph-op`
 edits in place with the author's defaults kept (`render_declare(defaults="original")`'s
 distinction carries over: an author-facing edit changes only what the request asked).
 
 ## API (shared by the loop, `graph-op` and create's skeleton)
 
 ```python
-apply_code_op(source: str, class_name: str, op: dict, *, protected=(), frozen=(), graders=())
-    -> CodeEdit(source: str, state: dict)  |  Refusal(code: str, message: str)
+apply_code_op(source: str, class_name: str, op: dict, *, protected=(), frozen=(), graders=(),
+              package="", knob_values=None)
+    -> CodeEdit(source: str, state: dict, run_inputs: dict | None)  |  Refusal(code: str, message: str)
 ```
+
+`knob_values` are the candidate's launch values; `CodeEdit.run_inputs` are the ones that still
+apply after the patch (see *Launch values* above).
 
 `refactory graph-op <pkg>/<mode> <op> --args …` calls it on the package's `mode.py` and writes
 the new source; the loop calls it per proposal; create's skeleton step calls it the same way.
 
 ## Proving nothing changed
 
-During the switch both paths exist. An **equivalence test** applies every operator, on every
-shipped mode, through the old state path and the new code path, and requires the graph loaded
-from the patched code to equal the old state exactly (the knob-default distinction aside). The
-structure stress harness is ported to code edits. The old state-editing engine is deleted only
-when every operator passes, and the release-check (README demo, Banking77, circle packing,
-design canaries) matches its baseline.
+An **equivalence test** (`tests/test_code_edits_equivalence.py`) applies every operator, on
+every shipped mode, through the state engine (`nn.edits`, kept only as the test's reference and
+for create/edit/design) and through the code path, and requires the graph loaded from the
+patched code to equal the state engine's result exactly (the knob-default distinction aside).
+The outer loop no longer has a state route.
 
 ## The root: `Mode` itself (do first)
 
-`nn/mode.py:10-15` says "authority after genesis is the state, not the class … the optimizer
+**Status:** partly done. A mode's graph comes from `build()` and the loop seeds every run from
+the mode's code; `Mode(state=…)` and `load_state_dict` remain only to load recorded snapshots,
+and `upgrade_state` remains. Resume reads each candidate's journaled code; there is no code
+fingerprint yet. The plan as written:
+
+`nn/mode.py:10-15` said "authority after genesis is the state, not the class … the optimizer
 edits that architecture as data". `Mode(state=…)` and `load_state_dict` replace the whole graph,
 and the knob specs, from a dict; `upgrade_state` migrates saved states so they keep running as
 definitions. The fix: a mode's graph comes only from `build()`, and its knob specs only
@@ -132,6 +160,12 @@ Python. Change:
 
 Long prompts may optionally be backed by `prompts/*.md` files through the same mechanism; that
 is not required.
+
+**Status:** 1 and 3 are built (discovery_math's `program` knobs are `code` knobs whose defaults
+are read from `programs/*.py`). 2 is not: a loop edit to a `code` knob writes the new program
+into `mode.py` (the knob's `declare()` entry, or the helper that makes it), and the file keeps
+the starting program. The same holds for the file-set plans below: a candidate is its
+`mode.py` source today, and `adopt` writes that source.
 
 ## The general rule: content that is code, or long, lives in files (owner, 2026-12-03)
 
@@ -207,7 +241,8 @@ candidates, each carries its source; replay applies `apply_code_op` in sequence,
 `load_mode_from_source(result.source, class_name)` when needed for validation or comparison.
 
 **Dependency on Phase 3:** sites 3, 6, 7 use structural ops (`insert_before`, `remove`).
-They switch only after Phase 3 lands those ops in `apply_code_op`.
+They switched once Phase 3 landed those ops in `apply_code_op`; every site above now patches
+code.
 
 ## Structural comparison: `broad` preset
 
