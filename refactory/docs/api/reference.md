@@ -1115,7 +1115,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 - **`materialise`** — Make the emitted files the run's artifact: a commit in its worktree, when it has one.
 - **`materialise_node`** — The op that applies ``emit.txt`` as the run's next attempt (`materialise`).
 - **`prepare_attempt`** — Bring the attempt to the commit its check and its reviewers both see, before either starts.
-- **`prepare_check_copy`** — Create and prepare the check copy's environment early, before the review fork.
+- **`prepare_check_copy`** — Create and prepare the check copy's environment in the background.
 - **`prepare_check_environment`** — Install dependencies, build check environment, run generate/setup.
 - **`prepare_commands`** — Run the run's generate command, then its setup command, in a prepared worktree.
 - **`produces`** — The facts `locate` returns, for the prepare node's ``produces``.
