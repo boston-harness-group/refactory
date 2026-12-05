@@ -1252,13 +1252,9 @@
         ]
       },
       "expected": {
-        "accepted": false,
-        "codes": [
-          "E-load"
-        ],
-        "reasons": [
-          "E-load: patched source cannot be loaded: no knob 'hypotheses_task'; declared knobs: compare__system_prompt, compare_task, data_parallelism, decide__system_prompt, decide_task, hypotheses__system_prompt, hypotheses_notes__code, max_completion_tokens, precision__system_prompt, precision_notes__code [edit 3 of 3: remove_knob]"
-        ]
+        "accepted": true,
+        "candidate_digest": "db0f00685c5ba9f6",
+        "candidate_id": "eedc05ea19f8"
       },
       "parent_state_ref": "8425d8ff3702ce3e",
       "provenance": [

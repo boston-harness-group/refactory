@@ -989,6 +989,16 @@ def remove_knob(source: str, class_name: str, knob_name: str) -> str:
     )
 
 
+def _declared_knobs(source: str, class_name: str, package: str) -> dict[str, Knob]:
+    """What ``class_name.declare()`` returns, run from ``source``; ``E-load`` when that code
+    does not load (never read as "no such knob")."""
+    try:
+        mode_obj, _st = load_mode_from_source(source, class_name, package=package)
+    except Exception as exc:  # noqa: BLE001 - the code does not load
+        raise AnchorError(f"the code does not load: {exc}", code="E-load") from exc
+    return dict(type(mode_obj).declare())
+
+
 def set_knob_default(source: str, class_name: str, knob_name: str,
                      value: Any, *, package: str = "") -> str:
     """Change a knob's default value in ``declare()``.
@@ -1033,25 +1043,15 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
                         and sub.slice.value == knob_name):
                     return _patch_knob_default(source, tree, stmt.value, knob_name,
                                                class_name, value)
-        try:
-            mode_obj, _st = load_mode_from_source(source, class_name, package=package)
-            knobs = type(mode_obj).declare()
-            if knob_name in knobs:
-                old_knob = knobs[knob_name]
-                new_knob = Knob.from_spec({**old_knob.spec(), "default": value})
-                return add_knob(source, class_name, knob_name, new_knob)
-        except Exception:
-            pass
-
-    try:
-        mode_obj, _st = load_mode_from_source(source, class_name, package=package)
-        knobs = type(mode_obj).declare()
+        knobs = _declared_knobs(source, class_name, package)
         if knob_name in knobs:
-            old_knob = knobs[knob_name]
-            new_knob = Knob.from_spec({**old_knob.spec(), "default": value})
+            new_knob = Knob.from_spec({**knobs[knob_name].spec(), "default": value})
             return add_knob(source, class_name, knob_name, new_knob)
-    except Exception:
-        pass
+
+    knobs = _declared_knobs(source, class_name, package)
+    if knob_name in knobs:
+        new_knob = Knob.from_spec({**knobs[knob_name].spec(), "default": value})
+        return add_knob(source, class_name, knob_name, new_knob)
 
     raise AnchorError(
         f"knob {knob_name!r} not anchorable in {class_name}.declare()"
@@ -1306,8 +1306,20 @@ _EXAMPLE_RESULTS_MAX = 4096
 
 
 def _example_key(*parts: Any) -> tuple:
-    return tuple(p if isinstance(p, str) else _json.dumps(p, sort_keys=True, default=str)
-                 for p in parts)
+    """The parts exactly (a tuple is no list, ``1`` no ``"1"``): pickled, or their JSON
+    text when they cannot be."""
+    import pickle
+
+    out = []
+    for p in parts:
+        if isinstance(p, str):
+            out.append(p)
+            continue
+        try:
+            out.append(pickle.dumps(p, protocol=pickle.HIGHEST_PROTOCOL))
+        except Exception:  # noqa: BLE001 - not picklable: its JSON text, type-tagged
+            out.append((type(p).__name__, _json.dumps(p, sort_keys=True, default=repr)))
+    return tuple(out)
 
 
 def _remember(key: tuple, compute: Any) -> Any:
@@ -1336,19 +1348,23 @@ def example_apply(source: str, class_name: str, op: dict[str, Any], *, package: 
 
 
 def example_precheck(source: str, class_name: str, package: str, edit: dict[str, Any],
-                     state: Mapping[str, Any]) -> str | None:
-    """The operator's precheck of an example, planned on ``source`` (`simulate_with_code`),
-    kept per code text and edit. ``state`` is what that code builds."""
+                     state: Mapping[str, Any],
+                     knob_values: dict[str, Any] | None = None) -> str | None:
+    """The operator's precheck of an example, planned on ``source`` (`simulate_with_code`)
+    under the run's launch values, kept per code text, edit and values. ``state`` is what
+    that code builds with them."""
     from refactory_dsh.nn import edits as nn_edits
 
     def compute() -> str | None:
         try:
-            with simulate_with_code(source, class_name, package=package):
+            with simulate_with_code(source, class_name, package=package,
+                                    knob_values=knob_values):
                 return nn_edits.precheck(edit, dict(state))
         except ValueError as exc:  # a plan the code cannot take is not an example
             return str(exc) or type(exc).__name__
 
-    return _remember(_example_key("precheck", source, class_name, package, edit), compute)
+    return _remember(_example_key("precheck", source, class_name, package, edit,
+                                  knob_values or {}), compute)
 
 
 def clear_example_results() -> None:
@@ -1356,6 +1372,31 @@ def clear_example_results() -> None:
     a module out use this)."""
     _EXAMPLE_RESULTS.clear()
     _BUILT.clear()
+
+
+#: The run's launch values (``Mode(knobs=...)``) an edit is applied under, with the code
+#: it starts from: every state built while the edit is planned, applied and checked is
+#: built with the launch values that still apply to that code (`_launch_values`).
+_LAUNCH: "contextvars.ContextVar[tuple[str, dict[str, Any]] | None]" = \
+    contextvars.ContextVar("_code_edits_launch", default=None)
+
+
+def _launch_values(source: str, class_name: str, package: str) -> dict[str, Any] | None:
+    """The launch values that apply to ``source``, the code an edit has patched so far:
+    each one whose knob ``source`` still declares with the spec (default included) the
+    edit's starting code declared. A knob the patch removed or whose default it changed
+    is the edit's, and its launch value no longer applies; the patch was planned on the
+    state built with it, so it builds on that value."""
+    launch = _LAUNCH.get()
+    if not launch or not launch[1]:
+        return None
+    origin, values = launch
+    before = _built_state(origin, class_name, package=package).get("knobs") or {}
+    after = before if source == origin else (
+        _built_state(source, class_name, package=package).get("knobs") or {})
+    kept = {name: value for name, value in values.items()
+            if name in after and (after[name] or {}).get("spec") == (before.get(name) or {}).get("spec")}
+    return kept or None
 
 
 def apply_code_op(
@@ -1370,58 +1411,16 @@ def apply_code_op(
     knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
     """Apply an edit operation as a code patch, load the result, and validate (see
-    `_apply_code_op`). A launch value (``knob_values``) of a knob whose default the patch
-    changes gives way to the patch: an edit that writes a new step's slot into a prompt
-    knob set at launch must reach the run, as it does on the graph route."""
-    result = _apply_code_op(source, class_name, op, protected=protected, frozen=frozen,
-                            graders=graders, package=package, knob_values=knob_values)
-    if isinstance(result, Refusal) or not knob_values:
-        return result
-    # Only a knob whose own entry in declare() the patch rewrote is the edit's now; one
-    # whose default merely follows another knob (a system prompt built from a skill
-    # text) keeps its launch value.
-    before, after = _knob_entries(source, class_name), _knob_entries(result.source, class_name)
-    changed = {name for name in knob_values if before.get(name) != after.get(name)}
-    if not changed:
-        return CodeEdit(result.source, result.state, dict(knob_values))
-    kept = {k: v for k, v in knob_values.items() if k not in changed}
+    `_apply_code_op`). With launch values (``knob_values``) every state the edit is
+    planned and checked on is built with them, as the candidate's own state was; the
+    result says which still apply (`CodeEdit.run_inputs`, `_launch_values`)."""
+    token = _LAUNCH.set((source, dict(knob_values or {})))
     try:
-        state = _built_state(result.source, class_name, package=package,
-                                          knob_values=kept or None)
-    except Exception as exc:  # noqa: BLE001
-        return Refusal("E-load", f"patched source cannot be loaded: {exc}")
-    return CodeEdit(result.source, state, kept)
+        return _apply_code_op(source, class_name, op, protected=protected, frozen=frozen,
+                              graders=graders, package=package, knob_values=knob_values)
+    finally:
+        _LAUNCH.reset(token)
 
-
-
-def _knob_entries(source: str, class_name: str) -> dict[str, str]:
-    """Each knob's own entry in ``class_name.declare()`` as written (its value's source
-    text): dict-literal entries, ``**{...}`` merges and filtered dicts included, and
-    ``knobs[name] = ...`` assignments; a knob made dynamically has none."""
-    try:
-        method, _cls = _find_declare_body(source, class_name)
-    except AnchorError:
-        return {}
-    tree = parse_source(source)
-    found: dict[str, str] = {}
-    ret = _find_return_dict_node(method)
-    if isinstance(ret, ast.Name):
-        resolved = _resolve_local_to_dict(method, ret, tree)
-        for stmt in method.body:
-            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                    and isinstance(stmt.targets[0], ast.Subscript)
-                    and isinstance(stmt.targets[0].slice, ast.Constant)
-                    and isinstance(stmt.targets[0].slice.value, str)):
-                found[stmt.targets[0].slice.value] = ast.get_source_segment(
-                    source, stmt.value) or ""
-        ret = resolved
-    if isinstance(ret, ast.expr):
-        for layer in _ordered_layers(ret):
-            for key, value in zip(layer.keys, layer.values):
-                name = _entry_name(tree, key)
-                if name is not None:
-                    found[name] = ast.get_source_segment(source, value) or ""
-    return found
 
 def _apply_code_op(
     source: str,
@@ -1526,12 +1525,9 @@ def _apply_set_knob(
             return Refusal("E-code-anchor",
                            f"knob {name!r} not found in {class_name}.declare()")
 
-    edited_knob_values = (
-        {k: v for k, v in knob_values.items() if k != name}
-        if knob_values else None) or None
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
-                             package=package, knob_values=edited_knob_values)
+                             package=package, knob_values=knob_values)
     if isinstance(result, Refusal):
         return result
     return result
@@ -1578,16 +1574,14 @@ def _apply_bare_primitive(
 ) -> CodeEdit | Refusal:
     """Apply a bare primitive (add_node, remove_node, add_edge, etc.) via code."""
     try:
-        current_state = _built_state(source, class_name, package=package)
-    except Exception as exc:
+        current_state = _reload(source, class_name, package)
+    except AnchorError as exc:
         return Refusal("E-load", f"cannot load source: {exc}")
     try:
         new_source = _apply_code_primitive(
             source, class_name, op, current_state, package=package)
-    except (AnchorError, ValueError) as exc:
+    except (AnchorError, ValueError) as exc:  # any other exception is a bug, and raises
         return Refusal(getattr(exc, "code", None) or "E-code-anchor", str(exc))
-    except Exception as exc:
-        return Refusal("E-op", str(exc))
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
                            package=package, knob_values=knob_values)
@@ -1603,7 +1597,8 @@ def _state_cache_key(state: Mapping[str, Any]) -> str:
 
 
 @contextlib.contextmanager
-def simulate_with_code(source: str, class_name: str, *, package: str = ""):
+def simulate_with_code(source: str, class_name: str, *, package: str = "",
+                       knob_values: dict[str, Any] | None = None):
     """While open, an operator's planning (``core_ops._simulate``: the precheck and expand
     of a structural op) runs each primitive as a patch of ``source`` and reads back what
     the patched code builds, never by editing graph data. Yields the list whose last
@@ -1620,10 +1615,11 @@ def simulate_with_code(source: str, class_name: str, *, package: str = ""):
         finally:
             _simulate_override.reset(token)
         return
+    launch = _LAUNCH.set((source, dict(knob_values or {})))
     try:
-        start_state = _built_state(source, class_name, package=package)
-    except Exception:  # noqa: BLE001 - planning then refuses, as with no code
-        start_state = None
+        start_state = _reload(source, class_name, package)
+    except AnchorError:
+        start_state = None  # the candidate's code does not load: every plan is refused
     cache: dict[str, str] = {}
     if start_state is not None:
         cache[_state_cache_key(start_state)] = source
@@ -1654,6 +1650,7 @@ def simulate_with_code(source: str, class_name: str, *, package: str = ""):
         yield latest
     finally:
         _simulate_override.reset(token)
+        _LAUNCH.reset(launch)
 
 
 def _apply_structural(
@@ -1681,8 +1678,8 @@ def _apply_structural(
     from refactory_dsh.nn.core_ops.build import _simulate_override
 
     try:
-        orig_state = _built_state(source, class_name, package=package)
-    except Exception as exc:
+        orig_state = _reload(source, class_name, package)
+    except AnchorError as exc:
         return Refusal("E-load", f"cannot load source: {exc}")
 
     op_name = op.get("op")
@@ -1704,10 +1701,9 @@ def _apply_structural(
         pass
 
     try:
-        prepared_state = _built_state(
-            new_source, class_name, package=package)
-    except Exception:
-        prepared_state = dict(orig_state)
+        prepared_state = _reload(new_source, class_name, package)
+    except AnchorError as exc:  # the override the patch added does not load
+        return Refusal("E-load", f"cannot load source: {exc}")
 
     # Code-based simulator: each _simulate call applies primitives as
     # source patches and reloads, so expand plans from the actual code.
@@ -1719,7 +1715,12 @@ def _apply_structural(
     def _code_sim(state: Mapping[str, Any],
                   steps: Sequence[dict]) -> dict[str, Any]:
         key = _state_cache_key(state)
-        src = source_cache.get(key, source_cache.get(initial_key, new_source))
+        src = source_cache.get(key)
+        if src is None:
+            # Planning reached a state no code here builds: refused, never planned by
+            # patching the starting code as if it built that state.
+            raise AnchorError("the operator planned on a state the candidate's code "
+                              "does not build", code="E-code-source")
         current_state = dict(state)
         stale = False
         for step in steps:
@@ -1795,9 +1796,11 @@ _READS_STATE = frozenset({"add_node", "remove_node", "set_knob"})
 
 
 def _reload(source: str, class_name: str, package: str) -> dict[str, Any]:
-    """What ``source`` builds, or ``E-load`` when the patched code does not load."""
+    """What ``source`` builds under the launch values that still apply to it, or
+    ``E-load`` when the patched code does not load."""
     try:
-        return _built_state(source, class_name, package=package)
+        return _built_state(source, class_name, package=package,
+                            knob_values=_launch_values(source, class_name, package))
     except Exception as exc:  # noqa: BLE001 - the patched code does not load
         raise AnchorError(f"the patched code does not load: {exc}", code="E-load") from exc
 
@@ -2043,11 +2046,14 @@ def _load_and_check(
     package: str = "",
     knob_values: dict[str, Any] | None = None,
 ) -> CodeEdit | Refusal:
-    """Load the patched source and run the same checks ``Optimizer.attempt`` runs."""
+    """Load the patched source and run the same checks ``Optimizer.attempt`` runs. It
+    is built with the launch values that still apply to it (`_launch_values`: not one
+    whose knob the patch removed or rewrote), and the result says which those are."""
+    applied = _launch_values(new_source, class_name, package) if _LAUNCH.get() else knob_values
     try:
         mode, state = load_mode_from_source(new_source, class_name, package=package,
-                                            knob_values=knob_values)
-    except Exception as exc:
+                                            knob_values=applied)
+    except Exception as exc:  # noqa: BLE001 - the patched code does not load
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
 
     from refactory_dsh.nn.edits import EditError, _graph, _refuse_baked_items, protected_violation
@@ -2088,7 +2094,7 @@ def _load_and_check(
                 return Refusal("E-protected",
                                f"node {grader!r} grades, and the edit changes its declaration")
 
-    return CodeEdit(source=new_source, state=state)
+    return CodeEdit(source=new_source, state=state, run_inputs=dict(applied or {}))
 
 
 # ── keeping pure lookups per source text ─────────────────────────────────

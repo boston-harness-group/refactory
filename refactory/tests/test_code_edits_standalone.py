@@ -184,3 +184,138 @@ def test_a_kept_built_state_follows_the_files_the_mode_reads(tmp_path, monkeypat
     os.utime(pkg / "prompt.txt", ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
     second = _built_state(source, "Reads", package="reads_pkg", source_file=file)
     assert second["knobs"]["task"]["value"] == "Second, longer."
+
+
+# ── launch values (``--knob`` / ``Mode(knobs=...)``) on the code route ─────────────
+
+
+def _steps_parent(launch):
+    """SpreadsheetBench v2's Steps mode as a candidate built from its code with launch
+    values, as a run started with ``--knob`` holds it."""
+    import inspect
+
+    from refactory_dsh.optim import Candidate
+    from refactory_packages.spreadsheetbench_v2 import steps_mode
+
+    file = inspect.getfile(steps_mode.Steps)
+    source = open(file).read()
+    package = "refactory_packages.spreadsheetbench_v2"
+    _mode, state = load_mode_from_source(source, "Steps", package=package,
+                                         knob_values=launch or None, source_file=file)
+    parent = Candidate.from_state(state)
+    parent.source, parent.source_file, parent.class_name = source, file, "Steps"
+    parent.package, parent.run_inputs = package, dict(launch)
+    return parent, steps_mode.Steps()
+
+
+def _attempt(parent, mode, edit):
+    from refactory_dsh.optim.base import Optimizer
+    from refactory_dsh.optim.types import Proposal
+
+    return Optimizer().attempt(Proposal(edit=edit), parent, (), True, (), [],
+                               seed_state=parent.state,
+                               protected=tuple(mode.protected_nodes()),
+                               graders=tuple(mode.grader_nodes()), record=False)
+
+
+def test_an_operator_plans_under_the_runs_launch_values():
+    """A launch value on any knob: a structural op planned by simulation is taken, as it
+    is without one (the plan is built on the state the candidate holds)."""
+    from refactory_dsh.optim import Candidate
+
+    base, mode = _steps_parent({})
+    launch = {"max_turns": base.state["knobs"]["max_turns"]["value"] + 1}
+    parent, _ = _steps_parent(launch)
+    out = _attempt(parent, mode, {"op": "loop", "step": "verify", "back_to": "implement",
+                                  "judge": "agent", "text": "ok?"})
+    assert isinstance(out, Candidate), out
+    assert out.run_inputs == launch and out.state["knobs"]["max_turns"]["value"] == launch["max_turns"]
+
+
+def test_removing_a_knob_with_a_launch_value_gives_the_real_verdict():
+    """A launch value on a knob the edit removes: the refusal is the edit's own (as
+    without the value), never a patched file that cannot load."""
+    base, mode = _steps_parent({})
+    launch = {"implement__task": base.state["knobs"]["implement__task"]["value"] + "\nX."}
+    for edit in ({"op": "remove", "step": "implement"},
+                 {"op": "remove_knob", "name": "implement__task"}):
+        plain = _attempt(base, mode, edit)
+        launched = _attempt(_steps_parent(launch)[0], mode, edit)
+        assert isinstance(launched, list) and not launched[0].startswith("E-load"), launched
+        assert launched[0].split(":")[0] == plain[0].split(":")[0], (plain, launched)
+
+
+def test_an_edit_builds_on_a_launch_value_it_rewrites():
+    """An insert that puts a new step's slot into a prompt set at launch keeps the launch
+    text (the plan reads the value the run holds), writes the result into the code, and
+    that launch value no longer applies."""
+    from refactory_dsh.optim import Candidate
+
+    base, mode = _steps_parent({})
+    launch = {"verify__task": base.state["knobs"]["verify__task"]["value"] + "\nLaunch tweak."}
+    parent, _ = _steps_parent(launch)
+    out = _attempt(parent, mode, {"op": "insert", "after": "implement", "kind": "agent",
+                                  "text": "Check the plan once more."})
+    assert isinstance(out, Candidate), out
+    value = out.state["knobs"]["verify__task"]["value"]
+    assert "Launch tweak." in value and "{{implement_next}}" in value
+    assert "verify__task" not in (out.run_inputs or {})
+    _m, rebuilt = load_mode_from_source(out.source, "Steps", package=parent.package,
+                                        source_file=parent.source_file,
+                                        knob_values=out.run_inputs or None)
+    assert rebuilt["knobs"]["verify__task"]["value"] == value
+
+
+def test_a_child_rebuilds_its_state_from_its_code_and_launch_values():
+    """A knob whose default comes from a helper: setting it patches the helper, and the
+    child's code with the launch values that still apply builds the child's state."""
+    import textwrap
+
+    source = textwrap.dedent('''\
+        from refactory_dsh import nn
+
+        def _turns():
+            return nn.Knob(5, "int", lo=1, hi=50)
+
+        class H(nn.Mode):
+            name = "h"
+            @classmethod
+            def declare(cls):
+                return {"task": nn.Knob("Do it.", "str"), "turns": _turns()}
+            def build(self):
+                graph = nn.Graph()
+                graph.add(nn.Node("draft", "agent", prompt_template="{{task}}",
+                                  knobs=("task", "turns"), writes=("d.txt",),
+                                  tool_policy="none"))
+                return graph
+    ''')
+    out = apply_code_op(source, "H", {"op": "set_knob", "name": "turns", "value": 20},
+                        knob_values={"turns": 9})
+    assert not isinstance(out, Refusal), out
+    assert out.state["knobs"]["turns"]["value"] == 20 and "turns" not in (out.run_inputs or {})
+    _m, rebuilt = load_mode_from_source(out.source, "H", knob_values=out.run_inputs or None)
+    assert rebuilt["knobs"]["turns"]["value"] == 20
+
+
+def test_planning_on_a_state_the_code_does_not_build_is_refused(tmp_path, monkeypatch):
+    """While an operator plans on code (`simulate_with_code`), a planning step from a
+    state that code never built is refused (``E-code-source``), never planned by
+    patching the starting code as if it had built that state."""
+    import copy
+
+    import pytest as _pytest
+
+    from refactory_dsh.code_edits import AnchorError, simulate_with_code
+    from refactory_dsh.nn.core_ops.build import _simulate
+
+    _package(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _m, state = load_mode_from_source(BASE, "Base", package="standalone_pkg")
+    other = copy.deepcopy(state)
+    other["knobs"]["draft_task"]["value"] = "A text no code here holds."
+    with simulate_with_code(BASE, "Base", package="standalone_pkg"):
+        built = _simulate(state, [{"op": "set_knob", "name": "draft_task", "value": "New."}])
+        assert built["knobs"]["draft_task"]["value"] == "New."
+        with _pytest.raises(AnchorError) as refused:
+            _simulate(other, [{"op": "set_knob", "name": "draft_task", "value": "New."}])
+    assert refused.value.code == "E-code-source"

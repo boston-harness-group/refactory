@@ -840,7 +840,8 @@ class Optimizer:
             from refactory_dsh.code_edits import simulate_with_code
 
             try:
-                with simulate_with_code(source, parent.class_name, package=parent.package):
+                with simulate_with_code(source, parent.class_name, package=parent.package,
+                                        knob_values=run_inputs or None):
                     reason = nn_edits.precheck(edit, state)
             except ValueError as exc:  # a plan the code cannot take (EditError, AnchorError,
                 # GraphError) is refused; any other exception is an operator bug and raises

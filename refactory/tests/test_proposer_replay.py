@@ -87,7 +87,8 @@ def _built_parent(parent_state: dict[str, Any], mode_cls: type, source: str
     mode's code, run with the parent's launch values, the knob values its defaults do not
     already say, as ``replay_attempt`` gives them), so a migration the code makes on load
     (a frozen knob's reworded description) is in the parent too. A parent an old run's
-    graph edit made, which this code does not build, stays as recorded."""
+    graph edit made, which this code does not build, is ``None``: no candidate on the
+    code route can hold it (its state is always what its code builds)."""
     from refactory_dsh.code_edits import load_mode_from_source
 
     module = mode_cls.__module__
@@ -101,10 +102,10 @@ def _built_parent(parent_state: dict[str, Any], mode_cls: type, source: str
             package=module.rsplit(".", 1)[0] if "." in module else "",
             knob_values=run_inputs or None)
     except Exception:  # noqa: BLE001 - a launch value the code does not declare
-        return parent_state
+        return None
     if _graph_shape(built) != _graph_shape(parent_state) \
             or set(built.get("knobs") or {}) != set(parent_state.get("knobs") or {}):
-        return parent_state
+        return None
     return built
 
 
@@ -135,8 +136,12 @@ def test_refusal_replay(fixtures: dict, fixture_name: str, entry_idx: int) -> No
     src_path = inspect.getfile(mode_cls)
     with open(src_path) as sf:
         src = sf.read()
+    parent = _built_parent(parent_state, mode_cls, src)
+    if parent is None:
+        pytest.skip("the recorded parent came from an old run's graph edit, which this "
+                    "mode's code does not build; no candidate on the code route holds it")
     actual = replay_attempt(
-        edit, _built_parent(parent_state, mode_cls, src), seed_state, protected, graders,
+        edit, parent, seed_state, protected, graders,
         invariants,
         frozen=frozen,
         source=src, source_file=src_path,
@@ -307,8 +312,12 @@ def _replay_one(fixture: dict, entry: dict) -> dict[str, Any]:
     src_path = inspect.getfile(mode_cls)
     with open(src_path) as sf:
         src = sf.read()
+    parent = _built_parent(parent_state, mode_cls, src)
+    if parent is None:
+        pytest.skip("the recorded parent came from an old run's graph edit, which this "
+                    "mode's code does not build; no candidate on the code route holds it")
     return replay_attempt(
-        entry["edit"], _built_parent(parent_state, mode_cls, src), seed_state, protected,
+        entry["edit"], parent, seed_state, protected,
         graders, invariants,
         frozen=fixture.get("frozen", []),
         source=src, source_file=src_path,

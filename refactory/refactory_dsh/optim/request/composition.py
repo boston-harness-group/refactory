@@ -690,7 +690,8 @@ def _code_precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str
     code = EXAMPLE_CODE.get()
     if code is None:
         return "the candidate has no code to plan on"
-    return example_precheck(code[0], code[1], code[2], edit, state or {})
+    return example_precheck(code[0], code[1], code[2], edit, state or {},
+                            knob_values=code[3] or None)
 
 
 def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:
