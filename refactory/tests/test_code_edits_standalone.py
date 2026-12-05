@@ -434,3 +434,42 @@ def test_an_operator_never_plans_on_graph_data_outside_the_reference():
     by_code = apply_code_op(parent.source, parent.class_name, loop, package=parent.package)
     assert not isinstance(by_code, Refusal), by_code
     assert set(by_code.state["graph"]["nodes"]) == set(on_graph["graph"]["nodes"])
+
+
+def test_a_run_runs_only_a_state_its_own_code_builds(tmp_path):
+    """Before a candidate runs, its state is checked against what its code builds
+    (`code_edits.require_state_from_code`): a child made by a code edit runs; the same
+    child with a knob then moved as data, or a state with no code at all, is never run."""
+    import copy as _copy
+    import sys as _sys
+
+    import pytest as _pytest
+
+    _sys.path.insert(0, str(Path(__file__).parent))
+    from code_candidates import knob_child
+
+    from refactory_dsh.code_edits import StateNotFromCode
+    from refactory_dsh.loop import Loop, LoopConfig
+    from refactory_dsh.optim import Candidate
+    from refactory_dsh.outerloop import Run
+
+    loop = Loop("circle_packing/adaptive", LoopConfig(
+        epochs=1, batch_size=1, optimizer="random", seed=3, runs_root=tmp_path / "run",
+        max_evaluations=8), project=Path("."))
+    loop.init()
+    seed = loop.population[0]
+    run = Run(_loop=loop)
+
+    child = knob_child(seed, "budget", 2)
+    run.evaluate(child)
+    assert child.evaluated
+
+    moved = knob_child(seed, "budget", 3)
+    moved.state = _copy.deepcopy(moved.state)
+    moved.state["knobs"]["budget"]["value"] = 4  # edited as data, not as code
+    with _pytest.raises(StateNotFromCode, match="not what its code builds"):
+        run.evaluate(moved)
+
+    codeless = Candidate.from_state(_copy.deepcopy(seed.state), parent=seed.id)
+    with _pytest.raises(StateNotFromCode, match="carries no source code"):
+        run.evaluate(codeless)

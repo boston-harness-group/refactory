@@ -535,32 +535,25 @@ def _judged_loop(tmp_path: Path, name: str, levels: dict[int, tuple[float | None
     before; the gate's incumbent is ``current``, accepted with the seed and ``accepted``."""
     with _patch_mode(FitProbe):
         loop = strategies.create(name, MODE_ID, _config(tmp_path, **overrides), project=Path("."))
-    import inspect
+    from code_candidates import code_candidate
 
     seed_state = loop.mode.state_dict()
     gate = loop._gate()
     cls = loop.mode_class
-    src_path = inspect.getfile(cls)
-    with open(src_path) as _f:
-        _src = _f.read()
-    _cls_name = cls.__name__
-    _mod = cls.__module__
-    _pkg = _mod.rsplit(".", 1)[0] if "." in _mod else ""
     for level, (train, val) in levels.items():
         state = json.loads(json.dumps(seed_state))
         state["knobs"]["level"]["value"] = level
         if level in new_shape:  # another agent step: a pipeline shape of its own
-            state["graph"]["nodes"]["extra_agent"] = {"id": "extra_agent", "kind": "agent"}
+            state["graph"]["nodes"]["extra_agent"] = {"id": "extra_agent", "kind": "agent",
+                                                      "prompt_template": "Check it."}
         parent = (None if level == 0 else
                   loop.population[-1] if chain else loop.population[0])
-        candidate = Candidate.from_state(
-            state, parent=parent.id if parent is not None else None,
+        # The state as the code that builds it: a run runs only such a state.
+        candidate = code_candidate(
+            state, cls, parent=parent.id if parent is not None else None,
             edits=[] if parent is None else
-            [*parent.edits, {"op": "set_knob", "name": "level", "value": level}])
-        candidate.source = _src
-        candidate.source_file = src_path
-        candidate.class_name = _cls_name
-        candidate.package = _pkg
+            [*parent.edits, {"op": "set_knob", "name": "level", "value": level}],
+            exact=level not in new_shape)
         candidate.score, candidate.evaluated = train, True
         candidate.exit_ok = train is not None
         loop.population.append(candidate)
