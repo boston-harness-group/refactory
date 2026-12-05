@@ -734,7 +734,9 @@ def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft(tmp_path, mon
     assert len(emits) == 1
     _assert_copy_only_draft(tmp_path / "run", run.facts["draft_delivery"],
                             "`pnpm install --frozen-lockfile` failed (exit 1)")
-    assert _installs(log, "run-") >= 1 and _installs(log, "check-") == 2, log.read_text()
+    # 3 check-copy installs: 1 from prepare_check_copy (early, fails) + 2 from
+    # run_check's own attempt and retry (both fail).
+    assert _installs(log, "run-") >= 1 and _installs(log, "check-") == 3, log.read_text()
 
 
 def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft_on_the_spine(
@@ -751,7 +753,7 @@ def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft_on_the_spine(
     _assert_copy_only_draft(run_dir, facts["draft_delivery"],
                             "`pnpm install --frozen-lockfile` failed (exit 1)")
     assert not facts.get("combined_sendback_count")
-    assert _installs(log, "check-") == 2, log.read_text()
+    assert _installs(log, "check-") == 3, log.read_text()
 
 
 def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
@@ -772,10 +774,12 @@ def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
 
 
 @pytest.mark.parametrize(("body", "knobs", "how", "where", "runs"), [
-    # Killed: two preparations, each run twice, as the sandbox reruns a signal death once.
-    ("kill -9 $$", {}, "was killed by signal 9", "in the check copy, twice", 4),
+    # Killed: three preparations (1 early from prepare_check_copy + 2 from run_check),
+    # each run twice as the sandbox reruns a signal death once.
+    ("kill -9 $$", {}, "was killed by signal 9", "in the check copy, twice", 6),
+    # Timed-out: 2 preparations (1 early + 1 from run_check, no retry after timeout).
     ("sleep 40", {"check_timeout_s": 3}, "did not finish (stopped at its time limit)",
-     "in the check copy (once: not retried after a timeout)", 1)], ids=["killed", "timed-out"])
+     "in the check copy (once: not retried after a timeout)", 2)], ids=["killed", "timed-out"])
 def test_a_killed_or_timed_out_copy_setup_ends_in_a_draft_on_the_spine(
         tmp_path, monkeypatch, body, knobs, how, where, runs):
     """The spine: a ``setup`` killed by a signal, or silent past its inactivity limit, in the
