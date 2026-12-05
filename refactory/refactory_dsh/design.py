@@ -90,6 +90,8 @@ DESIGN_EMIT_PROMPT = (
     + "Write the artifact `{{name}}` so that it is complete and runnable.\n\n"
     "Brief: {{brief}}\n"
     "It will be checked by running: {{check}}\n\n"
+    "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
+    "run directory.\n\n"
     "## The design\nRead the approved design from `design.md` in the run directory"
     "{% if graph_context %}, and the map of the code it touches from `"
     + GRAPH_CONTEXT + "`{% endif %}.\n\n"

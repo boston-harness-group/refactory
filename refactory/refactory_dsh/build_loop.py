@@ -69,7 +69,8 @@ PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adve
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.
-DESIGN_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", GRAPH_CONTEXT)
+DESIGN_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
+                     "check-record.json", GRAPH_CONTEXT)
 
 #: The reviewers whose prompts a mode may add its own rules to (`wire_build_loop`'s
 #: ``review_notes``).
@@ -242,7 +243,11 @@ ACCEPTANCE_BASELINE = (
     "non-goals the brief or the person's steering set. A README limitation, proposed "
     "exclusion, coordinator summary or reviewer note cannot waive a requested "
     "behavior without explicit user agreement to that change. Report conflicts "
-    "instead of silently narrowing scope.\n\n"
+    "instead of silently narrowing scope. "
+    "The strategy is what the person approved; the design is how to build it; "
+    "the person's gate corrections override both. Where the design contradicts "
+    "the strategy and no correction explains it, follow the strategy and say so "
+    "in your summary.\n\n"
 )
 
 #: The acceptance baseline as a reviewer reads it: what it holds the change to, and how

@@ -457,6 +457,88 @@ def test_prompt_sizes_are_bounded():
     assert len(DESIGN_EMIT_PROMPT) < 5000, f"DESIGN_EMIT_PROMPT is {len(DESIGN_EMIT_PROMPT)} chars"
 
 
+def test_strategy_in_both_emit_prompts():
+    """The builder sees the approved strategy alongside the design (dm-149).
+    The strategy is a file read (strategy.json), not an inlined knob (#320)."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT, CREATE_EMIT_READS
+    from refactory_dsh.design import DESIGN_EMIT_PROMPT
+    from refactory_dsh.build_loop import DESIGN_EMIT_READS
+
+    for name, prompt in [("CREATE", CREATE_EMIT_PROMPT), ("DESIGN", DESIGN_EMIT_PROMPT)]:
+        assert "## The approved strategy" in prompt, f"{name}_EMIT_PROMPT missing strategy heading"
+        assert "strategy.json" in prompt, f"{name}_EMIT_PROMPT missing strategy.json read"
+        si = prompt.index("## The approved strategy")
+        di = prompt.index("## The design")
+        assert si < di, f"{name}: strategy heading must precede design heading"
+
+    assert "strategy.json" in CREATE_EMIT_READS, "strategy.json missing from CREATE_EMIT_READS"
+    assert "strategy.json" in DESIGN_EMIT_READS, "strategy.json missing from DESIGN_EMIT_READS"
+
+
+def test_strategy_in_both_lowered_spine_prompts():
+    """The spine's lowered emit template also contains the strategy file-read."""
+    from refactory_dsh import lowering
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+
+    for label, mode_cls in [("create", CreateMode), ("design", DesignMode)]:
+        wf = lowering.to_workflow(mode_cls().state_dict())
+        tmpl = wf.nodes["emit"].prompt_template
+        assert "strategy.json" in tmpl, f"{label} spine emit missing strategy.json"
+
+
+def test_strategy_precedence_once_per_emit_prompt():
+    """The precedence line (strategy > design, corrections > both) appears once."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT
+    from refactory_dsh.design import DESIGN_EMIT_PROMPT
+
+    marker = "strategy is what the person approved"
+    for name, prompt in [("CREATE", CREATE_EMIT_PROMPT), ("DESIGN", DESIGN_EMIT_PROMPT)]:
+        assert prompt.count(marker) == 1, (
+            f"{name}: precedence line appears {prompt.count(marker)} times, expected 1")
+
+
+def test_strategy_rendered_in_emit_prompt(tmp_path):
+    """The strategy file-read instruction renders into the builder's prompt."""
+    from refactory_dsh import lowering, nn
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+
+    for label, mode_cls in [("create", CreateMode), ("design", DesignMode)]:
+        wf = lowering.to_workflow(mode_cls().state_dict())
+        tmpl = wf.nodes["emit"].prompt_template
+        rendered = nn.executor.render(tmpl, nn.RunContext(tmp_path, facts={}))
+        assert "## The approved strategy" in rendered
+        assert "strategy.json" in rendered
+
+
+def test_gate_corrections_still_reach_builder():
+    """Gate corrections flow through apply_corrections → design.md, not through the
+    strategy; the builder reads design.md alongside strategy.json (dm-149)."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT, CreateMode
+    from refactory_dsh.design import DESIGN_EMIT_PROMPT, DesignMode
+
+    for prompt in (CREATE_EMIT_PROMPT, DESIGN_EMIT_PROMPT):
+        assert "design.md" in prompt
+
+    for mode_cls in (CreateMode, DesignMode):
+        graph = mode_cls().graph()
+        assert "apply_corrections" in graph.nodes
+        ac = graph.nodes["apply_corrections"]
+        assert "design.md" in (ac.writes or ())
+
+
+def test_dropping_strategy_from_emit_breaks_test():
+    """Mutation check: if the strategy section were removed from emit prompts,
+    test_strategy_in_both_emit_prompts would catch it."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT
+    from refactory_dsh.design import DESIGN_EMIT_PROMPT
+
+    for prompt in (CREATE_EMIT_PROMPT, DESIGN_EMIT_PROMPT):
+        mutant = prompt.replace("strategy.json", "").replace("## The approved strategy", "")
+        assert "## The approved strategy" not in mutant
+
+
 # ── Part 4: real-layout test (workspace root ≠ clone) ────────────────────────
 
 

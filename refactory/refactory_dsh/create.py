@@ -565,7 +565,9 @@ CREATE_EMIT_PROMPT = (
     "Brief: {{brief}}\n\n"
     "## The class of work this harness is for\n{{class_of_work}}\n\n"
     + HARNESS_RULES
-    + "## The design\nRead the approved design from `design.md` in the run directory. It "
+    + "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
+    "run directory.\n\n"
+    "## The design\nRead the approved design from `design.md` in the run directory. It "
     "contains the package design with all operations, nodes, knobs, and score "
     "definitions.\n\n"
     + CODESPEC_START
@@ -585,8 +587,8 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", API_FILE,
-                     REFERENCE_FILE)
+CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
+                     "check-record.json", API_FILE, REFERENCE_FILE)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
