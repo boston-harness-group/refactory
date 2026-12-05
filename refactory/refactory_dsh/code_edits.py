@@ -1166,8 +1166,13 @@ def _built_state(source: str, class_name: str, *, package: str = "", source_file
     text again (its precheck, its plan, its final check). A fresh copy every time."""
     import pickle
 
-    key = (source, class_name, package, source_file or source_file_ctx.get(""),
-           _json.dumps(knob_values or {}, sort_keys=True, default=str))
+    try:
+        # The run values exactly as given (a tuple is no list, ``1`` no ``"1"``).
+        values = pickle.dumps(knob_values or None, protocol=pickle.HIGHEST_PROTOCOL)
+    except Exception:  # noqa: BLE001 - values that cannot be kept exactly: load afresh
+        return load_mode_from_source(source, class_name, package=package,
+                                     source_file=source_file, knob_values=knob_values)[1]
+    key = (source, class_name, package, source_file or source_file_ctx.get(""), values)
     if key in _BUILT:
         kept = _BUILT.pop(key)
         _BUILT[key] = kept
