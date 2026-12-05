@@ -1352,7 +1352,11 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
 
     A sample is kept only when the brief names it whole (`_named_in`), so a plan cannot
     invent or truncate one; the smoke then runs the mode on the person's sample (on protected
-    copies) rather than on a default the builder hardcoded to it (c1_1129_2130)."""
+    copies) rather than on a default the builder hardcoded to it (c1_1129_2130).
+
+    When a ``--input``-declared required input has no sample named in the brief text,
+    the plan's proposed value is kept as a fallback so the smoke has a value for
+    ``_check_empty_required_inputs`` instead of refusing before it starts."""
     text = str(brief.get("brief") or "")
     raw = payload.get("samples")
     samples: dict[str, str] = {}
@@ -1361,6 +1365,13 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
             value = str(value).strip() if isinstance(value, (str, int, float)) else ""
             if name in inputs and value and _named_in(value, text):
                 samples[str(name)] = value
+    if source == "--input":
+        required = set(brief.get("requires_input") or ())
+        if isinstance(raw, dict):
+            for name, value in raw.items():
+                value = str(value).strip() if isinstance(value, (str, int, float)) else ""
+                if name in inputs and name in required and value and name not in samples:
+                    samples[str(name)] = value
     if samples:
         brief["samples"] = samples
     else:

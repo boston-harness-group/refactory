@@ -315,6 +315,50 @@ def test_the_plan_cannot_adopt_a_truncated_sample(tmp_path):
     assert "samples" not in ctx.read_json("brief.json")
 
 
+def test_required_input_sample_adopted_even_when_not_named_in_brief(tmp_path):
+    """When the brief text does not contain the sample path but the input is
+    user-declared (--input), the strategy's proposed value is kept so the smoke
+    has a value instead of refusing with 'required input knob target is empty'."""
+    brief = "Bug B1 (from accounts)\nWhen we split a $100 dinner bill three ways."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
+                                   "requires_input": ["target"],
+                                   "requires_input_source": "--input"})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["target"], {"target": "./fixtures/sample"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted["samples"] == {"target": "./fixtures/sample"}
+
+
+def test_required_input_fallback_on_spine_path(tmp_path):
+    """Same regression on the fast/spine path: adopt_design_inputs must keep the
+    strategy's sample for a --input-declared required input whose value is not
+    literally in the brief."""
+    from refactory_dsh import fast_ops
+
+    brief = "Bug B1 (from accounts)\nWhen we split a $100 dinner bill three ways."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
+                                   "requires_input": ["target"],
+                                   "requires_input_source": "--input"})
+    ctx.write_text("strategy.json", _strategy(
+        ["target"], {"target": "./fixtures/sample"}))
+    fast_ops.adopt_design_inputs(ctx)
+    adopted = ctx.read_json("brief.json")
+    assert adopted["samples"] == {"target": "./fixtures/sample"}
+
+
+def test_named_in_sample_still_preferred_over_fallback(tmp_path):
+    """When a --input-declared required input's sample IS named in the brief,
+    the named-in value wins (not duplicated or overwritten by the fallback loop)."""
+    brief = "the repo is /data/fixtures/c1/repo and needs a test."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
+                                   "requires_input": ["target"],
+                                   "requires_input_source": "--input"})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["target"], {"target": "/data/fixtures/c1/repo"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted["samples"] == {"target": "/data/fixtures/c1/repo"}
+
+
 def test_a_small_folder_linking_to_a_big_one_is_not_taken_for_small(tmp_path, monkeypatch):
     from refactory_dsh import target_guard
 
