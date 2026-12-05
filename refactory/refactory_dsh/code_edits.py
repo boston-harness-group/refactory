@@ -695,7 +695,7 @@ def remove_node(source: str, class_name: str, node_id: str,
     except AnchorError:
         return _imperative_remove_node(source, class_name, node_id)
     connect_ranges = _find_connect_stmts(source, class_name, node_id)
-    _m, st = load_mode_from_source(source, class_name, package=package)
+    st = _built_state(source, class_name, package=package)
     g = Graph.from_state(st["graph"])
     literal_edges = set()
     for start, _end in connect_ranges:
@@ -720,7 +720,7 @@ def remove_node(source: str, class_name: str, node_id: str,
     # Proved by loading, as for an edge: a later statement may name the node (a
     # patch that re-added it), and then deleting lines is not removing the node.
     try:
-        _m, after = load_mode_from_source(trimmed, class_name, package=package)
+        after = _built_state(trimmed, class_name, package=package)
     except Exception:  # noqa: BLE001
         return _imperative_remove_node(source, class_name, node_id)
     after_graph = after.get("graph") or {}
@@ -766,7 +766,7 @@ def disconnect(source: str, class_name: str, src: str, dst: str,
         return _imperative_disconnect(source, class_name, src, dst, condition)
     trimmed = _delete_lines(source, [(start, end)])
     try:
-        _m, state = load_mode_from_source(trimmed, class_name, package=package)
+        state = _built_state(trimmed, class_name, package=package)
     except Exception:  # noqa: BLE001 - not provable this way; say it explicitly
         return _imperative_disconnect(source, class_name, src, dst, condition)
     still = any(e.get("source") == src and e.get("target") == dst
@@ -1150,7 +1150,35 @@ def _compiled(source: str, filename: str) -> types.CodeType:
     """``source`` compiled as its own file would be: never with this module's
     ``from __future__`` flags (lazy annotations would hide a missing name). Kept per
     (text, file name), as the same code is loaded again while an edit is planned."""
-    return compile(source, filename, "exec", dont_inherit=True)
+    # From the kept parse (`render_mode.parse_source`): the text is parsed once, here
+    # and for the patch that made it. Compiling reads the tree and never changes it.
+    return compile(parse_source(source), filename, "exec", dont_inherit=True)
+
+
+_BUILT: "dict[tuple, bytes]" = {}
+_BUILT_MAX = 512
+
+
+def _built_state(source: str, class_name: str, *, package: str = "", source_file: str = "",
+                 knob_values: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The state ``class_name`` builds from ``source`` (`load_mode_from_source`), kept per
+    exact text, class, package, file and run values: planning an edit loads the same
+    text again (its precheck, its plan, its final check). A fresh copy every time."""
+    import pickle
+
+    key = (source, class_name, package, source_file or source_file_ctx.get(""),
+           _json.dumps(knob_values or {}, sort_keys=True, default=str))
+    if key in _BUILT:
+        kept = _BUILT.pop(key)
+        _BUILT[key] = kept
+        return pickle.loads(kept)
+    _m, state = load_mode_from_source(source, class_name, package=package,
+                                      source_file=source_file, knob_values=knob_values)
+    while len(_BUILT) >= _BUILT_MAX:
+        _BUILT.pop(next(iter(_BUILT)))
+    # Kept as bytes: a later hit gets its own copy, and this caller keeps the original.
+    _BUILT[key] = pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+    return state
 
 
 def load_mode_from_source(
@@ -1278,8 +1306,10 @@ def example_precheck(source: str, class_name: str, package: str, edit: dict[str,
 
 
 def clear_example_results() -> None:
-    """Forget every kept example result (tests that swap an operator out use this)."""
+    """Forget every kept example result and built state (tests that swap an operator or
+    a module out use this)."""
     _EXAMPLE_RESULTS.clear()
+    _BUILT.clear()
 
 
 def apply_code_op(
@@ -1310,7 +1340,7 @@ def apply_code_op(
         return CodeEdit(result.source, result.state, dict(knob_values))
     kept = {k: v for k, v in knob_values.items() if k not in changed}
     try:
-        _m, state = load_mode_from_source(result.source, class_name, package=package,
+        state = _built_state(result.source, class_name, package=package,
                                           knob_values=kept or None)
     except Exception as exc:  # noqa: BLE001
         return Refusal("E-load", f"patched source cannot be loaded: {exc}")
@@ -1425,7 +1455,7 @@ def _apply_set_knob(
     from refactory_dsh.nn.edits import EditError, checked_knob_value
 
     try:
-        _mode, current = load_mode_from_source(source, class_name, package=package,
+        current = _built_state(source, class_name, package=package,
                                                knob_values=knob_values)
     except Exception as exc:  # noqa: BLE001 - the parent's code does not load
         return Refusal("E-load", f"cannot load source: {exc}")
@@ -1502,7 +1532,7 @@ def _apply_bare_primitive(
 ) -> CodeEdit | Refusal:
     """Apply a bare primitive (add_node, remove_node, add_edge, etc.) via code."""
     try:
-        _mode, current_state = load_mode_from_source(source, class_name, package=package)
+        current_state = _built_state(source, class_name, package=package)
     except Exception as exc:
         return Refusal("E-load", f"cannot load source: {exc}")
     try:
@@ -1545,7 +1575,7 @@ def simulate_with_code(source: str, class_name: str, *, package: str = ""):
             _simulate_override.reset(token)
         return
     try:
-        _m, start_state = load_mode_from_source(source, class_name, package=package)
+        start_state = _built_state(source, class_name, package=package)
     except Exception:  # noqa: BLE001 - planning then refuses, as with no code
         start_state = None
     cache: dict[str, str] = {}
@@ -1561,13 +1591,14 @@ def simulate_with_code(source: str, class_name: str, *, package: str = ""):
             raise AnchorError("the operator planned on a state the candidate's code "
                               "does not build", code="E-code-source")
         current = dict(state)
+        stale = False
         for step in steps:
+            if stale and step.get("op") in _READS_STATE:
+                current, stale = _reload(src, class_name, package), False
             src = _apply_code_primitive(src, class_name, step, current, package=package)
-            try:
-                _m2, current = load_mode_from_source(src, class_name, package=package)
-            except Exception as exc:  # noqa: BLE001 - the patched code does not load
-                raise AnchorError(f"the patched code does not load: {exc}",
-                                  code="E-load") from exc
+            stale = True
+        if stale:
+            current = _reload(src, class_name, package)
         cache[_state_cache_key(current)] = src
         latest[0] = src
         return current
@@ -1604,7 +1635,7 @@ def _apply_structural(
     from refactory_dsh.nn.core_ops.build import _simulate_override
 
     try:
-        _mode, orig_state = load_mode_from_source(source, class_name, package=package)
+        orig_state = _built_state(source, class_name, package=package)
     except Exception as exc:
         return Refusal("E-load", f"cannot load source: {exc}")
 
@@ -1627,7 +1658,7 @@ def _apply_structural(
         pass
 
     try:
-        _m, prepared_state = load_mode_from_source(
+        prepared_state = _built_state(
             new_source, class_name, package=package)
     except Exception:
         prepared_state = dict(orig_state)
@@ -1644,15 +1675,15 @@ def _apply_structural(
         key = _state_cache_key(state)
         src = source_cache.get(key, source_cache.get(initial_key, new_source))
         current_state = dict(state)
+        stale = False
         for step in steps:
+            if stale and step.get("op") in _READS_STATE:
+                current_state, stale = _reload(src, class_name, package), False
             src = _apply_code_primitive(
                 src, class_name, step, current_state, package=package)
-            try:
-                _m, current_state = load_mode_from_source(
-                    src, class_name, package=package)
-            except Exception as exc:  # noqa: BLE001 - the patched code does not load
-                raise AnchorError(f"the patched code does not load: {exc}",
-                                  code="E-load") from exc
+            stale = True
+        if stale:
+            current_state = _reload(src, class_name, package)
         source_cache[_state_cache_key(current_state)] = src
         final_source[0] = src
         return current_state
@@ -1708,6 +1739,21 @@ def _apply_structural(
             return Refusal("E-precondition", lost)
 
     return result
+
+
+#: The primitives that read the graph the code builds before they patch it (a new
+#: node's position and own knobs, a removed node's start and knobs, a frozen knob).
+#: The others patch text alone, so the code is reloaded only before one of these and
+#: at the end of a plan; the end state is always loaded and checked.
+_READS_STATE = frozenset({"add_node", "remove_node", "set_knob"})
+
+
+def _reload(source: str, class_name: str, package: str) -> dict[str, Any]:
+    """What ``source`` builds, or ``E-load`` when the patched code does not load."""
+    try:
+        return _built_state(source, class_name, package=package)
+    except Exception as exc:  # noqa: BLE001 - the patched code does not load
+        raise AnchorError(f"the patched code does not load: {exc}", code="E-load") from exc
 
 
 def _apply_code_primitive(
@@ -1967,7 +2013,7 @@ def _load_and_check(
     orig_state: dict[str, Any] = {}
     if protected or frozen or graders:
         try:
-            _orig_mode, orig_state = load_mode_from_source(
+            orig_state = _built_state(
                 original_source, class_name, package=package,
                 knob_values=knob_values)
         except Exception as exc:  # noqa: BLE001 - never judged against an empty parent
@@ -1997,3 +2043,23 @@ def _load_and_check(
                                f"node {grader!r} grades, and the edit changes its declaration")
 
     return CodeEdit(source=new_source, state=state)
+
+
+# ── keeping pure lookups per source text ─────────────────────────────────
+# Planning an edit asks the same questions of the same text for every primitive
+# (where is build(), what is the graph variable). These depend only on the text and
+# the class name; parsed trees are shared and read-only (`render_mode.parse_source`).
+_find_build_body = functools.lru_cache(maxsize=256)(_find_build_body)
+_find_declare_body = functools.lru_cache(maxsize=256)(_find_declare_body)
+_ensure_build_override = functools.lru_cache(maxsize=256)(_ensure_build_override)
+_ensure_declare_override = functools.lru_cache(maxsize=256)(_ensure_declare_override)
+_graph_var_name = functools.lru_cache(maxsize=256)(_graph_var_name)
+_find_return_graph = functools.lru_cache(maxsize=256)(_find_return_graph)
+_ensure_graph_var = functools.lru_cache(maxsize=256)(_ensure_graph_var)
+_kept_build_scopes = functools.lru_cache(maxsize=256)(lambda source, class_name: tuple(
+    _build_scopes_uncached(source, class_name)))
+_build_scopes_uncached = _build_scopes
+
+
+def _build_scopes(source: str, class_name: str) -> list[ast.FunctionDef]:  # noqa: F811
+    return list(_kept_build_scopes(source, class_name))
