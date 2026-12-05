@@ -1,6 +1,7 @@
 """The outer loop edits a harness's code, never its graph data.
 
-No module of the loop (``loop/``, ``optim/``, ``code_edits.py``) may edit a state
+No module of the loop (``loop/``, ``optim/``, ``code_edits.py``, and the SkillOpt
+proposer, ``refactory_packages/skillopt/proposer.py``) may edit a state
 (``nn.edits.apply`` / ``apply_many`` / ``configure``) or turn graph data back into
 code to edit it (``source_for_state``, ``render_build``, ``render_declare``).
 Nothing is exempt: a case the code path cannot take is a refusal with a reason.
@@ -11,7 +12,10 @@ import ast
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent / "refactory_dsh"
-_SCAN = [_ROOT / "loop", _ROOT / "optim", _ROOT / "code_edits.py"]
+_PACKAGES = _ROOT.parent / "refactory_packages"
+#: The SkillOpt proposer plans its routing, no-op and duplicate checks on the code too.
+_SCAN = [_ROOT / "loop", _ROOT / "optim", _ROOT / "code_edits.py",
+         _PACKAGES / "skillopt" / "proposer.py"]
 
 #: (module alias or None for a bare name, attribute/function name)
 _FORBIDDEN_ATTRS = {("nn_edits", "apply"), ("nn_edits", "apply_many"),

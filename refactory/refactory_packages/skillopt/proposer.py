@@ -70,6 +70,7 @@ from typing import Any, Callable
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.edits import SKILLOPT_PATCH_CONFIG
 from refactory_dsh.optim import Candidate, Proposal, candidate_id
+from refactory_dsh.optim.base import _apply_via_code
 from refactory_dsh.outerloop import train_batch_seed
 
 from refactory_packages.skillopt import analysts, merge, prompts, schedule
@@ -95,6 +96,12 @@ TARGET_NOT_IN_SECTION = "skipped_target_not_in_section"
 AMBIGUOUS_SECTION = "skipped_ambiguous_section"
 #: The edit kinds that address text by a target (``nn.edits`` set_knob patches).
 TARGET_KINDS = ("replace", "delete", "insert_after", "insert_before")
+#: Status (and refusal code) of an edit on a candidate that carries no code: an edit
+#: is a patch to the harness's code, so there is nothing to apply it to.
+CODE_SOURCE = "E-code-source"
+#: Why, said as the optimizer says it (``Optimizer.propose_valid``).
+CODE_SOURCE_MESSAGE = ("this candidate carries no source code, so the edit has nothing to "
+                       "patch (edits change the harness's code, never its graph)")
 
 
 class SkillOptProposer:
@@ -236,7 +243,11 @@ class SkillOptProposer:
         """
         if not self.multi:
             return [(self.knob, list(range(len(ranked))))], []
-        state = parent.state
+        if not parent.source:
+            # No code to patch, so no edit can apply (``attempt_patch`` refuses the step).
+            return [], [_refusal(index, _op_to_kind(edit) if isinstance(edit, dict) else edit,
+                                 CODE_SOURCE) for index, edit in enumerate(ranked)]
+        state, source, run_inputs = parent.state, parent.source, dict(parent.run_inputs or {})
         routed: dict[str, list[int]] = {name: [] for name in self.knobs}
         refused: list[dict[str, Any]] = []
         for index, edit in enumerate(ranked):
@@ -249,7 +260,9 @@ class SkillOptProposer:
                 continue
             routed[name].append(index)
             try:
-                state = nn_edits.apply(self.patch([edit], parent, "", knob=name).edit, state)
+                state, source, run_inputs, _ = _on_code(
+                    self.patch([edit], parent, "", knob=name).edit, parent,
+                    state, source, run_inputs)
             except nn_edits.EditError:
                 # ``Run.attempt`` refuses that knob's patch the same way.
                 pass
@@ -275,14 +288,20 @@ class SkillOptProposer:
         Seam: a structural edit (typed blocks) would be attempted here, after the
         text patches and at most one per round (:meth:`structural_proposal`).
         """
+        if not parent.source:
+            # An edit is a patch to the harness's code; refused as ``Run.attempt`` does.
+            return [f"{CODE_SOURCE}: {CODE_SOURCE_MESSAGE}"], None
         if not self.multi:
             proposal = self.patch(ranked, parent, rationale)
             outcome = run.attempt(proposal, parent)
             if isinstance(outcome, list):
                 if not only_noop(outcome):
                     return outcome, None
-                reports: list[dict[str, Any]] = []
-                nn_edits.apply(proposal.edit, parent.state, edit_reports=reports)
+                try:
+                    reports = _on_code(proposal.edit, parent, parent.state, parent.source,
+                                       parent.run_inputs)[3]
+                except nn_edits.EditError:
+                    reports = []
                 return outcome, reports[0] if reports else None
             return outcome, outcome.edit_reports[-1] if outcome.edit_reports else None
 
@@ -304,7 +323,8 @@ class SkillOptProposer:
         for name, proposal, indices in proposals:
             knob_reports: list[dict[str, Any]] = []
             try:
-                after = nn_edits.apply(proposal.edit, current.state, edit_reports=knob_reports)
+                after, _, _, knob_reports = _on_code(proposal.edit, current, current.state,
+                                                     current.source, current.run_inputs)
             except nn_edits.EditError:
                 after = None  # ``run.attempt`` below refuses it and says why
             rows = knob_reports[0]["outcomes"] if knob_reports else []
@@ -388,11 +408,7 @@ class SkillOptProposer:
         proposal = self.set_text(new_value, parent, "slow update guidance")
         if not self.multi:
             return proposal, new_value
-        state = {**parent.state, "knobs": {
-            **parent.state.get("knobs", {}),
-            self.knob: {**parent.state["knobs"][self.knob], "value": new_value},
-        }}
-        return proposal, composite(state, self.knobs)
+        return proposal, composite(parent.state, self.knobs, values={self.knob: new_value})
 
     # ── minibatches ────────────────────────────────────────────────────────
 
@@ -860,14 +876,17 @@ def composite_header(state: dict[str, Any]) -> str:
     )
 
 
-def composite(state: dict[str, Any], knobs: tuple[str, ...] | list[str]) -> str:
+def composite(state: dict[str, Any], knobs: tuple[str, ...] | list[str],
+              *, values: dict[str, str] | None = None) -> str:
     """The one document SkillOpt sees for several text knobs (module docstring):
     the header, then each knob's text verbatim under its SECTION line, separated by
-    a blank line. The last knob's text ends the document."""
+    a blank line. The last knob's text ends the document. ``values`` gives a knob's
+    text in place of the one ``state`` holds."""
     parts = [composite_header(state)]
     for name in knobs:
         line = SECTION_LINE.format(knob=name, use=section_use(state, name))
-        parts.append(f"{line}\n{_value(state, name)}")
+        text = (values or {}).get(name, _value(state, name))
+        parts.append(f"{line}\n{text}")
     return "\n\n".join(parts)
 
 
@@ -947,6 +966,7 @@ _REFUSAL_MESSAGES = {
     TARGET_NOT_IN_SECTION: ("the target is not in section {section!r}; it occurs in: "
                             "{sections}"),
     UNKNOWN_SECTION: "section {section!r} is not one of the sections: {sections}",
+    CODE_SOURCE: CODE_SOURCE_MESSAGE,
 }
 #: A named edit whose target is in no section's text: across a section boundary,
 #: in the header or in a SECTION line.
@@ -967,7 +987,27 @@ def _held_duplicate(run: Any, reasons: list[str], proposal: Proposal,
     if not all(str(reason).startswith("E-duplicate") for reason in reasons):
         return None
     try:
-        state = nn_edits.apply(proposal.edit, parent.state)
+        state = _on_code(proposal.edit, parent, parent.state, parent.source,
+                         parent.run_inputs)[0]
     except nn_edits.EditError:
         return None
     return run.candidate(candidate_id(state))
+
+
+def _on_code(
+    edit: dict[str, Any], candidate: Candidate, state: dict[str, Any], source: str,
+    run_inputs: dict[str, Any] | None,
+) -> tuple[dict[str, Any], str, dict[str, Any], list[dict[str, Any]]]:
+    """``edit`` applied as a patch to ``source`` (``candidate``'s code, or that code
+    after earlier edits, building ``state`` with ``run_inputs``), exactly as
+    ``Run.attempt`` applies it: ``(state, source, run_inputs, edit reports)`` after it.
+
+    Raises ``nn_edits.EditError`` when the patch is refused, and ``E-code-source`` when
+    there is no code: the proposer plans on the code, never by editing graph data.
+    """
+    if not source:
+        raise nn_edits.EditError(CODE_SOURCE_MESSAGE, code=CODE_SOURCE)
+    state, source, reports, run_inputs = _apply_via_code(
+        edit, state, source, candidate.class_name, candidate.package,
+        knob_values=dict(run_inputs or {}) or None, source_file=candidate.source_file)
+    return state, source, dict(run_inputs or {}), reports
