@@ -215,7 +215,7 @@ def test_without_the_switch_the_builder_is_told_of_no_spec(worlds, runtime):
     assert "## The code spec" not in _prompts(world, "emit")[0]
     assert not _facts(world).get("codespec_card")
     assert "Code spec" not in str(_facts(world).get("design_card") or "")
-    assert "Do not read `codespec/`" not in _prompts(world, "verifier")[0]
+    assert not _prompts(world, "verifier"), "verifier removed from design mode"
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
