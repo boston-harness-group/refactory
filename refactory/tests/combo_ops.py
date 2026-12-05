@@ -1,4 +1,4 @@
-"""Node callables for ``test_search_combo``'s toy mode."""
+"""Node callables for ``test_search_combo``'s toy mode (tests/combo_mode.py)."""
 from __future__ import annotations
 
 from typing import Any
