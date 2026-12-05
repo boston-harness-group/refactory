@@ -27,7 +27,7 @@ import pytest
 
 import structure_fuzz as sf
 import structure_fuzz_graphs as fg
-from refactory_dsh import snippet
+from refactory_dsh import snippet, workspace
 from conftest import patch_core_op
 from refactory_dsh.nn import core_ops
 from refactory_dsh.nn import edits as nn_edits
@@ -44,6 +44,11 @@ pytestmark = pytest.mark.graph_reference
 
 CODE = snippet.available()[0]
 needs_code = pytest.mark.skipif(not CODE, reason="no code-node sandbox on this machine")
+#: A tool step with a workspace of its own runs only where something can confine its
+#: shell (`workspace.confinement`: bubblewrap or Landlock); elsewhere it is refused.
+needs_confinement = pytest.mark.skipif(
+    not workspace.confinement({"worker_backend": "dsh"})[0],
+    reason="nothing on this machine can confine a tool step's own workspace")
 
 
 def _apply(seed: str, edit: Any, state: dict | None = None) -> tuple[sf.Applier, Candidate | list[str]]:
@@ -690,6 +695,7 @@ def test_split_replace_and_merge_run_alike_on_the_walker_and_the_spine(seed, edi
 # ── copies of a step that uses tools ──────────────────────────────────────
 
 
+@needs_confinement
 def test_a_copy_of_a_tool_step_keeps_its_tools_in_a_fresh_workspace_of_its_own():
     applier, out = _ok("fuzz_tool_step", {"edits": [
         {"op": "parallelize", "steps": ["gather"], "copies": 1},

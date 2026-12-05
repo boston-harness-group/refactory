@@ -105,6 +105,15 @@ the structure fuzzer's checker, operator tests that build graphs) and
 `scripts/probe_guard_pattern.py`. No run enters it. `tests/test_code_edits_standalone.py`
 checks that an operator outside that context raises.
 
+A run runs only a state its own code builds. Before a candidate is run (`loop/evaluate.py`,
+and an incident's rerun in `loop/incidents.py`), `code_edits.require_state_from_code` builds
+the candidate's code with its launch values and compares the result with the candidate's
+state (`candidate_id`: graph and knob values). A candidate with no code, or whose state
+differs, raises `StateNotFromCode`: a state edited as data is never run. The build is kept
+per source text, so the check costs a lookup. Tests that need a particular state get it as
+code: `tests/code_candidates.py` renders the state on a subclass of the mode (as `adopt`
+does), or makes a child by a code edit.
+
 ## The root: `Mode` itself (do first)
 
 **Status:** partly done. A mode's graph comes from `build()` and the loop seeds every run from
@@ -210,6 +219,10 @@ create session).
   the same on the demo and the real task.
 
 ## The state dict carries values only (owner, 2026-12-03)
+
+*Status (2026-12-05):* not done. The owner chose the run-time check above first; the full
+values-only format follows after the test fest. Saved states still carry the compiled graph,
+and the check refuses any state the candidate's code does not build.
 
 In the final phase, together with deleting the state-editing path: `state_dict()` holds knob
 **values** only, plus a fingerprint of the code it came from — the PyTorch "weights".
