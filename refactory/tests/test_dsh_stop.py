@@ -42,8 +42,10 @@ _FAKE_DSH = textwrap.dedent("""
         "time.sleep(90)\\n")
     subprocess.Popen([sys.executable, "-c", holder, pid_file, how],
                      start_new_session=how != "group")
+    from refactory_dsh import activity
     while True:
         print("working", flush=True)
+        activity.mark()
         time.sleep(0.2)
 """)
 
