@@ -119,6 +119,30 @@ STAGE_SAYS = {
 }
 
 
+def adversarial_stage_says(ctx: Any) -> str:
+    """A specific message for an adversarial stage failure, with case name and evidence."""
+    from refactory_dsh import adversarial
+
+    receipt = ctx.read_json(adversarial.RECEIPT, {}) or {}
+    findings = [case for case in (receipt.get("cases") or [])
+                if case.get("status") == "finding"]
+    if not findings:
+        return STAGE_SAYS["adversarial"]
+    parts: list[str] = []
+    for case in findings:
+        name = str(case.get("name") or "a case")
+        reason = str(case.get("reason") or "")
+        elapsed = case.get("elapsed_s")
+        evidence: list[str] = []
+        if elapsed is not None:
+            evidence.append(f"{int(elapsed)}s")
+        if case.get("timed_out"):
+            evidence.append("timed out")
+        ev = f" ({', '.join(evidence)})" if evidence else ""
+        parts.append(f"case {name!r}{ev}: {reason}")
+    return "; ".join(parts)
+
+
 def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,
                commit: str = "", source: Path | None = None) -> Path:
     """A project at ``root`` whose package ``name`` is the commit's (or a folder's).

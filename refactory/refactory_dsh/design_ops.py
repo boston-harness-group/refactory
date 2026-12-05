@@ -2796,7 +2796,12 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
         "duration_s": elapsed, "timings": [], "stage": stage}
-    unparsed = "" if result.ok else package_check.STAGE_SAYS.get(stage, f"the package check failed at {stage}")
+    if result.ok:
+        unparsed = ""
+    elif stage == "adversarial":
+        unparsed = package_check.adversarial_stage_says(ctx)
+    else:
+        unparsed = package_check.STAGE_SAYS.get(stage, f"the package check failed at {stage}")
     return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
                               unparsed=unparsed, prev_record=prev_record,
                               saved_base_unavailable=saved_base_unavailable, attempt=attempt,

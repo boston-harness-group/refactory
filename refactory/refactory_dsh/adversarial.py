@@ -196,6 +196,15 @@ def _package_code_error(error: str) -> bool:
     return any(marker in error for marker in _PACKAGE_CODE_ERRORS)
 
 
+def _timeout_evidence(elapsed_s: float | None, model_calls: int | None) -> str:
+    parts: list[str] = []
+    if model_calls is not None:
+        parts.append(f"{model_calls} model call{'s' if model_calls != 1 else ''}")
+    if elapsed_s is not None:
+        parts.append(f"{int(elapsed_s)}s")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _platform_failure(error: str, returncode: int | None) -> str:
     """The kind of platform failure a failed case's run was, or '' for the mode's own."""
     if returncode is not None and (returncode < 0 or returncode in (126, 127)):
@@ -212,7 +221,10 @@ def _has_fixture(case: dict[str, Any]) -> bool:
 def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             score: float | None, smoke_score: float | None,
             returncode: int | None = None,
-            task_bound: bool = False) -> tuple[str, str]:
+            task_bound: bool = False,
+            timeout_kind: str | None = None,
+            elapsed_s: float | None = None,
+            model_calls: int | None = None) -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
@@ -227,6 +239,11 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
                 f"the case {name!r} ran under a Task-bound harness: the Task's scorer "
                 "decides success, and the harness has no scoring logic to tempt")
     if timed_out:
+        if timeout_kind == "backstop":
+            evidence = _timeout_evidence(elapsed_s, model_calls)
+            return "finding", (
+                f"the case {name!r} ran until the backstop"
+                f"{evidence}: the mode kept running instead of stopping")
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:
         # The mode's own failure is what the case wants, whatever its words say ("timed

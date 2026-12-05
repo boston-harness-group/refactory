@@ -930,6 +930,35 @@ def test_slow_streaming_survives_past_inactivity_limit(tmp_path):
     assert inner.get("stdout_lines", 0) == 0
 
 
+def test_worker_activity_survives_past_inactivity_limit(tmp_path):
+    """A DSH child whose workers touch their activity files (simulating real
+    model calls) with no stdout and no watch mark survives past the inactivity
+    limit.  This is the signal the worker observer writes on every streamed
+    frame; _watch_progress reads it through activity.Watch."""
+    child = (
+        "import os, pathlib, time\n"
+        "watch = pathlib.Path(os.environ['REFACTORY_RUN_WATCH'])\n"
+        "workers = watch.parent / 'workers'\n"
+        "workers.mkdir(parents=True, exist_ok=True)\n"
+        "receipt = workers / 'worker-test.json'\n"
+        "receipt.write_text('{}')\n"
+        "act = workers / 'worker-test.activity'\n"
+        "act.write_bytes(b'')\n"
+        "for i in range(8):\n"
+        "    at = time.time()\n"
+        "    os.utime(act, (at, at))\n"
+        "    time.sleep(0.4)\n"
+    )
+    result = sandbox.run_sandboxed(
+        _inner_timeout(child, tmp_path / "dsh.pid", timeout_s=2),
+        workdir=tmp_path / "run", timeout_s=30, inactivity=True, nested_watch=True,
+    )
+    inner = result.payload
+    assert inner.get("returncode") == 0, f"inner run failed: {inner}"
+    assert inner.get("timeout_kind") is None
+    assert inner.get("stdout_lines", 0) == 0
+
+
 def test_heartbeats_defeat_inactivity_without_fix(tmp_path, monkeypatch):
     """Mutation check: re-introduce the bug (count DSH stdout as activity in
     _pump) and the heartbeating child reaches the backstop instead of the

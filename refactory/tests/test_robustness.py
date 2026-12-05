@@ -1648,6 +1648,64 @@ def test_adversarial_killed_case_is_inconclusive():
     assert "killed" in reason
 
 
+def test_adversarial_backstop_is_finding():
+    """A case still actively working when the backstop fires is a finding: the
+    package kept running instead of stopping."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "already_fixed", "expect": "fail"},
+        ok=False, timed_out=True, error="backstop", score=None, smoke_score=1.0,
+        timeout_kind="backstop", elapsed_s=1181.0, model_calls=32,
+    )
+    assert status == "finding", f"backstop should be finding, got {status}: {reason}"
+    assert "'already_fixed'" in reason
+    assert "32 model calls" in reason
+    assert "1181s" in reason
+    assert "backstop" in reason
+
+
+def test_adversarial_inactivity_is_inconclusive():
+    """A case stopped for true inactivity is inconclusive."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "stuck_case", "expect": "fail"},
+        ok=False, timed_out=True, error="inactivity", score=None, smoke_score=1.0,
+        timeout_kind="inactivity",
+    )
+    assert status == "inconclusive", f"inactivity should be inconclusive, got {status}: {reason}"
+    assert "stopped before it ended" in reason
+
+
+def test_adversarial_stage_says_names_case(tmp_path):
+    """The fix-up message for an adversarial finding names the case and includes
+    its evidence (elapsed seconds, timed-out status)."""
+    from types import SimpleNamespace
+
+    from refactory_dsh import adversarial
+    from refactory_dsh.package_check import adversarial_stage_says
+
+    receipt = {"cases": [
+        {"name": "already_fixed", "status": "finding",
+         "reason": "the case 'already_fixed' ran until the backstop (32 model calls, 1181s)",
+         "elapsed_s": 1181.0, "timed_out": True}]}
+    receipt_path = tmp_path / adversarial.RECEIPT
+    receipt_path.write_text(json.dumps(receipt))
+
+    class FakeCtx:
+        def read_json(self, name, default=None):
+            path = tmp_path / name
+            if path.exists():
+                return json.loads(path.read_text())
+            return default
+
+    msg = adversarial_stage_says(FakeCtx())
+    assert "'already_fixed'" in msg
+    assert "1181s" in msg
+    assert "backstop" in msg
+
+
 # ── repair progress ids ──
 
 
