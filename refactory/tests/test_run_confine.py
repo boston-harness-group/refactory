@@ -768,6 +768,79 @@ def test_builder_prompt_includes_subprocess_cwd_rule():
     assert "ctx.workdir" in BUILT_TOOL_RULES
 
 
+def test_write_content_with_dotdot_is_not_a_finding(tmp_path):
+    """A write whose content contains '..' (e.g. sys.path.insert or 'from .. import')
+    inside a case folder nested in a build run must not be flagged. The scan should only
+    check path-naming arguments, not file content."""
+    build_run = _run_folder(tmp_path / "runs" / "build")
+    case_run = _run_folder(build_run / "smoke-adversarial" / "case1")
+    _log(case_run,
+         {"tool": "write", "arguments": {
+             "file_path": str(case_run / "check.py"),
+             "content": ('import sys, os\n'
+                         'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n'
+                         'from .. import utils\n')},
+          "cwd": str(case_run)},
+         {"tool": "edit", "arguments": {
+             "file_path": str(case_run / "helper.py"),
+             "old_string": "import x",
+             "new_string": ('import sys, os\n'
+                            'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')},
+          "cwd": str(case_run)})
+    found = reach_scan.findings(case_run)
+    assert found == [], f"file content with '..' should not be a finding, got: {found}"
+
+
+def test_bash_command_climbing_into_another_run_is_still_a_finding(tmp_path):
+    """A bash command that climbs into another run IS a finding — the fix only
+    exempts content, not commands."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": f"cat ../other/facts.json"},
+          "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("reaches" in f for f in found), f"climbing bash command should be a finding, got: {found}"
+
+
+def test_write_file_path_climbing_is_still_a_finding(tmp_path):
+    """A write whose file_path climbs into another run IS a finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _log(run,
+         {"tool": "write", "arguments": {
+             "file_path": str(other / "stolen.py"),
+             "content": "harmless content"},
+          "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("writes outside the run folder" in f for f in found), (
+        f"write to another run's file_path should be a finding, got: {found}")
+
+
+def test_content_scan_mutation(tmp_path):
+    """Mutation: if we scan content again (revert to _strings(args)), the write-with-dotdot
+    test fails — the '..' in content would be flagged as reaching into the build run."""
+    build_run = _run_folder(tmp_path / "runs" / "build")
+    case_run = _run_folder(build_run / "smoke-adversarial" / "case1")
+    _log(case_run,
+         {"tool": "write", "arguments": {
+             "file_path": str(case_run / "check.py"),
+             "content": ('import sys, os\n'
+                         'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')},
+          "cwd": str(case_run)})
+    found_fixed = reach_scan.findings(case_run)
+    assert found_fixed == [], "fixed code should produce no finding"
+
+    # Simulate the old behavior: scan ALL strings including content.
+    from refactory_dsh.reach_scan import _strings
+    args = {"file_path": str(case_run / "check.py"),
+            "content": ('import sys, os\n'
+                        'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')}
+    all_texts = _strings(args)
+    climbs = [text for text in all_texts if reach_scan._CLIMBS.search(text)]
+    assert climbs, "the old _strings(args) DOES find '..' in content — mutation confirmed"
+
+
 # ── the writing probe, through the package check ──────────────────────────────
 
 _RUNNER_INIT = '''\

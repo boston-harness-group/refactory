@@ -119,6 +119,38 @@ def _strings(value: Any) -> list[str]:
     return []
 
 
+#: Argument keys that name paths or commands — scan these for climbing/absolute paths.
+#: Never the content a write or edit puts in a file: what a file's code does at run time
+#: is covered when that code runs (the fence and the sandbox log the real calls).
+_PATH_KEYS = frozenset(("file_path", "path", "paths", "pattern", "glob", "cwd", "command"))
+_CONTENT_KEYS = frozenset(("content", "old_string", "new_string"))
+
+
+def _path_strings(args: dict[str, Any]) -> list[str]:
+    """Extract strings only from argument keys that name paths or commands."""
+    found: list[str] = []
+    for key, value in args.items():
+        if key in _CONTENT_KEYS:
+            continue
+        if isinstance(value, dict):
+            if key == "edits":
+                for edit_entry in (value.values() if isinstance(value, dict) else value):
+                    if isinstance(edit_entry, dict):
+                        for sub_key, sub_value in edit_entry.items():
+                            if sub_key not in _CONTENT_KEYS:
+                                found.extend(_strings(sub_value))
+                continue
+        if isinstance(value, list) and key == "edits":
+            for edit_entry in value:
+                if isinstance(edit_entry, dict):
+                    for sub_key, sub_value in edit_entry.items():
+                        if sub_key not in _CONTENT_KEYS:
+                            found.extend(_strings(sub_value))
+            continue
+        found.extend(_strings(value))
+    return found
+
+
 def _resolved(raw: str) -> Path:
     try:
         return Path(raw).resolve()
@@ -197,7 +229,7 @@ def findings(run: Path) -> list[str]:
             if not _inside(target, run):
                 add(f"{entry['tool']} {args['file_path']} writes outside the run folder")
                 continue
-        for text in _strings(args):
+        for text in _path_strings(args):
             raws = [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
             for raw in raws:
                 path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
