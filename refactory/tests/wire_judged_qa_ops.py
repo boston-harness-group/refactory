@@ -32,13 +32,6 @@ def _once(ctx: Any, name: str) -> bool:
     return True
 
 
-def stub_rerun_probes(ctx: Any) -> dict[str, Any]:
-    _log_visit(ctx, "rerun_probes")
-    ctx.write_text("reviews/probe-results.md", "no probes\n")
-    ctx.write_json("reviews/probe-results.json", {"probes": []})
-    return {"probe_results": "no probes"}
-
-
 def stub_synthesize_qa(ctx: Any) -> dict[str, Any]:
     _log_visit(ctx, "synthesize_qa")
     ctx.write_text("reviews/qa-synthesized.md", "synthesized\n")
