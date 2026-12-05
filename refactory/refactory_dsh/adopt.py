@@ -482,8 +482,9 @@ def _absolute_imports(source: str, package: str) -> str:
         module = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
         text = ast.unparse(ast.ImportFrom(module=module, names=node.names, level=0))
         start, end = node.lineno - 1, node.end_lineno - 1  # type: ignore[operator]
-        head = lines[start][:node.col_offset]
-        tail = lines[end][node.end_col_offset:]
+        # ast's columns count UTF-8 bytes.
+        head = lines[start].encode()[:node.col_offset].decode()
+        tail = lines[end].encode()[node.end_col_offset:].decode()
         lines[start:end + 1] = [head + text + tail]
     return "".join(lines)
 
