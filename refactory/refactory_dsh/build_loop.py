@@ -20,8 +20,9 @@ check (``acceptance`` ``package``, `package_check`) and the install
 
 Public reusable blocks
 ~~~~~~~~~~~~~~~~~~~~~~
-``wire_judged_qa`` — a subgraph builder that adds the QA-judging nodes (``rerun_probes``
-through ``gate_judges``: one judge, ``overwatch``, and its gate, C62) and their internal and boundary edges to a graph, alongside ``wire_reviews``
+``wire_judged_qa`` — a subgraph builder that adds the QA-judging nodes
+(``synthesize_qa`` through ``gate_judges``: one judge, ``overwatch``, and its gate, C62)
+and their internal and boundary edges to a graph, alongside ``wire_reviews``
 (``authoring_evidence``).
 """
 
@@ -374,8 +375,7 @@ DISMISSED_SHAPE = (
     '"dismissed": [{"finding_id": "<its id under Findings to account for>", '
     '"source": "<the review>", "finding": "<what it said, quoted as written>", '
     '"why": "<why it does not hold, or is not a finding>", "rerun": "<the command you re-ran '
-    'and what it showed>", "demoted_to": "", "not_a_finding": false, "probe": "", '
-    '"conflicts_with": ""}]'
+    'and what it showed>", "demoted_to": "", "not_a_finding": false}]'
 )
 
 #: A judge may not throw away a reviewer's core finding on its say-so (C52 follow-up,

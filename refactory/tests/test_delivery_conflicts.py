@@ -1199,9 +1199,8 @@ def test_two_runs_conflict_reloop(github, tmp_path, monkeypatch):
     reloop_answers = [
         resolution_emit,
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
 
     run2 = tmp_path / "run2"
     model = FakeModel(_answers(render({"tool.py": "print('built')\n",

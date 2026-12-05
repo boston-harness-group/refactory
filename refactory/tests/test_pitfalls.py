@@ -18,7 +18,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
-    VERIFICATION_ANSWER,
     render,
 )
 
@@ -386,8 +385,7 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
             "category": "pinning_tests",
             "evidence": "brief.json",
             "prescription": "the brief asks for tests but none exist yet",
-        },
-    ])
+        }])
     design_doc = (
         "# Do the thing\n\n"
         "## Summary\n\nFix it properly.\n\n"
@@ -418,9 +416,8 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
         design_doc,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
     result = DesignMode().run(
         tmp_path / "run",
         model=FakeModel(answers),

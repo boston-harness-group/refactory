@@ -21,7 +21,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER,
-                           VERIFICATION_ANSWER, FakeModel, git_repo, overwatch_judgment,
+                           FakeModel, git_repo, overwatch_judgment,
                            render)
 
 BESIDE = "## The check runs beside this review"
@@ -616,7 +616,7 @@ def test_the_check_beside_the_reviews_runs_in_its_own_copy(tmp_path, monkeypatch
 IN_COPY = 'case "$(basename "$(pwd)")" in check-*) true;; *) false;; esac'
 STUB_EMIT = "Write the artifact `stub_install`"
 STUB_FRONT = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER]
-STUB_REVIEWS = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+STUB_REVIEWS = ["code review: ok", "qa: ok"]
 PACKAGE = '{"name": "stub-test", "dependencies": {}}\n'
 UPDATED = render({"app.py": "print('updated')\n"})
 #: A long installer error: the draft keeps 500 characters of what the check said.
@@ -775,8 +775,7 @@ def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
     # Killed: two preparations, each run twice, as the sandbox reruns a signal death once.
     ("kill -9 $$", {}, "was killed by signal 9", "in the check copy, twice", 4),
     ("sleep 40", {"check_timeout_s": 3}, "did not finish (stopped at its time limit)",
-     "in the check copy (once: not retried after a timeout)", 1),
-], ids=["killed", "timed-out"])
+     "in the check copy (once: not retried after a timeout)", 1)], ids=["killed", "timed-out"])
 def test_a_killed_or_timed_out_copy_setup_ends_in_a_draft_on_the_spine(
         tmp_path, monkeypatch, body, knobs, how, where, runs):
     """The spine: a ``setup`` killed by a signal, or silent past its inactivity limit, in the
@@ -887,8 +886,7 @@ def test_a_setup_the_change_breaks_goes_to_the_builder_on_the_spine(tmp_path, mo
     # Only the PID differs between the base's run and the attempt's.
     "f'registry down (pid {os.getpid()})'",
     # Only the HOME differs: each side's check runs with a HOME of its own.
-    "f'cannot write {os.environ[\"HOME\"]}/.cache/tool'",
-], ids=["same-text", "pid", "home"])
+    "f'cannot write {os.environ[\"HOME\"]}/.cache/tool'"], ids=["same-text", "pid", "home"])
 def test_a_setup_failing_the_same_way_on_the_base_ends_in_a_draft(tmp_path, says):
     """The walker: the base's tool.py already fails setup (exit 3); the change only adds a
     comment to tool.py and it fails the same way, its message differing at most in a PID

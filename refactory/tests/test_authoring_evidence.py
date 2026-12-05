@@ -33,8 +33,8 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
         # On design's build loop the run's self-check runs the package on the brief's
         # samples before any review (`design_ops._package_self_check`): the failing attempt
         # goes back to the builder as a fix-up, and only the fixed one is reviewed.
-        from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS, VERIFICATION_ANSWER
-        reviews = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER]
+        from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS
+        reviews = [*REVIEW_ANSWERS[:2]]
         answers = [*create_script(name, [])[:3], render(bad), render(good), *reviews,
                    OVERWATCH_PASS]
     client = FakeModel(answers)
@@ -80,8 +80,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     ("missing provider credentials", False, "unavailable"),
     ("worker timed out", True, "uncertain"),
     ("cancelled by user", False, "cancelled"),
-    ("token budget exhausted", False, "resource_exhausted"),
-])
+    ("token budget exhausted", False, "resource_exhausted")])
 def test_unrepairable_validation_does_not_recode(tmp_path, monkeypatch, error, timed_out, kind):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     mode = CreateFastMode()
@@ -654,8 +653,7 @@ def test_overwatch_audit_refuses_clause_with_no_evidence(tmp_path):
                 {"clause": "descendants(container, continuation)",
                  "evidence": [{"path": "artifact/answer.txt", "detail": "checked"}]},
                 {"clause": "skipping retry edges",
-                 "evidence": []},
-            ]
+                 "evidence": []}]
             break
     ctx.write_json(evidence.AUDIT, audit)
     problems = evidence.audit_problems(ctx)
@@ -892,7 +890,7 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     from refactory_dsh.budgets import RunBudget
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import VERIFICATION_ANSWER, overwatch_judgment
+    from tests_support import overwatch_judgment
 
     # The build (60 tokens), then the review round on design's loop (5 each: two reviews,
     # the verifier and the overwatch), whose redo would need a second
@@ -902,7 +900,7 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
                                                  "kind": "defect", "severity": "high", "breaks": "ask"}])
     answers = [*create_script("full_reserved", [])[:3], render(good_files("full_reserved")),
                "BLOCKING: ops.py: intentional check defect\n\ncode review passed", "QA passed",
-               VERIFICATION_ANSWER, redo]
+               redo]
 
     class MeteredModel(FakeModel):
         def with_budget(self, budget):

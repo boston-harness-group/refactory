@@ -293,8 +293,7 @@ def test_a_touched_file_failure_the_targeted_base_has_is_charged_without_signatu
     # The same failure at the same place: inherited.
     (TEST_OLD + "\n\ndef test_more():\n    pass\n", False),
     # The edit moved where it fails: its signature differs, so it is the change's.
-    ("import os\n\n" + TEST_OLD, True),
-])
+    ("import os\n\n" + TEST_OLD, True)])
 def test_the_self_check_compares_a_touched_files_failure_by_signature(tmp_path, touched,
                                                                        charged):
     """The attempt edits the pre-existing failure's file and it still fails: inherited
@@ -441,7 +440,7 @@ def test_check_to_gate_on_the_walker(tmp_path):
 
     repo = _graph_target(tmp_path)
     fixed = render({"data.txt": "one\n", "extra.txt": "x\n"})
-    reviews = [*T.REVIEW_ANSWERS[:2], T.VERIFICATION_ANSWER, T.REVIEW_ANSWERS[2]]
+    reviews = [*T.REVIEW_ANSWERS[:2], T.T.REVIEW_ANSWERS[2]]
     model = FakeModel([*T._answers(_breaks_data()), fixed, *reviews])
     result = T._design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error

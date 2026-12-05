@@ -43,7 +43,6 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     SCOPED_RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     FakeModel,
     git,
     git_repo,
@@ -75,7 +74,7 @@ def _asked(prompts: list[str], step: str) -> list[str]:
 
 def _build(emit: dict[str, str]) -> list[str]:
     """What a run answers after its gate: the code, then the reviews and the judges."""
-    return [render(emit), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+    return [render(emit), *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _refine(url: str) -> dict[str, str]:
@@ -182,8 +181,7 @@ def test_a_light_refine_relooped_at_its_gate_keeps_the_pull_request_in_the_next_
     ledger.note("correction", "RELOOP-NOTE: put the printing in a function")
     second = FakeModel([
         '{"scope": "approach", "reason": "approach change"}',  # classify_reloop
-        "REVISED-PLAN-FROM-THE-NOTE", DESIGN_DOC_ANSWER,
-    ])
+        "REVISED-PLAN-FROM-THE-NOTE", DESIGN_DOC_ANSWER])
     again = DesignMode.resume(run, model=second)
     assert again.gate_stop == "gate_strategy", (again.error, again.gate_stop)
     assert _steps(second.prompts) == {**LIGHT, "synthesize": 1}
@@ -198,8 +196,7 @@ def test_a_light_refine_relooped_at_its_gate_keeps_the_pull_request_in_the_next_
     Ledger(run).verdict("gate_strategy", "proceed")
     third = FakeModel([
         "Applied corrections: put the printing in a function.",
-        *_build({"tool.py": "def main():\n    print('one')\n\n\nmain()\n"}),
-    ])
+        *_build({"tool.py": "def main():\n    print('one')\n\n\nmain()\n"})])
     done = DesignMode.resume(run, model=third)
     assert done.exit_ok, done.error
     assert _steps(third.prompts)["research"] == 0
@@ -211,8 +208,7 @@ def test_non_refine_unchanged(tmp_path):
     repo = git_repo(tmp_path / "repo")
     model = FakeModel([
         RESEARCH_ANSWER, "one plan",
-        DESIGN_DOC_ANSWER, *_build({"tool.py": "def build():\n    print('built')\n"}),
-    ])
+        DESIGN_DOC_ANSWER, *_build({"tool.py": "def build():\n    print('built')\n"})])
     mode = DesignMode()
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False

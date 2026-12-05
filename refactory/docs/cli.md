@@ -211,7 +211,7 @@ When it ends, the run says what it made (`refactory_dsh.ending`). A finished cre
 refactory: finished -- built the package wordcount (wordcount/count), installed at <project>/.factory/packages/wordcount
   Run it: cd <project> && refactory ceo wordcount/count --knob path=<file>
   Results: each run writes to <project>/.factory/interactive/wordcount-count/ (--workdir picks another folder); its README (...) lists the outputs
-  Checks: self-check passed on attempt 1 · the check passed · the verifier passed it · smoke score 1.0
+  Checks: self-check passed on attempt 1 · the check passed · smoke score 1.0
   The run's full report: <run>/.refactory/final-report.md
 ```
 

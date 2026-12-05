@@ -954,8 +954,7 @@ def gate_qa(ctx: Any) -> str:
         else:
             refactory_findings = [f for f in non_rq_findings
                                   if f != robustness_notes and f not in correction_problems
-                                  and f != input_changed_finding
-]
+                                  and f != input_changed_finding]
         if refactory_findings:
             refactory_detail = "\n".join(refactory_findings)
             evidence.stop_unrepairable(evidence.failure_kind(refactory_detail), refactory_detail)

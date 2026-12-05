@@ -178,7 +178,7 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
     Its first attempt applied, so it ends as a draft of that attempt (b45a), not a failure."""
     from refactory_dsh.design import DesignMode
     from tests_support import FakeModel, render, RESEARCH_ANSWER, PITFALLS_ANSWER
-    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER
+    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS
     from tests_support import git_repo
 
     repo = git_repo(tmp_path / "repo")
@@ -198,9 +198,8 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
     answers = [
         RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, redo,
-        emission, emission, emission, emission,
-    ]
+        emission, *REVIEW_ANSWERS[:2], redo,
+        emission, emission, emission, emission]
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
@@ -227,7 +226,7 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
     no draft, with the refusal count back at 0."""
     from refactory_dsh.design import DesignMode
     from tests_support import FakeModel, render, RESEARCH_ANSWER, PITFALLS_ANSWER
-    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER
+    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS
     from tests_support import git_repo
 
     repo = git_repo(tmp_path / "repo")
@@ -243,8 +242,7 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
         RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         emit1, emit2, emit3,
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ]
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
@@ -408,14 +406,14 @@ def test_a_design_check_limit_ends_the_walker_run_in_a_check_failing_draft(tmp_p
     not spend an attempt, so at the combined-sendback bound the build loop stops and
     the applied attempt is delivered as a draft marked check failing (b45a)."""
     from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                               RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
+                               RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel,
                                git_repo, render)
 
     repo = git_repo(tmp_path / "repo")
     emits = [render({"tool.py": f"print({i})\n"}) for i in range(12)]
     answers = [RESEARCH_ANSWER, "one plan",
                DESIGN_DOC_ANSWER, *emits,
-               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+               *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     result = _design_mode(check_attempts=2, check_attempt_cap=0).run(
         tmp_path / "run", model=FakeModel(answers), verdicts={"gate_strategy": "proceed"},
         task={"name": "stop_tool", "brief": "a tool", "check": "exit 1", "target": str(repo)})

@@ -35,7 +35,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     SCOPED_RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     FakeModel,
     git_repo,
     render,
@@ -95,8 +94,7 @@ def _fixture_graph() -> dict:
              "community": 0, "norm_label": "any"},
             {"id": "n6", "label": "inner_fn()", "file_type": "function",
              "source_file": "refactory/design_ops.py", "source_location": "L960",
-             "community": 0, "norm_label": "inner_fn"},
-        ],
+             "community": 0, "norm_label": "inner_fn"}],
         "links": [
             {"source": "n2", "target": "n1", "relation": "calls",
              "source_file": "refactory/code_graph.py", "source_location": "L120",
@@ -112,8 +110,7 @@ def _fixture_graph() -> dict:
              "confidence": 1.0},
             {"source": "n1", "target": "n5", "relation": "references",
              "source_file": "refactory/design_ops.py", "source_location": "L959",
-             "confidence": 0.5},
-        ],
+             "confidence": 0.5}],
     }
 
 
@@ -397,8 +394,7 @@ def test_status_json_is_valid_json_after_every_op(tmp_path):
         {"status": "building", "started": 1234},
         {"status": "ready", "nodes": 10, "edges": 20},
         {"status": "failed: timeout"},
-        {"status": "skipped: graphify not installed"},
-    ]:
+        {"status": "skipped: graphify not installed"}]:
         path = tmp_path / "s.json"
         _write_status(path, status_data)
         data = json.loads(path.read_text())
@@ -663,7 +659,7 @@ def _design_run_with_knobs(tmp_path, brief, answers, extra_knobs=None):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+        "code review: ok", "qa: ok", "VERDICT: PASS"]
 
 
 def _graph_paragraph_in(prompt: str) -> bool:
@@ -773,8 +769,7 @@ def test_an_explicit_knob_wins_over_the_settings(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode_id, mode_class", [
     ("default_pack/design", "refactory_dsh.design:DesignMode"),
-    ("default_pack/design_fast", "refactory_dsh.fast:DesignFastMode"),
-])
+    ("default_pack/design_fast", "refactory_dsh.fast:DesignFastMode")])
 def test_every_graph_knob_a_run_is_given_is_declared(tmp_path, monkeypatch, mode_id, mode_class):
     """A setting kept in the shell or the project file must never break a mode that has no graph."""
     import importlib
@@ -957,8 +952,7 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
         _event(700, "code_reviewer", "worker", "budget_exhausted"),
         _event(800, "verifier", "worker", "completed"),
         # Still running when the report reads the log.
-        _event(900, "design", "node_started"),
-    ]) + "\n")
+        _event(900, "design", "node_started")]) + "\n")
     queries = [(150, None, "callers", "ready"), (160, None, "explain", "ready"),
                (350, None, "callers", "ready"), (405, None, "callers", "ready"),
                (420, None, "callers", "failed: timeout"), (660, None, "callers", "ready"),

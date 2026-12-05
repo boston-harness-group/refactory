@@ -30,7 +30,7 @@ from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run import main as node_main
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
+                           RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel,
                            git, git_repo, render)
 
 NAME = "selfcheck_tool"
@@ -90,7 +90,7 @@ PINNED = {
 def _answers(*emits: str) -> list[str]:
     return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -696,7 +696,7 @@ def test_design_fast_and_the_sequential_check_keep_the_dm128_prepass(tmp_path, m
     state["knobs"]["repair_attempts"]["value"] = 2
     fast.load_state_dict(state)
     assert "self_check_fixups" not in state["knobs"] and "self_check_timeout_s" not in state["knobs"]
-    fast.run(tmp_path / "fast", model=FakeModel([FAST_RESEARCH, FAST_DESIGN, bad, good, qa, VERIFICATION_ANSWER]),
+    fast.run(tmp_path / "fast", model=FakeModel([FAST_RESEARCH, FAST_DESIGN, bad, good, qa]),
              verdicts={"gate_strategy": "proceed"},
              task={"name": "fast_tool", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     calls = self_check_fakes.prepass_calls()
@@ -992,8 +992,7 @@ def test_costs_from_record_does_not_split_by_size_and_handles_timed_out(tmp_path
                                 "s": 10.0, "counted": True,
                                 "durations": [
                                     {"test_id": "tests/test_big.py::test_big", "seconds": 8.0},
-                                    {"test_id": "tests/test_small.py::test_small", "seconds": 2.0},
-                                ]}]}]
+                                    {"test_id": "tests/test_small.py::test_small", "seconds": 2.0}]}]}]
     costs_a = test_selection.costs_from_record(entries_a, repo)
     assert costs_a["tests/test_big.py"] == 8.0
     assert costs_a["tests/test_small.py"] == 2.0
@@ -1011,8 +1010,7 @@ def test_costs_from_record_does_not_split_by_size_and_handles_timed_out(tmp_path
                                {"tests": ["tests/test_big.py"], "s": 5.0,
                                 "counted": True,
                                 "durations": [
-                                    {"test_id": "tests/test_big.py::test_big", "seconds": 5.0},
-                                ]}]}]
+                                    {"test_id": "tests/test_big.py::test_big", "seconds": 5.0}]}]}]
     costs_c = test_selection.costs_from_record(entries_c, repo)
     assert costs_c["tests/test_big.py"] == 5.0
 
@@ -1117,8 +1115,7 @@ def test_N10_timings_from_earlier_self_checks_flow_to_selection_ordering(tmp_pat
          "s": 10.1, "counted": True,
          "durations": [
              {"test_id": "tests/test_fast.py::test_fast", "seconds": 0.1},
-             {"test_id": "tests/test_slow.py::test_slow", "seconds": 10.0},
-         ]}
+             {"test_id": "tests/test_slow.py::test_slow", "seconds": 10.0}]}
     ]
     record_path.write_text(json.dumps(modified) + "\n")
     # Second emission: the selection should use the synthetic timings.
@@ -1557,8 +1554,7 @@ def _synthetic(root: Path) -> Path:
         test("leaf", "from pkg import core, engine, leaf"),
         test("leaf_and_feature", "from pkg import engine, feature, leaf", 100),
         test("gone", "from pkg.gone import Z"),
-        test("helped", "import helpers"),
-    ])
+        test("helped", "import helpers")])
     files.update({
         "pkg/__init__.py": "", "pkg/engine.py": "X = 1\n", "pkg/core.py": "C = 1\n",
         "pkg/feature.py": "F = 1\n", "pkg/leaf.py": "Y = 1\n", "pkg/gone.py": "Z = 1\n",
@@ -1996,16 +1992,14 @@ def test_costs_from_record_lower_bound_never_overwrites_finished_time(tmp_path):
     entries_a = [{"timings": [
         {"tests": ["tests/test_x.py"], "s": 5.0, "counted": True,
          "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]},
-        {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True},
-    ]}]
+        {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True}]}]
     costs_a = test_selection.costs_from_record(entries_a, repo)
     assert costs_a["tests/test_x.py"] == 5.0
 
     # (b) Two timed-out entries: 120 s then 80 s → max = 120.
     entries_b = [{"timings": [
         {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True},
-        {"tests": ["tests/test_x.py"], "s": 80.0, "counted": True, "timed_out": True},
-    ]}]
+        {"tests": ["tests/test_x.py"], "s": 80.0, "counted": True, "timed_out": True}]}]
     costs_b = test_selection.costs_from_record(entries_b, repo)
     assert costs_b["tests/test_x.py"] == 120.0
 
@@ -2014,8 +2008,7 @@ def test_costs_from_record_lower_bound_never_overwrites_finished_time(tmp_path):
         {"tests": ["tests/test_x.py"], "s": 10.0, "counted": True,
          "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 10.0}]},
         {"tests": ["tests/test_x.py"], "s": 5.0, "counted": True,
-         "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]},
-    ]}]
+         "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]}]}]
     costs_c = test_selection.costs_from_record(entries_c, repo)
     assert costs_c["tests/test_x.py"] == 10.0
 

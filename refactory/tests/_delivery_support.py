@@ -22,7 +22,7 @@ import delivery_fakes
 from refactory_dsh import cli, console, delivery, nn, projects, worktree
 from refactory_dsh.design import DesignMode
 from refactory_dsh.projects import projects_dir
-from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, render, stub
+from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, render, stub
 
 NAME = "delivered_tool"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
@@ -185,7 +185,7 @@ def _answers(*emits: str) -> list[str]:
     """
     return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -249,9 +249,9 @@ OVERWATCH_JUDGE_MARK = "Write `overwatch-verdict.json`"
 
 
 def _attempt(emission: str, *, overwatch: str | None = None) -> list[str]:
-    """One attempt's answers: the emission, the reviews and the verifier beside the check,
+    """One attempt's answers: the emission, the reviews beside the check,
     then the overwatch's verdict (C62: single judge)."""
-    return [emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER,
+    return [emission, *REVIEW_ANSWERS[:2],
             *([overwatch] if overwatch else [])]
 
 

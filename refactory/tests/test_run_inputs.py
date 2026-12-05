@@ -228,7 +228,7 @@ class Built(MakePass):
 
 def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the_original(
         project, tmp_path):
-    from tests_support import VERIFICATION_ANSWER, FakeModel
+    from tests_support import FakeModel
     from test_target_snapshot import CHECK
 
     fix = (f"===EDIT: app.py===\n{repo_change.SEARCH}\n    return 41\n{repo_change.DIVIDER}\n"
@@ -246,7 +246,7 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
     (root / "mode.py").write_text(_FIX_MODE)
     (root / registry.ORIGIN).write_text('{"run_id": "r", "confined": true}')
     mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
-    model = FakeModel([fix, VERIFICATION_ANSWER])
+    model = FakeModel([fix])
     run = (tmp_path / "run").resolve()
     try:
         result = mode.run(run, model=model, task={"check": CHECK})
@@ -328,8 +328,7 @@ def test_repo_change_target_redo_does_not_rewrite_knob(project, tmp_path):
     ('INPUTS = ("data_dir", "nope")', True, ["names nope, which no mode declares"]),
     ('INPUTS = ("script",)', True, ["leaves out data_dir"]),
     ("INPUTS = [1]", True, ["must be a tuple of knob names"]),
-    ("INPUTS = make()", True, ["must be a literal tuple"]),
-])
+    ("INPUTS = make()", True, ["must be a literal tuple"])])
 def test_the_structure_check_holds_a_new_package_to_its_inputs(tmp_path, text, required, expected):
     (tmp_path / "__init__.py").write_text(f"PACKAGE = None\n{text}\n")
     found = run_inputs.problems(tmp_path, modes={"p/runner": ["data_dir", "script"]},

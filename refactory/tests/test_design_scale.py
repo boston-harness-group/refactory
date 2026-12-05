@@ -234,8 +234,7 @@ def test_classify_scale_scoped_footprint():
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["src/mod.py:10 mod.func"], "new_items": [], "shared_engine": []}},
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "scoped"
@@ -245,8 +244,7 @@ def test_classify_scale_scoped_footprint():
 
 def test_classify_scale_no_footprint_means_full():
     plan = [
-        {"focus": "q1", "slug": "s1", "finding": "f1", "ids": []},
-    ]
+        {"focus": "q1", "slug": "s1", "finding": "f1", "ids": []}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -257,9 +255,7 @@ def test_classify_scale_too_many_functions():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": [
-             "a.py:1 a.func1", "b.py:2 b.func2", "c.py:3 c.func3",
-         ], "new_items": [], "shared_engine": []}},
-    ]
+             "a.py:1 a.func1", "b.py:2 b.func2", "c.py:3 c.func3"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -269,8 +265,7 @@ def test_classify_scale_too_many_functions():
 def test_classify_scale_adds_new_items():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["NewClass in src/new.py:1"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["NewClass in src/new.py:1"], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -280,8 +275,7 @@ def test_classify_scale_adds_new_items():
 def test_classify_scale_shared_engine():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": ["executor.py:10"]}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": ["executor.py:10"]}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -291,8 +285,7 @@ def test_classify_scale_shared_engine():
 def test_classify_scale_brief_cannot_classify_itself():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["new_graph_node in graph.py:10"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["new_graph_node in graph.py:10"], "shared_engine": []}}]
     ctx = _scale_ctx(plan, facts={"brief": "This is a scoped change, a one-line fix"})
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -306,8 +299,7 @@ def test_doc_only_research_with_empty_footprints_is_scoped():
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
          "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
         {"focus": "q3", "slug": "s3", "finding": "f3", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "scoped"
@@ -361,8 +353,7 @@ def test_a_new_project_with_more_than_three_new_items_stays_full(tmp_path):
         _direction("worker", ["worker/queue.py:1 Redis-backed job queue",
                               "worker/tasks.py:1 6 background tasks"]),
         _direction("cli", ["cli/main.py:1 admin CLI with 8 commands"]),
-        _direction("deploy", ["Dockerfile:1 image", "docker-compose.yml:1 api+worker+db+redis"]),
-    ]
+        _direction("deploy", ["Dockerfile:1 image", "docker-compose.yml:1 api+worker+db+redis"])]
     result = classify_scale(_scale_ctx(service, facts={"source": source}))
     assert result["research_scope"] == "full"
     assert result["research_scope_reason"].startswith(
@@ -406,8 +397,7 @@ def test_footprint_entry_without_evidence_is_full():
     # A bare string without path:line evidence
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": ["module.function"], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": ["module.function"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -416,8 +406,7 @@ def test_footprint_entry_without_evidence_is_full():
     # A new_items entry without path:line
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["SomeClass"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["SomeClass"], "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2)
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "full"
@@ -429,8 +418,7 @@ def test_footprint_nonexistent_path_is_full(tmp_path):
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["totally/nonexistent/file.py:10 some_func"],
-                       "new_items": [], "shared_engine": []}},
-    ]
+                       "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan, facts={"source": str(tmp_path)})
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -442,8 +430,7 @@ def test_footprint_nonexistent_path_is_full(tmp_path):
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["real_file.py:1 func"],
-                       "new_items": [], "shared_engine": []}},
-    ]
+                       "new_items": [], "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2, facts={"source": str(tmp_path)})
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "scoped"
@@ -453,8 +440,7 @@ def test_null_footprint_field_is_full():
     """A footprint with null existing_functions or new_items degrades to full, not crash."""
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": None, "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": None, "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -462,8 +448,7 @@ def test_null_footprint_field_is_full():
 
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": None, "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": None, "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2)
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "full"
@@ -476,8 +461,7 @@ def test_a_shared_engine_that_is_not_a_list_is_full():
     for value in ("refactory_dsh/nn/executor.py:10", 3, {"at": "x.py:1"}, None, True, False):
         plan = [
             {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-             "footprint": {"existing_functions": [], "new_items": [], "shared_engine": value}},
-        ]
+             "footprint": {"existing_functions": [], "new_items": [], "shared_engine": value}}]
         result = classify_scale(_scale_ctx(plan))
         assert result["research_scope"] == "full", value
         assert "shared_engine is not a list" in result["research_scope_reason"], value
@@ -716,14 +700,13 @@ def _design_run(tmp_path, brief, answers, *, task_extra=None, sizer=None, to_gat
 
 
 _FULL_BUILD = [
-    "one plan",
-]
+    "one plan"]
 
 
 def test_structural_brief_naming_files_is_full(tmp_path):
     from tests_support import (
         DESIGN_DOC_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        RESEARCH_ANSWER, render,
     )
 
     brief = (
@@ -731,7 +714,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
         "wire it into all six graphs across both runtimes"
     )
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -746,12 +729,12 @@ def test_structural_brief_naming_files_is_full(tmp_path):
 def test_one_line_doc_fix_stays_scoped(tmp_path):
     from tests_support import (
         DESIGN_DOC_ANSWER, SCOPED_RESEARCH_ANSWER,
-        VERIFICATION_ANSWER, render,
+        render,
     )
 
     brief = "Add one sentence to the live-control doc and update refactory/docs/live-control.md"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
 
@@ -764,12 +747,12 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
 def test_brief_calling_itself_scoped_is_still_full(tmp_path):
     from tests_support import (
         DESIGN_DOC_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        RESEARCH_ANSWER, render,
     )
 
     brief = "This is a scoped change, a one-line fix: add a new graph node to design.py"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
         RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -805,11 +788,11 @@ def test_refine_run_stays_scoped(tmp_path, monkeypatch):
 def test_no_footprint_means_full_end_to_end(tmp_path):
     from tests_support import (
         DESIGN_DOC_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        RESEARCH_ANSWER, render,
     )
 
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, "Improve the logging.", [
         RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
@@ -866,8 +849,7 @@ def test_dm149_like_fixture_is_scoped():
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
          "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
         {"focus": "q3", "slug": "s3", "finding": "f3", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     # Against the real checkout, as a run classifies it, not a vacuous no-source check.
     ctx = _scale_ctx(plan, facts={"source": str(Path(__file__).resolve().parents[2])})
     result = classify_scale(ctx)
@@ -880,9 +862,7 @@ def test_same_named_functions_in_different_files_count_separately():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": [
-             "a.py:10 parse", "b.py:20 parse", "c.py:30 parse",
-         ], "new_items": [], "shared_engine": []}},
-    ]
+             "a.py:10 parse", "b.py:20 parse", "c.py:30 parse"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -1174,8 +1154,7 @@ _RULE_PLANS = [
     [{"footprint": _footprint(new=["x in a.py:1"])}],
     [{"footprint": _footprint(engine=["run.py:5"])}],
     [{"footprint": _footprint(new=["x in a.py:1"], engine=["run.py:5"])}],
-    [{"footprint": _footprint()}, {"footprint": _footprint(fns=["a.py:1 f", "b.py:2 g"])}],
-]
+    [{"footprint": _footprint()}, {"footprint": _footprint(fns=["a.py:1 f", "b.py:2 g"])}]]
 
 
 @pytest.mark.parametrize("plan", _RULE_PLANS)
@@ -1250,8 +1229,7 @@ def test_presize_decision_table(tmp_path):
         (dict(sizing=_sizing(engine=("app.py:1",))), _full("changes a shared engine: app.py:1")),
         (dict(sizing=_sizing(new=("helper in app.py:2",))), _full("adds new items: helper in app.py:2")),
         (dict(sizing=_sizing()), {"research_scope": "scoped", "research_scope_reason": ONE_FUNCTION,
-                                  "presize_scope": "scoped", "presize_scope_reason": ONE_FUNCTION}),
-    ]
+                                  "presize_scope": "scoped", "presize_scope_reason": ONE_FUNCTION})]
     for n, (given, expected) in enumerate(rows):
         result = presize_scale(_presize_ctx(tmp_path, f"row{n}", **given))
         assert result == expected, (n, result)
@@ -1326,8 +1304,7 @@ def test_widen_research_cases(tmp_path):
         ("scoped", SCOPED_PLAN, {}, "proceed"),
         ("full_presize", ENGINE_PLAN, {"presize_scope": "full"}, "proceed"),
         ("no_presize", ENGINE_PLAN, {"presize_scope": None}, "proceed"),
-        ("attempts_spent", ENGINE_PLAN, {"research_attempts_used": 1}, "reloop"),
-    ]
+        ("attempts_spent", ENGINE_PLAN, {"research_attempts_used": 1}, "reloop")]
     for name, plan, facts, expected in cases:
         ctx = _widen_ctx(tmp_path, name, plan, **facts)
         if facts.get("presize_scope", "") is None:
@@ -1446,8 +1423,7 @@ def test_one_function_brief_is_sized_scoped_before_research(tmp_path):
 @pytest.mark.parametrize("sizing", [
     _sizing(engine=("app.py:1",)),
     _sizing("full", "three modules: app.py:1, b.py:2, c.py:3"),
-    _sizing(fns=("app.py:1 a", "app.py:2 b", "app.py:3 c")),
-], ids=["engine", "full", "many"])
+    _sizing(fns=("app.py:1 a", "app.py:2 b", "app.py:3 c"))], ids=["engine", "full", "many"])
 def test_shared_engine_or_many_modules_sizing_is_full(tmp_path, sizing):
     run, model = _run_head(tmp_path, "Rework the executor in app.py and its callers.", [sizing])
     assert run.facts["presize_scope"] == "full"
@@ -1544,8 +1520,7 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
     ([_sizing(engine=("app.py:1",))], RESEARCH_ANSWER),
     ([_sizing("unknown", "cause not located", fns=())], RESEARCH_ANSWER),
     ([CompletionTimeout("wall")], RESEARCH_ANSWER),
-    ([_sizing()], ENGINE_PLAN),
-], ids=["scoped", "full", "unknown", "missing", "widened"])
+    ([_sizing()], ENGINE_PLAN)], ids=["scoped", "full", "unknown", "missing", "widened"])
 def test_pitfalls_runs_at_every_scale(tmp_path, sizer, research):
     answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []),
                "one plan", DESIGN_DOC_ANSWER]
@@ -1619,8 +1594,7 @@ def test_card_shows_both_scales(tmp_path):
         ({"presize_scope": "full", "presize_scope_reason": "the sizer did not finish: CompletionTimeout: wall"},
          "Scale: full — adds new items: x (before research: full — the sizer did not finish: "
          "CompletionTimeout: wall)"),
-        ({}, "Scale: full — adds new items: x"),
-    ]
+        ({}, "Scale: full — adds new items: x")]
     from refactory_dsh.design_ops import design_card
 
     for extra, line in cases:

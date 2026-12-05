@@ -780,31 +780,6 @@ def test_the_judge_gets_the_dismissed_shape():
     assert build_loop.DISMISSED_SHAPE in prompt
 
 
-@pytest.mark.parametrize("probe, cleared", [
-    ("reviews/probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    ("./reviews/probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    ("probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    # The bare file name is two cases' here, so it clears neither.
-    ("R1-1.py", []),
-    ("reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
-    ("R2-1.py", ["reviews/probes/R2-1.py"]),
-    ("other/R2-1.py", []),
-    # An absolute path the judge wrote ends in the case's own path.
-    ("/home/someone/run/reviews/probes/R2-1.py", ["reviews/probes/R2-1.py"]),
-    ("/home/someone/run/reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
-])
-def test_a_dismissal_clears_the_case_it_names_never_a_namesake(probe, cleared):
-    """Dismissals are keyed by the case's path, not its file name (C55 v1): a verifier's
-    probe and another case of the same name in another folder are told apart."""
-    failing = [{"where": "reviews/probes/R1-1.py"}, {"where": "reviews/success/R1-1.py"},
-               {"where": "reviews/probes/R2-1.py"}]
-    conflicts = judges.brief_conflicts(judges.Judgment("proceed", dismissed=(
-        {"source": "verifier", "finding": "f", "why": "w", "probe": probe,
-         "conflicts_with": "the other ask"},)))
-    assert [item["where"] for item in failing
-            if judges.conflict_for(item, conflicts, failing) is not None] == cleared
-
-
 def test_a_weakened_test_does_not_cost_a_build_round(tmp_path):
     """A weakened test with breaks='correction' is reported, not sent back.
 

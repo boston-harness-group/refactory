@@ -260,7 +260,6 @@ def _qa_nodes(graph: Graph, *, artifact: bool, design: bool = False, package: bo
         ("fast-report.json", "repair.txt",
          "site-revert-results.json", "correction-audit.json",
          "reviews/finding-sources.json", "reviews/follow-ups.json", "reviews/follow-ups.md")
-        + (("reviews/verification-unresolved.md",) if design else ())
     )
 
     graph.add(Node(

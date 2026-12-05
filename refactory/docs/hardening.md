@@ -3854,10 +3854,12 @@ why, so the finding was neither fixed nor listed.
   itself, one or two live runs (`QA_LIVE_RUN`), and reads the self-check's smoke,
   empty-input and adversarial outputs instead of redoing them. Its scope is bounded by the
   number of runs, never by time.
-- **The verifier is advisory** (`VERIFIER_ADVISORY_NOTE`, `design_ops._probe_items`): a
-  failing probe never sends the build back by itself. It is a follow-up unless the judge
-  keeps it, or the runtime confirmed it on the run's own copies
-  (`confirmed_on_run_copies`, builder L's C50) and the judge set it aside without a re-run.
+- **The verifier and probe pipeline are removed.** Over 51 runs the verifier produced 20
+  dismissed findings and 0 unique catches the other reviewers missed. Its node
+  (`verifier`), the probe rerun (`rerun_probes`), probe gate (`gate_probes`) and probe
+  repair (`repair_probes`) are dropped from create, create_fast, design, design_fast,
+  edit and edit_fast. The fix_pack verifier is unchanged. There is no knob to bring it
+  back.
 - **No early asks judge.** `gate_check` routes on the binding check alone, as before.
 - **One judge** (`overwatch`): the QA judge's duties (what holds the change back, with the
   form rule and the re-test rule of section 33) and the overwatch's (acceptance, the
@@ -3873,7 +3875,7 @@ why, so the finding was neither fixed nor listed.
   once (`read_overwatch`, the `judge_rereads` knob, no builder round); still unaccounted for,
   it goes to the builder as must-fix (`design_ops._kept_findings`). The binding check needs
   no account: a failing check never reaches the judge (`gate_check`).
-- **Agent calls a round:** 7 → 4 (two reviewers, the verifier, the judge), plus the check.
+- **Agent calls a round:** 7 → 3 (two reviewers, the judge), plus the check.
 
 **Tests that hold it.** `test_one_judge.py` (the ids, the accounting, the reread and the
 must-fix after it, the advisory verifier, on the walker), `test_qa_judge.py`,

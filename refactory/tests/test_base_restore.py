@@ -903,7 +903,7 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh.design import DesignMode
     from tests_support import (FakeModel, render, DESIGN_DOC_ANSWER,
-                               RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                               RESEARCH_ANSWER,
                                REVIEW_ANSWERS)
 
     repo = _make_e2e_repo(tmp_path)
@@ -939,8 +939,7 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
         # The first attempt's failing test goes back from the self-check, before any
         # review runs (b41a); the reviews run once, on the second emission.
         first_emit, second_emit,
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ]
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     # Allow enough answers for a two-attempt run
     answers = answers + [""] * 20
 
@@ -972,7 +971,7 @@ def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
     """DesignFastMode: same scenario — goes back to builder, not environment failure."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh.fast import DesignFastMode
-    from tests_support import (FAST_RESEARCH, FAST_DESIGN, FakeModel, render, VERIFICATION_ANSWER)
+    from tests_support import (FAST_RESEARCH, FAST_DESIGN, FakeModel, render)
 
     repo = _make_e2e_repo(tmp_path)
 
@@ -1011,7 +1010,7 @@ def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
         first_emit,                          # first emit (the check fails)
         second_emit,                         # second emit (the check passes)
         FAST_QA,                             # focused QA
-        VERIFICATION_ANSWER,                 # verifier
+        # verifier
     ]
     answers = answers + [""] * 20
 

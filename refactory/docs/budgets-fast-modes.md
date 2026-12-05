@@ -9,7 +9,7 @@ and reviewer fan-out and allow two repairs by default. The existing `create`,
 |---|---|
 | Create fast | Short research → short design (strategy + design.md in one step) → approval gate → one coder emits the package → one QA agent reviews it. Structural admission and canonical runtime smoke remain required. |
 | Edit fast | One coder makes the small revision directly, then one QA agent checks it. No research or design front end. Task bindings, inputs and artifact contracts are preserved; structural admission and canonical smoke remain required; comparison defaults on but `allow_regression=true` skips the original execution/comparison branch. |
-| Design fast | Short research → short design → approval gate → one coder → one QA agent and verifier produce a small checked change: commits on the run's own branch, in a worktree of the repository `target` names or of a new project, as Design works. The required command runs there. |
+| Design fast | Short research → short design → approval gate → one coder → one QA agent produces a small checked change: commits on the run's own branch, in a worktree of the repository `target` names or of a new project, as Design works. The required command runs there. |
 
 Create fast and Design fast share a short front end (`wire_front_end_short`):
 one focused research step (~1 page, covering target structure, pitfalls and

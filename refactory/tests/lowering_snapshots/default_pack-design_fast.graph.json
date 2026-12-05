@@ -180,7 +180,6 @@
         "reviews/finding-sources.json",
         "reviews/follow-ups.json",
         "reviews/follow-ups.md",
-        "reviews/verification-unresolved.md",
         "site-revert-results.json"
       ],
       "blocking": true,

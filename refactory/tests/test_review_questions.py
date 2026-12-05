@@ -330,7 +330,7 @@ def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monke
     spend a repair; fast-report.json records the gap, naming the node and the function."""
     import sys
     from refactory_dsh.fast import DesignFastMode
-    from tests_support import FakeModel, VERIFICATION_ANSWER, git_repo, render
+    from tests_support import FakeModel, git_repo, render
 
     repo = git_repo(tmp_path / "repo")
     bad_qa = json.dumps({
@@ -345,7 +345,7 @@ def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monke
         FAST_RESEARCH, FAST_DESIGN,                              # short front end
         render({"tool.py": "def build():\n    print('built')\n"}),  # emit
         bad_qa,                                                   # focused_qa
-        VERIFICATION_ANSWER,                                      # verifier
+        # verifier
     ])
 
     run = DesignFastMode().run(
@@ -371,12 +371,12 @@ def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
     has no design reviewer to ask them, so the design-review gate lists none and the
     design goes from design to the person's gate."""
     from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
-                               VERIFICATION_ANSWER, render)
+                               render)
 
     run, model = _design_run(tmp_path, [
         RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         render({"tool.py": "def build():\n    print('built')\n"}),
-        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
+        "code review: ok", "qa: ok", "VERDICT: PASS"])
 
     assert run.exit_ok, run.error
     design = next(i for i, p in enumerate(model.prompts)
@@ -395,7 +395,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     import sys
     from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.design import DesignMode
-    from tests_support import (FakeModel, VERIFICATION_ANSWER, RESEARCH_ANSWER,
+    from tests_support import (FakeModel, RESEARCH_ANSWER,
                                PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
                                REVIEW_ANSWERS, git_repo, render)
 
@@ -409,7 +409,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
                      "findings": [], "not_run": []})
 
     # ── DesignFastMode with target (repository change) ──
-    model_repo = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
+    model_repo = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA])
     run_repo = DesignFastMode().run(
         tmp_path / "run_fast_repo", model=model_repo,
         verdicts={"gate_strategy": "proceed"},
@@ -421,7 +421,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
         "repo-change DesignFastMode should have code-change instructions"
 
     # ── DesignFastMode without target (artifact) ──
-    model_art = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
+    model_art = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), QA])
     run_art = DesignFastMode().run(
         tmp_path / "run_fast_art", model=model_art,
         verdicts={"gate_strategy": "proceed"},
@@ -443,7 +443,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     model_dm_repo = FakeModel([
         RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     run_dm_repo = mode_dm.run(
         tmp_path / "run_dm_repo", model=model_dm_repo,
         verdicts={"gate_strategy": "proceed"},
@@ -462,7 +462,7 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     model_dm_art = FakeModel([
         RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     run_dm_art = mode_dm2.run(
         tmp_path / "run_dm_art", model=model_dm_art,
         verdicts={"gate_strategy": "proceed"},
@@ -484,8 +484,7 @@ def test_validate_repo_questions_ignores_entries_outside_the_list():
         {"function": "tool.py::build", "duplicates": "absent: searched for build",
          "callers": "tool.py:3 calls it", "shared_state": "absent: none"},
         {"function": "tests/test_tool.py::test_build", "duplicates": "unique",
-         "callers": "pytest collects it", "shared_state": "none"},
-    ]
+         "callers": "pytest collects it", "shared_state": "none"}]
     assert validate_repo_questions(record, ["tool.py::build"], "code_reviewer") == []
 
 
@@ -510,19 +509,11 @@ def _design_run(tmp_path, answers):
 
 
 def _design_answers(emitted: str, reviews: list[str]) -> list[str]:
-    from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
-                               VERIFICATION_ANSWER)
+    from tests_support import RESEARCH_ANSWER, DESIGN_DOC_ANSWER
 
-    # Interleave VERIFICATION_ANSWER after every 2 reviewer answers
-    # (the verifier runs as the 3rd fork branch in each review round)
-    interleaved: list[str] = []
-    for i, r in enumerate(reviews):
-        interleaved.append(r)
-        if (i + 1) % 2 == 0:
-            interleaved.append(VERIFICATION_ANSWER)
     return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, emitted,
-            *interleaved, "VERDICT: PASS"]
+            *reviews, "VERDICT: PASS"]
 
 
 def test_design_mode_gate_qa_repo_question_advisory_reaches_pr_text(tmp_path, monkeypatch):

@@ -31,7 +31,7 @@ flowchart TD
   B --> C[Materialise: the attempt's commit]
   C --> S{Self-check: structure, then smoke, empty input and cases at once}
   S -->|fails, a fix-up| P
-  S -->|passes| G[Package check beside health, code and adversarial QA and the verifier; same commit: reuses the smoke and the cases]
+  S -->|passes| G[Package check beside code review and adversarial QA; same commit: reuses the smoke and the cases]
   G --> H{gate_check: check, input left as it was}
   H -->|send back, within bound| P
   H --> I[QA judge, then Overwatch]
@@ -145,7 +145,7 @@ its own baseline just before it starts (`input_guard.window_baseline`, in
 `<run>/accept/<attempt>.guard/`), so a reviewer's write made before the smoke starts is
 not blamed on the smoke (one made while it runs is, once). The review round has its own
 window, opened before the reviews start and checked at `gate_check`, and the steps after
-it (the probe rerun, the QA judge and the overwatch) another, checked at
+it (the correction audit and the overwatch) another, checked at
 `gate_judges` (`package_check.window_damage`); each covers the inputs the smoke covers
 (declared inputs by sample or default, input-like folders an undeclared knob defaults to,
 data-node sources). A step that ran the package on the person's input and found it

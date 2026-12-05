@@ -427,7 +427,6 @@ QA_PASS = json.dumps({
                 "status": "pass", "evidence": "the implementation returns the requested literal"}],
     "findings": [], "not_run": ["broad research and full reviewer campaign not requested"],
 })
-VERIFICATION_ANSWER = "No blocking findings.\n\nVERDICT: PASS"
 
 
 class TestScriptedModeRuns:
@@ -453,7 +452,7 @@ class TestScriptedModeRuns:
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
         good = f"===FILE: answer.py===\nassert True\n"
 
-        client = FakeModel([*FAST_FRONT, bad, good, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, good, QA_PASS])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)
@@ -479,7 +478,7 @@ class TestScriptedModeRuns:
 
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
 
-        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)
@@ -504,7 +503,7 @@ class TestScriptedModeRuns:
         # Both attempts produce the same failing code.
         bad = f"===FILE: answer.py===\nassert False, 'test_bar'\n"
 
-        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS, VERIFICATION_ANSWER])
+        client = FakeModel([*FAST_FRONT, bad, bad, QA_PASS])
         state = mode.state_dict()
         state["knobs"]["repair_attempts"]["value"] = 2
         mode.load_state_dict(state)

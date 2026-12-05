@@ -426,8 +426,7 @@ def test_b24ar_backticked_markers_produce_site_what_changed(tmp_path):
     # Open-bracket guard: marker inside an open [left ...] is skipped
     ("file.py:10 [left: mentions [changed] here] — reason", "left", ""),
     # Both guards: inside [left:] and after a quote
-    ('file.py:10 [left: the old code used "[changed]" markers]', "left", ""),
-])
+    ('file.py:10 [left: the old code used "[changed]" markers]', "left", "")])
 def test_marker_form_recognised(form, expected_status, expected_desc):
     """Every unambiguous marker form is recognised by the parser."""
     from refactory_dsh import design_contract
@@ -709,8 +708,7 @@ def test_build_what_changed_with_real_design():
         "refactory/refactory_dsh/delivery.py",
         "refactory/refactory_dsh/design.py",
         "refactory/refactory_dsh/nn/knob.py",
-        "refactory/tests/test_delivery.py",
-    ]
+        "refactory/tests/test_delivery.py"]
 
     items, mismatches = design_contract.build_what_changed(parsed, diff_files)
 
@@ -744,8 +742,7 @@ def test_build_what_changed_with_real_design():
     ("# Design: Fork-branch redo reopens join and downstream",
      "b15a_fork_redo", "b15a_fork_redo"),
     ("# Design: Generalize set-aside to every declared output on re-dispatch",
-     "b16a_set_aside", "b16a_set_aside"),
-])
+     "b16a_set_aside", "b16a_set_aside")])
 def test_pre_contract_design_title_is_not_the_run_name(heading, run_name, expected_not_equal):
     design_text = f"{heading}\n\n## Problem\n\nThe current implementation has a bug that causes incorrect results.\n"
     ctx = _TitleCtx(
@@ -1889,7 +1886,7 @@ def test_finish_commands_work_with_special_characters_in_title(github, tmp_path)
                tricky_design,
                tricky_design,
                render({"tool.py": "print('built')\n"}),
-               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+               *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     result = _mode(pr=False).run(
         run, model=model, verdicts={"gate_strategy": "proceed"},
@@ -2126,9 +2123,8 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
         corrected_design,      # apply_corrections rewrites design.md to "websockets"
         render({"tool.py": "print('built')\n"}),  # emit
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
 
     model = FakeModel(answers)
     # The constraint is about the design, so the audit cites the corrected
@@ -2207,8 +2203,7 @@ def test_gate_corrections_on_a_design_without_a_summary_reach_the_pr(github, tmp
         polling,      # design
         websockets,   # apply_corrections
         render({"tool.py": "print('built')\n"}),
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ])
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     model._siteless_clause = {"kind": "design", "heading": "Changes"}
     result = DesignMode().run(
         run, model=model, verdicts={"gate_strategy": "proceed"},

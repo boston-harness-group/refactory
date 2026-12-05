@@ -206,8 +206,7 @@ def test_a_failing_step_still_gives_correct_per_step_results_and_decisions(tmp_p
     ("set -e; true || false; false", 1),
     ("false && true", 1),
     ("false; true", 0),
-    ("set -e; set +e; false; true", 0),
-])
+    ("set -e; set +e; false; true", 0)])
 def test_the_marker_script_exits_as_the_command_would(tmp_path, command, status):
     """errexit kept by the script itself: the chain's status is the command's own."""
     plain = subprocess.run(["sh", "-c", command], cwd=tmp_path).returncode
@@ -341,8 +340,7 @@ def test_xdist_lines_are_read_per_worker():
 @pytest.mark.parametrize("command, added", [
     (f"{PYTEST} -q tests", " -o verbosity_test_cases=1"),
     (f"{PYTEST} tests", " -o verbosity_test_cases=1"),
-    (f"{PYTEST} -v tests", ""),
-])
+    (f"{PYTEST} -v tests", "")])
 def test_the_chunk_prints_a_line_per_test(command, added):
     assert failfast._with_test_lines(command) == command + added
 
@@ -523,7 +521,7 @@ def test_suite_runs_across_two_passes_on_the_walker(tmp_path):
 
     repo, log = _graph_target(tmp_path)
     first, fixed = _emissions()
-    reviews = [*T.REVIEW_ANSWERS[:2], T.VERIFICATION_ANSWER, T.REVIEW_ANSWERS[2]]
+    reviews = [*T.REVIEW_ANSWERS[:2], T.T.REVIEW_ANSWERS[2]]
     model = FakeModel([*T._answers(first), fixed, *reviews])
     result = T._design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
@@ -659,8 +657,7 @@ def test_a_base_changed_behind_the_marker_is_not_taken_for_prepared(tmp_path):
     "false; [ $? -eq 1 ] && true",
     "sh -c 'exit 3' && true || [ $? -eq 3 ]",
     "set -e; sh -c 'exit 2' || [ $? -eq 2 ]; true",
-    "set -e; sh -c 'exit 3'; [ $? -eq 3 ]",
-])
+    "set -e; sh -c 'exit 3'; [ $? -eq 3 ]"])
 @pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash", "/bin/dash"])
 def test_each_step_sees_the_status_the_shell_would_give_it(tmp_path, command, shell):
     """M1: ``$?`` in a step is the chain's status so far, as in the shell itself, under each

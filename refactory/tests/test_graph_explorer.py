@@ -38,7 +38,6 @@ from tests_support import (
     DESIGN_DOC_ANSWER,
     PITFALLS_ANSWER,
     SCOPED_RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     FakeModel,
     git_repo,
     render,
@@ -68,8 +67,7 @@ def _graph() -> dict:
         _node("t1", "test_price_order()", "tests/test_pricing.py", 3),
         _node("t2", "test_price_order_tax()", "tests/test_pricing.py", 9),
         _node("why", "price rationale", "shop/pricing.py", 19, kind="rationale"),
-        _node("island", "unrelated()", "other/island.py", 1),
-    ]
+        _node("island", "unrelated()", "other/island.py", 1)]
     links = [
         _link("route", "price", "calls", "shop/routing.py", 12),
         _link("price", "tax", "calls", "shop/pricing.py", 22),
@@ -81,8 +79,7 @@ def _graph() -> dict:
         _link("t1", "ship", "calls", "tests/test_pricing.py", 4),
         _link("t1", "tax", "calls", "tests/test_pricing.py", 5),
         _link("t2", "price", "calls", "tests/test_pricing.py", 10),
-        _link("why", "price", "rationale_for", "shop/pricing.py", 19),
-    ]
+        _link("why", "price", "rationale_for", "shop/pricing.py", 19)]
     return {"directed": True, "nodes": nodes, "links": links}
 
 
@@ -211,8 +208,7 @@ def test_await_says_ready_and_gives_the_commands(tmp_path):
 @pytest.mark.parametrize("status, state", [
     ({"status": "failed: graphify exit 1"}, "failed: graphify exit 1"),
     ({"status": "skipped: graphify not installed"}, "skipped: graphify not installed"),
-    (None, "absent"),
-])
+    (None, "absent")])
 def test_await_with_no_graph_gives_no_commands(tmp_path, status, state):
     run = tmp_path / "run"
     (run / GRAPH_SUBDIR).mkdir(parents=True)
@@ -326,8 +322,7 @@ def test_a_build_still_running_keeps_the_build_s_paragraph(tmp_path):
 
 @pytest.mark.parametrize("missing, why", [
     (None, "the explorer step wrote nothing"),
-    ("timed out after 600 s", "the explorer step did not finish: timed out after 600 s"),
-])
+    ("timed out after 600 s", "the explorer step did not finish: timed out after 600 s")])
 def test_no_context_carries_nothing_and_the_file_says_why(tmp_path, missing, why):
     run = tmp_path / "run"
     (run / "reviews").mkdir(parents=True)
@@ -467,7 +462,7 @@ def test_both_runtimes_get_the_explorer_steps():
 CONTEXT = "## Relevant modules\n- tool.py:1 build — UNIQUE-CODE-CONTEXT-LINE\n"
 NESTED_CONTEXT = CONTEXT.replace("## ", "### ")
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+         "code review: ok", "qa: ok", "VERDICT: PASS"]
 SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 

@@ -22,14 +22,14 @@ from refactory_dsh.create import CreateConfig, CreateMode
 from refactory_dsh.edit import EditConfig, EditMode
 from refactory_dsh.paths import project_for_nodes
 from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, RESEARCH_ANSWER,
-                           VERIFICATION_ANSWER, FakeModel, good_files, render, strategy_answer)
+                           FakeModel, good_files, render, strategy_answer)
 
 NAME = "looped_pkg"
 BUILDER = "Write the package `"
 
 #: What the three reviews and the verifier answer on a passing round.
 PASSING_REVIEWS = ["code review: it matches the design",
-                   "qa: every criterion holds", VERIFICATION_ANSWER]
+                   "qa: every criterion holds"]
 
 
 @pytest.fixture(autouse=True)
@@ -332,8 +332,7 @@ def test_a_write_into_the_persons_input_after_the_reviews_is_caught(tmp_path, pr
     ({"score": 3.0, "ok": True}, {"revision_of": "src/m", "before_score": 2.0, "after_score": 3.0,
                                   "regressed": False, "note": ""},
      {"smoke_score": 3.0, "smoke_ok": True, "before_score": 2.0, "after_score": 3.0,
-      "regressed": False, "revision_note": "compared with src/m: 2.0 → 3.0"}),
-], ids=["passed", "failed-with-a-model", "an-edit"])
+      "regressed": False, "revision_note": "compared with src/m: 2.0 → 3.0"})], ids=["passed", "failed-with-a-model", "an-edit"])
 def test_the_installs_smoke_facts_come_from_the_receipts(tmp_path, smoke, revision, expected):
     """Review round 1, M11: the facts the smoke gate set, read back from the receipts of the
     check that passed (`package_delivery.smoke_facts`)."""

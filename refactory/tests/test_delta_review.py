@@ -13,7 +13,7 @@ import pytest
 from refactory_dsh import delta_review, nn
 from refactory_dsh.fast import CreateFastMode, DesignFastMode
 from refactory_dsh.design import DesignMode
-from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, VERIFICATION_ANSWER, good_files, render
+from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, good_files, render
 
 FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
 QA_PASS = json.dumps({
@@ -119,7 +119,7 @@ def test_design_fast_delta_round_sets_prior_findings(tmp_path, monkeypatch):
     # Flow: strategy → emit(v1) → check(pass) → fork(focused_qa(FAIL), verifier)
     #   → gate_qa(reloop, sets delta facts) → emit(v2) → check(pass) →
     #   fork(focused_qa(PASS), verifier) → gate_qa(proceed) → report
-    client = FakeModel([*FAST_FRONT, v1, QA_FAIL, VERIFICATION_ANSWER, v2, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([*FAST_FRONT, v1, QA_FAIL, v2, QA_PASS])
     mode = DesignFastMode()
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 2
@@ -141,7 +141,7 @@ def test_design_fast_round_1_is_unchanged(tmp_path, monkeypatch):
     """The first round's focused_qa gets the full prompt, not a delta prompt."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    client = FakeModel([*FAST_FRONT, good, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([*FAST_FRONT, good, QA_PASS])
     run = DesignFastMode().run(tmp_path / "run", model=client,
                                verdicts={"gate_strategy": "proceed"},
                                task={"name": "round1", "brief": "assert two",
@@ -160,7 +160,7 @@ def test_design_fast_check_reruns_in_delta_round(tmp_path, monkeypatch):
     good = "===FILE: answer.py===\nassert True\n"
     good2 = "===FILE: answer.py===\nassert True  # repaired\n"
     # check fails → repair(good) → check passes → QA fails → repair(good2) → check passes → QA passes
-    client = FakeModel([*FAST_FRONT, bad, good, QA_FAIL, VERIFICATION_ANSWER, good2, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([*FAST_FRONT, bad, good, QA_FAIL, good2, QA_PASS])
     mode = DesignFastMode()
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 3

@@ -92,8 +92,7 @@ def test_all_guarding_proceeds():
         "summary": {"total_new_tests": 2, "guarding": 2, "not_guarding": 0},
         "results": [
             {"file": "test_a.py", "guarding": True},
-            {"file": "test_b.py", "guarding": True},
-        ],
+            {"file": "test_b.py", "guarding": True}],
     }
     ctx = FakeCtx(
         files={"test-guardedness.json": json.dumps(guardedness)}
@@ -127,8 +126,7 @@ def test_cannot_run_on_base_not_blocked():
                      "cannot_run_on_base": 1},
         "results": [
             {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"},
-            {"file": "test_trivial.py", "guarding": False, "file_level": "pass"},
-        ],
+            {"file": "test_trivial.py", "guarding": False, "file_level": "pass"}],
     }
     ctx = FakeCtx(
         files={
@@ -147,8 +145,7 @@ def test_cannot_run_on_base_alone_proceeds():
         "summary": {"total_new_tests": 1, "guarding": 0, "not_guarding": 0,
                      "cannot_run_on_base": 1},
         "results": [
-            {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"},
-        ],
+            {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"}],
     }
     ctx = FakeCtx(
         files={
@@ -166,8 +163,7 @@ def test_reloop_message_names_tests():
         "summary": {"total_new_tests": 2, "guarding": 0, "not_guarding": 2},
         "results": [
             {"file": "test_a.py", "guarding": False, "file_level": "pass"},
-            {"file": "test_b.py", "guarding": False, "file_level": "pass"},
-        ],
+            {"file": "test_b.py", "guarding": False, "file_level": "pass"}],
     }
     ctx = FakeCtx(
         files={
@@ -269,7 +265,6 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, git_repo, render)
     from refactory_dsh.design import DesignMode
 
@@ -284,9 +279,8 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
         render({"tool.py": "print('v2')\n",
                 "test_foo.py": "def test_foo():\n    import tool\n    assert hasattr(tool, '__file__')\n"}),  # second emit: guarding
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        OVERWATCH_PASS,
-    ]
+
+        OVERWATCH_PASS]
     result = DesignMode().run(
         tmp_path / "run", model=FakeModel(answers),
         verdicts={"gate_strategy": "proceed"},
@@ -310,7 +304,7 @@ def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
     completes.
     """
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, git_repo, render, VERIFICATION_ANSWER
+    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, git_repo, render
     from refactory_dsh.fast import DesignFastMode
 
     repo = git_repo(tmp_path / "repo")
@@ -329,7 +323,7 @@ def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
         render({"tool.py": "print('v2')\n",
                 "test_foo.py": "def test_foo():\n    import tool\n    assert hasattr(tool, '__file__')\n"}),  # second emit: guarding
         FAST_QA,                                     # focused QA (in fork_qa)
-        VERIFICATION_ANSWER,                         # verifier (in fork_qa)
+        # verifier (in fork_qa)
     ]
 
     mode = DesignFastMode()

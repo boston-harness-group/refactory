@@ -16,7 +16,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.design_ops import SCOPED_STRATEGY_PLAN, gate_design_review, route_strategy
 from test_design_contract_extensions import FakeCtx, _make_design
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, SCOPED_RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                           RESEARCH_ANSWER, SCOPED_RESEARCH_ANSWER,
                            FakeModel, git_repo, render)
 
 STRATEGY_DIRECTOR = "You are the strategy director."
@@ -148,7 +148,7 @@ def _design_run(tmp_path, brief, answers):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+         "code review: ok", "qa: ok", "VERDICT: PASS"]
 
 
 def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):

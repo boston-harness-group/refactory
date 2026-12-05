@@ -25,7 +25,7 @@ import pytest
 from refactory_dsh import finish, open_items
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, git, git_repo, graph_profile,
+                           git, git_repo, graph_profile,
                            model_home_with_a_key, stub)
 
 HERE = Path(__file__).resolve().parent
@@ -92,7 +92,6 @@ SCRIPT: dict[str, list[Any]] = {
     "emit": [GOOD_EMIT_1, GOOD_EMIT_2],
     "code_reviewer": [CODE_OK, CODE_OK],
     "qa_director": [QA_FAIL, QA_FAIL],
-    "verifier": [VERIFICATION_ANSWER, VERIFICATION_ANSWER],
     "overwatch": [{"text": QA_REDO, "judge": "intent_audit"},
                   {"text": QA_REDO, "judge": "intent_audit"}],
 }

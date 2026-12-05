@@ -28,7 +28,6 @@ import c46_cases
 from tests_support import (
     smoke_state,
     OVERWATCH_PASS,
-    VERIFICATION_ANSWER,
     DESIGN_ANSWER,
     FakeModel,
     RESEARCH_ANSWER,
@@ -48,7 +47,7 @@ NAME = "created_pkg"
 
 #: A passing review round on the build loop: the three reviews and the verifier, then
 #: the overwatch's verdict (the QA judge proceeds by default, `tests_support.FakeModel`).
-LOOP_REVIEWS = [*REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, OVERWATCH_PASS]
+LOOP_REVIEWS = [*REVIEW_ANSWERS[:2], OVERWATCH_PASS]
 
 #: The Task the per-item fixture binds to: the one `dataset_probe` ships, so the
 #: binding is to a real class of work rather than to a string in a prompt.
@@ -94,8 +93,7 @@ def test_parse_files_keeps_at_path():
 # ── T6: malformed header refused by parse_files ───────────────────────────
 @pytest.mark.parametrize("answer, fragment", [
     ("===FILE: has space.txt===\ncontent\n", "has space.txt"),
-    ("===FILE:===\ncontent\n", "===FILE:==="),
-])
+    ("===FILE:===\ncontent\n", "===FILE:===")])
 def test_parse_files_refuses_malformed_header(answer, fragment):
     import re as _re
     with pytest.raises(ValueError, match=_re.escape(fragment)):
@@ -149,8 +147,7 @@ def test_create_fast_mode_loops_back_on_malformed_header(tmp_path, monkeypatch):
 # A ===DELETE: block is accepted: it is how an edit removes a file
 # (test_create_keep_files.py).
 @pytest.mark.parametrize("header", [
-    "===EDIT: src/main.py===",
-])
+    "===EDIT: src/main.py==="])
 def test_parse_files_refuses_edit_header_with_whole_files_message(header):
     """EDIT headers are refused by parse_files, quoting the line and saying this
     mode takes whole files only."""
@@ -166,8 +163,7 @@ def test_parse_files_refuses_edit_header_with_whole_files_message(header):
 @pytest.mark.parametrize("answer, fragment", [
     ("===FILE: `src/a.py`===\ncontent\n", "`src/a.py`"),
     ("===FILE: 'src/a.py'===\ncontent\n", "'src/a.py'"),
-    ('===FILE: "src/a.py"===\ncontent\n', '"src/a.py"'),
-])
+    ('===FILE: "src/a.py"===\ncontent\n', '"src/a.py"')])
 def test_parse_files_refuses_backtick_and_quote_wrapped_paths(answer, fragment):
     import re as _re
     with pytest.raises(ValueError, match=_re.escape(fragment)):
@@ -958,8 +954,7 @@ def test_walker_refuses_an_invalid_package_name(monkeypatch, capsys):
 @pytest.mark.parametrize("bad_path, said", [
     ("mode\u202e.py", "U+202E RIGHT-TO-LEFT OVERRIDE"),
     ("../outside.py", ""),
-    ("/etc/outside.py", ""),
-], ids=["bidi", "dotdot", "absolute"])
+    ("/etc/outside.py", "")], ids=["bidi", "dotdot", "absolute"])
 def test_create_fast_sends_a_path_it_cannot_place_back_to_emit(tmp_path, monkeypatch, bad_path, said):
     """Review of #519, on the workspace builder: a file whose name materialise refuses goes
     back to the builder with the reason instead of ending the run, and nothing of it is
@@ -1076,8 +1071,7 @@ def test_a_plan_whose_findings_were_never_written_proceeds_with_them_on_the_card
     plan = json.dumps([
         {"focus": "one", "slug": "one", "finding": "answered"},
         {"focus": "two", "slug": "two", "finding": "answered"},
-        {"focus": "three", "slug": "three", "finding": "answered"},
-    ])
+        {"focus": "three", "slug": "three", "finding": "answered"}])
     ctx = _research_ctx(tmp_path, plan)
     # Without `record_findings` the gate still proceeds, the gap listed as advice.
     assert _gate_research(ctx) == "proceed"
@@ -1090,8 +1084,7 @@ def test_a_plan_whose_findings_were_never_written_proceeds_with_them_on_the_card
 
 def test_a_finding_a_subagent_already_wrote_is_left_alone(tmp_path):
     plan = json.dumps([
-        {"focus": "one", "slug": "one", "finding": "the short version"},
-    ])
+        {"focus": "one", "slug": "one", "finding": "the short version"}])
     ctx = _research_ctx(tmp_path, plan)
     (tmp_path / "research").mkdir()
     (tmp_path / "research/one.md").write_text("the long form a subagent wrote\n")
@@ -1391,8 +1384,7 @@ def test_a_repair_that_changes_more_than_the_wiring_is_set_aside(tmp_path):
      (False, "")),
     ({"nodes": [{"id": "a"}]}, {"nodes": [{"id": "a"}, {"id": "b"}]}, (False, "")),
     ({"nodes": [{"id": "a"}], "edges": []}, {"nodes": [{"id": "a"}], "edges": [{"source": "a"}]},
-     (False, "")),
-])
+     (False, ""))])
 def test_a_repair_may_change_only_the_wiring(before, after, verdict):
     assert create_ops.repair_changes(json.dumps(before), json.dumps(after)) == verdict
     assert create_ops.repair_changes("not json", json.dumps(after)) == (False, "")
@@ -2125,8 +2117,7 @@ def _ran(workdir) -> list[str]:
     ({"holdout": 0.6}, ["202501:1", "202501:2"], "knobs"),
     ({"holdout": 0}, ["202501:1", "202501:2", "202503:1"], "knobs"),
     # A relative manifest path is the project's, not the node's working directory.
-    ({"parts_manifest": "parts.json"}, ["202501:1", "202501:2"], "knobs"),
-])
+    ({"parts_manifest": "parts.json"}, ["202501:1", "202501:2"], "knobs")])
 def test_create_smokes_a_task_bound_mode_on_the_train_part_its_runs_use(
         tmp_path, monkeypatch, knobs, expected, source):
     """Create's smoke node samples the produced mode's train part as that mode's runs
@@ -2356,8 +2347,7 @@ def test_transient_harness_incident_recovered_by_rerun(tmp_path, monkeypatch):
             records = [
                 {"id": "item_001", "score": 1.0, "error_text": ""},
                 {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-                 "error_kind": "harness_incident"},
-            ]
+                 "error_kind": "harness_incident"}]
             (workdir_ / "item_records.json").write_text(json.dumps(records))
             return SandboxResult(ok=True, payload={
                 "exit_ok": True, "score": 0.5, "iterations": 2, "error": "grader crashed"})
@@ -2387,8 +2377,7 @@ def test_persistent_harness_incident_excluded_smoke_passes(tmp_path, monkeypatch
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
             {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": True, "score": 0.5, "iterations": 2, "error": "grader crashed"})
@@ -2419,8 +2408,7 @@ def test_exit_ok_false_with_incident_not_retried(tmp_path, monkeypatch):
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
             {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": False, "score": 0.5, "iterations": 2})
@@ -2448,8 +2436,7 @@ def test_all_items_persistent_harness_incidents(tmp_path, monkeypatch):
             {"id": "item_001", "score": 0.0, "error_text": "grader crashed",
              "error_kind": "harness_incident"},
             {"id": "item_002", "score": 0.0, "error_text": "sandbox down",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": True, "score": 0.0, "iterations": 2})
@@ -2476,8 +2463,7 @@ def test_real_code_failure_still_fails_with_incidents(tmp_path, monkeypatch):
         records = [
             {"id": "item_001", "score": 0.0, "error_text": "data: RuntimeError: code bug"},
             {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": False, "score": 0.0, "iterations": 2, "error": "code bug"})
@@ -2507,8 +2493,7 @@ def test_exit_ok_with_item_error_fails_smoke(tmp_path, monkeypatch):
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
             {"id": "item_002", "score": 0.0,
-             "error_text": "data: SnippetError: the code raised ValueError"},
-        ]
+             "error_text": "data: SnippetError: the code raised ValueError"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": True, "score": 0.5, "iterations": 2})
@@ -2535,8 +2520,7 @@ def test_clean_items_still_pass(tmp_path, monkeypatch):
         workdir_.mkdir(parents=True, exist_ok=True)
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
-            {"id": "item_002", "score": 0.8, "error_text": ""},
-        ]
+            {"id": "item_002", "score": 0.8, "error_text": ""}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={
             "exit_ok": True, "score": 0.9, "iterations": 2})
@@ -4011,8 +3995,7 @@ def test_c18_incident_rerun_receives_copy_knobs(tmp_path, monkeypatch):
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
             {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={"exit_ok": True, "score": 0.5, "iterations": 2})
 
@@ -4073,8 +4056,7 @@ def test_c18_incident_rerun_catches_write_to_original(tmp_path, monkeypatch):
         records = [
             {"id": "item_001", "score": 1.0, "error_text": ""},
             {"id": "item_002", "score": 0.0, "error_text": "grader crashed",
-             "error_kind": "harness_incident"},
-        ]
+             "error_kind": "harness_incident"}]
         (workdir_ / "item_records.json").write_text(json.dumps(records))
         return SandboxResult(ok=True, payload={"exit_ok": True, "score": 0.5, "iterations": 2})
 

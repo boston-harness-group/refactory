@@ -145,7 +145,7 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
 
     from refactory_dsh.design import DesignMode
     from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
-                               RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo, render)
+                               RESEARCH_ANSWER, FakeModel, git_repo, render)
 
     class Unverifying(FakeModel):
         def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None,
@@ -164,7 +164,7 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
         repo = git_repo(tmp_path / name / "repo")
         model = model_class([RESEARCH_ANSWER, "one plan",
                              DESIGN_DOC_ANSWER, render({"tool.py": "print('built')\n"}),
-                             "code review: ok", "qa: ok", VERIFICATION_ANSWER])
+                             "code review: ok", "qa: ok"])
         mode = DesignMode()
         state = mode.state_dict()
         state["knobs"]["pr"]["value"] = False

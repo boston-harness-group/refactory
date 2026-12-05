@@ -28,7 +28,6 @@ from tests_support import (
     DESIGN_DOC_ANSWER,
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     REVIEW_ANSWERS,
     FakeModel,
     create_answers,
@@ -334,9 +333,8 @@ def _design_answers(emit: list[str]) -> list[str]:
         DESIGN_DOC_ANSWER,
         *emit,
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
 
 
 def test_the_design_graph_is_a_different_shape_from_a_package_one():
@@ -362,8 +360,7 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "report", "research_director", "route_refine_design",
         "route_strategy",
         "scope_reloop", "size_change", "synthesize_qa",
-        "synthesize_strategy", "widen_research",
-    ]), "the graph is design-v2's phases, not v1's"
+        "synthesize_strategy", "widen_research"]), "the graph is design-v2's phases, not v1's"
     assert graph.nodes["check"].call.endswith("check_beside_reviews")
     assert "register" not in graph.nodes, "an artifact is not a package"
     assert "smoke" not in graph.nodes

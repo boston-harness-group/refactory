@@ -25,7 +25,7 @@ from refactory_dsh.nn import Verdict
 from refactory_dsh.design import DesignMode
 from tests_support import (DESIGN_DOC_ANSWER,
                            PITFALLS_ANSWER, RESEARCH_ANSWER,
-                           REVIEW_ANSWERS, VERIFICATION_ANSWER,
+                           REVIEW_ANSWERS,
                            FakeModel as _FakeModel,
                            git_repo as _git_repo, render as _render)
 
@@ -162,7 +162,7 @@ def _design_answers(*emits: str) -> list[str]:
     """Every answer a design run needs, in the order its graph asks."""
     return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _design_run(workdir, model, target):
@@ -647,8 +647,7 @@ def test_converging_run_gets_extra_attempt(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c", "tests/test_d.py::test_d",
              "tests/test_e.py::test_e"],
-            ["tests/test_a.py::test_a"],
-        ],
+            ["tests/test_a.py::test_a"]],
         "check_blocker_history": [None, None],
         "check_attempts_used": 2,
         "attempts_used": 2,
@@ -678,8 +677,7 @@ def test_non_converging_run_exhausts(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c"],
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
-             "tests/test_c.py::test_c"],
-        ],
+             "tests/test_c.py::test_c"]],
         "check_attempts_used": 2,
         "attempts_used": 2,
     }, knobs={"check_attempts": 3, "attempts": 3, "check_attempt_cap": 8})
@@ -841,8 +839,7 @@ def test_check_attempt_cap_knob_stops_at_4(tmp_path):
     ctx = _Ctx(run_dir, facts={
         "check": "python -m pytest -q tests/",
         "check_failures_history": [
-            all_tests[:5], all_tests[:5], all_tests[:4], all_tests[:3],
-        ],
+            all_tests[:5], all_tests[:5], all_tests[:4], all_tests[:3]],
         "check_blocker_history": [None, None, None, None],
         "check_attempts_used": 3,
         "attempts_used": 3,
@@ -869,8 +866,7 @@ def test_new_failure_is_never_granted(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c"],
             # Shrunk to 1, but it's a NEW test not in any prior set.
-            ["tests/test_NEW.py::test_NEW"],
-        ],
+            ["tests/test_NEW.py::test_NEW"]],
         "check_blocker_history": [None, None],
         "check_attempts_used": 2,
         "attempts_used": 2,
@@ -1168,8 +1164,7 @@ def test_fast_repair_convergence_grants_extra(tmp_path):
         "check": "python -m pytest -q tests/",
         "check_failures_history": [
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a"],
-        ],
+            ["tests/test_a.py::test_a"]],
         "check_blocker_history": [None, None],
         "repairs_used": 1,
         "check_repairs_used": 1,
@@ -1192,8 +1187,7 @@ def test_fast_repair_non_convergence_raises(tmp_path):
         "check": "python -m pytest -q tests/",
         "check_failures_history": [
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-        ],
+            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"]],
         "check_blocker_history": [None, None],
         "repairs_used": 1,
         "check_repairs_used": 1,
@@ -1270,8 +1264,7 @@ def test_fast_repair_convergence_blocked_by_fix_round(tmp_path):
         "check": "python -m pytest -q tests/",
         "check_failures_history": [
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a"],
-        ],
+            ["tests/test_a.py::test_a"]],
         "check_blocker_history": [None, None],
         "repairs_used": 1,
         "check_repairs_used": 1,
@@ -1391,8 +1384,7 @@ def test_fast_repair_knob_overrides_base_limit(tmp_path):
 
 @pytest.mark.parametrize("mutation,expect_reloop", [
     ("always_progress", True),
-    ("never_progress", False),
-])
+    ("never_progress", False)])
 def test_progress_check_is_load_bearing(tmp_path, monkeypatch, mutation, expect_reloop):
     """Mutation-check: patching has_progress changes _repair's decision past the base limit."""
     from refactory_dsh import repair_budget
@@ -1521,7 +1513,7 @@ def test_design_fast_broken_guarantee_with_credentials_is_repaired(tmp_path, mon
     # Second emit: fixes flag.txt so check passes.
     good_emit = _render({"flag.txt": "good\n", "tool.py": "print('ok')\n"})
 
-    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
+    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA])
     result = DesignFastMode().run(
         tmp_path / "run", model=model,
         verdicts={"gate_strategy": "proceed"},
@@ -1591,7 +1583,7 @@ def test_design_fast_base_double_crash_continues_with_note(tmp_path, monkeypatch
     # Second emit: tool.py that passes.
     good_emit = _render({"tool.py": "print('ok')\n"})
 
-    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
+    model = _FakeModel([FAST_RESEARCH, FAST_DESIGN, bad_emit, good_emit, FAST_QA])
     result = DesignFastMode().run(
         tmp_path / "run", model=model,
         verdicts={"gate_strategy": "proceed"},
@@ -1923,8 +1915,7 @@ def test_adversarial_finding_includes_all_failing_cases():
 
     receipt = {"reason": "first reason", "cases": [
         {"status": "finding", "reason": "case A failed", "name": "case_a"},
-        {"status": "finding", "reason": "case B failed", "name": "case_b"},
-    ]}
+        {"status": "finding", "reason": "case B failed", "name": "case_b"}]}
     finding = Finding(receipt)
     text = str(finding)
     assert "case A failed" in text
@@ -1938,8 +1929,7 @@ def test_adversarial_finding_ids_are_per_case():
     receipt = {"reason": "first", "cases": [
         {"status": "finding", "reason": "r1", "name": "crashes_on_import"},
         {"status": "finding", "reason": "r2", "name": "crash_check"},
-        {"status": "pass", "reason": "ok", "name": "good_case"},
-    ]}
+        {"status": "pass", "reason": "ok", "name": "good_case"}]}
     ids = Finding(receipt).finding_ids()
     assert ids == ["adv:crashes_on_import", "adv:crash_check"]
 

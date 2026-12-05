@@ -179,8 +179,7 @@ def test_a_retry_edits_the_file_its_last_attempt_wrote(tmp_path):
     # sees it (dm-278): the reason carries collect's own prefix.
     (render({"tool.py": "print('built')\n"}), _bidi, _undo("tool\u202e.py"),
      "cannot be carried as text files, so nothing of it was applied: the emitted path "
-     "'tool\\u202e.py' holds U+202E RIGHT-TO-LEFT OVERRIDE"),
-], ids=["truncated-read", "no-change", "binary", "symlink", "mode-change", "bidi-path"])
+     "'tool\\u202e.py' holds U+202E RIGHT-TO-LEFT OVERRIDE")], ids=["truncated-read", "no-change", "binary", "symlink", "mode-change", "bidi-path"])
 def test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason(repo, tmp_path, emission,
                                                                                first, retry, reason):
     """It once ended the run (#330 E5); now the retry is told why, and nothing of it is committed."""
@@ -325,8 +324,7 @@ def test_an_edit_sent_again_is_skipped_rather_than_applied_twice(repo, tmp_path,
 @pytest.mark.parametrize("text, pair", [
     ("a\nnew\nb\n", ("a\n", "a\nnew\n")),
     ("new\na\nb\n", ("a\n", "new\na\n")),
-    ("a\nx = 2\nb\n", ("x = 1\n", "x = 2\n")),
-], ids=["inserted-after", "inserted-before", "changed"])
+    ("a\nx = 2\nb\n", ("x = 1\n", "x = 2\n"))], ids=["inserted-after", "inserted-before", "changed"])
 def test_an_edit_whose_result_is_already_in_place_is_counted_as_applied(text, pair):
     assert repo_change._edited(Path("a.py"), text, [pair], "git show HEAD:a.py") == (text, 1)
 
@@ -365,8 +363,7 @@ def test_without_a_worktree_a_run_takes_whole_files_only(repo, tmp_path, monkeyp
     (f"===EDIT: a.py===\n{repo_change.SEARCH}\nx\n{repo_change.DIVIDER}\ny\n", "missing its"),
     (_edit("a.py", ("\n", "y\n")), "nothing to search for"),
     # A builder that writes its own blocks (create, edit, fast-create) can still send this.
-    ("===EDIT: a.py===\nprint('no pairs')\n", "has text outside its"),
-], ids=["no-blocks", "bad-header", "two-blocks", "delete-with-text", "unclosed-edit", "empty-search",
+    ("===EDIT: a.py===\nprint('no pairs')\n", "has text outside its")], ids=["no-blocks", "bad-header", "two-blocks", "delete-with-text", "unclosed-edit", "empty-search",
         "text-outside-pairs"])
 def test_an_emission_whose_blocks_are_malformed_is_refused_with_the_reason(answer, reason):
     with pytest.raises(worktree.AttemptRefused, match=reason):
@@ -390,8 +387,7 @@ def test_an_edit_whose_lines_hold_a_divider_is_refused_rather_than_cut_short():
     ("max = 1\nx = 1\n", [("\nx = 1\n", "\nx = 2\n")], "max = 1\nx = 2\n"),
     ("a\r\nb\r\n", [("b\n", "c\n")], "a\r\nc\r\n"),
     ("a\nb", [("b\n", "c\n")], "a\nc"),
-    ("a\nb\nc\n", [("b\n", "")], "a\nc\n"),
-], ids=["whole-line-with-context", "crlf-kept", "no-final-newline-kept", "lines-removed"])
+    ("a\nb\nc\n", [("b\n", "")], "a\nc\n")], ids=["whole-line-with-context", "crlf-kept", "no-final-newline-kept", "lines-removed"])
 def test_an_edit_matches_whole_lines_as_the_read_tool_shows_them_and_keeps_the_files_endings(text, pairs, edited):
     """The read tool strips `\\r` and ends every line, so that is the text a search is copied from."""
     assert repo_change._edited(Path("a.py"), text, pairs, "git show HEAD:a.py") == (edited, 0)
@@ -475,8 +471,7 @@ def test_an_emitted_mid_line_search_found_twice_is_refused():
 
 @pytest.mark.parametrize("pair, edited", [
     (("b\n", "B\n"), "a\nB\nc\n"),
-    (("b\n", ""), "a\nc\n"),
-], ids=["whole-line", "line-removed"])
+    (("b\n", ""), "a\nc\n")], ids=["whole-line", "line-removed"])
 def test_emitted_whole_line_edits_still_match_whole_lines(pair, edited):
     """A search that ends at a line's end keeps its newline, so a removed line leaves no blank."""
     assert _applied("a\nb\nc\n", _edit("models.md", pair)) == (edited, 0)
@@ -592,7 +587,7 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(repo, tmp_path):
 
     redone = DesignMode.resume(run, model=StaleEmitModel([render({"tool.py": "print('redone')\n"}),
                                                           *REVIEW_ANSWERS[:2],
-                                                          VERIFICATION_ANSWER,
+
                                                           REVIEW_ANSWERS[2]]))
     assert redone.error is None
     # The redo's emission is derived from its workspace's diff: the file it wrote, whole.
@@ -1169,7 +1164,7 @@ def test_design_fast_changes_a_repository_in_a_worktree_and_delivers_nothing(rep
     # Passes only where app.py is as committed and the setup command has run: the worktree, prepared.
     tool = ("import pathlib\nassert pathlib.Path('app.py').read_text() == \"print('app')\\n\"\n"
             "assert pathlib.Path('built.txt').exists()\n")
-    model = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), FAST_QA, VERIFICATION_ANSWER])
+    model = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), FAST_QA])
     result = DesignFastMode().run(tmp_path / "run", model=model,
         verdicts={"gate_strategy": "proceed"},
         task={"name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
@@ -1381,8 +1376,7 @@ def test_a_path_with_a_joiner_that_names_are_written_with_is_accepted():
 # ── T5: malformed header refused, quoting the line in _emitted ─────────────
 @pytest.mark.parametrize("header, fragment", [
     ("===FILE: has space.txt===", "has space.txt"),
-    ("===FILE:===", "===FILE:==="),
-])
+    ("===FILE:===", "===FILE:===")])
 def test_malformed_header_is_refused_quoting_the_line_in_emitted(header, fragment):
     import re as _re
     with pytest.raises(worktree.AttemptRefused, match=_re.escape(fragment)):
@@ -1393,8 +1387,7 @@ def test_malformed_header_is_refused_quoting_the_line_in_emitted(header, fragmen
 @pytest.mark.parametrize("header, fragment", [
     ("===FILE: `src/a.py`===", "`src/a.py`"),
     ("===FILE: 'src/a.py'===", "'src/a.py'"),
-    ('===FILE: "src/a.py"===', '"src/a.py"'),
-])
+    ('===FILE: "src/a.py"===', '"src/a.py"')])
 def test_backtick_and_quote_wrapped_paths_are_refused_in_emitted(header, fragment):
     import re as _re
     with pytest.raises(worktree.AttemptRefused, match=_re.escape(fragment)):

@@ -97,7 +97,6 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, render)
 
     class _NodeClient:
@@ -141,9 +140,8 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
     routes = {"design": {"model": "test-strong-model"}}
     result = DesignMode().run(
         tmp_path / "run", model=RoutedModel(answers, node_routes=routes),
@@ -163,7 +161,6 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, render)
 
     class _NodeClient:
@@ -205,9 +202,8 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
     routes = {"design": {"model": "test-strong-model"}}
     model = RoutedModel(answers, node_routes=routes)
     result = DesignMode().run(

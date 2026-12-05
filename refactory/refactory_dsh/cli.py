@@ -1387,7 +1387,7 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
         # Print the report to stdout
         print(output)
 
-        # ── rerun the verifier's probe files, as design mode's rerun_probes op does ──
+        # ── rerun the verifier's probe files ──
         print(_replay_probe_results(run_dir, repo_root, output, commit))
         return 0
 

@@ -268,15 +268,6 @@ def reviewer_template(name: str, full: str, writes: str, fix_extra: str = "") ->
     )
 
 
-def idle_template(full: str, writes: str, line: str, who: str = "") -> str:
-    """A step that has nothing to do in a narrow round (the early asks
-    judge): it writes ``line`` to ``writes`` and stops. ``who`` is the line that says which
-    step it is, kept so its prompt is still recognisably that step's."""
-    return ("{% if fix_round %}" + (who + "\n" if who else "") + "A fix round: nothing for "
-            "you to do. Write `" + writes + "` holding " + line + " and stop.\n{% else %}"
-            + full + "{% endif %}")
-
-
 # ── the judges' prompts in a narrow round ────────────────────────────────────────
 
 JUDGE_FIX_NOTE = (

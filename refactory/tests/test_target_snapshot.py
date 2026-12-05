@@ -194,7 +194,7 @@ def test_design_on_a_plain_folder_opens_no_pull_request_and_returns_a_patch(fake
     try:
         answers = [RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                    render({"tool.py": "print('built')\n"}),
-                   *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+                   *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
         result = DesignMode().run(tmp_path / "run", model=FakeModel(answers), verdicts={"gate_strategy": "proceed"},
                                   task={"name": "folder_tool", "brief": "a tool", "check": "python tool.py",
                                         "target": str(root)})
