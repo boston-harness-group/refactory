@@ -45,6 +45,14 @@ def _loop(tmp_path: Path) -> loop_module.Loop:
     )
 
 
+def _measured(state: dict[str, Any]) -> Candidate:
+    """A candidate to run: the state as the code that builds it (a run runs only that)."""
+    from code_candidates import code_candidate
+
+    _, klass = registry.resolve(project_root(), MODE_ID)
+    return code_candidate(state, klass)
+
+
 def _loop_with_seed(tmp_path: Path) -> tuple[loop_module.Loop, dict[str, Any]]:
     state = _seed_state()
     run = _loop(tmp_path)
@@ -193,7 +201,7 @@ def _measure_with_evaluator(
 
     run, state = _loop_with_seed(tmp_path)
     run.evaluator = evaluator
-    candidate = Candidate.from_state(state)
+    candidate = _measured(state)
 
     result, summary = run._measure(candidate, tmp_path / "trial", task_module.TRAIN)
     return result
@@ -291,7 +299,7 @@ def test_post_trial_skips_when_seed_does_not_declare_item_scores(tmp_path, evalu
 
     run, state = _loop_with_seed(tmp_path)
     run.evaluator = evaluator
-    candidate = Candidate.from_state(state)
+    candidate = _measured(state)
 
     # Patch _expected_item_ids to simulate a mode that does not declare item_scores
     with patch.object(
@@ -327,7 +335,7 @@ def test_subset_json_tampering_detected_as_backstop(tmp_path):
     run, state = _loop_with_seed(tmp_path)
     trial_dir = tmp_path / "tampered_trial"
     run.evaluator = _TamperingEvaluator(trial_dir)
-    candidate = Candidate.from_state(state)
+    candidate = _measured(state)
 
     result, _ = run._measure(candidate, trial_dir, task_module.TRAIN)
     assert not result.exit_ok
@@ -364,7 +372,7 @@ def test_subset_json_rewrite_still_graded_on_loop_ids(tmp_path):
 
     run, state = _loop_with_seed(tmp_path)
     run.evaluator = _SubsetRewriteEvaluator()
-    candidate = Candidate.from_state(state)
+    candidate = _measured(state)
 
     result, _ = run._measure(candidate, tmp_path / "rewrite_trial", task_module.TRAIN)
     # The trial succeeds because the graded ids match the loop's expected ids

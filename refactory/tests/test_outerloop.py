@@ -106,7 +106,9 @@ def test_evaluating_past_the_budget_is_refused(tmp_path):
     loop = Loop(MODE, _config(tmp_path / "run", max_evaluations=1), project=Path("."))
     loop.init()
     run = Run(_loop=loop)
-    candidate = Candidate.from_state(loop.mode.state_dict())
+    from code_candidates import copy_of
+
+    candidate = copy_of(loop.population[0])
     run.evaluate(candidate)
     assert run.budget_left() == 0
     with pytest.raises(OuterLoopError, match="budget is spent"):

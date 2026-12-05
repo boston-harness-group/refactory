@@ -176,7 +176,9 @@ def test_budget_counts_rollouts(tmp_path, no_smoke):
             # The probe has no knobs to sweep, so fill the batch by hand: two more
             # candidates, all unevaluated when forward starts.
             for value in (1, 2):
-                child = Candidate.from_state(copy.deepcopy(seed.state), parent=seed.id)
+                from code_candidates import copy_of
+
+                child = copy_of(seed, parent=seed.id)
                 child.id = f"wide{value:08d}"
                 loop.population.append(child)
 

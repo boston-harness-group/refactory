@@ -1219,11 +1219,11 @@ def test_the_default_loop_asks_gold_feedback_on_train_only(tmp_path, sb_env):
     parts.write_text(json.dumps(PARTS))
     loop = Loop(f"spreadsheetbench/{sb_mode.Solver.name}", LoopConfig(
         epochs=1, batch_size=1, optimizer="random", evaluator="walker", seed=3,
-        runs_root=tmp_path / "run", max_evaluations=4, parts_manifest=str(parts)),
+        runs_root=tmp_path / "run", max_evaluations=4, parts_manifest=str(parts),
+        knobs={"data_parallelism": 1, "turn_pause_s": 0}),
         project=Path("."), model=model)
     loop.init()
     seed = loop.population[0]
-    seed.state = state
     assert loop._train_gold_feedback()  # noqa: SLF001
     loop.forward(epoch=0)
     train_prompts = list(model.prompts)
@@ -1252,17 +1252,21 @@ def test_the_default_loop_asks_gold_feedback_in_a_wave_and_a_rescore(tmp_path, s
     from refactory_dsh.loop import Loop, LoopConfig
     from refactory_dsh.optim.base import Candidate
 
-    _, state = _state()
     parts = tmp_path / "parts.json"
     parts.write_text(json.dumps(PARTS))
     loop = Loop(f"spreadsheetbench/{sb_mode.Solver.name}", LoopConfig(
         epochs=1, batch_size=1, optimizer="random", evaluator="walker", seed=3,
         runs_root=tmp_path / "run", max_evaluations=8, parts_manifest=str(parts),
-        max_concurrent_evaluations=3), project=Path("."), model=_WrongFirst())
+        max_concurrent_evaluations=3, knobs={"data_parallelism": 1, "turn_pause_s": 0}),
+        project=Path("."), model=_WrongFirst())
     loop.init()
     seed = loop.population[0]
-    seed.state = state
-    loop.population += [Candidate(id=f"c{i}", parent=seed.id, state=state) for i in (1, 2)]
+    from code_candidates import copy_of
+
+    for i in (1, 2):
+        twin = copy_of(seed, parent=seed.id)
+        twin.id = f"c{i}"
+        loop.population.append(twin)
     loop.forward(epoch=0)
     runs = tmp_path / "run" / "runs"
     assert all(c.evaluated for c in loop.population)

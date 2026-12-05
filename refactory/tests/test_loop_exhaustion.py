@@ -501,7 +501,9 @@ def test_the_outer_loop_scores_a_candidate_whose_loop_runs_out(tmp_path, mode_cl
         loop.init()
         seed = loop.population[0]
         edit = {"op": "loop", "target": "solve", "gate": dict(_GATE)}
-        child = Candidate.from_state(nn_edits.apply(edit, seed.state), parent=seed.id, edits=[edit])
+        from code_candidates import edited_child
+
+        child = edited_child(seed, edit)
         loop._evaluate(child)
 
     assert child.exit_ok, child.error

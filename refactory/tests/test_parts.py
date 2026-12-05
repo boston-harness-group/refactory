@@ -1241,7 +1241,9 @@ def test_context_follows_the_parent_between_steps(tmp_path):
         loop.optimizer_step(run)
         assert seen and {r["id"] for r in seen[-1].item_records} == {"alpha", "beta", "gamma"}
 
-        leader = Candidate.from_state(seed.state, parent=seed.id)
+        from code_candidates import copy_of
+
+        leader = copy_of(seed, parent=seed.id)
         leader.id = "leader000001"
         loop.population.append(leader)
         run.evaluate(leader, items=["alpha"])

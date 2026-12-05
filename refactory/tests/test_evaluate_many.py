@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 
+from code_candidates import copy_of
 from refactory_dsh.loop import Loop, LoopConfig
 from refactory_dsh.optim import Candidate
 from refactory_dsh.outerloop import EvalRequest, OuterLoopError, OuterLoop, Run
@@ -50,12 +51,9 @@ def _distinct_candidates(seed: Candidate, n: int) -> list[Candidate]:
 
     Uses `budget` values 1..n (the circle_packing/adaptive mode accepts 1-8).
     """
-    from refactory_dsh.nn import edits as nn_edits
-    candidates = []
-    for i in range(n):
-        state = nn_edits.configure(seed.state, "budget", str(i + 1))
-        c = Candidate.from_state(state, parent=seed.id, edits=())
-        candidates.append(c)
+    from code_candidates import knob_child
+
+    candidates = [knob_child(seed, "budget", i + 1) for i in range(n)]
     assert len(set(c.id for c in candidates)) == n, "candidates must have distinct ids"
     return candidates
 
@@ -524,7 +522,7 @@ def test_duplicate_train_candidate_refused(tmp_path):
     """
     loop, seed, run = _make_loop_and_seed(
         tmp_path, max_concurrent_evaluations=4, max_evaluations=10)
-    candidate = Candidate.from_state(seed.state, parent=seed.id, edits=())
+    candidate = copy_of(seed, parent=seed.id)
     other = _distinct_candidates(seed, 1)[0]
 
     calls: list[str] = []
@@ -1110,7 +1108,7 @@ def test_evaluate_stays_unchanged(tmp_path):
     """Run.evaluate behaves exactly as before — it is not changed."""
     loop, seed, run = _make_loop_and_seed(tmp_path, max_evaluations=10)
 
-    c = Candidate.from_state(seed.state, parent=seed.id, edits=())
+    c = copy_of(seed, parent=seed.id)
     result = run.evaluate(c, part="train")
 
     assert result.evaluated
@@ -1122,7 +1120,7 @@ def test_single_request_evaluate_many(tmp_path):
     """A single-request evaluate_many is valid and equivalent to evaluate."""
     loop, seed, run = _make_loop_and_seed(tmp_path, max_evaluations=10)
 
-    candidate = Candidate.from_state(seed.state, parent=seed.id, edits=())
+    candidate = copy_of(seed, parent=seed.id)
     results = run.evaluate_many([EvalRequest(candidate=candidate, part="train")])
 
     assert len(results) == 1
@@ -1268,7 +1266,7 @@ def test_skipped_train_budget_released(tmp_path):
     # train request still runs on the task's own train split.
     loop._parts_manifest = {"val": ["v1"]}
 
-    candidate = Candidate.from_state(seed.state, parent=seed.id, edits=())
+    candidate = copy_of(seed, parent=seed.id)
     train_calls: list[str] = []
 
     def failing_part(cand, part, items, seed, *, item_gate=None, **kw):  # type: ignore[no-untyped-def]

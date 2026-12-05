@@ -1126,6 +1126,38 @@ def _stat(paths: "Sequence[str]") -> tuple:
     return tuple(out)
 
 
+class StateNotFromCode(RuntimeError):
+    """A candidate about to run holds a state its own code does not build. Every state
+    a run uses is compiled from code; one that is not was edited as data somewhere, and
+    its results would not be the harness's. A bug, never a refusal."""
+
+
+def require_state_from_code(candidate: Any) -> None:
+    """Raise `StateNotFromCode` unless ``candidate.state`` is what ``candidate.source``
+    builds, with the candidate's launch values (``run_inputs``): the same graph and the
+    same knob values (`optim.types.candidate_id`, which leaves declared defaults out).
+    The build is kept per source text (`_built_state`), so a check after the edit that
+    made the candidate costs a lookup, not a load."""
+    from refactory_dsh.optim.types import candidate_id
+
+    if not getattr(candidate, "source", ""):
+        raise StateNotFromCode(
+            f"candidate {getattr(candidate, 'id', '?')} carries no source code, so its state "
+            "is not known to come from code; it is never run")
+    try:
+        built = _built_state(candidate.source, candidate.class_name,
+                             package=candidate.package,
+                             source_file=getattr(candidate, "source_file", "") or "",
+                             knob_values=dict(candidate.run_inputs or {}) or None)
+    except Exception as exc:  # noqa: BLE001 - code that does not load built nothing
+        raise StateNotFromCode(
+            f"candidate {candidate.id}'s code does not load ({exc}); it is never run") from exc
+    if candidate_id(built) != candidate_id(candidate.state):
+        raise StateNotFromCode(
+            f"candidate {candidate.id}'s state is not what its code builds (its code builds "
+            f"{candidate_id(built)}); a state edited as data is never run")
+
+
 def _built_state(source: str, class_name: str, *, package: str = "", source_file: str = "",
                  knob_values: dict[str, Any] | None = None) -> dict[str, Any]:
     """The state ``class_name`` builds from ``source`` (`load_mode_from_source`), kept per
