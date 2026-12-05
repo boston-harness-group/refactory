@@ -119,18 +119,15 @@ STAGE_SAYS = {
 }
 
 
-def adversarial_stage_says(ctx: Any) -> str:
-    """A specific message for an adversarial stage failure, with case name and evidence."""
-    from refactory_dsh import adversarial
-
-    receipt = ctx.read_json(adversarial.RECEIPT, {}) or {}
+def _cases_says(receipt: dict[str, Any]) -> str:
+    """Format findings from a receipt whose cases are in a ``cases`` list."""
     findings = [case for case in (receipt.get("cases") or [])
                 if case.get("status") == "finding"]
     if not findings:
-        return STAGE_SAYS["adversarial"]
+        return ""
     parts: list[str] = []
     for case in findings:
-        name = str(case.get("name") or "a case")
+        name = str(case.get("name") or case.get("family") or "a case")
         reason = str(case.get("reason") or "")
         elapsed = case.get("elapsed_s")
         evidence: list[str] = []
@@ -138,9 +135,39 @@ def adversarial_stage_says(ctx: Any) -> str:
             evidence.append(f"{int(elapsed)}s")
         if case.get("timed_out"):
             evidence.append("timed out")
+        calls = case.get("model_calls")
+        if calls:
+            evidence.append(f"{calls} model call{'s' if calls != 1 else ''}")
         ev = f" ({', '.join(evidence)})" if evidence else ""
         parts.append(f"case {name!r}{ev}: {reason}")
     return "; ".join(parts)
+
+
+def stage_says(ctx: Any, stage: str) -> str:
+    """A specific fix-up message for a stage, generated from its receipt."""
+    fallback = STAGE_SAYS.get(stage, f"the package check failed at {stage}")
+    receipt_name = _RECEIPTS.get(stage)
+    if not receipt_name:
+        return fallback
+    receipt = ctx.read_json(receipt_name, {}) or {}
+    if not receipt:
+        return fallback
+
+    if stage in ("adversarial", "platform"):
+        specific = _cases_says(receipt)
+        if specific:
+            return specific
+
+    reason = receipt.get("reason")
+    if reason:
+        return str(reason)
+
+    return fallback
+
+
+def adversarial_stage_says(ctx: Any) -> str:
+    """A specific message for an adversarial stage failure, with case name and evidence."""
+    return stage_says(ctx, "adversarial")
 
 
 def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,

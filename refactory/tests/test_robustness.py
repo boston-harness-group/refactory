@@ -1706,6 +1706,75 @@ def test_adversarial_stage_says_names_case(tmp_path):
     assert "backstop" in msg
 
 
+class _ReceiptCtx:
+    """Minimal context that reads receipt JSON from a tmp_path."""
+
+    def __init__(self, tmp_path):
+        self._root = tmp_path
+
+    def read_json(self, name, default=None):
+        path = self._root / name
+        if path.exists():
+            return json.loads(path.read_text())
+        return default
+
+
+def test_claim_stage_says_names_claim_and_reason(tmp_path):
+    """The claim stage's fix-up extracts the reason from claim-check.json."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "claim": "bug.txt",
+               "reason": ("given a claim that already holds no longer, the mode must stop "
+                           "with the honest result, but it did not report 'not_reproducible'"),
+               "verdicts": ["pass"], "model_calls": 3}
+    (tmp_path / "claim-check.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "claim")
+    assert "not_reproducible" in msg
+    assert msg != pc.STAGE_SAYS["claim"]
+
+
+def test_smoke_stage_says_includes_reason(tmp_path):
+    """The smoke stage's fix-up extracts the reason from smoke.json when present."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "ok": False,
+               "reason": "the mode crashed with ImportError: No module named 'utils'"}
+    (tmp_path / "smoke.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "smoke")
+    assert "ImportError" in msg
+
+
+def test_platform_stage_says_names_family_and_reason(tmp_path):
+    """The platform stage's fix-up names the case family from platform-cases.json."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "advisory": True,
+               "cases": [{"family": "crash", "status": "finding",
+                          "reason": "the mode reported success when the input crashed"}],
+               "reason": "crash: the mode reported success when the input crashed"}
+    (tmp_path / "platform-cases.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "platform")
+    assert "'crash'" in msg
+    assert "reported success" in msg
+
+
+def test_stage_says_falls_back_to_generic(tmp_path):
+    """When the receipt has no specifics, stage_says returns STAGE_SAYS."""
+    from refactory_dsh import package_check as pc
+
+    (tmp_path / "smoke.json").write_text(json.dumps({"status": "pass"}))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "smoke")
+    assert msg == pc.STAGE_SAYS["smoke"]
+
+
+def test_stage_says_mutation_claim_reverts_to_generic(tmp_path):
+    """Mutation check: without the receipt, claim falls back to the generic text."""
+    from refactory_dsh import package_check as pc
+
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "claim")
+    assert msg == pc.STAGE_SAYS["claim"]
+
+
 # ── repair progress ids ──
 
 
