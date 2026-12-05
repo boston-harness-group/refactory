@@ -2163,8 +2163,12 @@ def targeted_base_failures(ctx: Any, command: str, test_ids: list[str], *,
         output = "\n".join((result.stdout or "", result.stderr or "")).strip()
         failed = self_check_failures(output)
         if not result.ok and not failed:
-            return unavailable(f"the base run failed (exit {result.returncode}) without "
-                               "naming a failing test")
+            if result.returncode in (4, 5):
+                learned.update({test_id: False for test_id in missing})
+                _write_targeted(known_path, key, learned, prepared=True, signatures=signatures)
+            else:
+                return unavailable(f"the base run failed (exit {result.returncode}) without "
+                                   "naming a failing test")
         learned.update({test_id: test_id in failed for test_id in missing})
         signatures.update(extract_failure_signatures(
             output, {test_id for test_id in missing if test_id in failed}))
@@ -3957,37 +3961,37 @@ def filter_check(
     # A chained check ran as its marker script (`run_chain`): its steps' records.
     attempt_steps = getattr(result, "step_results", None)
 
-    # Run or load the base check (cached per run)
-    base_result = run_base_check(ctx, command, timeout)
+    # When the attempt names specific failing tests, run only those on the
+    # base (seconds, not hours).  targeted_base_failures checks the full-run
+    # cache first and reuses it when present, so a cached full result is never
+    # wasted.  The full suite runs only when the failures cannot be targeted
+    # (no test ids, a crash, a collection error, a non-pytest check) or the
+    # targeted run itself is inconclusive.
+    if attempt_failures:
+        targeted_result, _src = targeted_base_failures(
+            ctx, command, sorted(attempt_failures),
+            prepare_timeout=timeout, timeout=timeout,
+        )
+        if not targeted_result.environment_failure:
+            base_result = targeted_result
+        else:
+            base_result = run_base_check(ctx, command, timeout)
+    else:
+        base_result = run_base_check(ctx, command, timeout)
 
-    # Base unavailable: fall back to targeted base runs of the attempt's
-    # failing IDs (correction 2).  Only if those targeted runs are also
-    # unavailable is the check reported as "base unavailable".
     if base_result.environment_failure:
         is_crashed = getattr(base_result, '_crashed', False)
         if attempt_failures:
-            # Fall back to targeted base runs.
-            targeted_result, _src = targeted_base_failures(
-                ctx, command, sorted(attempt_failures),
-                prepare_timeout=timeout, timeout=timeout,
+            return FilteredCheckResult(
+                all_excused=False, inherited=set(), new_failures=set(),
+                new_failure_detail=attempt_output,
+                inherited_detail=f"base unavailable: {base_result.environment_failure}",
+                base_environment_failure=base_result.environment_failure,
+                guardedness=guardedness,
+                base_failures=None,
+                base_complete=False,
+                base_crashed=is_crashed,
             )
-            if not targeted_result.environment_failure:
-                # Targeted runs succeeded — use them as the base observation.
-                base_result = targeted_result
-                # Clear the environment_failure so we continue below.
-            else:
-                # Targeted runs also unavailable — report as "base unavailable"
-                # with every failure listed (never excused, never charged as if clean).
-                return FilteredCheckResult(
-                    all_excused=False, inherited=set(), new_failures=set(),
-                    new_failure_detail=attempt_output,
-                    inherited_detail=f"base unavailable: {base_result.environment_failure}",
-                    base_environment_failure=base_result.environment_failure,
-                    guardedness=guardedness,
-                    base_failures=None,
-                    base_complete=False,
-                    base_crashed=is_crashed,
-                )
         else:
             return FilteredCheckResult(
                 all_excused=False, inherited=set(), new_failures=set(),

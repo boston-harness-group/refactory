@@ -179,7 +179,7 @@ def test_the_attempts_chain_runs_once_and_its_steps_come_from_that_run(tmp_path)
     assert "___REFACTORY_STEP_" not in result.stdout
     filtered = base_check.filter_check(fx.ctx, result, CHAIN, 120, named_text="")
     assert filtered.all_excused and filtered.inherited == {OLD}
-    assert len(fx.suites("copy")) == 2 and len(fx.suites("base")) == 2
+    assert len(fx.suites("copy")) == 2 and not fx.suites("base")
 
 
 def test_a_failing_step_still_gives_correct_per_step_results_and_decisions(tmp_path):
