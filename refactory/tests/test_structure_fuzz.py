@@ -127,10 +127,17 @@ def test_the_core_operators_own_checks_are_reached_and_sound():
         assert stats.paths[path] > 0, (path, dict(stats.paths))
 
 
+#: The walks of the core-operator run checked on the walker: ``CORE_EDITS`` edits at
+#: full walk length (12 edits a walk).
+CORE_WALKS = CORE_EDITS // 12
+
+
 @pytest.mark.parametrize("share", range(CORE_SHARES))
 def test_every_edit_the_core_operators_walk_accepts_runs_on_the_walker(share):
-    """The same walk, every accepted state on the walker: a fixed share of its walks each."""
-    stats = sf.Fuzzer(QUICK_SEED, walker=True).run(CORE_EDITS, share=(share, CORE_SHARES))
+    """The same walks, every accepted state on the walker: a fixed share of the walks
+    each, so the shares together check all of them and none replays another's."""
+    stats = sf.Fuzzer(QUICK_SEED, walker=True).run_walks(CORE_WALKS,
+                                                         share=(share, CORE_SHARES))
     assert stats.walker_runs > 0 and not stats.findings, _report(stats)
 
 
