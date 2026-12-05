@@ -217,7 +217,7 @@ def test_loop_round_trips_through_the_code(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("operator, args, reason", [
     ("loop", {"step": "nope", "judge": "agent", "text": "x"}, "E-precondition: no step 'nope'"),
     ("remove", {"step": "finish"}, "E-protected: node 'finish' is protected"),
-    ("set_knob", {"name": "budget", "value": 5}, "E-frozen: knob 'budget'"),
+    ("set_knob", {"name": "budget", "value": 5}, "E-knob: knob 'budget' is frozen"),
     ("frobnicate", {}, "E-op: unknown edit 'frobnicate'"),
 ])
 def test_refusal_exits_nonzero_and_changes_nothing(tmp_path, monkeypatch, capsys,
