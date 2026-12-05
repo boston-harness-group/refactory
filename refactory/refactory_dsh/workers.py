@@ -1152,7 +1152,10 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
                             code = process.wait(timeout=5)
                             break
                         except subprocess.TimeoutExpired:
-                            shutdown(process, label='graph runtime')
+                            try:
+                                shutdown(process, label='graph runtime')
+                            except RuntimeError:
+                                pass
                             telemetry.finish('stopped', 'stop condition (terminal status)')
                             return subprocess.CompletedProcess(argv, process.returncode or 1)
                 try:

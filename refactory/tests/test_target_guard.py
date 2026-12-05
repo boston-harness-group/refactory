@@ -383,6 +383,51 @@ def test_declared_writes_in_the_run_directory_are_not_warned(target, tmp_path, c
     assert "undeclared files" not in err
 
 
+def test_concurrent_check_receipts_are_not_blamed_on_agents(target, tmp_path, capsys):
+    """Files a concurrent node (the check) writes are that node's declared
+    writes, not the agent's undeclared ones."""
+    workdir = tmp_path / "run"
+    target_guard.record(workdir, target)
+    # Graph declarations: the check node declares smoke.json, the agent does not.
+    decl_path = workdir / ".refactory" / "declarations.json"
+    decl_path.parent.mkdir(parents=True, exist_ok=True)
+    decl_path.write_text(json.dumps({
+        "emit": {"kind": "agent", "reads": [], "writes": ["emit.txt"], "produces": []},
+        "check": {"kind": "op", "reads": [], "writes": ["smoke.json", "adversarial.json"], "produces": []},
+    }))
+    agent_delivery.begin(workdir, "emit", "Write emit.txt.", ["emit.txt"])
+    (workdir / "emit.txt").write_text(render({"tool.py": "print('built')\n"}))
+    # Simulate the concurrent check writing its receipts during the agent's run.
+    (workdir / "smoke.json").write_text('{"ok": true}')
+    (workdir / "adversarial.json").write_text('{"ok": true}')
+    agent_delivery.finish(workdir, "emit")
+    err = capsys.readouterr().err
+    assert "undeclared files" not in err
+
+
+def test_concurrent_check_receipts_mutation_still_warns_truly_undeclared(target, tmp_path, capsys):
+    """Mutation check: files no node declares are still warned about, even
+    when sibling nodes' writes are excluded."""
+    workdir = tmp_path / "run"
+    target_guard.record(workdir, target)
+    decl_path = workdir / ".refactory" / "declarations.json"
+    decl_path.parent.mkdir(parents=True, exist_ok=True)
+    decl_path.write_text(json.dumps({
+        "emit": {"kind": "agent", "reads": [], "writes": ["emit.txt"], "produces": []},
+        "check": {"kind": "op", "reads": [], "writes": ["smoke.json"], "produces": []},
+    }))
+    agent_delivery.begin(workdir, "emit", "Write emit.txt.", ["emit.txt"])
+    (workdir / "emit.txt").write_text(render({"tool.py": "print('built')\n"}))
+    (workdir / "smoke.json").write_text('{"ok": true}')
+    # This file is declared by nobody: it must be warned about.
+    (workdir / "mystery.json").write_text('{"rogue": true}')
+    agent_delivery.finish(workdir, "emit")
+    err = capsys.readouterr().err
+    assert "undeclared files" in err
+    assert "mystery.json" in err
+    assert "smoke.json" not in err
+
+
 class _EditingModel(FakeModel):
     """The #319 worker: edits the checkout, then answers that it is already done."""
 

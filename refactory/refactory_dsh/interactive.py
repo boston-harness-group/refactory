@@ -597,6 +597,13 @@ def run(
         promote_unretried_failure(workdir)
     except Exception:
         pass  # promotion is best-effort; do not mask the run's exit code
+    # The spine is authoritative: when it says "done", the graph completed
+    # regardless of the DSH process's exit code (the model's last turn may
+    # have been aborted after the graph finished, or shutdown timed out).
+    if code != 0:
+        from refactory_dsh.run_state import spine_status as _spine_status
+        if _spine_status(workdir) == 'done':
+            code = 0
     # The spine run's end, once its DSH child has exited however the run ended:
     # no builder probe's warm clone and no agent's workspace outlives it. One left on
     # disk is named.

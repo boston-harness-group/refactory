@@ -596,3 +596,61 @@ def test_a_cli_run_lists_its_warnings_when_it_ends(monkeypatch, tmp_path, capsys
     monkeypatch.setattr(workers, "run_graph_command", _graph)
     assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == returncode
     assert f"refactory: what the run warned about —\n  prepare: {UNCOMMITTED}\n" in capsys.readouterr().err
+
+
+def test_a_done_spine_overrides_a_nonzero_process_exit(monkeypatch, tmp_path, capsys):
+    """When the spine says 'done' (the graph completed), the DSH process's exit
+    code is overridden to 0.  The model's last turn may be aborted after the
+    graph finishes, producing a non-zero exit from the DSH process."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    workdir = tmp_path / "run"
+
+    class _Run:
+        pass
+
+    def _graph(argv, **kwargs):
+        (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+        (workdir / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "done"}))
+        ran = _Run()
+        ran.returncode = 1
+        return ran
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 0
+
+
+def test_a_failed_spine_keeps_a_nonzero_process_exit(monkeypatch, tmp_path):
+    """A run whose spine says 'failed' keeps its non-zero exit code."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    workdir = tmp_path / "run"
+
+    class _Run:
+        pass
+
+    def _graph(argv, **kwargs):
+        (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+        (workdir / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "failed", "error": "node emit failed"}))
+        ran = _Run()
+        ran.returncode = 1
+        return ran
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 1
