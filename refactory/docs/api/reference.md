@@ -1096,6 +1096,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `materialise` | `(ctx: 'Any', *, source: 'Path \| None' = None, files: 'tuple[str, ...]' = ()) -> 'dict[str, Any]'` |
 | function | `materialise_node` | `(**fields: 'Any') -> 'Node'` |
 | function | `prepare_attempt` | `(ctx: 'Any', timeout: 'float') -> 'list[str]'` |
+| function | `prepare_check_copy` | `(ctx: 'Any', timeout: 'float') -> 'None'` |
 | function | `prepare_check_environment` | `(found: 'worktree.Worktree', facts: 'dict[str, Any]', *, amend: 'bool', commit_lockfiles: 'bool', run: 'Path', home: 'Path', timeout: 'float', budget: 'Any' = None, record: 'Path \| None' = None, snapshot: 'Callable[[], dict[str, str]] \| None' = None, generate_owned: 'dict[str, str] \| None' = None) -> 'tuple[worktree.Worktree, dict[str, str], list[str], dict[str, Any] \| None]'` |
 | function | `prepare_commands` | `(ctx: 'Any', found: 'worktree.Worktree', env: 'dict[str, str]', home: 'Path', timeout: 'float', budget: 'Any', *, amend: 'bool' = True, snapshot: 'Callable[[], dict[str, str]] \| None' = None, generate_owned: 'dict[str, str] \| None' = None) -> 'tuple[worktree.Worktree, list[str], dict[str, Any] \| None]'` |
 | function | `produces` | `() -> 'tuple[str, ...]'` |
@@ -1114,6 +1115,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 - **`materialise`** — Make the emitted files the run's artifact: a commit in its worktree, when it has one.
 - **`materialise_node`** — The op that applies ``emit.txt`` as the run's next attempt (`materialise`).
 - **`prepare_attempt`** — Bring the attempt to the commit its check and its reviewers both see, before either starts.
+- **`prepare_check_copy`** — Create and prepare the check copy's environment early, before the review fork.
 - **`prepare_check_environment`** — Install dependencies, build check environment, run generate/setup.
 - **`prepare_commands`** — Run the run's generate command, then its setup command, in a prepared worktree.
 - **`produces`** — The facts `locate` returns, for the prepare node's ``produces``.
