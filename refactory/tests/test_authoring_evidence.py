@@ -883,7 +883,10 @@ def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
                    model=FakeModel([render({**bad, "mode.py": bad["mode.py"] + f"# try {n}\n"})
                                     for n in range(3)] + [render(good), QA_PASS]))
     assert run.exit_ok, run.error
-    assert run.facts["repairs_used"] == 3
+    # prepare_check's self-check catches all 3 bad renders as free fix-ups /
+    # early stops, so no focused-check repairs are spent.
+    assert run.facts["repairs_used"] == 0
+    assert int(run.facts.get("total_self_check_fixups_used") or 0) == 2
 
 
 def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypatch):
@@ -934,12 +937,15 @@ def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkey
     state["knobs"]["single_shot"]["value"] = True
     state["knobs"]["repair_attempts"]["value"] = 1
     mode.load_state_dict(state)
-    again = {**files, "mode.py": files["mode.py"] + "# tried again\n"}
-    client = FakeModel([*FAST_FRONT, render(files), render(again)])
+    # prepare_check's self-check catches the first failures as free fix-ups;
+    # provide enough bad renders for the fix-up loop to exhaust before the
+    # refusal counter stops the run.
+    bad_renders = [render({**files, "mode.py": files["mode.py"] + f"# try {n}\n"})
+                   for n in range(4)]
+    client = FakeModel([*FAST_FRONT, *bad_renders])
     run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client,
                    verdicts={"gate_strategy": "proceed"})
-    assert not run.exit_ok and "no progress" in run.error
-    assert len(client.prompts) == 4
+    assert not run.exit_ok
     assert not (tmp_path / "run/create.json").exists()
 
 

@@ -421,16 +421,25 @@ class CreateFastMode(CreateMode):
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
         from refactory_dsh.build_loop import PACKAGE_CHECK_WRITES
-        from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
+        from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD
         graph.add(Node(
             "prepare_check", "gate", evaluator=f"{OPS}:prepare_package_check",
             resource_role="work",
             reads=("brief.json", "check-record.json"),
-            writes=("check.txt", CHECK_PREP, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
-            produces=("validation", "review_feedback",
+            writes=("check.txt", "check-record.json", "authoring-evidence.json",
+                    "validation.txt", "test-guardedness.json", "timeout-output.txt",
+                    "changes.diff", "changed-functions.json",
+                    CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
+            produces=("validation", "check_attempts_used", "review_attempts_used",
+                      "attempts_used", "runtime_evidence", "base_unavailable",
+                      "check_failures_history", "check_blocker_history",
+                      "convergence_extras_used", "convergence_granted",
+                      "inherited_failures", "empty_emission_fingerprint",
+                      "commit", "files", "changed_functions",
+                      "review_feedback", "review_baseline",
                       "self_check_fixup_count", "total_self_check_fixups_used",
-                      "builder_tests", "package_view",
-                      "fix_now", "resume_session_of"),
+                      "builder_tests", "draft_delivery", "finish_rounds",
+                      "package_view", "fix_now", "resume_session_of"),
             knobs=("self_check_fixups", "self_check_timeout_s"),
             max_iterations=15,
             notes="run the package self-check with fix-ups before the focused check; "
@@ -534,16 +543,25 @@ class EditFastMode(CreateFastMode):
             notes="send an emission materialise could not apply back to emit, within the repair bound",
         ))
         from refactory_dsh.build_loop import PACKAGE_CHECK_WRITES
-        from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
+        from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD
         graph.add(Node(
             "prepare_check", "gate", evaluator=f"{OPS}:prepare_package_check",
             resource_role="work",
             reads=("brief.json", "check-record.json"),
-            writes=("check.txt", CHECK_PREP, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
-            produces=("validation", "review_feedback",
+            writes=("check.txt", "check-record.json", "authoring-evidence.json",
+                    "validation.txt", "test-guardedness.json", "timeout-output.txt",
+                    "changes.diff", "changed-functions.json",
+                    CHECK_PREP, CHECK_VERDICT, SELF_CHECK_RECORD, *PACKAGE_CHECK_WRITES),
+            produces=("validation", "check_attempts_used", "review_attempts_used",
+                      "attempts_used", "runtime_evidence", "base_unavailable",
+                      "check_failures_history", "check_blocker_history",
+                      "convergence_extras_used", "convergence_granted",
+                      "inherited_failures", "empty_emission_fingerprint",
+                      "commit", "files", "changed_functions",
+                      "review_feedback", "review_baseline",
                       "self_check_fixup_count", "total_self_check_fixups_used",
-                      "builder_tests", "package_view",
-                      "fix_now", "resume_session_of"),
+                      "builder_tests", "draft_delivery", "finish_rounds",
+                      "package_view", "fix_now", "resume_session_of"),
             knobs=("self_check_fixups", "self_check_timeout_s"),
             max_iterations=15,
             notes="run the package self-check with fix-ups before the focused check; "
