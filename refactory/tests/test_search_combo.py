@@ -759,6 +759,10 @@ def test_map_elites_separates_a_parallel_fork_from_the_same_agents_in_sequence()
     assert len(picker.cells) == 2 and weak in picker.cells.values()
 
 
+# A whole multi-round loop with a fake model: every new candidate's request tries its
+# operator examples as patches of that candidate's code (~0.5 s each the first time), so
+# the run takes ~80 s here and over the 90 s budget on CI runners. It runs nightly.
+@pytest.mark.slow
 def test_map_elites_keeps_each_structural_child_in_its_own_group_and_edits_it_again(tmp_path):
     structural = _structures()
     model = ComboModel(_structural_script(structural))
