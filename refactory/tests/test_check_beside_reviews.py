@@ -41,15 +41,12 @@ def test_the_check_is_a_branch_of_the_review_fork():
     assert ("prepare_check", "fork_qa", "proceed") in edges
     assert "check" in graph.nodes["fork_qa"].targets
     assert "check" in graph.nodes["join_qa"].sources
-    assert "verifier" in graph.nodes["join_qa"].sources
+    assert "verifier" not in graph.nodes
     # The check sends the run nowhere: like the reviews, its branch drains into the join.
     assert not [e for e in edges if e[0] == "check"]
     assert ("join_qa", "gate_check", None) in edges
     assert ("gate_check", "pick_corrections", "reloop") in edges
-    # On to the synthesis, through the rerun of the verifier's probe files.
-    assert ("gate_check", "rerun_probes", "proceed") in edges
-    assert ("rerun_probes", "gate_probes", None) in edges
-    assert ("gate_probes", "synthesize_qa", "proceed") in edges
+    assert ("gate_check", "synthesize_qa", "proceed") in edges
     assert graph.nodes["check"].kind == "op"
     assert graph.nodes["check"].call.endswith("design_ops:check_beside_reviews")
 
@@ -74,7 +71,6 @@ def test_reviews_beside_the_check_neither_read_nor_see_what_it_writes():
         assert "{{runtime_evidence}}" not in node.prompt_template
         assert "{{validation}}" not in node.prompt_template
         assert not set(node.reads) & set(check.writes)
-    assert not set(graph.nodes["verifier"].reads) & set(check.writes)
     assert evidence.EVIDENCE in graph.nodes["overwatch"].reads
 
 
@@ -84,7 +80,7 @@ def _run(tmp_path, first_tool, answers_between):
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok"]
     model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": first_tool}), *reviews, *answers_between,
                        overwatch_judgment("pass")])
@@ -119,7 +115,7 @@ def test_a_passing_check_and_its_reviews_run_once_and_the_reviews_stay_current(t
 
 def test_a_failed_check_sends_the_build_back_with_its_feedback_after_the_reviews(tmp_path):
     broken = "import sys\nprint('BROKEN-MARKER', file=sys.stderr)\nsys.exit(1)\n"
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok"]
     run, model = _run(tmp_path, broken, [render({"tool.py": "print('built')\n"}), *reviews])
     assert run.exit_ok, run.error
     emits = [p for p in model.prompts if "Write the artifact `beside_tool`" in p]
@@ -162,7 +158,7 @@ def test_a_check_beside_the_reviews_stopped_for_inactivity_ends_in_a_draft(tmp_p
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok"]
     model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": SILENT_TOOL}), *reviews, *[""] * 10])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -537,9 +533,8 @@ def _after(ctx):
 
 @pytest.mark.parametrize("serial", [True, False])
 def test_a_failed_optional_branch_does_not_stop_the_branches_after_it(tmp_path, serial):
-    """The verifier is optional and the check now comes after it in the fork: a crashed
-    verifier must not keep the check from running, on the walker's serial path (a custom
-    model client) as on its concurrent one."""
+    """An optional branch that crashes must not keep the branches after it from running,
+    on the walker's serial path (a custom model client) as on its concurrent one."""
     from refactory_dsh.nn import Graph, Node
     from refactory_dsh.nn.executor import execute
 

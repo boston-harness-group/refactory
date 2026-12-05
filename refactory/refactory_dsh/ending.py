@@ -8,7 +8,7 @@ a person can act on:
 
 - a **finished create or edit run**: what was built and where it is installed, the exact
   command to run it from the project (its README's, with the project folder), where each
-  run of it writes its results, and the self-check, check, verifier and smoke in one line;
+  run of it writes its results, and the self-check, check and smoke in one line;
 - a **halted or draft run**: why, where the work is kept, and the one command that
   continues the run or takes the draft;
 - **any other finished run** (a built mode, design): where its results are -- the patch
@@ -237,9 +237,8 @@ def _changes_a_repository(installed: Path) -> bool:
 
 
 def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -> str:
-    """The self-check, the check, the verifier and the smoke, in one line."""
+    """The self-check, the check and the smoke, in one line."""
     from refactory_dsh.invocations import SELF_CHECK_RECORD
-    from refactory_dsh.verification import VERIFICATION_RESULT_FILE
 
     parts: list[str] = []
     entries = []
@@ -263,13 +262,6 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
     check = _json(workdir / "check-record.json")
     if check.get("status"):
         parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
-    verification = _json(workdir / VERIFICATION_RESULT_FILE)
-    if verification.get("verified") is False:
-        unresolved = verification.get("unresolved") or []
-        parts.append(f"the verifier did not pass it ({len(unresolved)} finding"
-                     f"{'s' if len(unresolved) != 1 else ''}: {workdir / 'reviews' / 'verification-unresolved.md'})")
-    elif (workdir / "reviews").is_dir() and any((workdir / "reviews").glob("verif*")):
-        parts.append("the verifier passed it")
     smoke = facts.get("smoke_score", created.get("smoke_score"))
     if smoke is not None:
         parts.append(f"smoke score {smoke}" + ("" if facts.get("smoke_ok", True) else " (failed)"))

@@ -2396,10 +2396,10 @@ def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
     if not (check_passed and _audit_passed(ctx)):
         return "**Reviews:** not all review steps completed."
     if left:
-        return ("**Reviews:** the code review, independent verification, QA and "
+        return ("**Reviews:** the code review, QA and "
                 f"overwatch audit found no core defect; {len(left)} non-core finding(s) are "
                 "listed under Follow-ups.")
-    return ("**Reviews:** the code review, independent verification and QA found "
+    return ("**Reviews:** the code review and QA found "
             "nothing blocking, and the overwatch audit passed.")
 
 
@@ -2492,11 +2492,6 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
                          + "; ".join(_flat(note) for note in by_hand))
     sections.append("## Verification\n\n" + "\n".join(f"- {line}" for line in lines if line))
 
-    unresolved = ""
-    if ctx.exists("reviews/verification-unresolved.md"):
-        unresolved = ctx.read_text("reviews/verification-unresolved.md")
-    left = [*left, *(f"{line.strip()} (verifier, unresolved)"
-                     for line in unresolved.splitlines() if line.strip())]
     if left:
         sections.append("## Follow-ups\n\n" + "\n".join(f"- {_flat(item)}" for item in left))
     corrections = _correction_items(ctx)

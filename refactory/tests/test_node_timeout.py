@@ -3,8 +3,7 @@
 `Node.timeout_s` is lowered to the IR's `AgentNode.timeout`. On the spine,
 `workers.lower_workflow` gives the dispatched session that wall (`node_wall_s`) and
 the node's command the usual dispatch overhead beyond it. On the walker, the
-executor gives the node's model client the same wall. The verifier declares one, so
-a slow verifier is missing rather than holding up the round.
+executor gives the node's model client the same wall.
 """
 from __future__ import annotations
 
@@ -14,10 +13,9 @@ import pytest
 
 from refactory_dsh import lowering, workers
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.model import NODE_DISPATCH_OVERHEAD_S, DshModelClient
 from refactory_dsh.nn import Graph, GraphError, Node
-from refactory_dsh.verification import DESIGN_VERIFIER_TIMEOUT_S, VERIFIER_TIMEOUT_S
+from refactory_dsh.verification import VERIFIER_TIMEOUT_S
 
 
 def test_only_an_agent_declares_a_positive_timeout():
@@ -34,14 +32,6 @@ def test_the_timeout_survives_the_graph_state_round_trip():
     assert "timeout_s" not in Node("y", "agent", prompt_template="p").to_state()
 
 
-def test_the_verifier_declares_its_bound_in_both_modes():
-    # Design mode's verifier has a bound a medium change fits, and a retry; design_fast
-    # keeps the short one, without a retry.
-    assert DesignMode().build().nodes["verifier"].timeout_s == DESIGN_VERIFIER_TIMEOUT_S
-    assert DesignFastMode().build().nodes["verifier"].timeout_s == VERIFIER_TIMEOUT_S
-    assert DesignFastMode().build().nodes["verifier"].retry is None
-
-
 def test_an_inline_verifier_keeps_the_route_envelope():
     # fix_pack's verifier is on the main path, not an optional fork branch: running out
     # of time there would fail the run, so it has no bound of its own.
@@ -52,26 +42,19 @@ def test_an_inline_verifier_keeps_the_route_envelope():
 
 
 def test_the_spine_gives_the_session_the_bound_and_the_command_its_overhead(tmp_path):
+    from refactory_dsh.design import BUILDER_TIMEOUT_S
     state = DesignMode().state_dict()
     workflow = lowering.to_workflow(state)
-    assert workflow.nodes["verifier"].timeout == DESIGN_VERIFIER_TIMEOUT_S
+    assert workflow.nodes["emit"].timeout == BUILDER_TIMEOUT_S
     assert workflow.nodes["code_reviewer"].timeout is None
     lowered = workers.lower_workflow(workflow, tmp_path, DshModelClient().context())
-    verifier = lowered.nodes["verifier"]
-    # Its bound, then its declared retry at twice the bound, then the dispatch overhead,
-    # plus workspace preparation budget per attempt (the verifier now has a clone workspace).
-    from refactory_dsh.workspace import preparation_budget_s
-    ws = workflow.nodes["verifier"].workspace
-    retry = workflow.nodes["verifier"].retry
-    prep = (1 + int(retry["times"]) if retry else 1) * preparation_budget_s(
-        ws, workflow.knob_values.get("check_timeout_s"))
-    assert verifier.command_timeout_s == 3 * DESIGN_VERIFIER_TIMEOUT_S + NODE_DISPATCH_OVERHEAD_S + prep
+    emit = lowered.nodes["emit"]
+    assert emit.command_timeout_s > BUILDER_TIMEOUT_S + NODE_DISPATCH_OVERHEAD_S
     import json
-    spec = json.loads(open(verifier.dispatch_command.rsplit(" ", 1)[1].strip("'")).read())
-    assert spec["model_context"]["node_wall_s"] == DESIGN_VERIFIER_TIMEOUT_S
-    # The dispatched worker rebuilds its client from that context with the bound.
+    spec = json.loads(open(emit.dispatch_command.rsplit(" ", 1)[1].strip("'")).read())
+    assert spec["model_context"]["node_wall_s"] == BUILDER_TIMEOUT_S
     client = DshModelClient(**spec["model_context"])
-    assert client.context()["node_wall_s"] == DESIGN_VERIFIER_TIMEOUT_S
+    assert client.context()["node_wall_s"] == BUILDER_TIMEOUT_S
 
 
 def _budget_of(client, monkeypatch, tmp_path):

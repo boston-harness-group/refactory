@@ -8,7 +8,7 @@ import pytest
 
 from refactory_dsh import nn, registry
 from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
-from tests_support import FakeModel, VERIFICATION_ANSWER, git, good_files, render
+from tests_support import FakeModel, git, good_files, render
 
 
 PLAN = "Change only the requested file, preserve its public behavior, and review the required check result."
@@ -28,13 +28,9 @@ def test_fast_graphs_are_inspectable_and_have_one_focused_review(cls):
     assert nn.validate_state(mode.state_dict(), resolve_calls=True) == []
     agents = [node.id for node in mode.graph().nodes.values() if node.kind == "agent"]
     expected = {"emit", "focused_qa"} if cls is EditFastMode else (
-        {"short_research", "short_design", "emit", "focused_qa", "verifier"} if cls is DesignFastMode else
         {"short_research", "short_design", "emit", "focused_qa"})
     assert set(agents) == expected
-    if cls is DesignFastMode:
-        assert any(node.kind == "fork" for node in mode.graph().nodes.values())
-    else:
-        assert not any(node.kind in ("fork", "join") for node in mode.graph().nodes.values())
+    assert not any(node.kind in ("fork", "join") for node in mode.graph().nodes.values())
     if cls is EditFastMode:
         assert mode.graph().out_edges("survey")[0].target == "emit"
         assert "design.md" not in mode.graph().nodes["emit"].reads
@@ -51,8 +47,8 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     bad = "===FILE: answer.py===\nassert 1 + 1 == 3\n"
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    # short_research → short_design → gate → emit(bad) → check(fail) → reloop → emit(good) → check(pass) → fork(qa+verifier) → report
-    client = FakeModel([RESEARCH, DESIGN, bad, good, QA_PASS, VERIFICATION_ANSWER])
+    # short_research → short_design → gate → emit(bad) → check(fail) → reloop → emit(good) → check(pass) → qa → report
+    client = FakeModel([RESEARCH, DESIGN, bad, good, QA_PASS])
     run = DesignFastMode().run(tmp_path / "run", model=client,
                                verdicts={"gate_strategy": "proceed"},
                                task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
@@ -63,7 +59,7 @@ def test_design_catches_known_defect_and_repairs_within_bound(tmp_path, monkeypa
     assert report["research"] == "not requested/run"
     assert report["canonical_smoke"] == "not run"
     assert (tmp_path / "run/repair.txt").read_text().startswith("requested runtime check failed")
-    assert len(client.prompts) == 6, "research + design + repairs repeat coder then fork(qa+verifier)"
+    assert len(client.prompts) == 5, "research + design + repairs repeat coder then qa"
     design_md = (tmp_path / "run/design.md").read_text()
     assert "answer.py" in design_md and "assertion" in design_md, \
         f"design.md should carry the design's file and change, got: {design_md!r}"
@@ -73,7 +69,7 @@ def test_design_fast_validation_fact_reports_check_result(tmp_path, monkeypatch)
     """The validation fact must report the actual check result, not the placeholder."""
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS])
     run = DesignFastMode().run(tmp_path / "run", model=client,
                                verdicts={"gate_strategy": "proceed"},
                                task={"name": "val_fact", "brief": "assert two", "check": f"{sys.executable} answer.py"})
@@ -100,7 +96,7 @@ def test_a_check_with_no_target_imports_refactory_however_the_shell_path_reads(t
     state = mode.state_dict()
     state["knobs"]["worktree"]["value"] = False  # the artifact directory, not a worktree
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nanswer = 1\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nanswer = 1\n", QA_PASS]),
                    verdicts={"gate_strategy": "proceed"},
                    task={"name": "imports", "brief": "import refactory",
                          "check": "python -c 'import refactory_dsh, answer'"})
@@ -114,7 +110,7 @@ def test_design_exhausted_repair_is_unresolved_and_has_no_success(tmp_path, monk
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 0
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nassert False\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=FakeModel([RESEARCH, DESIGN, "===FILE: answer.py===\nassert False\n", QA_PASS]),
                    verdicts={"gate_strategy": "proceed"},
                    task={"name": "unresolved", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok
@@ -130,7 +126,7 @@ def test_design_project_change_preserves_source_and_unmodified_files(tmp_path, m
     (source / "feature.py").write_text("answer = 1\n")
     (source / "keep.txt").write_text("preserve me\n")
     (source / ".env").write_text("PRIVATE=never-copy\n")
-    client = FakeModel([RESEARCH, DESIGN, "===FILE: feature.py===\nanswer = 2\n", QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, "===FILE: feature.py===\nanswer = 2\n", QA_PASS])
     run = DesignFastMode().run(tmp_path / "run", model=client,
                                verdicts={"gate_strategy": "proceed"},
                                task={"name": "feature", "brief": "set answer to two", "source_project": str(source),
@@ -229,7 +225,7 @@ def test_qa_cannot_silently_repair_or_invalidate_checked_source(tmp_path, monkey
     state["knobs"]["repair_attempts"]["value"] = 0
     state["knobs"]["worktree"]["value"] = False
     mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", model=MutatingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER]),
+    run = mode.run(tmp_path / "run", model=MutatingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS]),
                    verdicts={"gate_strategy": "proceed"},
                    task={"name": "immutable_qa", "brief": "assert true", "check": f"{sys.executable} answer.py"})
     assert not run.exit_ok and "focused QA changed the checked output" in run.error
@@ -251,7 +247,7 @@ def test_fast_qa_reads_a_summary_of_the_check_and_the_whole_record_stays_in_its_
     mode.load_state_dict(state)
     answer = ("for i in range(3000):\n    print(f'test_case_{i} PASSED')\n"
               "print('the last line of the check')\n")
-    model = FakeModel([RESEARCH, DESIGN, render({"answer.py": answer}), QA_PASS, VERIFICATION_ANSWER])
+    model = FakeModel([RESEARCH, DESIGN, render({"answer.py": answer}), QA_PASS])
     check = f"{sys.executable} answer.py"
     run = mode.run(tmp_path / "run", model=model,
                    verdicts={"gate_strategy": "proceed"},
@@ -283,7 +279,7 @@ def test_qa_cannot_rewrite_even_a_provenance_record_of_an_output_directory_unnot
     state["knobs"]["repair_attempts"]["value"] = 0
     state["knobs"]["worktree"]["value"] = False
     mode.load_state_dict(state)
-    model = ProvenanceQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    model = ProvenanceQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS])
     run = mode.run(tmp_path / "run", model=model,
                    verdicts={"gate_strategy": "proceed"},
                    task={
@@ -303,7 +299,7 @@ def test_qa_cannot_move_the_branch_it_reviews(tmp_path):
     state = mode.state_dict()
     state["knobs"]["repair_attempts"]["value"] = 0
     mode.load_state_dict(state)
-    model = CommittingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    model = CommittingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS])
     run = mode.run(tmp_path / "run", model=model,
                    verdicts={"gate_strategy": "proceed"},
                    task={
@@ -321,7 +317,7 @@ def test_qa_build_output_does_not_invalidate_the_checked_attempt(tmp_path):
                 (root / "dist").mkdir()
                 (root / "dist" / "out.txt").write_text("built\n")
             return super().complete(*args, workdir=workdir, **kwargs)
-    model = BuildingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS, VERIFICATION_ANSWER])
+    model = BuildingQA([RESEARCH, DESIGN, "===FILE: answer.py===\nassert True\n", QA_PASS])
     run = DesignFastMode().run(tmp_path / "run", model=model,
                                verdicts={"gate_strategy": "proceed"},
                                task={
@@ -344,10 +340,10 @@ def test_design_validation_reserve_cannot_fund_repair(tmp_path, monkeypatch, nee
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             index = len(self.prompts)
-            self.budget.record_usage(f"request-{index}", [2, 3, 55, qa_tokens, 0, 0, qa_tokens, 0, 0][index])
+            self.budget.record_usage(f"request-{index}", [2, 3, 55, qa_tokens, 0, qa_tokens][index])
             return super().complete(prompt, system=system, workdir=workdir, **workspace)
 
-    client = MeteredModel([RESEARCH, DESIGN, initial, QA_PASS, VERIFICATION_ANSWER, good, QA_PASS, VERIFICATION_ANSWER])
+    client = MeteredModel([RESEARCH, DESIGN, initial, QA_PASS, good, QA_PASS])
     workdir = tmp_path / "run"
     result = DesignFastMode().run(
         workdir, model=client,
@@ -358,7 +354,7 @@ def test_design_validation_reserve_cannot_fund_repair(tmp_path, monkeypatch, nee
     if needs_repair or qa_tokens == 40:
         assert len(client.prompts) == 4
     else:
-        assert len(client.prompts) == 5, "implementation must not restart using validation reserve"
+        assert len(client.prompts) == 4, "implementation must not restart using validation reserve"
     state = RunBudget.open(workdir).snapshot()
     assert state["known_tokens"] == 60 + qa_tokens
     if needs_repair:
@@ -570,7 +566,7 @@ def test_headless_design_fast_reaches_emit_without_verdicts(tmp_path, monkeypatc
     from refactory_dsh import steering
 
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS])
     run = tmp_path / "run"
     run.mkdir(parents=True, exist_ok=True)
     steering.Ledger(run).verdict("gate_strategy", "proceed", approval=True)
@@ -585,7 +581,7 @@ def test_fast_mode_without_ledger_verdict_stops_at_gate(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
 
     good = "===FILE: answer.py===\nassert 1 + 1 == 2\n"
-    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS, VERIFICATION_ANSWER])
+    client = FakeModel([RESEARCH, DESIGN, good, QA_PASS])
     run = tmp_path / "run"
     result = DesignFastMode().run(run, model=client,
                                   task={"name": "wait_test", "brief": "assert two",

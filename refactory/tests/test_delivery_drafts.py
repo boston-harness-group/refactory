@@ -182,7 +182,7 @@ def test_pr_reviews_line_passed_on_excluded_row_with_valid_user_change(tmp_path)
     from types import SimpleNamespace
     found = SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="refactory/run-test")
     body = delivery._body(ctx, found)
-    assert "the code review, independent verification and QA found nothing blocking" in body
+    assert "the code review and QA found nothing blocking" in body
     assert "not all review steps completed" not in body
 
 

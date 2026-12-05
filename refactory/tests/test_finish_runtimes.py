@@ -33,7 +33,7 @@ import pytest
 from refactory_dsh import delivery, finish, open_items, worktree
 from refactory_dsh.open_items import OpenItem
 from refactory_dsh.paths import REPO_ROOT
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, git,
+from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS, git,
                            git_repo, graph_profile, model_home_with_a_key, stub)
 
 HERE = Path(__file__).resolve().parent
@@ -94,7 +94,6 @@ SCRIPT: dict[str, list[Any]] = {
                      "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n"})],
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
     "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
-    "verifier": [VERIFICATION_ANSWER],
     "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
     # Never asked: a finish skips them. An answer is here so a run that wrongly asks one
     # fails on the assertion that names it, not on a missing script.

@@ -73,9 +73,8 @@ PHASES: dict[str, str] = {
     ), BUILDING := "building"),
     **dict.fromkeys((
         "fork_qa", "check", "code_reviewer", "qa_director",
-        "verifier", "join_qa", "synthesize_qa", "overwatch",
-        "read_overwatch", "gate_judges", "rerun_probes",
-        "gate_probes", "repair_probes", "gate_check", "audit_corrections",
+        "join_qa", "synthesize_qa", "overwatch",
+        "read_overwatch", "gate_judges", "gate_check", "audit_corrections",
         "focused_check", "focused_qa",
     ), REVIEWS := "reviews"),
     **dict.fromkeys((

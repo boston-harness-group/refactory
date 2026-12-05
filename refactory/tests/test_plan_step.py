@@ -297,17 +297,11 @@ def test_corrections_reach_the_spec_until_the_builder_starts_in_create_only(tmp_
     assert _render(CODESPEC_CORRECTIONS, tmp_path, codespec="no") == ""
 
 
-def test_no_reviewer_takes_the_spec_for_evidence_and_the_verifier_never_reads_it():
+def test_no_reviewer_takes_the_spec_for_evidence():
     graph = CreateMode().graph()
     for reviewer in ("code_reviewer", "qa_director"):
         assert CODESPEC_REVIEW in graph.nodes[reviewer].prompt_template, reviewer
-    verifier = graph.nodes["verifier"].prompt_template
-    assert verifier.endswith(CODESPEC_BLIND)
-    assert "Do not read `codespec/` either" in _render(verifier, Path("."), codespec="yes")
-    assert "codespec" not in _render(verifier, Path("."), codespec="no")
-    # Design mode's verifier is as it was.
-    assert "codespec" not in DesignMode().graph().nodes["verifier"].prompt_template
-    # Nothing a judge audits against is the spec.
+    assert "verifier" not in graph.nodes
     from refactory_dsh import authoring_evidence
     assert not any("codespec" in name for name in authoring_evidence.INPUTS)
 

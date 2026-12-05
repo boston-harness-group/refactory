@@ -604,12 +604,17 @@ BESIDE_CHECK = "## The check runs beside this review"
 BESIDE_CHECK_REVIEWS = (
     ("You are the code reviewer.", "code review: ok"),
     ("You are the QA director.", "qa: ok"),
-    ("You verify the change against the brief and the repository only.", "No blocking findings.\n\nVERDICT: PASS"),
 )
 
 
 def _is_emission(answer: str) -> bool:
     return any(marker in answer for marker in ("===FILE:", "===EDIT:", "===DELETE:"))
+
+
+def _is_verifier_answer(answer: object) -> bool:
+    """A verification answer scripted for the removed verifier node."""
+    text = str(answer).strip()
+    return text == VERIFICATION_ANSWER
 
 
 def apply_in_workspace(answer: str, workspace) -> bool:
@@ -809,6 +814,10 @@ def _judge_answer(prompt: str, answers: list[str]) -> str | None:
     """
     if OVERWATCH_JUDGE_MARK not in prompt:
         return None
+    # C62 removed the verifier from design/create: a leftover VERIFICATION_ANSWER
+    # sits in the queue between the reviewers and the overwatch's own verdict.
+    if answers and _is_verifier_answer(answers[0]):
+        answers.pop(0)
     following = answers[0] if answers else ""
     if isinstance(following, Scripted):
         return None
@@ -939,6 +948,8 @@ class FakeModel:
             # C62 merged the health checker into the code reviewer: a script written for
             # both (a round of three reviews and the verifier) gives it both answers.
             answer = f"{answer}\n\n{self.answers.pop(0)}"
+        if BESIDE_CHECK in prompt and self.answers and _is_verifier_answer(self.answers[0]):
+            self.answers.pop(0)
         # Scripted pitfalls fixtures: agent_delivery's capture_final writes the
         # model's text answer to writes[0] (pitfalls.json), but pitfalls.md
         # (writes[1]) must also exist for delivery to succeed.  Write it as a

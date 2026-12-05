@@ -991,9 +991,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
             codespec=True,
         )
 
-        verifier = graph.nodes["verifier"]
-        graph.nodes["verifier"] = replace(verifier,
-                                          prompt_template=verifier.prompt_template + CODESPEC_BLIND)
 
         # ── edges ──
         graph.connect("prepare", "survey")

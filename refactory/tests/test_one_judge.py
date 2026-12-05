@@ -171,14 +171,14 @@ def _all_set_aside(**why) -> str:
                             "why": "read-only fixture", **why}] if why is not None else [])})
 
 
-@pytest.mark.parametrize("confirmed, why, back", [
-    (False, None, False),                 # a failing probe alone: a follow-up
-    (False, {}, False),
-    (True, {}, True),                     # confirmed on the run's copies, set aside unread
-    (True, {"rerun": "ran it on the run copies: passes"}, False),
+@pytest.mark.parametrize("confirmed, why", [
+    (False, None),
+    (False, {}),
+    (True, {}),
+    (True, {"rerun": "ran it on the run copies: passes"}),
 ])
-def test_a_failing_probe_holds_the_change_back_only_when_confirmed_and_not_re_run(
-        tmp_path, confirmed, why, back):
+def test_probe_results_are_follow_ups_not_blocking(tmp_path, confirmed, why):
+    """With the verifier and probe-rerun pipeline removed, probe results never block."""
     from refactory_dsh import probe_rerun
 
     ctx = _ctx(tmp_path, _all_set_aside(**why) if why is not None else _all_set_aside())
@@ -189,7 +189,7 @@ def test_a_failing_probe_holds_the_change_back_only_when_confirmed_and_not_re_ru
     _probe(ctx, confirmed=confirmed)
     assert probe_rerun.defects(probe_rerun.read_results(ctx)), "the probe fails"
     routed = design_ops.gate_judges(ctx)
-    assert (str(routed) == "reloop") is back, ctx.read_text("reviews/overwatch-gate.txt")
+    assert str(routed) == "proceed", ctx.read_text("reviews/overwatch-gate.txt")
 
 
 # ── the graph ────────────────────────────────────────────────────────────────
@@ -200,7 +200,8 @@ def test_one_judge_two_reviewers_and_no_early_asks_judge(mode):
     for gone in ("qa_judge", "read_qa_judge", "fork_judges", "join_judges", "health_checker",
                  "early_asks_check"):
         assert gone not in graph.nodes
-    assert graph.nodes["fork_qa"].targets == ("code_reviewer", "qa_director", "verifier", "check")
+    assert graph.nodes["fork_qa"].targets == ("code_reviewer", "qa_director", "check")
+    assert "verifier" not in graph.nodes
     out = {(edge.source, edge.condition or "", edge.target) for edge in graph.edges}
     assert {("audit_corrections", "", "overwatch"), ("overwatch", "", "read_overwatch"),
             ("read_overwatch", "reread", "overwatch"),
@@ -210,7 +211,6 @@ def test_one_judge_two_reviewers_and_no_early_asks_judge(mode):
     review = graph.nodes["code_reviewer"].prompt_template
     assert "README" in review and "knob" in review and "git diff" in review
     assert "end to end at least once" in graph.nodes["qa_director"].prompt_template
-    assert "advisory" in graph.nodes["verifier"].prompt_template
 
 
 @pytest.mark.parametrize("mode", [DesignMode, CreateMode, EditMode])
@@ -372,28 +372,6 @@ def test_full_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
     assert "follow-up A" not in " ".join(vals3), "A must drop when marked fixed"
 
 
-def test_verifier_findings_get_ids_and_appear_as_advisories(tmp_path):
-    """The verifier's BLOCKING findings get V-prefixed ids and appear on the PR as
-    advisory follow-ups. They never block alone."""
-    from refactory_dsh.create_ops import FOLLOW_UPS
-
-    verification = "# Verification\n\nBLOCKING: tool.py:5: crashes on empty input\n"
-    ctx = _ctx(tmp_path, json.dumps({
-        "verdict": "pass", "must_fix": [_keep("R1"), _keep("R2"), _keep("Q1")],
-        "follow_ups": [], "corrections": [], "dismissed": []}))
-    ctx.write_text("reviews/verification.md", verification)
-    assert design_ops.read_overwatch(ctx) == "proceed"
-    assert design_ops.gate_judges(ctx) == "proceed"
-    recorded = ctx.read_json(FOLLOW_UPS, {})
-    combined = " ".join(recorded.get("judge", {}).values())
-    assert "V1" in combined, "verifier finding must have an id"
-    assert "advisory" in combined, "verifier finding must be listed as advisory"
-    assert "crashes on empty input" in combined
-
-    vf = design_ops.verifier_findings(ctx)
-    assert vf[0]["id"] == "V1" and vf[0]["source"] == "verifier"
-
-
 def test_create_does_not_leak_refactory_project_into_os_environ(monkeypatch):
     """create() and edit() must not leave REFACTORY_PROJECT in os.environ after returning:
     a long-lived process (console, GUI server) would point later runs at the wrong project."""
@@ -431,9 +409,9 @@ def test_edit_loads_new_package_from_the_edit_project_not_the_source(monkeypatch
                         f"registry.load must use edit_project, not {proj_arg.id}")
 
 
-def test_a_round_asks_four_agents_not_seven():
-    """The measurement C62 targets: agent calls in one review round, beside the check."""
+def test_a_round_asks_three_agents_not_seven():
+    """After dropping the verifier: 2 reviewers + 1 judge = 3 agent calls per round."""
     graph = DesignMode().build()
     fork = [name for name in graph.nodes["fork_qa"].targets if graph.nodes[name].kind == "agent"]
     judging = [name for name in ("overwatch",) if graph.nodes[name].kind == "agent"]
-    assert len(fork) + len(judging) == 4
+    assert len(fork) + len(judging) == 3

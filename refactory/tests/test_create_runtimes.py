@@ -22,8 +22,8 @@ import pytest
 
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, good_files, graph_profile, model_home_with_a_key,
-                           render, strategy_answer)
+                           good_files, graph_profile, model_home_with_a_key, render,
+                           strategy_answer)
 
 HERE = Path(__file__).resolve().parent
 FAKE_DSH = HERE / "parity_dsh.py"
@@ -84,32 +84,6 @@ def _with_outcomes(files: dict[str, str]) -> dict[str, str]:
 FILES = _with_outcomes(good_files(NAME))
 QA_PROCEED = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": []})
 
-#: d2_m6's probe shape (C50): it stands in an empty module for `refactory_dsh`, so the
-#: package's mode fails on the stand-in at import, before reaching anything it checks.
-BROKEN_PROBE = """# R1: the counter's mode builds a graph with a start node
-import sys
-import types
-
-nn = types.ModuleType("refactory_dsh.nn")
-sys.modules.setdefault("refactory_dsh", types.ModuleType("refactory_dsh"))
-sys.modules["refactory_dsh"].nn = nn
-sys.modules["refactory_dsh.nn"] = nn
-
-import mode
-
-
-def test_the_mode_builds():
-    assert "start" in mode.Counter().build().nodes
-"""
-#: The verifier's repair: the real module, the same check.
-REPAIRED_PROBE = """# R1: the counter's mode builds a graph with a start node
-import mode
-
-
-def test_the_mode_builds():
-    assert "start" in mode.Counter().build().nodes
-"""
-
 SCRIPT: dict[str, list[Any]] = {
     "research_director": [RESEARCH_ANSWER],
     "synthesize_strategy": [{"text": UNWIRED, "files": {
@@ -120,9 +94,6 @@ SCRIPT: dict[str, list[Any]] = {
     "emit": [render(FILES)],
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
     "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
-    "verifier": [{"text": VERIFICATION_ANSWER, "files": {"reviews/probes/R1-1.py": BROKEN_PROBE}}],
-    "repair_probes": [{"text": "R1-1.py: imports the real refactory_dsh",
-                       "files": {"reviews/probes/R1-1.py": REPAIRED_PROBE}}],
     "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
 }
 
@@ -269,22 +240,6 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     assert (accept / f"{reused}.guard" / "adversarial").is_dir()
     assert not (accept / f"{attempt}.guard" / "adversarial").exists()
 
-
-
-@pytest.mark.parametrize("runtime", RUNTIMES)
-def test_a_probe_broken_by_its_own_stub_goes_back_to_the_verifier_not_the_builder(worlds, runtime):
-    """C50 on each runtime: the verifier's probe stubs `refactory_dsh` (d2_m6) and crashes
-    on the stand-in. That is the probe's error, not the package's: the verifier repairs it
-    once, the repaired probe passes on the package's own interpreter, and the builder is
-    never sent back for it."""
-    world = worlds[runtime]
-    nodes = [call["node"] for call in world.calls()]
-    assert nodes.count("repair_probes") == 1 and nodes.count("emit") == 1, nodes
-    repair = next(call for call in world.calls() if call["node"] == "repair_probes")
-    assert "probe broken: it replaces refactory_dsh with a stand-in" in repair["prompt"]
-    [probe] = json.loads((world.run / "reviews/probe-results.json").read_text())["probes"]
-    assert (probe["file"], probe["status"]) == ("R1-1.py", "pass"), probe
-    assert "probe rerun" not in (world.run / "reviews/qa-gate.txt").read_text()
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)

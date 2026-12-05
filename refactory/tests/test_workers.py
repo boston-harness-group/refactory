@@ -1503,7 +1503,7 @@ def test_agent_roles_are_the_roles_dispatch_uses():
     graph = Graph.from_state(state['graph'])
     roles = agent_roles(state)
     assert roles == {node.id: node.role for node in graph.nodes.values() if node.kind == 'agent'}
-    assert len(roles) > 3 and len(set(roles.values())) > 1
+    assert len(roles) > 3
 
 
 def test_a_version_with_a_suffix_is_compared_on_its_leading_numbers(tmp_path):

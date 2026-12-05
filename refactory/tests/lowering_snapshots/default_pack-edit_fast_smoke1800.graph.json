@@ -116,7 +116,7 @@
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.fast_ops:gate_check",
       "command_timeout_s": 3600,
-      "gate_prompt": "route check failures and guardedness blocks; verifier handled in gate_qa",
+      "gate_prompt": "route check failures and guardedness blocks",
       "max_iterations": 12,
       "_type": "GateNode"
     },

@@ -61,8 +61,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run_state import is_alive
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, git, git_repo, graph_profile, model_home_with_a_key,
-                           stub)
+                           git, git_repo, graph_profile, model_home_with_a_key, stub)
 
 HERE = Path(__file__).resolve().parent
 FAKE_DSH = HERE / "parity_dsh.py"
@@ -87,9 +86,9 @@ TARGET_FILES = {
     "tool.py": "VERSION = 1\n",
     "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 1\n",
 }
-REVIEWERS = ("code_reviewer", "qa_director", "verifier")
-#: Each reviewer answers once all four have started, waiting at most 20 s: far above any
-#: one's preparation, and short enough that four run one after another (three waits)
+REVIEWERS = ("code_reviewer", "qa_director")
+#: Each reviewer answers once both have started, waiting at most 20 s: far above any
+#: one's preparation, and short enough that two run one after another (one wait)
 #: still finish inside the driver's timeout and fail the overlap check rather than hang.
 MEET = {"meet": list(REVIEWERS), "meet_timeout_s": 20}
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
@@ -130,13 +129,11 @@ SCRIPT: dict[str, list[Any]] = {
     # fix-up updates the test.
     "emit": [_files({"tool.py": "VERSION = 2\nNAME = 'tool'\n"}),
              _files({"tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n    assert tool.NAME == 'tool'\n"})],
-    # Reviewers run at once overlap however long each one's preparation takes (the
-    # verifier's workspace is a clone, seconds on a machine with slow process spawns), and
+    # Reviewers run at once overlap however long each one's preparation takes, and
     # reviewers run one after another do not (`MEET`, `test_the_review_branches_run_at_once`).
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True,
                        "correction_sites": True, **MEET}],
     "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True, **MEET}],
-    "verifier": [{"text": VERIFICATION_ANSWER, **MEET}],
     "overwatch": [{"judge": "correction_overwatch"}],
 }
 
@@ -744,8 +741,7 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
     assert "+VERSION = 2" in patch and "+NAME = 'tool'" in patch and "assert tool.VERSION == 2" in patch
     [pull] = json.loads(observed["delivery"]["pull requests"])
     assert pull["state"] == "OPEN" and not pull["draft"]
-    route = json.loads(observed["routes"]["verifier#0"])
-    assert route["env"]["REFACTORY_MODEL_ID"] == "fake-model" and route["patches"], route
+    assert "verifier#0" not in observed["routes"]
 
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
@@ -818,8 +814,8 @@ def test_parity_gap(runs, scenario, gap):
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
 def test_the_review_branches_run_at_once(runs, runtime):
-    """The review fork's four agents run concurrently on each runtime: every one has started
-    before any has finished. Each answers only once all four have started (`meet`, bounded),
+    """The review fork's agents run concurrently on each runtime: every one has started
+    before any has finished. Each answers only once both have started (`meet`, bounded),
     so one after another would not overlap."""
     receipts = _receipts(runs["worlds"][runtime])
     reviews = [receipts[node][-1] for node in REVIEWERS]
@@ -852,10 +848,10 @@ def test_no_gap_explains_a_difference_it_was_not_written_for(runs):
         ("prompts", "emit#1", walker["prompts"]["emit#1"], walker["prompts"]["emit#1"] + "\nextra\n"),
         ("artifacts", "design.md", walker["artifacts"]["design.md"], None),
         ("prompts", "emit#1", walker["prompts"]["emit#1"], hidden),
-        ("routes", "verifier#0", walker["routes"]["verifier#0"].replace('"fake-model"', '"other-model"'),
-         spine["routes"]["verifier#0"]),
-        ("routes", "verifier#0", walker["routes"]["verifier#0"].replace('"code_reviewer"', '"worker"'),
-         spine["routes"]["verifier#0"]),
+        ("routes", "code_reviewer#0", walker["routes"]["code_reviewer#0"].replace('"fake-model"', '"other-model"'),
+         spine["routes"]["code_reviewer#0"]),
+        ("routes", "qa_director#0", walker["routes"]["qa_director#0"].replace('"fake-model"', '"changed-model"'),
+         spine["routes"]["qa_director#0"]),
         ("artifacts", ".refactory/spine-status.json",
          json.dumps({**status, "completed": [node for node in status["completed"] if node != "done"]},
                     indent=1, sort_keys=True),
