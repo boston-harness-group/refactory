@@ -15,9 +15,14 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **The walker now records the gate verdict it took** (#436, route-strategy-merged). Gate events include the actual verdict label, so nodes with multiple conditions targeting the same successor are disambiguated. The runtime-equivalence test's last strict xfail is removed.
 
 ### Changed
+- **Outer-loop edits are code patches.** Every edit the optimizer makes (a structural operator, a setting change, a proposer's edit) is applied as a minimal patch to the harness's `mode.py` (`declare()` and `build()`), then loaded and checked; nothing edits graph data any more. Operators plan on the candidate's code, the proposer's example edits are tried as patches of it, resume reloads the seed from its source file, and integrity replays patch code. Patched code is checked as its own file would load. The old graph-editing route is gone.
 - **Walker entry points are internal.** `python -m refactory_dsh.design`, `create` and `edit` are internal; the public way is the `refactory` CLI. No behaviour change.
 
 ### Behaviour changes
+- **Candidate ids leave knob defaults out.** A candidate's id hashes its graph and knob values, not the defaults written in its code. Ids differ from earlier runs, and between candidates with exactly equal scores the outer loop's tie-break order can differ, so a run may take another, equally valid path. Scores of the same candidates are unchanged. To compare with an earlier run, compare scores and edits, not ids.
+- **A candidate without code is refused.** `Optimizer.attempt` refuses a candidate that carries no source (`E-code-source`), and a run refuses to start when the mode's code does not build the graph it was given (`E-code-source`), instead of silently editing graph data. Who is affected: code that built candidates with `Candidate.from_state`; build them from the mode's code instead.
+- **An edit wins over a launch value it rewrites.** A knob given a value at launch (`--knob`, `Mode(knobs=...)`) whose own `declare()` entry an edit rewrites now takes the edit's value; before, the launch value hid a new step's slot written into that prompt and the edit was refused. Other launch values still apply.
+- **Setting out of bounds is `E-knob`.** A `set_knob` outside the knob's bounds, or dropping its prompt's template slots, is refused as `E-knob` before any code changes, so the repair step can fix it.
 - **`spreadsheetbench_v2.tasks._preview` → `spreadsheetbench_v2.tasks.preview`.** Code that called the private name should use `preview` instead.
 
 ### Removed
