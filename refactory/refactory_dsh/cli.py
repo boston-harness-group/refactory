@@ -52,6 +52,28 @@ READ_VERBS: tuple[str, ...] = (
     "runtime", "status", "graph-control", "runs", "artifacts", "leaderboard", "candidate", "best", "adopt", "steer", "stop",
 )
 
+#: One-line descriptions for each console verb, shown in `refactory --help`.
+_VERB_HELP: dict[str, str] = {
+    "help": "live capability schemas, interfaces and operating guide",
+    "docs": "read and search the documentation shipped with this build",
+    "workers": "effective project worker defaults and provenance",
+    "profiles": "list saved immutable profile versions",
+    "profile-save": "save a new version of a search profile",
+    "profile-resolve": "preview effective settings and immutable search contract",
+    "comparison": "all measured, failed and unmeasured candidates with evidence",
+    "runtime": "resolved model route and runtime a run would use",
+    "status": "where a run is, and the events since an offset",
+    "graph-control": "control a graph run: pause, resume, stop, acknowledge",
+    "runs": "every run under the root, newest first",
+    "artifacts": "what a run left on disk",
+    "leaderboard": "candidates by score, with diffs against parent",
+    "candidate": "one candidate and its diff",
+    "best": "the winner, its state and held-out audit",
+    "adopt": "write the winner as a new package",
+    "steer": "steer a run: add notes, record verdicts, pause or resume",
+    "stop": "request interruption of a run's owned process",
+}
+
 #: Package verbs the registry already answers.
 PACKAGE_VERBS: tuple[str, ...] = (
     "list", "show", "verify", "smoke", "tools", "add", "import", "remove", "enable", "disable",
@@ -673,6 +695,21 @@ def _node_ok() -> bool:
     return major > 22 or (major == 22 and minor >= 19)
 
 
+def _show_console_verb_help(verb: str) -> None:
+    """Print the console's own help for a verb, as ``refactory <verb>``."""
+    from refactory_dsh.console import _parser as _console_parser
+
+    parser = _console_parser()
+    for action in parser._subparsers._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            subparser = action.choices.get(verb)
+            if subparser is not None:
+                subparser.prog = f"refactory {verb}"
+                subparser.print_help()
+                return
+    print(f"usage: refactory {verb} [options]\n\n{_VERB_HELP.get(verb, verb)}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The command line, with one verb per question a person has."""
     parser = argparse.ArgumentParser(
@@ -714,6 +751,29 @@ def build_parser() -> argparse.ArgumentParser:
     from refactory_dsh import run_flags
     run_flags.add_arguments(ceo)
 
+    # ── top-level authoring verbs: `refactory design|create|edit` ──
+    # Each is `refactory ceo --mode <verb>` with the same flags.
+    for _verb, _desc in (
+        ("design", "describe what you want: the CEO designs a checked artifact (default mode)"),
+        ("create", "describe what you want: the CEO builds a new package of modes"),
+        ("edit", "describe what you want: the CEO revises an existing mode"),
+    ):
+        _p = sub.add_parser(_verb, help=_desc, description=ceo.description)
+        _p.add_argument("what", help="what you want, or <package>/<mode> to run")
+        _p.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
+        _p.add_argument(
+            "--task", default="", metavar="TASK_REF", dest="task_ref",
+            help="create only: the class of work, as a Task the produced harness binds a data "
+                 "node to (module:Class, or a registered name); the harness then runs its "
+                 "subgraph once per item the Task lists",
+        )
+        _p.add_argument(
+            "--single", action="store_true", default=False, dest="single_shot",
+            help="create only: build a harness for one run of one thing, with no Task "
+                 "binding; one of --task or --single is required",
+        )
+        run_flags.add_arguments(_p)
+
     optimize = sub.add_parser("optimize", help="search a mode's architecture and knobs")
     optimize.add_argument("mode", help="the mode, as <package>/<name>")
     # A short list; every other setting is a profile's (`refactory profile-save`).
@@ -732,8 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true", help="the console's JSON instead of the listing")
 
     for verb in READ_VERBS:
-        # The console owns these; `refactory status --help` shows the console's help.
-        sub.add_parser(verb, help=f"`refactory {verb}` — the console's own verb, arguments pass through")
+        sub.add_parser(verb, help=_VERB_HELP.get(verb, verb))
 
     projects = sub.add_parser("projects", help="list the projects design runs work on; `projects prune` cleans up")
     projects.add_argument("what", nargs="?", choices=("list", "prune"), help="its own arguments pass through")
@@ -833,7 +892,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "is checked out, the verifier runs against it, and the "
                     "worktree is removed.",
     )
-    replay.add_argument("--run-dir", required=True, help="path to the existing run directory")
+    replay.add_argument("--run", default=None, dest="run_flag", metavar="DIR",
+                        help="path to the existing run directory")
+    replay.add_argument("--run-dir", default=None, dest="run_dir_flag", metavar="DIR",
+                        help="(deprecated: use --run) path to the existing run directory")
     replay.add_argument("--commit", default="", help="commit hash to check out as a temporary worktree")
     replay.add_argument("--provider", default="",
                         help="the verifier's provider route (default: as `refactory ceo` resolves it)")
@@ -849,7 +911,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "test scores. Refuses when the run's code commit differs from "
                     "the current checkout, unless --force.",
     )
-    final_eval.add_argument("run_dir", help="path to the existing run directory")
+    final_eval.add_argument("run_dir", nargs="?", default=None,
+                            help="(deprecated: use --run) path to the existing run directory")
+    final_eval.add_argument("--run", default=None, dest="run_dir_flag", metavar="DIR",
+                            help="path to the existing run directory")
     final_eval.add_argument("--test-passes", type=int, default=0, metavar="N",
                             help="override the run's test_passes (0 keeps the run's setting)")
     final_eval.add_argument("--force", action="store_true",
@@ -870,15 +935,19 @@ def main(argv: list[str] | None = None) -> int:
     # The run-reading verbs and the package verbs take the console's and the
     # registry's own arguments verbatim -- including flags -- so they are forwarded
     # before argparse, which would otherwise try to claim `--run` for itself.
+    # When --help is requested, show the console's own help with the right prog name.
     READABLE_VERBS = {'status', 'steer', 'graph-control'}
     if argv and argv[0] in READ_VERBS:
         verb = argv[0]
-        if verb == 'runtime' and '--help' not in argv and '-h' not in argv:
+        if '--help' in argv or '-h' in argv:
+            _show_console_verb_help(verb)
+            return 0
+        if verb == 'runtime':
             return _runtime_human(argv)
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
             return _forward('refactory_dsh.console', forward_argv)
-        if verb in READABLE_VERBS and '--help' not in argv:
+        if verb in READABLE_VERBS:
             import contextlib
             import io as _io
             buf = _io.StringIO()
@@ -921,6 +990,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.verb == "ceo":
+        _say_if_untrusted()
+        return cmd_ceo(args)
+    if args.verb in ("design", "create", "edit"):
+        args.mode = args.verb
         _say_if_untrusted()
         return cmd_ceo(args)
     if args.verb == "optimize":
@@ -1178,7 +1251,16 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
     import subprocess
     import tempfile
 
-    run_dir = Path(args.run_dir).resolve()
+    run_flag = getattr(args, "run_flag", None)
+    run_dir_flag = getattr(args, "run_dir_flag", None)
+    run_dir_str = run_flag or run_dir_flag
+    if not run_dir_str:
+        print("refactory: replay-verifier needs --run <dir>", file=sys.stderr)
+        return 2
+    if run_dir_flag and not run_flag:
+        print("refactory: --run-dir is deprecated; use --run <dir>",
+              file=sys.stderr)
+    run_dir = Path(run_dir_str).resolve()
     if not run_dir.is_dir():
         print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
         return 1
@@ -1318,7 +1400,16 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     """Run only the final test evaluation on a stopped or killed run."""
     import subprocess as _subprocess
 
-    run_dir = Path(args.run_dir).resolve()
+    flag = getattr(args, "run_dir_flag", None)
+    positional = getattr(args, "run_dir", None)
+    run_dir_str = flag or positional
+    if not run_dir_str:
+        print("refactory: final-eval needs --run <dir>", file=sys.stderr)
+        return 2
+    if positional and not flag:
+        print("refactory: the positional run directory is deprecated; use --run <dir>",
+              file=sys.stderr)
+    run_dir = Path(run_dir_str).resolve()
     if not run_dir.is_dir():
         print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
         return 1

@@ -3,13 +3,19 @@
 
 # API reference
 
-Every public module, with the real signature and the first line of its docstring.
+Every module, with the real signature and the first line of its docstring.
 Generated from the code by `python -m refactory_dsh.tools.gen_api_reference`, and
 checked by `refactory/tests/test_docs_api.py` — so a signature here is a fact about
 the code, not a copy of it.
 
 Prose for a module's *purpose* lives in the [architecture overview](../architecture.md);
 this page is the index.
+
+## Public API
+
+The public API is `refactory_dsh.nn` and `refactory_dsh.tasks`. These modules
+have `__all__` and their signatures are stable within a major version. Everything
+else is internal and may change without notice.
 
 
 <a id="refactory_dsh-nn"></a>
@@ -21,6 +27,7 @@ The mode library: the ``nn`` of the harness world.
 | kind | name | signature |
 |---|---|---|
 | class | `Edge` | `(source: 'str', target: 'str', condition: 'str \| None' = None) -> None` |
+| constant | `GATE` | `` |
 | class | `Graph` | `(*, auto_start: 'bool' = True) -> 'None'` |
 | class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
 | class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
@@ -29,8 +36,11 @@ The mode library: the ``nn`` of the harness world.
 | class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None) -> None` |
 | class | `Package` | `(name: 'str', description: 'str' = '', version: 'str' = '0.1.0', modes: "tuple[type['Mode'], ...]" = (), ops: 'tuple[str, ...]' = (), extends: 'str' = '', requires: 'tuple[str, ...]' = (), trust: 'str' = 'trusted', origin: 'str' = '', strategies: 'tuple[type, ...]' = (), optimizers: 'tuple[type, ...]' = (), rankers: 'tuple[type, ...]' = ()) -> None` |
 | class | `Port` | `(name: 'str', path: 'str', media_type: 'str' = 'text/markdown', description: 'str' = '') -> None` |
+| constant | `RUN` | `` |
+| constant | `VERDICT` | `` |
 
 - **`Edge`** — One connection between two nodes, and the verdict that selects it.
+- **`GATE`** — str(object='') -> str
 - **`Graph`** — A mutable graph. Edits mutate it; serialization canonicalizes it.
 - **`Invariant`** — A mode-declared rule, for the parts only the author can know.
 - **`Knob`** — A declared parameter: a default, a kind, and optional bounds.
@@ -39,6 +49,57 @@ The mode library: the ``nn`` of the harness world.
 - **`Node`** — One step of a mode.
 - **`Package`** — A named collection of modes, plus the operation modules they call.
 - **`Port`** — Something a run publishes, so a reader knows what it has rather than guessing.
+- **`RUN`** — str(object='') -> str
+- **`VERDICT`** — str(object='') -> str
+
+
+<a id="refactory_dsh-tasks"></a>
+
+## `refactory_dsh.tasks`
+
+Dataset + Scorer: the public task-authoring API.
+
+| kind | name | signature |
+|---|---|---|
+| class | `Dataset` | `()` |
+| class | `ScorerOutput` | `(reply: 'str', files: 'Mapping[str, Path]')` |
+| class | `Task` | `(dataset: 'Dataset', *, scorer: 'Callable[..., Verdict \| float] \| None' = None, train_feedback: 'bool' = False, reply_correct_fn: 'Callable[[str, Mapping[str, Any]], bool \| None] \| None' = None, item_meta_fn: 'Callable[[Mapping[str, Any]], dict[str, Any]] \| None' = None, item_context_fn: 'Callable[[Mapping[str, Any]], dict[str, Any]] \| None' = None)` |
+| class | `TaskError` | `` |
+| class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
+| class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
+| class | `Verdict` | `(score: 'float', passed: 'bool', prediction: 'str' = '') -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| function | `answer_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
+| function | `exact_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
+| function | `load_card` | `(path: 'str \| Path') -> 'Task'` |
+| function | `numeric_close` | `(item: 'dict[str, Any]', output: 'ScorerOutput', *, abs_tol: 'float' = 1e-06, rel_tol: 'float' = 0.0001) -> 'Verdict'` |
+| function | `read_csv` | `(path: 'str \| Path') -> 'list[dict[str, Any]]'` |
+| function | `read_jsonl` | `(path: 'str \| Path') -> 'list[dict[str, Any]]'` |
+| function | `register_task` | `(name: 'str', cls: 'type[Task]') -> 'None'` |
+
+- **`Dataset`** — A collection of items, each a dict with a unique ``"id"`` key.
+- **`ScorerOutput`** — The output handed to a scorer function.
+- **`Task`** — A ``Dataset`` paired with a scorer: the object a package exposes.
+- **`TaskError`** — A Task reference does not resolve, or a Task misbehaves.
+- **`TaskInstance`** — One item a Task says the mode has to process.
+- **`ToolEnvironment`** — What the commands of a Task's sealed tool steps run with (`Task.tool_environment`):
+- **`Verdict`** — What one item's pass was worth.
+- **`VerifyResult`** — What one pass was worth.
+- **`answer_match`** — Score 1 when the reply's final answer matches the item's answer.
+- **`exact_match`** — Score 1 when ``output.reply`` exactly matches the item's answer.
+- **`load_card`** — Build a ``Task`` from a TOML card file.
+- **`numeric_close`** — Score 1 when ``|reply − answer| ≤ max(abs_tol, rel_tol · |answer|)``.
+- **`read_csv`** — Read a CSV file into a list of dicts, assigning ``id`` where absent.
+- **`read_jsonl`** — Read a JSONL file into a list of dicts, assigning ``id`` where absent.
+- **`register_task`** — Make a Task resolvable by name, and return nothing.
+
+
+---
+
+## Internal modules
+
+Everything below is internal. It is documented for contributors
+and strategy authors, not covered by the stability promise.
 
 
 <a id="refactory_dsh-nn-graph"></a>
@@ -260,6 +321,83 @@ The validator: what makes architecture-in-the-state safe.
 - **`validate`** — Every reason ``(graph, values)`` is not a runnable, scoreable mode.
 - **`validate_state`** — Validate a state dict without building a mode around it. ``baseline`` is the
 - **`wiring_warnings`** — ``W-…`` warnings for a graph that validates but is likely miswired.
+
+
+<a id="refactory_dsh-task"></a>
+
+## `refactory_dsh.task`
+
+The Task protocol: what a dataset mode's items are, and how one is judged.
+
+| kind | name | signature |
+|---|---|---|
+| class | `Task` | `()` |
+| class | `TaskError` | `` |
+| class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
+| class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| function | `check_laid_item_files` | `(task: 'Task \| None', workspace: 'Path') -> 'None'` |
+| function | `checked_item_files` | `(task: 'Task \| type[Task]') -> 'dict[str, str]'` |
+| function | `counts` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, int]'` |
+| function | `gold_feedback_on` | `(workdir: 'Path') -> 'bool'` |
+| function | `graded_files` | `(state: 'Mapping[str, Any]') -> 'tuple[str, ...] \| None'` |
+| function | `grader_outputs` | `(ref: 'str') -> 'tuple[str, ...]'` |
+| function | `grader_secrets` | `(state: 'dict[str, Any]', *, part: 'str \| None' = None) -> 'set[str]'` |
+| function | `instance_of` | `(item: 'dict[str, Any]') -> 'TaskInstance'` |
+| function | `integrity_declaration` | `(state: 'dict[str, Any]') -> 'dict[str, dict[str, str]]'` |
+| function | `item_metadata_reader` | `(state: 'dict[str, Any]', *, context: 'bool' = False) -> 'Any'` |
+| function | `load_task` | `(ref: 'str', project: 'Path \| None' = None) -> 'Task'` |
+| function | `make_manifest` | `(workdir: 'Path', *, train_ids: 'list[str]', val_ids: 'list[str] \| None' = None, test_ids: 'list[str] \| None' = None) -> 'Path'` |
+| function | `manifest_part_ids` | `(manifest: 'Mapping[str, Any]', part: 'str') -> 'list[str] \| None'` |
+| function | `node_item` | `(item: 'dict[str, Any]', task: 'Task \| None') -> 'dict[str, Any]'` |
+| function | `offers_train_feedback` | `(state: 'dict[str, Any]') -> 'bool'` |
+| function | `part_seed_kwargs` | `(method: 'Any', *, part: 'str \| None', seed: 'int \| None') -> 'dict[str, Any]'` |
+| function | `partition` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, list[dict[str, Any]]]'` |
+| function | `pass_tool_environment` | `(workdir: 'Path') -> 'tuple[str, ToolEnvironment] \| None'` |
+| function | `read_subset` | `(workdir: 'Path') -> 'dict[str, Any]'` |
+| function | `register_task` | `(name: 'str', cls: 'type[Task]') -> 'None'` |
+| function | `reply_judge` | `(state: 'dict[str, Any]') -> 'Any'` |
+| function | `resolve_part_ids` | `(items: 'Sequence[dict[str, Any]]', part: 'str', *, manifest: 'Mapping[str, Any] \| None' = None, holdout: 'float' = 0.3) -> 'list[str] \| None'` |
+| function | `select_subset` | `(items: 'Sequence[dict[str, Any]]', workdir: 'Path') -> 'list[dict[str, Any]]'` |
+| function | `split_to_manifest` | `(workdir: 'Path', items: 'Sequence[dict[str, Any]]', *, holdout: 'float' = 0.3, val_fraction: 'float' = 0.0) -> 'Path'` |
+| function | `subset_part_seed` | `(workdir: 'Path') -> 'tuple[str \| None, int \| None]'` |
+| function | `task_item_files` | `(ref: 'str') -> 'dict[str, str]'` |
+| function | `task_tool_environment` | `(ref: 'str') -> 'ToolEnvironment \| None'` |
+| function | `write_subset` | `(workdir: 'Path', part: 'str', holdout: 'float', *, seed: 'int \| None' = None, gold_feedback: 'bool' = False) -> 'Path'` |
+
+- **`Task`** — The three hooks a dataset binding implements.
+- **`TaskError`** — A Task reference does not resolve, or a Task misbehaves.
+- **`TaskInstance`** — One item a Task says the mode has to process.
+- **`ToolEnvironment`** — What the commands of a Task's sealed tool steps run with (`Task.tool_environment`):
+- **`VerifyResult`** — What one pass was worth.
+- **`check_laid_item_files`** — After ``setup``: each item file ``task`` declares that is there is a regular file of
+- **`checked_item_files`** — ``task``'s item files (`Task.item_files`) as ``{role: path}``, each checked: a role
+- **`counts`** — How many items each part holds, without materialising either part.
+- **`gold_feedback_on`** — Whether a run directory's passes get gold feedback: only when its ``subset.json``
+- **`graded_files`** — The files the state's Tasks score (``Task.graded_files``), or ``None`` when one of
+- **`grader_outputs`** — A Task's ``grader_outputs``, read from its class without building it (a Task may
+- **`grader_secrets`** — The values only the grader may see, for content search: for each data node's
+- **`instance_of`** — The Task instance one loaded item describes.
+- **`integrity_declaration`** — What the graph's Tasks declare for the integrity judge: ``{"policy": {...},
+- **`item_metadata_reader`** — How a train record's declared metadata is read (``Task.item_metadata``,
+- **`load_task`** — Resolve a Task reference to an instance.
+- **`make_manifest`** — Write an explicit id-list manifest for three-way partitioning.
+- **`manifest_part_ids`** — The ids a parts manifest gives ``part``, or ``None`` when it gives it none.
+- **`node_item`** — The item as the graph's nodes may read it: without the Task's grader-only fields.
+- **`offers_train_feedback`** — Whether a data node's Task of ``state`` says what a train attempt is told
+- **`part_seed_kwargs`** — The ``part``/``seed`` keywords a Task hook accepts, decided by its signature.
+- **`partition`** — Split items into a train part and a holdout part, by sorted instance id.
+- **`pass_tool_environment`** — ``(task ref, its tool environment)`` for the item's pass ``workdir`` is, read from
+- **`read_subset`** — The part a run directory names, or ``{}`` when it names none.
+- **`register_task`** — Make a Task resolvable by name, and return nothing.
+- **`reply_judge`** — How a step's reply is read as an item's answer for the graph's Tasks
+- **`resolve_part_ids`** — The item ids for ``part``, using the manifest when given, else the holdout
+- **`select_subset`** — The part of ``items`` a run directory names, or all of them when it names none.
+- **`split_to_manifest`** — Partition items by fractions and write the resulting id lists as a manifest.
+- **`subset_part_seed`** — The part and seed ``subset.json`` names, each ``None`` when it names none.
+- **`task_item_files`** — The item files (`checked_item_files`) of the Task ``ref`` names, read from its class;
+- **`task_tool_environment`** — The `Task.tool_environment` of the Task ``ref`` names, read from its class; ``None``
+- **`write_subset`** — Record which part of a Task's items a run directory evaluates.
 
 
 <a id="refactory_dsh-optim"></a>

@@ -1,7 +1,10 @@
 {
   "core": [
     "refactory_dsh",
-    "refactory_dsh._v1_compat",
+    "refactory_dsh.contained",
+    "refactory_dsh.contained.errors",
+    "refactory_dsh.contained.openshell",
+    "refactory_dsh.contained.provenance",
     "refactory_dsh.activity",
     "refactory_dsh.adaptive_gate",
     "refactory_dsh.adopt",
@@ -428,6 +431,11 @@
       "path": "refactory_dsh/data/documentation.json",
       "classification": "product",
       "reason": "documentation data used by discovery and gen_discovery"
+    },
+    {
+      "path": "refactory_dsh/contained/openshell_claude_code.yaml",
+      "classification": "core",
+      "reason": "shipped claude-code provider profile for the OpenShell target"
     },
     {
       "path": "refactory_dsh/data/boundary.json",

@@ -131,7 +131,7 @@ needed to rerun it or cite it:
 | field | what it records |
 |---|---|
 | `git.commit`, `git.dirty` | the checkout's HEAD and whether it had uncommitted changes |
-| `refactory_version` | the installed refactory (refactory-dsh) version |
+| `refactory_version` | the installed refactory version |
 | `profile_schema_version` | the resolved profile's schema version |
 | `worker_backend` | the agent workers' backend (`dsh` or `claude_code`) |
 | `method_packages` | the versions of packages that contributed the strategy, optimizer or picker |

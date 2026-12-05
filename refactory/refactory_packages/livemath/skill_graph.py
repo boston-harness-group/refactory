@@ -47,7 +47,6 @@ or timeout knob.
 """
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 from typing import Any, ClassVar, Mapping
 
@@ -420,14 +419,11 @@ class SkillGraph(nn.Mode):
     ) -> nn.RunResult:
         """Put the ``max_completion_tokens`` cap on every agent node's route, as ``Solver.run``."""
         cap = int(self.values().get("max_completion_tokens") or 0)
-        if cap > 0 and model is not None and callable(getattr(model, "for_node", None)):
-            routes = dict(getattr(model, "_node_routes", None) or {})
-            for node in self.graph().nodes.values():
-                if node.kind == "agent":
-                    routes[node.id] = {**routes.get(node.id, {}),
-                                       "max_completion_tokens": str(cap)}
-            model = copy.copy(model)
-            model._node_routes = routes
+        if cap > 0 and model is not None and callable(getattr(model, "with_node_routes", None)):
+            overrides = {node.id: {"max_completion_tokens": str(cap)}
+                         for node in self.graph().nodes.values()
+                         if node.kind == "agent"}
+            model = model.with_node_routes(overrides)
         return super().run(workdir, model=model, task=task, memory=memory, **kwargs)
 
     def score(self, run: nn.RunResult) -> float:

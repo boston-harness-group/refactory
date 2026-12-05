@@ -9,7 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from refactory_dsh import nn
-from refactory_dsh.snippet import RUN
 
 _PROGRAMS = Path(__file__).parent / "programs"
 
@@ -31,7 +30,7 @@ def _build_graph(task_ref: str, starting_program: str) -> tuple[dict[str, nn.Kno
         task_ref=task_ref, writes=("current_item.json",), produces=("item_scores",),
     ))
     graph.add(nn.Node(
-        "construct", "op", call=RUN, sealed_script=True,
+        "construct", "op", call=nn.RUN, sealed_script=True,
         code=starting_program,
         knobs=("program",),
         field_bindings=(("code", "program"),),

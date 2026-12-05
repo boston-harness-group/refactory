@@ -38,7 +38,26 @@ from refactory_dsh.task import (
     TaskInstance,
     ToolEnvironment,
     VerifyResult,
+    register_task,
 )
+
+__all__ = [
+    "Dataset",
+    "ScorerOutput",
+    "Task",
+    "TaskError",
+    "TaskInstance",
+    "ToolEnvironment",
+    "Verdict",
+    "VerifyResult",
+    "answer_match",
+    "exact_match",
+    "load_card",
+    "numeric_close",
+    "read_csv",
+    "read_jsonl",
+    "register_task",
+]
 
 
 # ── Dataset ──────────────────────────────────────────────────────────────

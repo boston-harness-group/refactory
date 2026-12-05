@@ -1253,3 +1253,110 @@ def test_pin_without_subcommand_exits_nonzero():
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["pin"])
     assert exc_info.value.code == 2
+
+
+# ── top-level authoring verbs ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("verb,mode_id,extra_flags", [
+    ("design", "default_pack/design", ["--check", "pytest -q"]),
+    ("create", "default_pack/create", ["--single"]),
+    ("edit", "default_pack/edit", ["--revise", "counting_pack/fixed_step", "--check", "true"]),
+])
+def test_top_level_authoring_verb_forwards_to_the_right_mode(verb, mode_id, extra_flags, monkeypatch):
+    """``refactory design`` is ``refactory ceo --mode design``, and so on."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main([verb, "an idea", *extra_flags])
+    assert code == 0
+    assert seen[0][0] == mode_id, f"`refactory {verb}` must forward to {mode_id}"
+
+
+@pytest.mark.parametrize("verb,mode_id,extra_flags", [
+    ("design", "default_pack/design", ["--check", "pytest -q"]),
+    ("create", "default_pack/create", ["--single"]),
+    ("edit", "default_pack/edit", ["--revise", "counting_pack/fixed_step", "--check", "true"]),
+])
+def test_ceo_mode_still_works_as_alias(verb, mode_id, extra_flags, monkeypatch):
+    """``refactory ceo --mode design`` keeps working unchanged."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main(["ceo", "an idea", "--mode", verb, *extra_flags])
+    assert code == 0
+    assert seen[0][0] == mode_id
+
+
+@pytest.mark.parametrize("verb", ["design", "create", "edit"])
+def test_top_level_authoring_verb_has_help(verb):
+    """``refactory <verb> --help`` shows usage, not a stub."""
+    result = _run(verb, "--help")
+    assert result.returncode == 0
+    assert "usage:" in result.stdout
+    assert "what" in result.stdout
+
+
+def test_top_level_design_passes_the_same_flags_as_ceo(monkeypatch):
+    """The model route and knobs reach the runtime the same way on both paths."""
+    seen_design: list[list[str]] = []
+    seen_ceo: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen_design.append(argv) or 0)
+    cli.main(["design", "count things", "--check", "pytest -q", "--model", "deepseek-v4-pro",
+              "--provider", "deepseek-official", "--knob", "allow_regression=1"])
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen_ceo.append(argv) or 0)
+    cli.main(["ceo", "count things", "--mode", "design", "--check", "pytest -q", "--model", "deepseek-v4-pro",
+              "--provider", "deepseek-official", "--knob", "allow_regression=1"])
+    assert seen_design[0] == seen_ceo[0], (
+        "refactory design and refactory ceo --mode design must forward the same argv"
+    )
+
+
+# ── --run unification ────────────────────────────────────────────────────
+
+
+def test_final_eval_accepts_run_flag(monkeypatch, capsys):
+    """``refactory final-eval --run <dir>`` is the canonical form."""
+    code = cli.main(["final-eval", "--run", "/tmp/no-such-run"])
+    assert code == 1
+    assert "not found" in capsys.readouterr().err
+
+
+def test_final_eval_positional_still_works_with_deprecation(monkeypatch, capsys):
+    """The positional ``refactory final-eval <dir>`` still works but warns on stderr."""
+    code = cli.main(["final-eval", "/tmp/no-such-run"])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "deprecated" in captured.err
+    assert "not found" in captured.err
+
+
+def test_replay_verifier_accepts_run_flag(monkeypatch, capsys):
+    """``refactory replay-verifier --run <dir>`` is the canonical form."""
+    code = cli.main(["replay-verifier", "--run", "/tmp/no-such-run"])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "not found" in captured.err
+
+
+def test_replay_verifier_run_dir_still_works_with_deprecation(monkeypatch, capsys):
+    """``--run-dir`` still works but warns on stderr."""
+    code = cli.main(["replay-verifier", "--run-dir", "/tmp/no-such-run"])
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "deprecated" in captured.err
+    assert "not found" in captured.err
+
+
+# ── console verb help ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("verb", list(cli.READ_VERBS))
+def test_every_console_verb_has_real_help(verb):
+    """``refactory <verb> --help`` shows the console's own usage, not a stub."""
+    result = _run(verb, "--help")
+    assert result.returncode == 0
+    assert "usage:" in result.stdout or "Usage:" in result.stdout, (
+        f"`refactory {verb} --help` does not show usage"
+    )
+    assert f"refactory {verb}" in result.stdout, (
+        f"`refactory {verb} --help` does not name itself correctly"
+    )

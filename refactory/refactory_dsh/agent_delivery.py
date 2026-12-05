@@ -447,6 +447,23 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_RUN_DIR_SKIP = frozenset({'.refactory', '.venv', 'node_modules', '__pycache__'})
+
+
+def _run_dir_files(workdir: Path) -> set[str]:
+    """Top-level *files* in the run directory, excluding infrastructure."""
+    try:
+        return {entry.name for entry in Path(workdir).iterdir()
+                if entry.is_file() and entry.name not in _RUN_DIR_SKIP}
+    except OSError:
+        return set()
+
+
+def _declared_top_names(writes: list[str]) -> set[str]:
+    """The top-level name each declared write falls under."""
+    return {Path(name).parts[0] for name in writes if name}
+
+
 def _path(workdir: Path, name: str) -> Path:
     relative = Path(name)
     if relative.is_absolute() or '..' in relative.parts:
@@ -692,10 +709,12 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
     prompt_hash = hashlib.sha256(annotated.encode()).hexdigest()
     from refactory_dsh.workspace import optional_writes
     optional = list(optional_writes(workspace, writes))
+    run_dir_before = previous.get('run_dir_files') if previous is not None else sorted(_run_dir_files(workdir))
     record = {'id': identifier, 'node': node,
               'started': previous['started'] if previous is not None else context['at'], 'writes': writes,
               **({'optional': optional} if optional else {}),
-              'before': before, 'prompt': annotated, 'entries': entries, 'contexts': contexts,
+              'before': before, 'run_dir_files': run_dir_before,
+              'prompt': annotated, 'entries': entries, 'contexts': contexts,
               'execution': execution, 'target': target, 'checkouts': checkouts, 'prompt_hash': prompt_hash,
               'receipt': str(ROOT / identifier / 'receipt.json')}
     (directory / 'receipt.json').write_text(json.dumps({
@@ -833,6 +852,17 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
         raise ValueError(
             f'agent {record["node"]!r} did not deliver required outputs: '
             f'{", ".join(missing)} (missing or unchanged from before dispatch)')
+    # Gap 16: detect undeclared writes in the run directory.
+    run_dir_before = set(record.get('run_dir_files') or ())
+    run_dir_after = _run_dir_files(workdir)
+    declared_tops = _declared_top_names(writes)
+    undeclared = sorted(run_dir_after - run_dir_before - declared_tops)
+    if undeclared:
+        target_guard.warn(
+            f"agent {record['node']!r} wrote undeclared files in the run "
+            f"directory: {', '.join(undeclared)}. An agent's output belongs "
+            "in its declared writes; files outside them are not part of the "
+            "artifact and may be lost or collide with another node's.")
     # Check whether the git configuration or hooks the run's worktree shares
     # with its target changed during this step (#347).  Beside the existing
     # target-guard bracket.
