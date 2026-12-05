@@ -1431,6 +1431,21 @@ def _check_copy(ctx: Any, found: worktree.Worktree, timeout: float
     return copy, env, home, problems, prep_fail
 
 
+def prepare_check_copy(ctx: Any, timeout: float) -> None:
+    """Create and prepare the check copy's environment early, before the review fork.
+
+    Called from `prepare_check` when the attempt proceeds to the fork: the check copy's
+    worktree is created and its dependencies installed here, so that when
+    `check_beside_reviews` calls `_check_copy`, it finds the copy already prepared and
+    skips the install (~20 min on a cold store). The reviews and the check then all start
+    at the same time.
+    """
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return
+    _check_copy(ctx, found, timeout)
+
+
 def remove_check_copy(target: Path, run_id: str) -> None:
     """Remove the run's check copy, when the run ends or the copy cannot be reused."""
     path = _check_copy_path(target, run_id)

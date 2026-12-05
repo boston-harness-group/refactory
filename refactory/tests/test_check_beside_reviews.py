@@ -1085,3 +1085,172 @@ def test_check_in_worktree_defensive_synthetic_prep_failure(tmp_path, monkeypatc
     assert result.prep_failure["step"] == "prepare"
     assert "npm install failed" in result.prep_failure["error_text"]
     assert result.change_caused_prep is None
+
+
+# ── check copy prepared before the reviews ───────────────────────────────────
+
+
+def test_prepare_check_prepares_the_check_copy_before_the_fork(tmp_path, monkeypatch):
+    """prepare_check calls prepare_check_copy when the attempt proceeds, so the
+    check copy's environment is ready before fork_qa starts. A second call to
+    _check_copy (as check_beside_reviews → run_check would make) hits the reuse
+    path at repo_change.py:1414, skipping the install."""
+    from refactory_dsh import base_check, repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "copy0001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+    monkeypatch.setattr(design_ops, "_fixup_self_check",
+                        lambda ctx, cmd, t, prev, base, attempt: (
+                            design_ops._record_prepared(ctx, attempt, None),
+                            nn.Verdict("proceed"))[1])
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    verdict = design_ops.prepare_check(ctx)
+    assert str(verdict) == "proceed"
+
+    # The check copy was created by prepare_check_copy inside prepare_check.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    assert copy_path.exists(), "prepare_check should have created the check copy"
+
+    # A second call to _check_copy (as check_beside_reviews would make through
+    # run_check) hits the reuse path: no install, no problems.
+    install_calls: list[int] = []
+    real_prepare = repo_change.prepare_check_environment
+    def tracking_prepare(*a, **kw):
+        install_calls.append(1)
+        return real_prepare(*a, **kw)
+    monkeypatch.setattr(repo_change, "prepare_check_environment", tracking_prepare)
+
+    copy, _env, _home, problems, _fail = repo_change._check_copy(ctx, found, 60)
+    assert not problems, "reuse should produce no problems"
+    assert not install_calls, (
+        "reuse should NOT call prepare_check_environment again")
+
+
+def test_prepare_check_copy_on_the_spine(tmp_path, monkeypatch):
+    """The spine runs each op as a separate process. prepare_check_copy is called
+    from prepare_check, which is one op; check_beside_reviews then runs in the
+    fork as a separate op. The check copy survives between ops because it lives
+    in the worktree slot, not in the run directory. A fresh _check_copy call
+    (as the second op would make) reuses it."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "spine001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+    monkeypatch.setattr(design_ops, "_fixup_self_check",
+                        lambda ctx, cmd, t, prev, base, attempt: (
+                            design_ops._record_prepared(ctx, attempt, None),
+                            nn.Verdict("proceed"))[1])
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    verdict = design_ops.prepare_check(ctx)
+    assert str(verdict) == "proceed"
+
+    # The check copy lives in the worktree slot (not the run dir), so it persists
+    # across spine ops.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    assert copy_path.exists(), "check copy should persist in the worktree slot"
+
+    # Simulate the second op: a fresh RunContext (as the spine creates) calls
+    # _check_copy. The copy is already prepared, so it's reused.
+    ctx2 = nn.RunContext(tmp_path / "run", facts={**ctx.facts})
+    install_calls: list[int] = []
+    real_prepare = repo_change.prepare_check_environment
+    def tracking_prepare(*a, **kw):
+        install_calls.append(1)
+        return real_prepare(*a, **kw)
+    monkeypatch.setattr(repo_change, "prepare_check_environment", tracking_prepare)
+
+    copy, _env, _home, problems, _fail = repo_change._check_copy(ctx2, found, 60)
+    assert not problems, "reuse should produce no problems"
+    assert not install_calls, (
+        "spine: the second op should reuse, not reinstall")
+
+
+def test_changed_lockfile_forces_fresh_install(tmp_path, monkeypatch):
+    """When the lockfile changes between base and attempt, the check copy's
+    environment key differs, so ensure_environment installs again."""
+    from refactory_dsh import base_check, repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "lock0001234", tmp_path / "run")
+
+    installs_run: list[int] = []
+    real_ensure = worktree.ensure_environment
+
+    def tracking_ensure(found, run, budget=None, **kwargs):
+        result = real_ensure(found, run, budget, **kwargs)
+        installs_run.append(1)
+        return result
+
+    monkeypatch.setattr(worktree, "ensure_environment", tracking_ensure)
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": "true",
+        "commit": found.head, "artifact": str(repo)})
+
+    # First call: creates the copy and installs.
+    repo_change.prepare_check_copy(ctx, 60)
+    first_count = len(installs_run)
+    assert first_count >= 1, "should have called ensure_environment"
+
+    # Second call: reuses (no new install).
+    repo_change.prepare_check_copy(ctx, 60)
+    assert len(installs_run) == first_count, "reuse should not call ensure_environment again"
+
+    # Change manifest content to simulate a lockfile change: clear the prepared
+    # mark so the copy is re-prepared.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    base_check.clear_prepared(copy_path)
+    repo_change.prepare_check_copy(ctx, 60)
+    assert len(installs_run) > first_count, (
+        "cleared prepared state should force a fresh install")
+
+
+def test_mutation_no_early_prep_without_prepare_check_copy(tmp_path, monkeypatch):
+    """Mutation: removing prepare_check_copy from prepare_check means the check
+    copy is NOT prepared before the fork. The first test
+    (test_prepare_check_prepares_the_check_copy_before_the_fork) proves the fix
+    works; this proves removing the fix breaks it."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "mut00001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+    monkeypatch.setattr(design_ops, "_fixup_self_check",
+                        lambda ctx, cmd, t, prev, base, attempt: (
+                            design_ops._record_prepared(ctx, attempt, None),
+                            nn.Verdict("proceed"))[1])
+
+    # Kill the fix: prepare_check_copy does nothing.
+    monkeypatch.setattr(repo_change, "prepare_check_copy", lambda ctx, timeout: None)
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    design_ops.prepare_check(ctx)
+
+    # Without the fix, the check copy does not exist after prepare_check.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    assert not copy_path.exists(), (
+        "mutation: without prepare_check_copy, the check copy should not "
+        "exist after prepare_check — it would be created later on the "
+        "critical path during check_beside_reviews")

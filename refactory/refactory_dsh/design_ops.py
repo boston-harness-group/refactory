@@ -2488,6 +2488,8 @@ def prepare_check(ctx: Any) -> Any:
             from refactory_dsh import package_check
 
             ctx.set_fact("package_view", package_check.open_review_window(ctx, _prepared_attempt(ctx)))
+        if str(verdict) == "proceed":
+            repo_change.prepare_check_copy(ctx, int(ctx.knob("check_timeout_s", 180)))
         if str(verdict) == "reloop" and not str(ctx.facts.get("fix_now") or "").strip():
             # A reloop the self-check's fix-up did not word (a refused emission, an empty
             # diff): the builder's next session fixes what it says (`fix_tier`).
