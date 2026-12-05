@@ -1566,8 +1566,16 @@ def test_the_request_describes_the_primitives_and_the_operators_give_this_graphs
         # Facts only: the operators and their examples are under the operations.
         assert "compose your own" not in text and '  {"' not in text
         assert base_mod.STRUCTURAL_LEAD not in text
-    ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
-                                    protected=applier.protected))
+    from refactory_dsh.optim.request.items import EXAMPLE_CODE
+
+    seed = applier.seed_candidate()
+    # The examples are tried as patches of the candidate's code, as a request renders them.
+    token = EXAMPLE_CODE.set((seed.source, seed.class_name, seed.package, {}))
+    try:
+        ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
+                                        protected=applier.protected))
+    finally:
+        EXAMPLE_CODE.reset(token)
     assert ops.count(base_mod.STRUCTURAL_LEAD) == 1
     assert '"step": "compare"' in ops  # its examples are built from this graph's ids
     assert snippet.RUN in on and snippet.RUN not in off and snippet.GATE not in off

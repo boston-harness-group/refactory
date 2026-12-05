@@ -142,6 +142,7 @@ The edit algebra: every structural change is typed data.
 | function | `apply` | `(edit: 'dict', state: 'Mapping[str, Any]', *, edit_reports: 'list[dict[str, Any]] \| None' = None, protected: 'Iterable[str]' = ()) -> 'State'` |
 | function | `apply_many` | `(edits: 'Iterable[dict]', state: 'Mapping[str, Any]') -> 'State'` |
 | function | `catalogue` | `(preset: 'str' = 'broad') -> 'list[dict[str, Any]]'` |
+| function | `checked_knob_value` | `(state: 'Mapping[str, Any]', edit: 'dict') -> 'Any'` |
 | function | `configure` | `(state: 'Mapping[str, Any]', name: 'str', value: 'Any') -> 'State'` |
 | function | `core_ops_calls` | `() -> 'dict[str, str]'` |
 | function | `core_wiring_notes` | `(edit: 'Any', before: 'Mapping[str, Any]', after: 'Mapping[str, Any]', final: 'Mapping[str, Any] \| None' = None) -> 'list[str]'` |
@@ -159,6 +160,7 @@ The edit algebra: every structural change is typed data.
 - **`EditSpec`** — One operation in the catalogue.
 - **`apply`** — Apply ``edit`` and return a new state, leaving ``state`` untouched.
 - **`catalogue`** — The enabled operations, described for an optimizer's prompt.
+- **`checked_knob_value`** — The value a whole-value ``set_knob`` gives its knob, held to every rule the knob
 - **`configure`** — Set a knob for the run being made, refusing a bad name or value but not a freeze.
 - **`core_ops_calls`** — The plain ops a core operator's step may name by callable.
 - **`core_wiring_notes`** — What a core operator wired beside the steps it names (`core_ops.wiring_notes`).
