@@ -138,6 +138,21 @@ def _fresh_example_results() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _graph_reference(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A test marked ``graph_reference`` may apply operators to graph data
+    (`core_ops.on_graph_data`): the graph primitives are the independent reference the
+    code route is checked against. Every other test plans operators on code only, as
+    every run does; an operator reached with no code raises ``NoCodeToPlanOn``."""
+    if request.node.get_closest_marker("graph_reference") is None:
+        yield
+        return
+    from refactory_dsh.nn.core_ops import on_graph_data
+
+    with on_graph_data():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """The outer loop never edits graph data: in every test, while an
     ``Optimizer.attempt`` runs, editing a state (``nn.edits.apply`` /
@@ -595,6 +610,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "slow: test exceeds the CI time budget and runs only in nightly",
+    )
+    config.addinivalue_line(
+        "markers",
+        "graph_reference: applies operators to graph data as the independent reference "
+        "the code route is checked against (core_ops.on_graph_data); no run does",
     )
 
 

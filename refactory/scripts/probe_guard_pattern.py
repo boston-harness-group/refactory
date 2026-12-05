@@ -996,4 +996,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # The probe builds its graphs with the graph primitives (the reference route).
+    from refactory_dsh.nn.core_ops import on_graph_data
+
+    with on_graph_data():
+        main()

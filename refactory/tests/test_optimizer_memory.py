@@ -34,6 +34,10 @@ from test_gate_aware_context import Recording, _passes_by_level, _val
 from test_skillopt import TRAIN_IDS, _patch_mode
 from test_val_gate import LevelProbe, _level, _loop
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 
 def _bare(text: str) -> str:
     """``text`` without its steps' ``Ran as:`` lines (said once a request)."""

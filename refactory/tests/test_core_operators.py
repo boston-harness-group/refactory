@@ -38,6 +38,10 @@ from refactory_dsh.optim.edit_count import count
 from conftest import candidate_with_source
 from test_livemath_blocks import needs_spine
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 CODE = snippet.available()[0]
 needs_code = pytest.mark.skipif(not CODE, reason="no code-node sandbox on this machine")
 

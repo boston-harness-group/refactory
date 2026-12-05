@@ -47,6 +47,10 @@ from refactory_dsh.optim import Candidate
 from refactory_dsh.optim import base as base_mod
 from test_livemath_blocks import needs_spine
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 # `nn` exports the function `validate`, which shadows the module's name on the package.
 validate_mod = importlib.import_module("refactory_dsh.nn.validate")
 
@@ -876,8 +880,10 @@ def test_mutation_compound_combined_state_unvalidated_is_caught(monkeypatch):
         return child
 
     monkeypatch.setattr(base_mod.Optimizer, "attempt", first_only)
+    # 300 edits: the sabotage shows within the first 100 (seven violations of five kinds);
+    # 800 ran past the CI budget once the code route checked every edit.
     stats = sf.Fuzzer(3, seed_names=("fuzz_dataflow", "livemath_skill_graph"), walker=False,
-                      shrink=False, compound=COMPOUND_SHARE).run(800)
+                      shrink=False, compound=COMPOUND_SHARE).run(300)
     spec = {k: v for k, v in stats.violations.items() if k != "compound"}
     assert spec, _report(stats)
 
