@@ -7,8 +7,11 @@ structure, but the **code is the authority** (the owner's 2026-12-03 rule):
 defaults, and a knob value is set via ``Mode(knobs={…})``.  A graph exists only
 as what loading the code builds; every check runs on it.
 
-``Mode(state=…)`` and ``load_state_dict`` remain for the state-editing engine
-(``nn.edits``), which is the old path until the deletion.
+``Mode(state=…)`` and ``load_state_dict`` load a recorded snapshot (a candidate's
+journaled state, a run resumed or sandboxed from its state file, the state the
+design, create and edit walkers hold). They never change what a harness is: the
+outer loop's edits are patches to the code (``refactory_dsh.code_edits``), and a
+candidate's state is what its code builds.
 
 ``score()`` and ``invariants()`` are methods. They are never part of the state,
 so no proposal can reach them: protecting the score is structural, not defensive.
@@ -216,7 +219,7 @@ class Mode:
             if knobs:
                 self._apply_knob_values(knobs)
         else:
-            # Old path: load a full state dict (nn.edits).
+            # A recorded snapshot (module docstring).
             self._knobs: dict[str, dict[str, Any]] = {}
             self._ports: list[dict[str, Any]] = []
             self._memory: list[dict[str, Any]] = []
@@ -634,16 +637,12 @@ class Mode:
         state: Mapping[str, Any],
         *,
         strict: bool = True,
-        code_authority: bool = False,
     ) -> None:
         """Adopt ``state``. With ``strict``, anything unexpected is an error.
 
         Strictness is the detector for "the optimizer wrote something it should
         not have": an unknown node field, an unknown knob, an unknown entry key
         and an out-of-bounds value all fail here rather than quietly running.
-
-        With ``code_authority``, the graph and knob specs must match what
-        ``build()`` and ``declare()`` produce; only knob values may differ.
         """
         if not isinstance(state, Mapping):
             raise StateError(f"a state dict must be a mapping, got {type(state).__name__}")
@@ -684,38 +683,6 @@ class Mode:
             except KnobError as exc:
                 raise StateError(f"knob {name!r}: {exc}") from exc
             knobs[name] = {"value": value, "spec": knob.spec()}
-
-        if code_authority:
-            ref = type(self)()
-            ref_graph = ref._graph_state
-            if graph.to_state() != ref_graph:
-                raise StateError(
-                    "state graph differs from what the code builds; "
-                    "code is the authority (load_state_dict code_authority=True)"
-                )
-            ref_knobs = ref._knobs
-            ref_names = set(ref_knobs)
-            incoming_names = set(knobs)
-            if ref_names != incoming_names:
-                extra = sorted(incoming_names - ref_names)
-                missing = sorted(ref_names - incoming_names)
-                parts = []
-                if extra:
-                    parts.append(f"extra: {extra}")
-                if missing:
-                    parts.append(f"missing: {missing}")
-                raise StateError(
-                    f"knob set differs from declare(): {'; '.join(parts)}"
-                )
-            for kname in ref_names:
-                ref_spec = {k: v for k, v in ref_knobs[kname]["spec"].items()
-                            if k != "default"}
-                inc_spec = {k: v for k, v in knobs[kname]["spec"].items()
-                            if k != "default"}
-                if ref_spec != inc_spec:
-                    raise StateError(
-                        f"knob {kname!r} spec differs from declare()"
-                    )
 
         self._ports = [Port.from_state(entry).to_state() for entry in state.get("ports") or ()]
         self._memory = [
