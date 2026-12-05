@@ -294,58 +294,14 @@ def score_c2(data: dict) -> Verdict:
 
 
 # ── Starting programs (adapted from SkyDiscover, Apache-2.0) ─────────────
+# One copy of each: the files in ``programs/``, which the modes read as their
+# ``program`` knob's default (``mode.py``); the datasets show the same text.
 
-CIRCLE_PACKING_PROGRAM = '''\
-import numpy as np, json
+_PROGRAMS = Path(__file__).parent / "programs"
 
-def main(inp):
-    n = 26
-    centers = np.zeros((n, 2))
-    centers[0] = [0.5, 0.5]
-    for i in range(8):
-        angle = 2 * np.pi * i / 8
-        centers[i + 1] = [0.5 + 0.3 * np.cos(angle), 0.5 + 0.3 * np.sin(angle)]
-    for i in range(16):
-        angle = 2 * np.pi * i / 16
-        centers[i + 9] = [0.5 + 0.7 * np.cos(angle), 0.5 + 0.7 * np.sin(angle)]
-    centers = np.clip(centers, 0.01, 0.99)
-    radii = np.ones(n)
-    for i in range(n):
-        x, y = centers[i]
-        radii[i] = min(x, y, 1 - x, 1 - y)
-    for i in range(n):
-        for j in range(i + 1, n):
-            dist = np.sqrt(np.sum((centers[i] - centers[j]) ** 2))
-            if radii[i] + radii[j] > dist:
-                scale = dist / (radii[i] + radii[j])
-                radii[i] *= scale
-                radii[j] *= scale
-    circles = [[float(centers[i][0]), float(centers[i][1]), float(radii[i])]
-               for i in range(n)]
-    content = json.dumps({"circles": circles})
-    return {"facts": {}, "files": {"construction.json": content}}
-'''
-
-HEILBRONN_PROGRAM = '''\
-import numpy as np, json
-
-def main(inp):
-    rng = np.random.default_rng(seed=42)
-    points = rng.random((13, 2))
-    pts = [[float(p[0]), float(p[1])] for p in points]
-    content = json.dumps({"points": pts})
-    return {"facts": {}, "files": {"construction.json": content}}
-'''
-
-C2_PROGRAM = '''\
-import numpy as np, json
-
-def main(inp):
-    n = 50
-    values = [1.0] * n
-    content = json.dumps({"values": values, "length": n})
-    return {"facts": {}, "files": {"construction.json": content}}
-'''
+CIRCLE_PACKING_PROGRAM = (_PROGRAMS / "circle_packing.py").read_text()
+HEILBRONN_PROGRAM = (_PROGRAMS / "heilbronn.py").read_text()
+C2_PROGRAM = (_PROGRAMS / "c2.py").read_text()
 
 
 # ── Datasets ──────────────────────────────────────────────────────────────
