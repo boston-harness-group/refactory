@@ -247,13 +247,20 @@ def test_map_runs_take_their_neighbour_s_timeout():
     sb = sb_mode.Solver()
     out = _attempt(sb, [{"op": "insert", "after": "frame", "id": "plan", "kind": "agent",
                          "text": "Plan.", "to": "solve"}])
-    parent = out
-    parent.state["graph"]["nodes"]["plan"]["timeout_s"] = 321
-    new_parent = Candidate.from_state(parent.state)
-    new_parent.source = parent.source
-    new_parent.source_file = parent.source_file
-    new_parent.class_name = parent.class_name
-    new_parent.package = parent.package
+    from refactory_dsh.code_edits import load_mode_from_source
+
+    # plan's timeout is set in the candidate's code (no edit sets one), and the parent is
+    # what that code builds.
+    anchor = "            tool_policy='none',\n            field_bindings=(\n" \
+             "                ('system_prompt_template', 'plan__system_prompt'),"
+    assert out.source.count(anchor) == 1, out.source
+    source = out.source.replace(anchor, "            timeout_s=321,\n" + anchor)
+    _, built = load_mode_from_source(source, out.class_name, package=out.package,
+                                     source_file=out.source_file)
+    assert built["graph"]["nodes"]["plan"]["timeout_s"] == 321
+    parent = Candidate.from_state(built)
+    parent.source, parent.source_file = source, out.source_file
+    parent.class_name, parent.package = out.class_name, out.package
     nodes = _nodes(_attempt(sb, [{"op": "map", "after": "plan", "over": "solver_prompt",
                                   "text": "Do one.", "to": "solve"}], parent=parent))
     runs = [n for k, n in nodes.items() if k.startswith("plan_map_") and k[-1].isdigit()]

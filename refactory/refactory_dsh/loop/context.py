@@ -1231,7 +1231,10 @@ class _ContextMixin:
         its row and journaled (``graph_facts_not_worked_out``)."""
         from refactory_dsh.optim.base import graph_facts
 
-        parent = self._edited_candidate(board) or self.population[0]  # the seed: its code
+        parent = self._edited_candidate(board) or (self.population[0] if self.population
+                                                    else None)  # the seed: its code
+        if parent is None:
+            return []
         run = Run(_loop=self)
         catalogue = [op for op in nn_edits.catalogue(self.config.edit_preset)
                      if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]

@@ -425,10 +425,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "E-code-anchor"
+          "E-knob"
         ],
         "reasons": [
-          "E-code-anchor: knob 'hypotheses__task' not found in SkillGraph.declare() [edit 1 of 4: set_knob]"
+          "E-knob: no knob 'hypotheses__task'; declared knobs: compare__system_prompt, compare_task, data_parallelism, decide__system_prompt, decide_task, hypotheses__system_prompt, hypotheses_task, max_completion_tokens, precision__system_prompt, precision_task [edit 1 of 4: set_knob]"
         ]
       },
       "parent_state_ref": "1331351ce3f098db",

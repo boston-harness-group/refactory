@@ -68,8 +68,9 @@ def test_every_strategy_takes_every_core_operator_or_declares_itself_text_only(n
     loop = strategies.create(name, MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random",
                                                     seed=1, runs_root=tmp_path,
                                                     edit_preset="broad"), project=Path("."))
-    seed = Candidate.from_state(loop.mode.state_dict())
-    loop.population.append(seed)
+    loop.init()
+    seed = loop.population[0]  # the mode's code: every operator is a patch of it
+    assert seed.source
     run = Run(_loop=loop)
     rng = random.Random(f"operators:{name}")
     taken = {op for op in nn_edits.CORE_OPS

@@ -512,10 +512,10 @@
       "expected": {
         "accepted": false,
         "codes": [
-          "E-unread"
+          "V15"
         ],
         "reasons": [
-          "E-unread: nothing reads the output of new step 'regression_check', so it changes no result (name a later prompt in 'to': verify__task)"
+          "V15 [verify]: needs {{diff_summary}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}"
         ]
       },
       "parent_state_ref": "81e1612221811dcb",
@@ -558,8 +558,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "accac71862f5e0e3",
-        "candidate_id": "aeaff5f9c469"
+        "candidate_digest": "1a6f854ea7127507",
+        "candidate_id": "2768c4e44a8e"
       },
       "parent_state_ref": "368db4a274326cfe",
       "provenance": [

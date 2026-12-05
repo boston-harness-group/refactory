@@ -12,7 +12,7 @@ import pytest
 
 from refactory_dsh import nn, registry
 from refactory_dsh.loop import Loop, LoopConfig
-from refactory_dsh.optim import Candidate, Proposal, RandomOptimizer
+from refactory_dsh.optim import Proposal, RandomOptimizer
 from refactory_dsh.optim.base import ProposalContext
 
 MODE = "circle_packing/adaptive"
@@ -128,8 +128,10 @@ def test_the_item_section_is_bounded():
 
 def test_the_sampler_favours_the_preferred_operations(tmp_path):
     """A prior, not a restriction: the sampler still covers the catalogue."""
+    from conftest import seed_candidate
+
     mode = registry.resolve(Path("."), MODE)[1]()
-    parent = Candidate.from_state(mode.state_dict())
+    parent = seed_candidate(mode)  # the mode's code: every edit is a patch of it
     ctx = _ctx(mode)
     ops: list[str] = []
     for seed in range(30):

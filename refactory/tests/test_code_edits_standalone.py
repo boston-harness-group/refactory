@@ -124,3 +124,26 @@ def test_edits_leave_every_kept_parse_as_a_fresh_parse_would_be(tmp_path, monkey
         assert ast.dump(parse_source(text)) == ast.dump(ast.parse(text))
     # The trees compared were the kept ones (the edits had parsed these texts).
     assert parse_source.cache_info().hits > hits_before
+
+
+def test_an_edit_wins_over_the_launch_value_of_a_prompt_it_changes():
+    """A step's prompt knob given a value at launch (``Mode(knobs=...)``) and an edit
+    that writes a new step's slot into that knob's default in the code: the edit
+    reaches the run (the slot is in the built prompt) and that knob's launch value no
+    longer overrides it, as on the graph route."""
+    import inspect
+
+    from refactory_packages.spreadsheetbench_v2 import steps_mode
+
+    source = open(inspect.getfile(steps_mode.Steps)).read()
+    package = "refactory_packages.spreadsheetbench_v2"
+    _mode, state = load_mode_from_source(source, "Steps", package=package)
+    launch = {"verify__task": state["knobs"]["verify__task"]["value"] + "\nLaunch tweak."}
+    out = apply_code_op(source, "Steps",
+                        {"op": "insert", "after": "implement", "kind": "agent",
+                         "text": "Check the plan once more.", "to": "verify__task"},
+                        package=package, knob_values=launch)
+    assert not isinstance(out, Refusal), out
+    new = [n for n in out.state["graph"]["nodes"] if n not in state["graph"]["nodes"]]
+    assert any("{{" + n + "}}" in out.state["knobs"]["verify__task"]["value"] for n in new)
+    assert "verify__task" not in (out.run_inputs or {})

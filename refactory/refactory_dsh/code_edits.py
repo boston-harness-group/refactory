@@ -41,9 +41,12 @@ from refactory_dsh.render_mode import (
 
 @dataclass(frozen=True)
 class CodeEdit:
-    """A successful code patch: the new source and the state loaded from it."""
+    """A successful code patch: the new source, the state loaded from it, and the run
+    inputs (launch values, ``Mode(knobs=...)``) that still apply: a knob whose default
+    the patch changed is the edit's now, so its launch value no longer overrides it."""
     source: str
     state: dict[str, Any]
+    run_inputs: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1280,6 +1283,71 @@ def clear_example_results() -> None:
 
 
 def apply_code_op(
+    source: str,
+    class_name: str,
+    op: dict[str, Any],
+    *,
+    protected: Sequence[str] = (),
+    frozen: Sequence[str] = (),
+    graders: Sequence[str] = (),
+    package: str = "",
+    knob_values: dict[str, Any] | None = None,
+) -> CodeEdit | Refusal:
+    """Apply an edit operation as a code patch, load the result, and validate (see
+    `_apply_code_op`). A launch value (``knob_values``) of a knob whose default the patch
+    changes gives way to the patch: an edit that writes a new step's slot into a prompt
+    knob set at launch must reach the run, as it does on the graph route."""
+    result = _apply_code_op(source, class_name, op, protected=protected, frozen=frozen,
+                            graders=graders, package=package, knob_values=knob_values)
+    if isinstance(result, Refusal) or not knob_values:
+        return result
+    # Only a knob whose own entry in declare() the patch rewrote is the edit's now; one
+    # whose default merely follows another knob (a system prompt built from a skill
+    # text) keeps its launch value.
+    before, after = _knob_entries(source, class_name), _knob_entries(result.source, class_name)
+    changed = {name for name in knob_values if before.get(name) != after.get(name)}
+    if not changed:
+        return CodeEdit(result.source, result.state, dict(knob_values))
+    kept = {k: v for k, v in knob_values.items() if k not in changed}
+    try:
+        _m, state = load_mode_from_source(result.source, class_name, package=package,
+                                          knob_values=kept or None)
+    except Exception as exc:  # noqa: BLE001
+        return Refusal("E-load", f"patched source cannot be loaded: {exc}")
+    return CodeEdit(result.source, state, kept)
+
+
+
+def _knob_entries(source: str, class_name: str) -> dict[str, str]:
+    """Each knob's own entry in ``class_name.declare()`` as written (its value's source
+    text): dict-literal entries, ``**{...}`` merges and filtered dicts included, and
+    ``knobs[name] = ...`` assignments; a knob made dynamically has none."""
+    try:
+        method, _cls = _find_declare_body(source, class_name)
+    except AnchorError:
+        return {}
+    tree = parse_source(source)
+    found: dict[str, str] = {}
+    ret = _find_return_dict_node(method)
+    if isinstance(ret, ast.Name):
+        resolved = _resolve_local_to_dict(method, ret, tree)
+        for stmt in method.body:
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Subscript)
+                    and isinstance(stmt.targets[0].slice, ast.Constant)
+                    and isinstance(stmt.targets[0].slice.value, str)):
+                found[stmt.targets[0].slice.value] = ast.get_source_segment(
+                    source, stmt.value) or ""
+        ret = resolved
+    if isinstance(ret, ast.expr):
+        for layer in _ordered_layers(ret):
+            for key, value in zip(layer.keys, layer.values):
+                name = _entry_name(tree, key)
+                if name is not None:
+                    found[name] = ast.get_source_segment(source, value) or ""
+    return found
+
+def _apply_code_op(
     source: str,
     class_name: str,
     op: dict[str, Any],

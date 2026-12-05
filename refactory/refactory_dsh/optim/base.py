@@ -345,8 +345,9 @@ def _apply_via_code(
     *,
     knob_values: dict[str, Any] | None = None,
     source_file: str = "",
-) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
-    """Apply one edit via ``apply_code_op``, returning (state, source, reports).
+) -> tuple[dict[str, Any], str, list[dict[str, Any]], dict[str, Any]]:
+    """Apply one edit via ``apply_code_op``, returning (state, source, reports, the run
+    inputs that still apply after it).
 
     For ``set_knob`` with ``patch``, resolves the patch to a plain value first
     using the text-patch helper, then sets the resolved value via code.
@@ -378,7 +379,7 @@ def _apply_via_code(
                                    knob_values=knob_values)
         if isinstance(result, Refusal):
             raise nn_edits.EditError(result.message, code=result.code)
-        return result.state, result.source, reports
+        return result.state, result.source, reports, (result.run_inputs or {})
     finally:
         source_file_ctx.reset(token)
 
@@ -811,6 +812,9 @@ class Optimizer:
         wired: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
         from refactory_dsh.nn import core_ops
 
+        # The launch values that still apply: one whose knob an edit changes gives way to
+        # the edit (`code_edits.apply_code_op`), for the later edits and the child.
+        run_inputs: dict[str, Any] = dict(parent.run_inputs or {})
         for index, edit in enumerate(steps):
             edit, fixed, ambiguous = repair.fix_edit(edit, state, steps, index)
             if ambiguous:
@@ -847,19 +851,20 @@ class Optimizer:
             reports: list[dict[str, Any]] = []
             try:
                 if source:
-                    state, source, reports = _apply_via_code(
+                    before_inputs = run_inputs
+                    state, source, reports, run_inputs = _apply_via_code(
                         edit, state, source, parent.class_name, parent.package,
-                        knob_values=parent.run_inputs or None,
+                        knob_values=run_inputs or None,
                         source_file=parent.source_file)
                     defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                                  if getattr(self, "new_step_tools", True) else None)
                     if defaulted is not None:
                         first_reports = reports
                         edit, reports = defaulted, []
-                        state, source, reports = _apply_via_code(
+                        state, source, reports, run_inputs = _apply_via_code(
                             edit, before_step, before_source,
                             parent.class_name, parent.package,
-                            knob_values=parent.run_inputs or None,
+                            knob_values=before_inputs or None,
                             source_file=parent.source_file)
                         reports = first_reports + reports
                 else:
@@ -913,7 +918,7 @@ class Optimizer:
         # would be refused). Then it is not made, and the validator says why (V15).
         wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
             parent.state, state, source=source, class_name=parent.class_name,
-            package=parent.package, knob_values=parent.run_inputs or None)
+            package=parent.package, knob_values=run_inputs or None)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
             if wired_source:
@@ -949,7 +954,7 @@ class Optimizer:
 
         fixed = frozen | set(guarded) | {name for name, value in parent.state.get("knobs", {}).items()
                                          if (value.get("spec") or {}).get("frozen")}
-        for name in fixed:
+        for name in sorted(fixed):  # one order, so the refusal names one knob
             if state.get("knobs", {}).get(name) != parent.state.get("knobs", {}).get(name):
                 return [f"E-frozen: knob {name!r} must retain its value and declaration"]
 
@@ -1035,7 +1040,7 @@ class Optimizer:
         candidate.source_file = parent.source_file
         candidate.class_name = parent.class_name
         candidate.package = parent.package
-        candidate.run_inputs = parent.run_inputs
+        candidate.run_inputs = run_inputs
         # What a core operator wired beside the steps it names, said with the candidate: what
         # each edit did, and what is true of the candidate judged on its own state, after
         # every edit (a reader a later edit adds is a reader).
