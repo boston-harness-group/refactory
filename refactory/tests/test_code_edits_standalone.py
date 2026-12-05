@@ -342,3 +342,70 @@ def test_a_knob_from_a_shared_helper_is_set_in_its_own_class_only():
     for cls in ("HeilbronnProgram", "C2Program"):
         _m, after = load_mode_from_source(out.source, cls, package=package)
         assert after["knobs"]["program"] == before[cls]["knobs"]["program"], cls
+
+
+def test_a_structural_plan_from_a_state_no_code_built_is_refused(tmp_path, monkeypatch):
+    """An operator whose plan simulates from a state the candidate's code does not build
+    is refused (``E-code-source``), never planned by patching the starting code as if it
+    had built that state."""
+    import copy
+
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops.build import _simulate
+
+    _package(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    spec = nn_edits._specs()["loop"]
+
+    def expand(op, state):
+        other = copy.deepcopy(dict(state))
+        other["knobs"]["draft_task"]["value"] = "A text no code here holds."
+        _simulate(other, [{"op": "set_knob", "name": "draft_task", "value": "New."}])
+        return []
+
+    import dataclasses
+
+    specs = {**nn_edits._specs(), "loop": dataclasses.replace(spec, expand=expand)}
+    monkeypatch.setattr(nn_edits, "_specs", lambda: specs)
+    monkeypatch.setattr(nn_edits, "precheck", lambda edit, state: None)
+    out = apply_code_op(BASE, "Base", {"op": "loop", "step": "draft", "judge": "agent",
+                                       "text": "ok?"}, package="standalone_pkg")
+    assert isinstance(out, Refusal) and out.code == "E-code-source", out
+
+
+def test_a_kept_built_state_follows_a_folder_the_mode_lists(tmp_path, monkeypatch):
+    """A mode that lists a folder as it builds builds something else once an entry is
+    added; the same source text is not served from the kept state."""
+    import os
+    import time
+
+    from refactory_dsh.code_edits import _built_state
+
+    pkg = tmp_path / "lists_pkg"
+    (pkg / "steps").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "steps" / "s_a").write_text("")
+    source = (
+        "from pathlib import Path\n"
+        "from refactory_dsh import nn\n\n\n"
+        "class Lists(nn.Mode):\n"
+        "    name = 'lists'\n\n"
+        "    @classmethod\n"
+        "    def declare(cls):\n"
+        "        names = sorted(p.name for p in (Path(__file__).parent / 'steps').iterdir())\n"
+        "        return {'task': nn.Knob(' '.join(names), 'str')}\n\n"
+        "    def build(self):\n"
+        "        graph = nn.Graph()\n"
+        "        graph.add(nn.Node('a', 'agent', prompt_template='{{task}}', knobs=('task',),\n"
+        "                          writes=('a.txt',), tool_policy='none'))\n"
+        "        return graph\n")
+    (pkg / "mode.py").write_text(source)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    file = str(pkg / "mode.py")
+    assert _built_state(source, "Lists", package="lists_pkg",
+                        source_file=file)["knobs"]["task"]["value"] == "s_a"
+    (pkg / "steps" / "s_b").write_text("")
+    later = time.time_ns() + 10**9
+    os.utime(pkg / "steps", ns=(later, later))
+    assert _built_state(source, "Lists", package="lists_pkg",
+                        source_file=file)["knobs"]["task"]["value"] == "s_a s_b"

@@ -146,11 +146,9 @@ def _is_graph_connect(stmt: ast.stmt) -> tuple[str, str, str | None] | None:
 
 
 def _find_build_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast.ClassDef]:
-    """Return the ``build`` method and its class, or raise AnchorError.
-
-    If the class itself does not define ``build()``, walks up the
-    inheritance chain within the same module.
-    """
+    """Return the class's own ``build`` method and the class, or raise AnchorError when
+    the class does not define one itself (a patch goes into the class's own code; the
+    caller adds an override first, `_ensure_build_override`)."""
     tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
@@ -224,10 +222,8 @@ def _build_scopes(source: str, class_name: str) -> list[ast.FunctionDef]:
 
 
 def _find_declare_body(source: str, class_name: str) -> tuple[ast.FunctionDef, ast.ClassDef]:
-    """Return the ``declare`` method and its class, or raise AnchorError.
-
-    Walks the inheritance chain within the module when necessary.
-    """
+    """Return the class's own ``declare`` method and the class, or raise AnchorError when
+    the class does not define one itself (`_ensure_declare_override` adds one)."""
     tree = parse_source(source)
     cls = _find_class(tree, class_name)
     if cls is None:
@@ -1118,7 +1114,10 @@ _AUDIT_HOOKED = False
 
 
 def _note_open(event: str, args: tuple) -> None:
-    if event == "open":
+    # A file it read, or a folder it listed (``os.listdir``/``os.scandir``/``glob``):
+    # either changes what the build makes once it changes (a folder's modification time
+    # moves when an entry is added or removed).
+    if event in ("open", "os.listdir", "os.scandir"):
         opened = _OPENED.get()
         if opened is not None and args and isinstance(args[0], (str, bytes, os.PathLike)):
             opened.append(os.fsdecode(args[0]))
