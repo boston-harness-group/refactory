@@ -319,3 +319,26 @@ def test_planning_on_a_state_the_code_does_not_build_is_refused(tmp_path, monkey
         with _pytest.raises(AnchorError) as refused:
             _simulate(other, [{"op": "set_knob", "name": "draft_task", "value": "New."}])
     assert refused.value.code == "E-code-source"
+
+
+def test_a_knob_from_a_shared_helper_is_set_in_its_own_class_only():
+    """discovery_math's three modes take their knobs from one module-level helper. Setting
+    one mode's ``program`` changes that mode's code (its own ``declare()``), never the
+    helper the other two modes share."""
+    import inspect
+
+    from refactory_packages.discovery_math import mode as dm
+
+    source = open(inspect.getfile(dm)).read()
+    package = "refactory_packages.discovery_math"
+    before = {cls: load_mode_from_source(source, cls, package=package)[1]
+              for cls in ("CirclePackingProgram", "HeilbronnProgram", "C2Program")}
+    new_program = before["CirclePackingProgram"]["knobs"]["program"]["value"] + "\n# tuned\n"
+    out = apply_code_op(source, "CirclePackingProgram",
+                        {"op": "set_knob", "name": "program", "value": new_program},
+                        package=package)
+    assert not isinstance(out, Refusal), out
+    assert out.state["knobs"]["program"]["value"] == new_program
+    for cls in ("HeilbronnProgram", "C2Program"):
+        _m, after = load_mode_from_source(out.source, cls, package=package)
+        assert after["knobs"]["program"] == before[cls]["knobs"]["program"], cls

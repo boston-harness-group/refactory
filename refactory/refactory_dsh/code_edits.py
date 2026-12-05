@@ -452,65 +452,15 @@ def _find_return_dict_node(method: ast.FunctionDef) -> ast.Dict | ast.DictComp |
 def _resolve_local_to_dict(
     method: ast.FunctionDef, name_node: ast.Name, tree: ast.Module,
 ) -> ast.Dict | None:
-    """Follow a local variable in *method* back to a dict literal.
-
-    Handles two patterns found in shipped modes:
-    1. ``knobs, _ = _build_graph(...)`` where ``_build_graph`` is a module-level
-       function whose body builds and returns a dict (discovery_math).
-    2. ``knobs = {...}`` — a plain assignment to a dict literal.
-    """
+    """Follow a local variable in *method* back to a dict literal written in *method*
+    itself (``knobs = {...}``). A dict a module-level helper returns is shared by every
+    class that calls it, so it is never followed: a patch to one class's knobs goes into
+    that class's own ``declare()`` (an override before its return)."""
     target_name = name_node.id
     for stmt in method.body:
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
             tgt = stmt.targets[0]
             if isinstance(tgt, ast.Name) and tgt.id == target_name:
-                if isinstance(stmt.value, ast.Dict):
-                    return stmt.value
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            tgt = stmt.targets[0]
-            if isinstance(tgt, ast.Tuple):
-                for idx, elt in enumerate(tgt.elts):
-                    if isinstance(elt, ast.Name) and elt.id == target_name:
-                        if isinstance(stmt.value, ast.Call):
-                            func_dict = _follow_call_to_dict(
-                                stmt.value, idx, tree)
-                            if func_dict is not None:
-                                return func_dict
-    return None
-
-
-def _follow_call_to_dict(
-    call: ast.Call, tuple_index: int, tree: ast.Module,
-) -> ast.Dict | None:
-    """Given a call like ``_build_graph(...)``, find the module-level function and
-    return the dict literal at *tuple_index* of its return tuple."""
-    func_name: str | None = None
-    if isinstance(call.func, ast.Name):
-        func_name = call.func.id
-    if func_name is None:
-        return None
-    for stmt in tree.body:
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == func_name:
-            for node in ast.walk(stmt):
-                if isinstance(node, ast.Return) and node.value is not None:
-                    ret = node.value
-                    if isinstance(ret, ast.Tuple) and tuple_index < len(ret.elts):
-                        elt = ret.elts[tuple_index]
-                        if isinstance(elt, ast.Dict):
-                            return elt
-                        if isinstance(elt, ast.Name):
-                            return _resolve_local_to_dict_in_func(stmt, elt)
-    return None
-
-
-def _resolve_local_to_dict_in_func(
-    func: ast.FunctionDef, name_node: ast.Name,
-) -> ast.Dict | None:
-    """Follow a local variable to a dict literal within a function body."""
-    for stmt in func.body:
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            tgt = stmt.targets[0]
-            if isinstance(tgt, ast.Name) and tgt.id == name_node.id:
                 if isinstance(stmt.value, ast.Dict):
                     return stmt.value
     return None
