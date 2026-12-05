@@ -2049,14 +2049,17 @@ def _load_and_check(
 # Planning an edit asks the same questions of the same text for every primitive
 # (where is build(), what is the graph variable). These depend only on the text and
 # the class name; parsed trees are shared and read-only (`render_mode.parse_source`).
-_find_build_body = functools.lru_cache(maxsize=256)(_find_build_body)
-_find_declare_body = functools.lru_cache(maxsize=256)(_find_declare_body)
+# The lookups that return tree nodes keep few texts: each kept node holds its class's
+# tree alive, and hundreds of kept trees make every garbage collection walk them
+# (a sixth of the time of an edit-heavy test).
+_find_build_body = functools.lru_cache(maxsize=32)(_find_build_body)
+_find_declare_body = functools.lru_cache(maxsize=32)(_find_declare_body)
 _ensure_build_override = functools.lru_cache(maxsize=256)(_ensure_build_override)
 _ensure_declare_override = functools.lru_cache(maxsize=256)(_ensure_declare_override)
 _graph_var_name = functools.lru_cache(maxsize=256)(_graph_var_name)
 _find_return_graph = functools.lru_cache(maxsize=256)(_find_return_graph)
 _ensure_graph_var = functools.lru_cache(maxsize=256)(_ensure_graph_var)
-_kept_build_scopes = functools.lru_cache(maxsize=256)(lambda source, class_name: tuple(
+_kept_build_scopes = functools.lru_cache(maxsize=32)(lambda source, class_name: tuple(
     _build_scopes_uncached(source, class_name)))
 _build_scopes_uncached = _build_scopes
 
