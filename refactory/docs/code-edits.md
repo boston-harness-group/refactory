@@ -72,7 +72,7 @@ and the adopt result says so (`note`). `graph-op`
 edits in place with the author's defaults kept (`render_declare(defaults="original")`'s
 distinction carries over: an author-facing edit changes only what the request asked).
 
-## API (shared by the loop, `graph-op` and create's skeleton)
+## API (shared by the loop and `graph-op`)
 
 ```python
 apply_code_op(source: str, class_name: str, op: dict, *, protected=(), frozen=(), graders=(),
@@ -83,8 +83,11 @@ apply_code_op(source: str, class_name: str, op: dict, *, protected=(), frozen=()
 `knob_values` are the candidate's launch values; `CodeEdit.run_inputs` are the ones that still
 apply after the patch (see *Launch values* above).
 
-`refactory graph-op <pkg>/<mode> <op> --args …` calls it on the package's `mode.py` and writes
-the new source; the loop calls it per proposal; create's skeleton step calls it the same way.
+The loop calls it per proposal, through `Optimizer.attempt`. `refactory graph-op <pkg>/<mode>
+<op> --args …` (`refactory_dsh/graph_op.py`) makes the same call on the mode's code: it loads
+the class from its file, applies the op through `Optimizer.attempt` with the mode's own
+invariants, protected and grading nodes and frozen knobs, and writes the patched source back
+atomically (see [the command reference](cli.md#add-structure-with-the-outer-loops-operators)).
 
 ## Proving nothing changed
 

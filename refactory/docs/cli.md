@@ -182,6 +182,58 @@ installed copy.
 
 `refactory package` also accepts `--json`, `--force` and `--project`.
 
+### Add structure with the outer loop's operators
+
+| command | what it does |
+|---|---|
+| `refactory graph-op <package>/<mode> <operator> --args '<json>'` | apply one operator (`loop`, `route`, `insert`, `parallelize`, `fallback`, `map`, ...) to the mode as a change to its code, print the diff, and record it. |
+| `refactory graph-op <package>/<mode> <operator> --args '<json>' --dry-run` | print the change it would make, and change nothing. |
+
+Of the outer loop's checks on a proposal it leaves out three: the integrity judge (a
+model call), the smoke run on train items, and the run's operator preset (any operator
+in the catalogue may be named). The command imports the package and runs its code (its `__init__.py` and the mode's
+module) to load the mode, so a package in a project's `.factory/packages` is refused
+until you trust that project (`refactory trust <folder>`), as `refactory list` asks.
+The mode's class is loaded from its source file, and the operator goes through the same
+checks the outer loop gives a proposal (`Optimizer.attempt`): the mode's own invariants,
+protected and grading steps, and frozen knobs. On success the mode's file is rewritten
+in one step. The patch changes the statements of `build()` and `declare()` the operator
+touches, and may also add imports, add a `build()` or `declare()` override to a class
+that inherits one, and rewrite a list of edges the operator rewires; every other line
+stays as it was. The op (`op`, `args`, `ts`, the mode and the resulting candidate id) is
+appended to `graph_ops` in the package's `.origin.json`. A refusal prints each reason and
+exits 1; nothing is written. Two graph-ops on one package run one after the other (a lock
+on the package's folder; after 60 seconds of waiting it refuses with `E-busy`), and one
+whose mode file changed while it worked refuses (`E-changed`). A structural step added beside one of the same kind (a second judge on a
+step) is said in a `note:` line, not refused. `refactory graph-op --help` lists every
+operator with its fields, read from the catalogue.
+
+The package is found from the working directory: the folder whose `__init__.py` makes
+`Package(name="<package>")`, or `.factory/packages/<package>` of the project you stand
+in. The search stops at the first git repository root, so in a create or edit run's
+workspace (a clone whose root is the package's root) it edits that copy, never the
+package installed in your project. The runtime also names the workspace's clone to the
+builder (`GRAPH_OP_BUILDER_CLONE`, on every backend), and graph-op refuses a package
+outside it, or refuses outright inside a workspace without that name
+(`E-workspace`). There the command is on the builder's PATH as
+`refactory-graph-op` (the same command, on refactory's own interpreter), and the record
+goes to the workspace's `.refactory/graph-ops.jsonl`, which the attempt's diff leaves
+out. Each entry says what the op made: the steps and edges it added or removed, the
+settings it added, and the values it set. At install the delivered mode is loaded from the
+delivered code, and an op is carried only while everything it made is there; one whose
+structure the builder later removed, or which never reached an attempt, is not; nor is
+one whose step or mode was renamed afterwards (the install says how many it dropped and
+why, and never fails over the record; the delivered code is read in the sandbox, never
+in the install's own process). Ops recorded by an earlier create or edit are checked the
+same way, and a record of the wrong shape, or one that shows no change, is not carried. Of several ops that added the same steps, only the
+last is carried. The
+install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
+any an earlier create or edit recorded that the delivered code still holds.
+A package folder that is the root of your own git repository is not a workspace: its
+ops go to its `.origin.json`. Create, edit and their
+fast variants tell their builder to use the command when the `structure_via_operators`
+knob is on (off by default; off, the builder's prompt is as it was).
+
 ## Use a mode
 
 `refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.

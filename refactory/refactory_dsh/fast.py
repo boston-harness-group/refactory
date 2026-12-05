@@ -10,9 +10,10 @@ from dataclasses import replace
 
 from refactory_dsh import delivery, plan_step, repo_change
 from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, HARNESS_RULES, REFERENCE_LINE,
-                                  PACKAGE_RULES, PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
-                                  CreateMode,
+from refactory_dsh.create import (BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, GRAPH_OP_GUIDANCE,
+                                  HARNESS_RULES, REFERENCE_LINE, PACKAGE_RULES,
+                                  PACKAGE_SELF_CHECK_FAST, PACKAGE_VIEW_NOTE,
+                                  STRUCTURE_VIA_OPERATORS, CreateMode,
                                   create_delivery_nodes)
 from refactory_dsh.design import TEST_REVIEW_RULES, TEST_RULES, DesignMode
 from refactory_dsh.edit import EditMode
@@ -306,10 +307,12 @@ class CreateFastMode(CreateMode):
                 + BUILT_TOOL_RULES
                 + WORKSPACE_INTRO_FAST
                 + PACKAGE_SELF_CHECK_FAST
+                + GRAPH_OP_GUIDANCE
                 + WORKSPACE_STOP
-            ), reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
-                      "reference.md")
-                     + (("implementation-plan.txt",) if self.plan_first else ()),
+            ), knobs=(STRUCTURE_VIA_OPERATORS,),
+            reads=("brief.json", "survey.json", "repair.txt", "check-record.json", "api.md",
+                   "reference.md")
+                  + (("implementation-plan.txt",) if self.plan_first else ()),
             writes=(repo_change.EMIT_FILE,), produces=("emit",),
             feedback_keys=("repair_feedback",),
             workspace=dict(BUILDER_WORKSPACE),

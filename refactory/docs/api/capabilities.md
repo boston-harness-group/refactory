@@ -7910,6 +7910,33 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:graph-op
+
+Apply one of the outer loop's structural operators (loop, route, insert, parallelize, fallback, map, ...) to a package's mode as a change to its code, with the outer loop's checks; prints the diff and records the op, or prints why it was refused and changes nothing.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "add structure to a mode with one of the outer loop's operators, as a change to its code; `graph-op --help` lists them",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {},
+      "explanation": "Add a judge that sends a step's work back, as a change to the mode's code: refactory graph-op my_pkg/my_mode loop --args '{\"step\": \"draft\", \"judge\": \"agent\", \"text\": \"Is the draft complete?\"}'. Add --dry-run to see the diff first; a refusal prints its reasons and changes nothing."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation: it rewrites a package's code; use the documented CLI route from the package's or project's folder.",
+    "cli": "refactory graph-op <package>/<mode> <operator> --args '<json>' [--dry-run]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {},
+  "purpose": "Apply one of the outer loop's structural operators (loop, route, insert, parallelize, fallback, map, ...) to a package's mode as a change to its code, with the outer loop's checks; prints the diff and records the op, or prints why it was refused and changes nothing.",
+  "reviewed_schema": "0c50462962e1e3854026349d3c0c92f514dd71d747e3bec96818c4b99c424d18"
+}
+```
+
 ## cli:list
 
 List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.
@@ -10142,6 +10169,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -11008,6 +11036,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -11077,7 +11117,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "2780468bd7ba82c4077003a531d861d363e2fc85c98b9bd8da20c0c7f18f7c01"
+    "reviewed_schema": "56acb18bffcc9b7c6878c4dafcfe6503fb0f7f64206d90f866b6dec78cc9412f"
   }
 }
 ```
@@ -11210,6 +11250,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "emit",
       "kind": "agent",
       "knobs": [
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -11618,6 +11659,18 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "value": "",
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -11663,7 +11716,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "f6808969a93b8c49a055c4160a2862ad6744ad485b397b7a1bf3c47019f3ce95"
+    "reviewed_schema": "4fdce71afaa0f7ec1b0418e52b12fd629700ead4010af9af719b92c72c38c7a8"
   }
 }
 ```
@@ -14149,6 +14202,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "agent",
       "knobs": [
         "builder_timeout_s",
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "make the change in a clone of the last attempt; its diff is the emission",
@@ -15015,6 +15069,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -15084,7 +15150,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "3e9367f9216435d7d2b5f2df0ef2270d369da0f9488801e69e8528a3c7372db4"
+    "reviewed_schema": "07fd7b1bded0b1e7cf0473455dffa54a4ae642acb27072348083d65a1ac7ec2f"
   }
 }
 ```
@@ -15212,6 +15278,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "emit",
       "kind": "agent",
       "knobs": [
+        "structure_via_operators",
         "emit__system_prompt"
       ],
       "notes": "write the package in a clone of the last attempt; its diff is the emission",
@@ -15598,6 +15665,18 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "value": 3600,
       "values": []
     },
+    "structure_via_operators": {
+      "default": false,
+      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
+      "frozen": false,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
     "success_author": {
       "default": true,
       "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
@@ -15643,7 +15722,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "c1e5e822551d68bd1542882909a70dee9e4ca8578a075d530bb1bbc28b2e6fa2"
+    "reviewed_schema": "92537403f40d96a5a023b878f50ecf998793d75da9bdfdfc4db4d93a658c0ba7"
   }
 }
 ```

@@ -592,37 +592,15 @@ def _replace_lines(source: str, start: int, end: int, text: str) -> str:
 # ── code-patch primitives ────────────────────────────────────────────────
 
 
-def add_node(source: str, class_name: str, node_state: dict[str, Any],
-             *, before_node: str | None = None, after_node: str | None = None) -> str:
-    """Add a ``graph.add(Node(...))`` statement in build().
-
-    *before_node*: insert before the named node's ``graph.add`` statement.
-    *after_node*: insert after the named node's statement.
-    Default: before ``return graph``.
-    """
+def add_node(source: str, class_name: str, node_state: dict[str, Any]) -> str:
+    """Add a ``graph.add(Node(...))`` statement in build(), just before it returns."""
     node = Node.from_state(node_state)
     source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
     source = _ensure_graph_var(source, class_name)
     gv = _graph_var_name(source, class_name)
     # Appended just before build() returns, in the order patches are made (where
     # the new node sits in the graph is its edges' business, not its line's).
-    before_node = after_node = None
-    if before_node is not None:
-        try:
-            start, _end = _find_node_stmt(source, class_name, before_node,
-                                          literal_only=True)
-            insert_pos = start
-        except AnchorError:
-            insert_pos = _find_return_graph(source, class_name)
-    elif after_node is not None:
-        try:
-            _start, end = _find_node_stmt(source, class_name, after_node,
-                                          literal_only=True)
-            insert_pos = end
-        except AnchorError:
-            insert_pos = _find_return_graph(source, class_name)
-    else:
-        insert_pos = _find_return_graph(source, class_name)
+    insert_pos = _find_return_graph(source, class_name)
     indent = _indent_at(source, insert_pos)
     rendered = _render_node_add(node, graph_var=gv, indent=indent)
     return _insert_line(source, insert_pos, rendered)
@@ -1864,16 +1842,7 @@ def _code_add_node(
     )
 
     source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
-    insert_kw: dict[str, str] = {}
-    if kind == "before" and value:
-        insert_kw["before_node"] = value
-    elif kind == "after" and value:
-        insert_kw["after_node"] = value
-    elif kind == "start":
-        first_node = next(iter(graph.nodes), None)
-        if first_node:
-            insert_kw["before_node"] = first_node
-    source = add_node(source, class_name, node.to_state(), **insert_kw)
+    source = add_node(source, class_name, node.to_state())
 
     if kind == "after":
         out_edges = graph.out_edges(value)
