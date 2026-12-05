@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import os
 import contextlib
 import contextvars
 import json as _json
@@ -1155,8 +1156,35 @@ def _compiled(source: str, filename: str) -> types.CodeType:
     return compile(parse_source(source), filename, "exec", dont_inherit=True)
 
 
-_BUILT: "dict[tuple, bytes]" = {}
+_BUILT: "dict[tuple, tuple[bytes, tuple]]" = {}
 _BUILT_MAX = 512
+
+
+#: The files a harness opened while it was being built (Python's ``open`` audit event),
+#: collected only inside `_built_state`.
+_OPENED: "contextvars.ContextVar[list[str] | None]" = contextvars.ContextVar(
+    "_code_edits_opened", default=None)
+_AUDIT_HOOKED = False
+
+
+def _note_open(event: str, args: tuple) -> None:
+    if event == "open":
+        opened = _OPENED.get()
+        if opened is not None and args and isinstance(args[0], (str, bytes, os.PathLike)):
+            opened.append(os.fsdecode(args[0]))
+
+
+def _stat(paths: "Sequence[str]") -> tuple:
+    import os
+
+    out = []
+    for path in paths:
+        try:
+            info = os.stat(path)
+            out.append((path, info.st_size, info.st_mtime_ns))
+        except OSError:
+            out.append((path, None, None))
+    return tuple(out)
 
 
 def _built_state(source: str, class_name: str, *, package: str = "", source_file: str = "",
@@ -1172,17 +1200,30 @@ def _built_state(source: str, class_name: str, *, package: str = "", source_file
     except Exception:  # noqa: BLE001 - values that cannot be kept exactly: load afresh
         return load_mode_from_source(source, class_name, package=package,
                                      source_file=source_file, knob_values=knob_values)[1]
+    global _AUDIT_HOOKED
     key = (source, class_name, package, source_file or source_file_ctx.get(""), values)
     if key in _BUILT:
-        kept = _BUILT.pop(key)
-        _BUILT[key] = kept
-        return pickle.loads(kept)
-    _m, state = load_mode_from_source(source, class_name, package=package,
-                                      source_file=source_file, knob_values=knob_values)
+        kept, files = _BUILT.pop(key)
+        # Only while every file the build read is as it was (a mode that reads its own
+        # prompts or programs as it loads builds something else once one changes).
+        if _stat([path for path, _size, _mtime in files]) == files:
+            _BUILT[key] = (kept, files)
+            return pickle.loads(kept)
+    if not _AUDIT_HOOKED:
+        sys.addaudithook(_note_open)
+        _AUDIT_HOOKED = True
+    opened: list[str] = []
+    token = _OPENED.set(opened)
+    try:
+        _m, state = load_mode_from_source(source, class_name, package=package,
+                                          source_file=source_file, knob_values=knob_values)
+    finally:
+        _OPENED.reset(token)
     while len(_BUILT) >= _BUILT_MAX:
         _BUILT.pop(next(iter(_BUILT)))
     # Kept as bytes: a later hit gets its own copy, and this caller keeps the original.
-    _BUILT[key] = pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+    _BUILT[key] = (pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL),
+                   _stat(sorted(set(opened))))
     return state
 
 

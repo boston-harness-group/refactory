@@ -147,3 +147,40 @@ def test_an_edit_wins_over_the_launch_value_of_a_prompt_it_changes():
     new = [n for n in out.state["graph"]["nodes"] if n not in state["graph"]["nodes"]]
     assert any("{{" + n + "}}" in out.state["knobs"]["verify__task"]["value"] for n in new)
     assert "verify__task" not in (out.run_inputs or {})
+
+
+def test_a_kept_built_state_follows_the_files_the_mode_reads(tmp_path, monkeypatch):
+    """A mode that reads a file of its package as it builds builds something else once
+    that file changes; the same source text is not served from the kept state."""
+    import os
+    import time
+
+    from refactory_dsh.code_edits import _built_state
+
+    pkg = tmp_path / "reads_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "prompt.txt").write_text("First.")
+    source = (
+        "from pathlib import Path\n"
+        "from refactory_dsh import nn\n\n\n"
+        "class Reads(nn.Mode):\n"
+        "    name = 'reads'\n\n"
+        "    @classmethod\n"
+        "    def declare(cls):\n"
+        "        text = (Path(__file__).parent / 'prompt.txt').read_text()\n"
+        "        return {'task': nn.Knob(text, 'str')}\n\n"
+        "    def build(self):\n"
+        "        graph = nn.Graph()\n"
+        "        graph.add(nn.Node('a', 'agent', prompt_template='{{task}}', knobs=('task',),\n"
+        "                          writes=('a.txt',), tool_policy='none'))\n"
+        "        return graph\n")
+    (pkg / "mode.py").write_text(source)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    file = str(pkg / "mode.py")
+    first = _built_state(source, "Reads", package="reads_pkg", source_file=file)
+    assert first["knobs"]["task"]["value"] == "First."
+    (pkg / "prompt.txt").write_text("Second, longer.")
+    os.utime(pkg / "prompt.txt", ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+    second = _built_state(source, "Reads", package="reads_pkg", source_file=file)
+    assert second["knobs"]["task"]["value"] == "Second, longer."
