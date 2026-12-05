@@ -47,6 +47,10 @@ from refactory_dsh.optim import Candidate
 from refactory_dsh.optim import base as base_mod
 from test_livemath_blocks import needs_spine
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 # `nn` exports the function `validate`, which shadows the module's name on the package.
 validate_mod = importlib.import_module("refactory_dsh.nn.validate")
 

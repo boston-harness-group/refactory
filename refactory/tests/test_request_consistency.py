@@ -23,6 +23,10 @@ from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate, feedback
 from test_core_operators import _apply, _ok
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 
 def _graph(candidate: Candidate) -> Graph:
     return Graph.from_state(candidate.state["graph"])

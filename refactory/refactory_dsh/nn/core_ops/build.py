@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import contextvars
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
@@ -406,11 +407,32 @@ _simulate_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "_simulate_override", default=None)
 
 
+class NoCodeToPlanOn(RuntimeError):
+    """An operator planned with no code to plan on: nothing set the code simulator
+    (`code_edits.simulate_with_code`, the code route's own planning). Operators never
+    plan by editing graph data; reaching this is a bug in the caller, not a refusal."""
+
+
 def _simulate(state: Mapping[str, Any], steps: Sequence[dict]) -> dict[str, Any]:
     override = _simulate_override.get()
     if override is not None:
         return override(state, steps)
-    return _edits().apply_many(steps, state)
+    raise NoCodeToPlanOn(
+        "an operator planned with no code to plan on: run it through the code route "
+        "(code_edits.apply_code_op, or plan inside code_edits.simulate_with_code); "
+        "operators never plan by editing graph data")
+
+
+@contextlib.contextmanager
+def on_graph_data() -> Iterator[None]:
+    """Plan operators on graph data, as the graph primitives apply them: the independent
+    reference the tests and the structure fuzzer check the code route against. No run
+    uses it; the outer loop, ``graph-op`` and the proposer's examples plan on code."""
+    token = _simulate_override.set(lambda state, steps: _edits().apply_many(steps, state))
+    try:
+        yield
+    finally:
+        _simulate_override.reset(token)
 
 
 class _Steps:

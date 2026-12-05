@@ -22,6 +22,10 @@ from test_livemath_blocks import _facts, _patch_task, _spine, needs_spine
 from test_livemath_skill_graph import _StepModel
 from test_pipeline_view import _mode
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
 
 def _solver(*edits: dict) -> tuple[object, dict]:
     """S1 with ``edits`` made as one proposal on its code: the mode that code builds, and

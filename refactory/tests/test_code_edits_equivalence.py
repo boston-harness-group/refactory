@@ -28,6 +28,12 @@ from refactory_dsh.code_edits import (
 )
 from refactory_dsh.nn import edits as nn_edits
 
+#: Applies operators to graph data as the reference the code route is checked against
+#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
+pytestmark = pytest.mark.graph_reference
+
+from refactory_dsh.nn.core_ops import on_graph_data  # noqa: E402
+
 # ── shipped modes ────────────────────────────────────────────────────────
 # (package, class, source_file) — source_file defaults to "mode.py".
 
@@ -286,7 +292,9 @@ def _collect_structural_cases() -> list[tuple[str, str, str, dict]]:
     return cases
 
 
-_STRUCTURAL = _collect_structural_cases()
+# Collected before any fixture runs, so the graph reference is set here, not by the marker.
+with on_graph_data():
+    _STRUCTURAL = _collect_structural_cases()
 _STRUCTURAL_IDS = [f"{pkg}/{cls}/{op}" for pkg, cls, op, _e in _STRUCTURAL]
 
 
