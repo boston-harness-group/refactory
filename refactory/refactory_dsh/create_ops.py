@@ -135,6 +135,8 @@ An agent's shell commands have no network: declare NETWORK = True beside PACKAGE
 agent must install packages or fetch something (outbound only; the host's own services
 stay out of reach). The model calls themselves never need it.
 
+A package that calls an outside service declares the keys it needs as `SECRETS = ("NAME",)` beside PACKAGE. In the self-check the keys are dummies and the network is off, so a live call raises `outcomes.Unreachable`, which is expected there. The person's first real run is the live check.
+
 An operation is a plain function of the run context:
 
     def first(ctx):

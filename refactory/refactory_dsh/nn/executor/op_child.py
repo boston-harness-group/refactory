@@ -108,6 +108,21 @@ def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
     return str(model.complete(prompt, **kwargs))
 
 
+def _package_root_for(callable_target: str) -> Path | None:
+    """The package root for a callable target like ``refactory_packages.pkg.ops:fn``."""
+    module = callable_target.partition(":")[0] if ":" in callable_target else callable_target.rpartition(".")[0]
+    parts = module.split(".")
+    if len(parts) >= 2 and parts[0] == "refactory_packages":
+        try:
+            pkg = importlib.import_module(f"{parts[0]}.{parts[1]}")
+            init = getattr(pkg, "__file__", None)
+            if init:
+                return Path(init).resolve().parent
+        except Exception:
+            pass
+    return None
+
+
 def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
     """Target for the child process that runs one op or fn gate, and then exits.
 
@@ -209,6 +224,13 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             sys.stdout = _capture_stdout
             try:
                 result = fn(ctx)
+            except BaseException as op_exc:
+                from refactory_dsh.secrets import expected_unreachable
+                _pkg_root = _package_root_for(args_dict.get("callable_target", ""))
+                if expected_unreachable(op_exc, _pkg_root):
+                    result = None
+                else:
+                    raise
             finally:
                 sys.stderr = _old_stderr
                 sys.stdout = _old_stdout

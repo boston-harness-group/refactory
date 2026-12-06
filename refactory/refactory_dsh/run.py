@@ -458,6 +458,22 @@ def build_op_context(
     return ctx
 
 
+def _package_root_for(target: str) -> Path | None:
+    """The package root for a callable target like ``refactory_packages.pkg.ops:fn``."""
+    module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
+    parts = module.split(".")
+    if len(parts) >= 2 and parts[0] == "refactory_packages":
+        try:
+            import importlib
+            pkg = importlib.import_module(f"{parts[0]}.{parts[1]}")
+            init = getattr(pkg, "__file__", None)
+            if init:
+                return Path(init).resolve().parent
+        except Exception:
+            pass
+    return None
+
+
 def run_node(
     target: str, *, workdir: Path | None = None, node_id: str | None = None
 ) -> Any:
@@ -504,8 +520,19 @@ def run_node(
     from refactory_dsh import package_env
 
     package_env.activate_for(target)  # the package's own libraries, if it declares any
+    pkg_root = _package_root_for(target)
+
+    def _call_op() -> Any:
+        try:
+            return resolve(target)(ctx)
+        except BaseException as exc:
+            from refactory_dsh.secrets import expected_unreachable
+            if expected_unreachable(exc, pkg_root):
+                return None
+            raise
+
     try:
-        produced = resolve(target)(ctx)
+        produced = _call_op()
     except Exception:
         if facts_snapshot is None:
             _write_facts()
@@ -522,7 +549,7 @@ def run_node(
         # Restore facts and retry once.
         ctx.facts = facts_snapshot
         try:
-            produced = resolve(target)(ctx)
+            produced = _call_op()
         except Exception as retry_exc:
             # Optional nodes (named in a fork's optional_targets), and a step with a
             # fallback that genuinely failed (`falls_back`), are recorded as missing

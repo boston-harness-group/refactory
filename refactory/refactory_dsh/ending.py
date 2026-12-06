@@ -186,6 +186,11 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
     compared = comparison_line(facts, created)
     if compared:
         lines.append(f"  Compared: {compared}")
+    from refactory_dsh.secrets import declared
+    pkg_root = installed if installed.is_dir() else None
+    secret_names = declared(pkg_root)
+    if secret_names:
+        lines.append(f"  Secrets: {', '.join(secret_names)} (dummies in self-check; first real run checks them live)")
     return lines
 
 

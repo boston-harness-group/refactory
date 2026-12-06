@@ -485,8 +485,20 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         kept = [case for case in judged if case.get("ran", True) and case.get("status")]
         only = _declared_cases(ctx, view) - {str(case.get("name")) for case in kept}
     reuse = {"reused_from": reused["attempt"]} if reused is not None else {}
-    stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                  kept=kept, advice=not self_check)
+    from refactory_dsh import secrets as _secrets
+    _pkg_root = registry.workspace_root(view) / str(ctx.facts["name"])
+    _has_secrets = bool(_secrets.declared(_pkg_root))
+    _had_dummy = os.environ.get(_secrets.DUMMY_ENV)
+    if _has_secrets:
+        os.environ[_secrets.DUMMY_ENV] = "1"
+    try:
+        stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
+                                      kept=kept, advice=not self_check)
+    finally:
+        if _had_dummy is None:
+            os.environ.pop(_secrets.DUMMY_ENV, None)
+        else:
+            os.environ[_secrets.DUMMY_ENV] = _had_dummy
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
