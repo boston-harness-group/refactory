@@ -548,6 +548,7 @@ def test_a_socket_reached_through_an_absolute_symlink_is_covered(tmp_path, monke
     assert result["status"] == 0, result["stderr"][-2000:]
     assert result["stdout"].strip() == "covered"
 
+
 @needs_node
 @pytest.mark.parametrize("network", [False, True], ids=["no-network", "NETWORK"])
 def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it(
