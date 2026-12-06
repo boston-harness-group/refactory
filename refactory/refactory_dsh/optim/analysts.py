@@ -81,12 +81,46 @@ PIPELINE_TEXT_CHARS = 20000
 #: and the providers' own.
 CONTEXT_MARKERS = ("prompt is too long", "input is too long", "context_length_exceeded",
                    "context length", "context window", "maximum context", "too many tokens")
+#: What a failed call says when its answer ran out of room (DSH: "max-tokens: the model
+#: reached its output token limit"). For the optimizer's own calls this is the same
+#: failure: a request that leaves the model's window no room to answer. DeepSeek
+#: V4.1-Flash, 65,536 tokens, was asked a 250,000-character proposal request and stopped
+#: after 2 characters, three times, every round; a shorter request is what it needed.
+OUTPUT_ROOM_MARKERS = ("output token limit", "max-tokens:")
+
+
+#: Characters per token assumed when a request is sized to a model's window
+#: (`window_room`): conservative for LaTeX- and code-dense text, which runs nearer 3 than
+#: English prose's 4, so a request sized with it fits rather than fills the window.
+CHARS_PER_TOKEN = 3
+#: Tokens kept free beside the answer's reservation: the worker's own framing (DSH's
+#: system prompt, the call's wrapping) is not part of the request text.
+FRAMING_TOKENS = 4000
+
+
+def window_room(client: Any) -> int | None:
+    """A call's room in characters on ``client``'s model, when its window is known
+    (``context_window``): the window, less the answer's room (the model's output limit,
+    at most half the window) and the framing, at `CHARS_PER_TOKEN`. None when the model
+    declares no window: the fixed rooms (`ANALYST_ROOM`, ``PROPOSAL_ROOM``) apply.
+    DeepSeek V4.1-Flash (65,536 tokens, 32,000 for output) gets about 89,000 characters;
+    a 200k-token model keeps more than the fixed rooms give."""
+    window_of = getattr(client, "context_window", None)
+    window = window_of() if callable(window_of) else None
+    if not window:
+        return None
+    limit_of = getattr(client, "output_limit", None)
+    output = limit_of() if callable(limit_of) else None
+    answer = min(output or window // 2, window // 2)
+    return max(8000, (window - answer - FRAMING_TOKENS) * CHARS_PER_TOKEN)
 
 
 def context_overflow(error: str) -> bool:
-    """Whether a failed call's error says its prompt did not fit the model's context."""
+    """Whether a failed call's error says its prompt did not fit the model's context, or
+    left its answer no room (`OUTPUT_ROOM_MARKERS`): either way it is asked again shorter,
+    never again at the same length."""
     lowered = (error or "").lower()
-    return any(marker in lowered for marker in CONTEXT_MARKERS)
+    return any(marker in lowered for marker in (*CONTEXT_MARKERS, *OUTPUT_ROOM_MARKERS))
 #: The most calls of one analyst stage in flight at once, analysts and merges together
 #: (the two sides' merges run side by side): 8 runs SkillOpt's 35 train items (about 5
 #: or 6 batches of 8) in one wave.
