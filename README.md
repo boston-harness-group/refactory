@@ -93,7 +93,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-**3. Let a model drive it** (about 18 minutes on DeepSeek): a similar search, with the model reading each round's results and proposing the next changes instead of random settings.
+**3. Let a model drive it** (about 20 minutes on DeepSeek): a similar search, with the model reading each round's results and proposing the next changes instead of random settings. The model takes several minutes per round; `uv run refactory status --run .factory/loop/model-search` in another terminal shows what it is doing.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \

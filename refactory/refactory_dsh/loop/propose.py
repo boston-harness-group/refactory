@@ -57,6 +57,9 @@ from refactory_dsh.workers import StepRoutes
 from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _item_sources, _train_key
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
+#: How often the heartbeat fires while the optimizer is proposing (seconds).
+#: Tests patch this to a short value.
+HEARTBEAT_INTERVAL_S: float = 120.0
 
 
 class _ProposeMixin:
@@ -126,7 +129,32 @@ class _ProposeMixin:
         before = len(self.rejections)
         self._levels_wanted, self._levels_done = self._round_levels(), []
         self._proposal_attempt = 0
-        proposals = self.propose(run, parents, n)
+        uses_model = getattr(self.optimizer, "uses_model", False)
+        if uses_model:
+            model_name = ""
+            try:
+                route = self.optimizer._client.route  # noqa: SLF001
+                info = route() if callable(route) else {}
+                model_name = str(info.get("model") or "") if isinstance(info, dict) else ""
+            except Exception:
+                pass
+            self._progress("proposing", model=model_name, batch_size=n)
+        heartbeat_stop = threading.Event()
+        heartbeat_start = time.monotonic()
+        def _heartbeat() -> None:
+            while not heartbeat_stop.wait(HEARTBEAT_INTERVAL_S):
+                elapsed = int(time.monotonic() - heartbeat_start)
+                self._progress("proposing_heartbeat", elapsed_s=elapsed)
+        heartbeat_thread: threading.Thread | None = None
+        if uses_model:
+            heartbeat_thread = threading.Thread(target=_heartbeat, daemon=True)
+            heartbeat_thread.start()
+        try:
+            proposals = self.propose(run, parents, n)
+        finally:
+            heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=5)
         candidates = self.install(run, proposals, parents)
         rejections = self.rejections[before:]
         self._round_refusals.setdefault(self.epoch, []).extend(rejections)
