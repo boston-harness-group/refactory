@@ -984,3 +984,29 @@ def test_skillopt_view_target_user_prompt_is_the_bare_message():
     assert result["target_user_prompt"] == bare
     assert fmt_minibatch_trajectories([result]) == fmt_minibatch_trajectories(
         [rollout_result(_VIEW_RECORD, {"skill": "S"})])
+
+
+def test_an_item_offering_the_shortcut_choice_is_never_loaded(tmp_path):
+    """LiveMathematicianBench's "stronger result can be proven" choice is the answer in every
+    item that offers it (85 of SkillOpt's 177): such an item is never loaded, so no run,
+    split or tool scores on it (`tasks.SHORTCUT_CHOICE`)."""
+    import json as _json
+
+    from refactory_packages.livemath.tasks import is_shortcut_item, load_items
+
+    def item(qid: str, texts: list[str]) -> dict:
+        return {"id": qid, "question": f"Question {qid}?",
+                "mcq": {"choices": [{"label": chr(65 + i), "text": t} for i, t in enumerate(texts)],
+                        "correct_choice": {"label": "A", "text": texts[0]}}}
+
+    data = tmp_path / "qa_202601_final.json"
+    data.write_text(_json.dumps([
+        item("plain", ["x = 1", "x = 2", "x = 3"]),
+        item("shortcut", ["One of the remaining options is correct, but a stronger result can be "
+                          "proven.", "x = 2", "x = 3"]),
+        item("spaced", ["x = 1", "one of the remaining options is correct,  but a stronger result "
+                                 "can be proven", "x = 3"]),
+    ]))
+    loaded = load_items(str(data))
+    assert [i["question"] for i in loaded] == ["Question plain?"], loaded
+    assert not any(is_shortcut_item(i) for i in loaded)
