@@ -226,6 +226,8 @@ def test_an_ops_module_that_imports_its_library_at_the_top_runs_on_the_walker(pr
     assert result.facts.get("dep_value") == "from-the-package-env"
 
 
+@pytest.mark.skipif(hasattr(__import__("os"), "geteuid") and __import__("os").geteuid() == 0,
+                    reason="root ignores mode bits, so a read-only cache cannot be made here")
 def test_a_process_that_cannot_write_the_cache_never_builds_and_says_where_to(project, tmp_path):
     """Inside a confined command the cache is read-only: an unbuilt environment is refused
     with where to build it, and a built one is still found without writing anything."""
