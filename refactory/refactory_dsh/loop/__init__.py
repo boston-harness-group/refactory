@@ -393,6 +393,13 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             raise LoopError(str(exc)) from exc
         self.package = package
         self.mode = self.mode_class()
+        from refactory_dsh import secrets as _secrets
+        _pkg_root = registry.where(package.name, self.project)
+        if _secrets.declared(_pkg_root):
+            raise LoopError(
+                f"{package.name} declares SECRETS; the outer loop refuses to run "
+                f"proposer-written code with live keys (a future version could run "
+                f"with dummy values and the network off)")
         if callable(getattr(model, "context", None)):
             # A Claude Code too old for a node's model is refused here, before the run
             # directory exists, not at the first candidate's first call: each seed node

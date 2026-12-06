@@ -29,9 +29,16 @@ fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
 # The variables a command must not see: credentials, and the sockets and helpers that
 # would reach a program outside the run.
+# $1 is the granted names (colon-separated), which are kept even if they match.
 dropped() {
-    local name value
+    local name value _granted="${1:-}"
+    declare -A _kept=()
+    if [ -n "$_granted" ]; then
+        IFS=: read -r -a _ga <<< "$_granted"
+        for name in "${_ga[@]}"; do [ -n "$name" ] && _kept[$name]=1; done
+    fi
     for name in $(compgen -e); do
+        [ -n "${_kept[$name]:-}" ] && continue
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
             *PASSWORD*|*PASSWD*|*CREDENTIAL*|*API_KEY*|*APIKEY*|*_AUTH|*_AUTH_*|AWS_*|AZURE_*|\
@@ -52,7 +59,7 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     # Root of new user, mount, PID (and, without NETWORK, network) namespaces: shield,
     # then drop back to the caller's uid.
     shift
-    landlock="$1"; uid="$2"; gid="$3"; cover="$4"; keep="$5"; network="$6"; root="$7"; shift 7
+    landlock="$1"; uid="$2"; gid="$3"; cover="$4"; keep="$5"; network="$6"; granted="$7"; root="$8"; shift 8
     if [ "$network" = none ]; then
         ip link set lo up 2>/dev/null || true
     fi
@@ -83,7 +90,7 @@ if [ "${1:-}" = refactory-shield-inner ]; then
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
-    for name in $(dropped); do unset "$name"; done
+    for name in $(dropped "$granted"); do unset "$name"; done
     cd "$workdir" || fail "cannot enter $workdir"
     exec unshare --user --map-user="$uid" --map-group="$gid" -- \
         "$landlock" --ro / --rw /dev/null --rw /tmp --rw "$root" -- "$@"
@@ -91,7 +98,7 @@ if [ "${1:-}" = refactory-shield-inner ]; then
 fi
 
 [ "${1:-}" = refactory-shield ] || fail "bad arguments"
-kind="$2"; landlock="$3"; uid="$4"; gid="$5"; cover="$6"; keep="$7"; network="$8"; shift 8
+kind="$2"; landlock="$3"; uid="$4"; gid="$5"; cover="$6"; keep="$7"; network="$8"; granted="$9"; shift 9
 profile=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do profile+=("$1"); shift; done
 [ "${1:-}" = -- ] || fail "no command"
@@ -131,7 +138,7 @@ case "$kind" in
             extra+=(--ro-bind "$k" "$k")
         done
         declare -A _dropped=()
-        for name in $(dropped); do extra+=(--unsetenv "$name"); _dropped[$name]=1; done
+        for name in $(dropped "$granted"); do extra+=(--unsetenv "$name"); _dropped[$name]=1; done
         for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
             [ -n "${_dropped[$name]:-}" ] && continue
             [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
@@ -143,7 +150,7 @@ case "$kind" in
         namespaces=(--user --map-root-user --mount --pid --fork --mount-proc)
         [ "$network" = none ] && namespaces+=(--net)
         exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
-            bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$root" "$@"
+            bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$granted" "$root" "$@"
         fail "cannot make the command's namespaces" ;;
     *) fail "unknown runner $kind" ;;
 esac
