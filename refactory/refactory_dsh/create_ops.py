@@ -644,7 +644,7 @@ Write one JSON object and nothing else:
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
  "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
- "dependencies": "<third-party libraries and why, e.g. 'numpy + scipy for vectorised processing'; or 'none' with the reason>",
+ "needs": {"libraries": "<and why, or 'none'>", "programs": "<external programs, or 'none'>", "services": "<and keys, or 'none'>"},
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
             "success": "<when the mode's output counts as correct, in the brief's terms>"},
@@ -2875,7 +2875,8 @@ def _check_empty_required_inputs(
         if not str(value or "").strip():
             raise ValueError(
                 f"required input knob {wanted!r} is empty; the brief must "
-                "provide a value or the mode must declare a default"
+                "provide a value or the mode must declare a default "
+                "(see the design's '## What the tool needs')"
             )
 
 

@@ -187,7 +187,7 @@ BUILDER_CHECKLIST = (
     "a failure comes back to you.\n"
     "2. `$TMPDIR` for temp files, never `/tmp`. Stay in the run folder.\n"
     "3. A crash or import error is a failure — raise it; never fake success.\n"
-    "4. Declare in `requirements.txt` exactly the libraries the approved design lists.\n"
+    "4. Match `## What the tool needs`: requirements.txt, SECRETS, NETWORK, INPUTS.\n"
     "5. Programs on the machine (node, CLI tools) are available to ops and agents.\n\n"
 )
 
