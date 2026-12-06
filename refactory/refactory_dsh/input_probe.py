@@ -251,7 +251,9 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(RECEIPT, receipt)
         raise input_guard.InputCopyChanged(written)
-    reached = reach_scan.findings(case)
+    reached, notes = reach_scan.scan(case)
+    if notes:
+        receipt["reach_notes"] = notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
         ctx.write_json(RECEIPT, receipt)

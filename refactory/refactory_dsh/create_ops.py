@@ -3273,10 +3273,15 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
     builder, as a write into the input's copy is (C33)."""
     from refactory_dsh import reach_scan
 
-    found = reach_scan.findings(workdir)
+    found, notes = reach_scan.scan(workdir)
+    existing = ctx.read_json(receipt, {}) or {}
+    if notes:
+        existing = {**existing, "reach_notes": notes}
     if not found:
+        if notes:
+            ctx.write_json(receipt, existing)
         return
-    ctx.write_json(receipt, {**(ctx.read_json(receipt, {}) or {}), "mode": identifier,
+    ctx.write_json(receipt, {**existing, "mode": identifier,
                              "ok": False, "status": "reached_outside", "findings": found,
                              **({"error": failed} if failed else {}),
                              "workdir": str(Path(workdir).resolve())})
@@ -3666,7 +3671,14 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         ctx.write_json(receipt_name, receipt)
         raise input_guard.InputCopyChanged(written)
     from refactory_dsh import reach_scan
-    reached = [finding for entry in planned for finding in reach_scan.findings(entry["workdir"])]
+    reached: list[str] = []
+    all_notes: list[str] = []
+    for entry in planned:
+        entry_found, entry_notes = reach_scan.scan(entry["workdir"])
+        reached.extend(entry_found)
+        all_notes.extend(entry_notes)
+    if all_notes:
+        receipt["reach_notes"] = all_notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
         ctx.write_json(adversarial.RECEIPT, receipt)

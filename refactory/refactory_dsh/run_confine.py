@@ -106,6 +106,10 @@ class Confinement:
     allow: tuple[str, ...] = ()
     #: Whether its package declares NETWORK (`declares_network`).
     network: bool = False
+    #: The shield method used for this run's commands: "bwrap", "landlock-restrict", "seal",
+    #: "seatbelt", or "" (unconfined). Recorded by `apply` so `reach_scan` can distinguish
+    #: a blocked attempt from a real escape.
+    shield: str = ""
 
     def tmp(self) -> Path:
         return self.run / AGENT / "tmp"
@@ -264,7 +268,8 @@ def find(workdir: Path | str | None) -> Confinement | None:
             return Confinement(run=folder, package=str(found.get("package") or ""),
                                by=str(found.get("by") or ""),
                                allow=tuple(str(a) for a in found.get("allow") or ()),
-                               network=found.get("network") is True)
+                               network=found.get("network") is True,
+                               shield=str(found.get("shield") or ""))
         if str(folder) in remembered:
             # The record went missing while the run went on: it stays confined.
             return Confinement(run=folder, package="", by="remembered")
@@ -556,19 +561,28 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     elif not confine:
         why = "its workspace could not be confined"
     shielded: tuple[str, ...] | None = None
+    shield_method = "seal" if sealed else ""
     if confine and not sealed:
         shielded, why = shield(kind, runtime_root, confinement, where)
         confine = shielded is not None
+        shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:
+        shield_method = ""
         if not _opted_out():
             target_guard.warn(f"This machine can't confine the built tool's agents ({why}); "
                               "running them with your account's access")
         path = confinement.run / RECORD
-        path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
-    elif why:
-        target_guard.warn(why)
+        path.write_text(json.dumps({**_read(path), "unconfined": why,
+                                    "shield": shield_method}, indent=2) + "\n")
+    else:
         path = confinement.run / RECORD
-        path.write_text(json.dumps({**_read(path), "restricted": why}, indent=2) + "\n")
+        existing = _read(path)
+        updates: dict[str, Any] = {"shield": shield_method}
+        if why:
+            target_guard.warn(why)
+            updates["restricted"] = why
+        if updates != {k: existing.get(k) for k in updates}:
+            path.write_text(json.dumps({**existing, **updates}, indent=2) + "\n")
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
                 runner=shielded)
 

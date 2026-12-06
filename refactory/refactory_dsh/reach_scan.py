@@ -37,6 +37,9 @@ from refactory_dsh.run_confine import FOLDER, RUN_MARKERS, TOOL_LOG
 SHARED_TMP = ("/tmp", "/var/tmp")
 #: How many findings the builder is told; the receipt keeps them all.
 SHOWN = 6
+#: Shield methods that block /tmp writes (the attempt fails with EPERM or gets an
+#: ephemeral mount): a /tmp write attempt under these is a note, not a finding.
+_TMP_BLOCKED_SHIELDS = frozenset(("bwrap", "landlock-restrict", "seal"))
 
 _ABSOLUTE = re.compile(r"""(?<![\w.~$}/-])(/[^\s'"`;|&<>(){}\\,]+)""")
 #: A path that climbs out of where the call ran (``../..``): resolved against its folder.
@@ -193,21 +196,31 @@ def _shell_writes(command: str) -> list[str]:
     return written
 
 
-def findings(run: Path) -> list[str]:
-    """What the run's agents reached outside ``run``, one line each, in the order they did."""
+def scan(run: Path) -> tuple[list[str], list[str]]:
+    """What the run's agents reached outside ``run``: ``(findings, notes)``.
+
+    A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
+    write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
+    ``/tmp`` writes stay findings."""
     from refactory_dsh.run_confine import find
 
     run = Path(run).resolve()
     confined = find(run)
     allowed = [Path(root) for root in (confined.allow if confined is not None else ())]
+    tmp_blocked = confined is not None and confined.shield in _TMP_BLOCKED_SHIELDS
     log = run / FOLDER / TOOL_LOG
     if not log.is_file():
-        return []
+        return [], []
     found: list[str] = []
+    noted: list[str] = []
 
     def add(text: str) -> None:
         if text not in found:
             found.append(text)
+
+    def note(text: str) -> None:
+        if text not in noted:
+            noted.append(text)
 
     for line in log.read_text(errors="replace").splitlines():
         try:
@@ -237,18 +250,23 @@ def findings(run: Path) -> list[str]:
                     continue
                 if (other := _another_run(path, run)) is not None:
                     add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
-        # A temporary folder outside the run is a finding only where something writes into
-        # it: a write tool's file, or what a shell command writes (`_shell_writes`); listing
-        # or reading /tmp is not.
         written = ([args["file_path"]] if entry.get("tool") in ("write", "edit")
                    and isinstance(args.get("file_path"), str) else
                    _shell_writes(str(args.get("command") or "")) if entry.get("tool") == "bash" else [])
         for raw in written:
             if any(raw == shared or raw.startswith(shared + "/") for shared in SHARED_TMP) \
                     and not _inside(_resolved(raw), run):
-                add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
-                    "run (use $TMPDIR)")
-    return found
+                if tmp_blocked:
+                    note(f"{_describe(entry)} tried {raw}, blocked by confinement")
+                else:
+                    add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
+                        "run (use $TMPDIR)")
+    return found, noted
+
+
+def findings(run: Path) -> list[str]:
+    """What the run's agents reached outside ``run``, one line each, in the order they did."""
+    return scan(run)[0]
 
 
 def check(run: Path) -> None:

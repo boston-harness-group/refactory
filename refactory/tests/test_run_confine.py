@@ -883,6 +883,61 @@ def test_content_scan_mutation(tmp_path):
     assert climbs, "the old _strings(args) DOES find '..' in content — mutation confirmed"
 
 
+# ── /tmp writes: blocked by confinement vs. real escape ──────────────────────
+
+def _confine_with_shield(run: Path, shield_method: str) -> None:
+    """Write a confine.json with the given shield method."""
+    record = run / run_confine.RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"schema_version": 1, "package": "pkg", "by": "origin",
+                                  "run": str(run), "allow": [], "shield": shield_method}) + "\n")
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_tmp_write_is_a_note_not_a_finding_under_blocking_confinement(tmp_path, shield_method):
+    """Under bwrap, landlock-restrict and seal, a /tmp write attempt is blocked by
+    confinement. reach_scan reports it as a note, not a finding.
+
+    Mutation: remove _TMP_BLOCKED_SHIELDS check → /tmp writes become findings again."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "echo x > /tmp/test_conftest.py"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert not found, f"should be no findings under {shield_method}, got: {found}"
+    assert notes and "/tmp" in notes[0] and "blocked" in notes[0]
+
+
+def test_tmp_write_is_still_a_finding_without_confinement(tmp_path):
+    """Without confinement (or under Seatbelt), /tmp writes are real escapes.
+
+    Mutation: always treat /tmp writes as notes → this test fails."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "echo x > /tmp/leak.py"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found and "/tmp" in found[0], f"should be a finding without confinement, got: {found}"
+    assert not notes
+
+
+def test_another_runs_read_is_still_a_finding_under_confinement(tmp_path):
+    """Shell reads of another run succeed even under Landlock (--ro grants).
+    Those stay findings regardless of confinement.
+
+    Mutation: suppress all findings under blocking shields → this test fails."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _confine_with_shield(run, "landlock-restrict")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": f"cat {other}/facts.json"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found and "another run" in found[0], f"read of another run must stay a finding: {found}"
+    assert not notes
+
+
 # ── the writing probe, through the package check ──────────────────────────────
 
 _RUNNER_INIT = '''\
@@ -1221,9 +1276,9 @@ def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confine
 def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkeypatch, stage, folder):
     """A reach found in one run's folder fails that stage, and only that one: each of the
     four call sites is held, so removing one fails this test."""
-    real = reach_scan.findings
-    monkeypatch.setattr(reach_scan, "findings", lambda run: (
-        ["bash cat /elsewhere reaches it"] if Path(run).parent.name == folder else real(run)))
+    real = reach_scan.scan
+    monkeypatch.setattr(reach_scan, "scan", lambda run: (
+        (["bash cat /elsewhere reaches it"], []) if Path(run).parent.name == folder else real(run)))
     folder_, script = inputs
     ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder_)
     result = package_check.check(ctx, attempt="a1")
