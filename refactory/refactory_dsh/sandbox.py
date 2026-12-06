@@ -136,6 +136,81 @@ def is_signal_crash(result: SandboxResult) -> tuple[bool, str]:
 #: A generated package has no reason to read a key, and every reason not to.
 _SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
 
+# ── credential-name detection (single source of truth) ───────────────────
+#
+# ``is_credential_name`` and ``drop_credentials`` implement the same rule as
+# run_shield.sh's ``dropped()``, so ops and agent shells agree on what a
+# credential looks like.  A test (``test_credential_parity``) verifies they
+# match.  ``_USERINFO_RE`` (defined below, near git-config helpers) covers the
+# value side: a URL with embedded credentials.
+
+#: Prefixes that mark a name as a credential regardless of the rest.
+_CREDENTIAL_PREFIXES = (
+    "SSH_", "AWS_", "AZURE_", "CLOUDSDK_", "DOCKER_", "GH_", "GITHUB_",
+    "HUGGING_FACE_", "ANTHROPIC_", "OPENAI_", "TMUX", "DBUS_", "GPG_",
+    "WAYLAND_", "KRB5",
+)
+
+#: Substrings that mark a name as a credential.
+_CREDENTIAL_SUBSTRINGS = (
+    "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "API_KEY", "APIKEY",
+    "ASKPASS",
+)
+
+#: Suffix patterns.
+_CREDENTIAL_SUFFIXES = ("_AUTH",)
+
+#: Exact names.
+_CREDENTIAL_EXACT = frozenset({
+    "GIT_ASKPASS", "GIT_CONFIG_PARAMETERS", "GOOGLE_APPLICATION_CREDENTIALS",
+    "KUBECONFIG", "CONTAINER_HOST", "XDG_RUNTIME_DIR", "DISPLAY",
+    "DSH_HOME", "REFACTORY_MODEL_DSH_HOME", "HF_TOKEN", "NETRC",
+})
+
+
+def is_credential_name(name: str) -> bool:
+    """Whether ``name`` is a credential-like environment variable.
+
+    Mirrors ``run_shield.sh``'s ``dropped()`` glob patterns so there is one rule
+    for both runtimes.  ``drop_credentials`` also strips values that carry
+    embedded ``user:password`` URLs (``_USERINFO_RE``).
+    """
+    if name in _CREDENTIAL_EXACT:
+        return True
+    for prefix in _CREDENTIAL_PREFIXES:
+        if name.startswith(prefix):
+            return True
+    upper = name.upper()
+    for sub in _CREDENTIAL_SUBSTRINGS:
+        if sub in upper:
+            return True
+    for suffix in _CREDENTIAL_SUFFIXES:
+        if name.endswith(suffix) or f"{suffix}_" in name:
+            return True
+    if name.startswith("GIT_SSH"):
+        return True
+    return False
+
+
+#: A URL with embedded ``user:password`` credentials.
+_CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@]+:[^/@]+@")
+
+
+def drop_credentials(env: dict[str, str]) -> dict[str, str]:
+    """Return *env* without credential-like entries or URL-embedded passwords.
+
+    Used by both runtimes to strip a package op's environment before it runs.
+    Platform ops (``refactory_dsh.*``) are not stripped.
+    """
+    out: dict[str, str] = {}
+    for name, value in env.items():
+        if is_credential_name(name):
+            continue
+        if _CREDENTIAL_USERINFO_RE.search(value):
+            continue
+        out[name] = value
+    return out
+
 #: The file the EXIT-trap epilogue writes its final cwd into when it leaves the
 #: worktree root.  Parsed from there and stripped from the child's output.
 _CWD_SENTINEL_FILE = ".refactory-cwd-sentinel"
@@ -429,7 +504,7 @@ _GIT_CONFIG_SECRETS = (
     "SSHCOMMAND", "ASKPASS",
 )
 
-_USERINFO_RE = re.compile(r"://[^/@]+:[^/@]+@")
+_USERINFO_RE = _CREDENTIAL_USERINFO_RE
 
 
 def _git_config_is_secret(key: str, value: str) -> bool:

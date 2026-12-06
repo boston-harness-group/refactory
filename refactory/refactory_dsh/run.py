@@ -619,6 +619,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    target = argv[0]
+    module = target.partition(":")[0]
+    from refactory_dsh.package_env import ROOT_PACKAGE
+
+    if module.split(".")[0] == ROOT_PACKAGE:
+        from refactory_dsh.sandbox import drop_credentials
+
+        clean = drop_credentials(dict(os.environ))
+        os.environ.clear()
+        os.environ.update(clean)
     # A watched run (`activity.WATCH_ENV`) sees this node's output as it is written and
     # can end its process group if it is stopped; any other run takes no part in this.
     from refactory_dsh import activity
