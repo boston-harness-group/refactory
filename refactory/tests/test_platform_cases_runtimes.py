@@ -75,7 +75,7 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
             done = world.call([runtimes.PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
                                *_flags(world), "--verdict", "gate_strategy=proceed"])
         else:
-            done = world.call([runtimes.REFACTORY, "ceo", BRIEF, "--mode", "create",
+            done = world.call([runtimes.REFACTORY, "run", BRIEF, "--mode", "create",
                                "--headless", *_flags(world)])
         if done.returncode != 0:
             log = world.base / "commands.log"
@@ -167,7 +167,7 @@ def lock_worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
             done = world.call([runtimes.PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
                                *flags, "--verdict", "gate_strategy=proceed"])
         else:
-            done = world.call([runtimes.REFACTORY, "ceo", BRIEF, "--mode", "create",
+            done = world.call([runtimes.REFACTORY, "run", BRIEF, "--mode", "create",
                                "--headless", *flags])
         if done.returncode != 0:
             log = world.base / "commands.log"

@@ -196,7 +196,7 @@ def _walker(world: World, *extra: str) -> subprocess.CompletedProcess[str]:
 
 
 def _spine(world: World, *extra: str) -> subprocess.CompletedProcess[str]:
-    return world.call([REFACTORY, "ceo", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
+    return world.call([REFACTORY, "run", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
                        "--headless", *FLAGS, *extra])
 
 

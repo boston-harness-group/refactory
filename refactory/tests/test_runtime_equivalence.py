@@ -239,7 +239,7 @@ def _walk(world: World) -> None:
 
 
 def _ceo(world: World) -> subprocess.CompletedProcess[str]:
-    return world.call([REFACTORY, "ceo", BRIEF, "--name", NAME, "--check", CHECK,
+    return world.call([REFACTORY, "run", BRIEF, "--name", NAME, "--check", CHECK,
                        "--target", str(world.base / "app"), "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
 
@@ -1105,7 +1105,7 @@ COMPLEX_KNOBS = ["test_knob=hello", f"name={NAME}", f"brief={BRIEF}", "check=tru
 def _complex_ceo(world: World) -> subprocess.CompletedProcess[str]:
     """Run the complex scenario on the spine via `refactory run --mode`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
-    return world.call([REFACTORY, "ceo", COMPLEX_MODE, *knobs, "--workdir", str(world.run),
+    return world.call([REFACTORY, "run", COMPLEX_MODE, *knobs, "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
 
 
@@ -1334,7 +1334,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
     )
 
     spine_world = World(spine_base, env)
-    done = spine_world.call([REFACTORY, "ceo", "halt_test/halt",
+    done = spine_world.call([REFACTORY, "run", "halt_test/halt",
                              "--workdir", str(spine_world.run),
                              "--headless", "--omit-steering"])
     spine_status = _spine_status(spine_world)
@@ -1371,7 +1371,7 @@ def _correction_walk(world: World) -> None:
 def _correction_spine(world: World) -> None:
     """The spine: the same flow through `refactory run` and `graph-control resume`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
-    first = world.call([REFACTORY, "ceo", "complex_test/correction", *knobs, "--workdir", str(world.run),
+    first = world.call([REFACTORY, "run", "complex_test/correction", *knobs, "--workdir", str(world.run),
                         "--headless", "--omit-steering"])
     assert first.returncode != 0 and _spine_status(world) == "refused", first.stderr[-3000:]
     assert "Waiting for your approval of the plan:" in first.stderr, first.stderr[-3000:]

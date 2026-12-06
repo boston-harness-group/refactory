@@ -127,10 +127,10 @@ def _walker(world: World, arm: dict[str, Any]) -> None:
 
 def _spine(world: World, arm: dict[str, Any]) -> None:
     if arm.get("edit"):
-        argv = [REFACTORY, "ceo", EDIT_BRIEF, "--mode", "edit", "--revise", f"{NAME}/counter",
+        argv = [REFACTORY, "run", EDIT_BRIEF, "--mode", "edit", "--revise", f"{NAME}/counter",
                 "--headless", "--name", NAME, "--workdir", str(world.run), "--omit-steering"]
     else:
-        argv = [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)]
+        argv = [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)]
     done = world.call([*argv, *arm["knobs"]])
     if arm.get("may_halt"):
         status = json.loads((world.run / ".refactory/spine-status.json").read_text())["status"]

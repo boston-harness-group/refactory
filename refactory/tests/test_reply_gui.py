@@ -65,7 +65,7 @@ def _panel(world: World, **request) -> dict:
 
 def _ceo(world: World):
     flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
-    return subprocess.Popen([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags],
+    return subprocess.Popen([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags],
                             env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 

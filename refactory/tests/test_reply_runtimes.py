@@ -52,7 +52,7 @@ def _status(world: World) -> str:
 
 
 def _ceo(world: World):
-    return world.call([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)])
+    return world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)])
 
 
 def _steer_words(world: World) -> dict:
@@ -162,7 +162,7 @@ def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
     world = _mid_run_world(tmp_path / runtime)
     flags = ["--name", NAME, "--single", "--workdir", str(world.run)]
     argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
-            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+            if runtime == "walker" else [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags])
     started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
     try:
@@ -225,7 +225,7 @@ def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, 
     world = _pause_world(tmp_path / runtime)
     flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
     argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
-            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+            if runtime == "walker" else [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags])
     started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
     try:
@@ -271,7 +271,7 @@ def _started(world: World):
     import subprocess
 
     flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
-    return subprocess.Popen([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags],
+    return subprocess.Popen([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags],
                             env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 
