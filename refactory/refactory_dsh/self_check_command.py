@@ -218,6 +218,8 @@ def _run_sample(context: dict[str, Any]) -> int:
         view_dir = clone / OWN / "self-check-run" / "view"
         view = package_check.build_view(view_dir, name, project=project,
                                         source=clone)
+        from refactory_dsh import package_env
+        package_env.ensure(registry.workspace_root(view) / name)
         described = sandbox.describe_package(name, project=view)
         if not described.ok or not described.payload.get("ids"):
             print(f"{COMMAND} --run: FAILED: the package could not be loaded: "

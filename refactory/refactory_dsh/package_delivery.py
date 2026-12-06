@@ -271,6 +271,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
     try:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
+        from refactory_dsh import package_env
+        package_env.ensure(package)
         origin = _origin(ctx, shared)
         # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
         # before included, checked in the sandbox; the record never stops an install, and
@@ -356,6 +358,8 @@ def _install_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
     try:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
+        from refactory_dsh import package_env
+        package_env.ensure(package)
         _add_known_issues(package, draft.get("reason", ""), unresolved)
         origin = _origin(ctx, shared)
         origin["draft"] = True
