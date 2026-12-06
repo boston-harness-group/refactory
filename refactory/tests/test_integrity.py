@@ -349,9 +349,13 @@ def test_every_shipped_mode_seed_leaves_no_slot_unfilled():
     import refactory_packages
     from refactory_dsh.nn.validate import unfilled_slot_issues
 
+    # Only what ships in this checkout: another test may have put a project's packages on
+    # refactory_packages' namespace path, and importing those runs their code here.
+    source = Path(refactory_dsh.__file__).resolve().parent.parent
     modes = set()
     for package in (refactory_packages, refactory_dsh):
-        for found in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+        shipped = [path for path in package.__path__ if Path(path).resolve().is_relative_to(source)]
+        for found in pkgutil.walk_packages(shipped, package.__name__ + "."):
             try:
                 module = importlib.import_module(found.name)
             except Exception:  # noqa: BLE001 - a module that does not import declares no mode here
