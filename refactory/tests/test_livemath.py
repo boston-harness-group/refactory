@@ -984,3 +984,51 @@ def test_skillopt_view_target_user_prompt_is_the_bare_message():
     assert result["target_user_prompt"] == bare
     assert fmt_minibatch_trajectories([result]) == fmt_minibatch_trajectories(
         [rollout_result(_VIEW_RECORD, {"skill": "S"})])
+
+
+def test_an_item_offering_the_shortcut_choice_is_never_loaded(tmp_path):
+    """LiveMathematicianBench's "stronger result can be proven" choice is the answer in every
+    item that offers it (85 of SkillOpt's 177): such an item is never loaded, so no run,
+    split or tool scores on it (`tasks.SHORTCUT_CHOICE`)."""
+    import json as _json
+
+    from refactory_packages.livemath.tasks import is_shortcut_item, load_items
+
+    def item(qid: str, texts: list[str]) -> dict:
+        return {"id": qid, "question": f"Question {qid}?",
+                "mcq": {"choices": [{"label": chr(65 + i), "text": t} for i, t in enumerate(texts)],
+                        "correct_choice": {"label": "A", "text": texts[0]}}}
+
+    data = tmp_path / "qa_202601_final.json"
+    data.write_text(_json.dumps([
+        item("plain", ["x = 1", "x = 2", "x = 3"]),
+        item("shortcut", ["One of the remaining options is correct, but a stronger result can be "
+                          "proven.", "x = 2", "x = 3"]),
+        item("spaced", ["x = 1", "one of the remaining options is correct,  but a stronger result "
+                                 "can be proven", "x = 3"]),
+    ]))
+    loaded = load_items(str(data))
+    assert [i["question"] for i in loaded] == ["Question plain?"], loaded
+    assert not any(is_shortcut_item(i) for i in loaded)
+
+
+def test_a_manifest_naming_items_the_task_does_not_have_warns_once(tmp_path, capsys):
+    """A part never shrinks silently: a parts manifest that names items the task left out
+    (LiveMath's shortcut items) prints one run warning; a manifest the task fully has, none."""
+    import json as _json
+
+    from refactory_dsh import task as task_module
+
+    items = [{"id": "a"}, {"id": "b"}]
+    full, partial = tmp_path / "full", tmp_path / "partial"
+    for workdir, train in ((full, ["a", "b"]), (partial, ["a", "b", "gone"])):
+        workdir.mkdir()
+        (workdir / task_module.MANIFEST).write_text(_json.dumps({"train": train}))
+        task_module.write_subset(workdir, "train", 0.0)
+    for _ in range(2):
+        assert [i["id"] for i in task_module.select_subset(items, full)] in (["a", "b"], ["b", "a"])
+    assert "run warning" not in capsys.readouterr().err
+    for _ in range(3):
+        task_module.select_subset(items, partial)
+    err = capsys.readouterr().err
+    assert err.count("run warning") == 1 and "gone" in err, err
