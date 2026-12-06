@@ -29,6 +29,7 @@ A package that needs Python libraries refactory does not ship (numpy, pandas, sc
 - **Two rules.**
   - `mode.py` and `__init__.py` import no declared library: refactory reads them in its own process, and only the steps use the libraries. A package that does is refused at load, with a message saying so.
   - A package cannot use a different version of a library refactory itself uses: the lock is refused at build time, naming the library.
+  - What a step returns (its facts) and writes are plain values and files: refactory reads them in its own process, which does not have the package's libraries. Convert a library's types first, for example `str(torch.__version__)`, `float(array.mean())` or `frame.to_dict()`.
 
 ### Mode classification table
 

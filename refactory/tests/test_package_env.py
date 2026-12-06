@@ -195,3 +195,32 @@ def test_a_step_imports_its_packages_own_library_on_the_spine(project, tmp_path)
                           capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=180, env=env)
     assert done.returncode == 0, done.stderr[-2000:]
     assert json.loads((workdir / "facts.json").read_text()).get("dep_value") == "from-the-package-env"
+
+
+def test_a_package_with_its_own_libraries_is_never_preloaded_into_the_forkserver(project, tmp_path):
+    """The walker's forkserver pre-imports ops modules; one of a package with its own
+    libraries would import them without the package's environment (a different version, or
+    none), so it is left out and imported only in the step's own process."""
+    from refactory_dsh.nn.executor import op_child
+
+    _package(project, tmp_path, "env_preload", requirements=_requires_dep(tmp_path))
+    _package(project, tmp_path, "plain_preload", requirements=None)
+    for name in ("env_preload", "plain_preload"):
+        mode = registry.resolve(project, f"{name}/probe")[1]
+        op_child._ensure_forkserver_preload(mode().graph())
+    assert "refactory_packages.plain_preload.ops" in op_child._forkserver_modules
+    assert "refactory_packages.env_preload.ops" not in op_child._forkserver_modules
+
+
+def test_an_ops_module_that_imports_its_library_at_the_top_runs_on_the_walker(project, tmp_path):
+    """A module-level import, as most code is written: the step's process imports the
+    module only after the environment is first on its path."""
+    root = _package(project, tmp_path, "env_toplevel", requirements=_requires_dep(tmp_path))
+    (root / "ops.py").write_text(
+        f"import {DEP}\n\n\ndef probe(ctx):\n"
+        f"    ctx.write_text(\"probe.txt\", {DEP}.VALUE)\n"
+        f"    return {{\"dep_value\": {DEP}.VALUE}}\n")
+    mode = registry.resolve(project, "env_toplevel/probe")[1]
+    result = mode().run(tmp_path / "run")
+    assert result.exit_ok, result.error
+    assert result.facts.get("dep_value") == "from-the-package-env"
