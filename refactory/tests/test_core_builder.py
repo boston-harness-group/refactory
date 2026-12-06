@@ -427,19 +427,6 @@ def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
     assert context["smoke_timeout_s"] == 600
 
 
-def test_probe_finding_explains_input_layout():
-    """ProbeFinding's message explains the input layout: protected copy, read-only,
-    use the run's own worktree (both runtimes)."""
-    from refactory_dsh.input_probe import ProbeFinding
-
-    pf = ProbeFinding(["ran on /case/input-copies/repo"], run_path="/case/run")
-    msg = str(pf)
-    assert "PROTECTED COPY" in msg
-    assert "read-only" in msg
-    assert "/case/run" in msg
-    assert "run's OWN snapshot or worktree" in msg
-
-
 def test_probe_findings_explains_protected_copy():
     """The findings() function's messages explain the protected-copy layout
     (both runtimes)."""
@@ -489,12 +476,11 @@ def test_builder_checklist_no_flag():
 
 
 def test_package_self_check_no_flag():
-    """PACKAGE_SELF_CHECK and PACKAGE_SELF_CHECK_FAST do not mention ``--run``
-    (mutation check)."""
-    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+    """PACKAGE_SELF_CHECK does not mention ``--run``
+    (mutation check: the plain command now does it all)."""
+    from refactory_dsh.create import PACKAGE_SELF_CHECK
 
     assert "--run" not in PACKAGE_SELF_CHECK
-    assert "--run" not in PACKAGE_SELF_CHECK_FAST
 
 
 # ── Part 1d: draft delivery ─────────────────────────────────────────────────
