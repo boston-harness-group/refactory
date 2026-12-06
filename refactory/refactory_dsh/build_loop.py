@@ -174,14 +174,14 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 
 #: The must-do checklist every builder sees first, before the detailed rules. It names the
 #: critical rules that repeated failures show builders miss when they are buried in a long
-#: prompt. The self-check command (`refactory-self-check`) runs the static check and import
-#: probe; ``--run`` also runs the mode on one sample in a sandbox, the same code path as
-#: the post-stop check (`package_check.check` / `sandbox.smoke`), so a crash, a missing
-#: attribute or a confinement violation shows up before the builder stops. The post-stop
-#: check still runs all samples, the empty input, the adversarial cases and the probes.
+#: prompt. The self-check command (`refactory-self-check`) runs the static check, import
+#: probe, then the mode on one sample in a sandbox, the same code path as the post-stop
+#: check (`package_check.check` / `sandbox.smoke`), so a crash, a missing attribute or a
+#: confinement violation shows up before the builder stops. The post-stop check still runs
+#: all samples, the empty input, the adversarial cases and the probes.
 BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
-    "1. Run `refactory-self-check --run` before stopping; fix until it passes. "
+    "1. Run `refactory-self-check` before stopping; fix until it passes. "
     "Full check on one sample: structure, smoke, empty input, cases. "
     "After you stop, all samples run; "
     "a failure comes back to you.\n"

@@ -494,14 +494,15 @@ _SAMPLES_AS_GIVEN = (
 )
 
 #: How create's builder checks its package before it stops, and what the run checks next:
-#: ``refactory-self-check --run`` runs the mode on ONE sample in a sandbox, the same code
-#: path as the post-stop check (`package_check.check` / `sandbox.smoke`), so a crash, a
-#: missing attribute or a confinement violation shows up before the builder stops. The
-#: post-stop check still runs all samples, the empty input, the adversarial cases and the
-#: probes (`design_ops._package_self_check`).
+#: ``refactory-self-check`` runs the static check, import probe, then the mode on ONE
+#: sample in a sandbox, the same code path as the post-stop check
+#: (`package_check.check` / `sandbox.smoke`), so a crash, a missing attribute or a
+#: confinement violation shows up before the builder stops. The post-stop check still runs
+#: all samples, the empty input, the adversarial cases and the probes
+#: (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "With `--run`, it also runs the mode on one sample in a sandbox. "
+    + "It also runs the mode on one sample in a sandbox. "
     "After you stop, the run runs the mode on all samples (on "
     "copies, with a model), with its input empty, on its adversarial cases and with its "
     "input scripts swapped for a probe, all at once, before any review: a mode that fails "

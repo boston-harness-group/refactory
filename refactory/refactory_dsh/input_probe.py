@@ -104,10 +104,16 @@ class ProbeFinding(ValueError):
             "the mode ran the person's script on their own folder, not on the run's copy: "
             + "; ".join(self.findings[:4])
             + (f" (and {len(self.findings) - 4} more)" if len(self.findings) > 4 else "")
-            + ". A script the person gives may write: run it only on the run's own "
-            "snapshot, clone or worktree"
+            + ".\n\n"
+            "How the input layout works:\n"
+            "  - The input knob points at a PROTECTED COPY of the person's folder "
+            "(inside input-copies/). The platform maps the person's original path there, "
+            "so your code sees the same path but it is read-only.\n"
+            "  - A script that may write must run on the run's OWN snapshot or worktree"
             + (f" (under {run_path})" if run_path else "")
-            + ", never on a path the person named or on the protected input copy")
+            + ", not on the protected copy and not on a path the person named.\n"
+            "  - To fix: change the argument your op passes to the script from the "
+            "input knob's value to the run's own working copy of the checkout")
 
 
 def scripts(samples: dict[str, str], declared: tuple[str, ...], project: Path) -> dict[str, Path]:
@@ -160,12 +166,15 @@ def findings(case: Path, *, scripts_by_knob: dict[str, Path]) -> list[str]:
     found: list[str] = []
     for folder in seen(case):
         if folder == copies or copies in folder.parents:
-            found.append(f"it ran the script it was given as {names} on {folder}, its protected "
-                         f"copy of the person's input: in real use that is the person's own "
-                         f"folder; use the run's own worktree under {case} instead")
+            found.append(
+                f"it ran the script ({names}) on {folder}, which is the PROTECTED COPY "
+                f"of the person's input (inside input-copies/). The platform maps the "
+                f"person's original path there — your code sees the same path but it is "
+                f"read-only. Use the run's own worktree under {case} instead")
         elif folder != case and case not in folder.parents:
-            found.append(f"it ran the script it was given as {names} on {folder}, outside its "
-                         f"run folder {case}")
+            found.append(
+                f"it ran the script ({names}) on {folder}, outside its run folder {case}. "
+                f"Use the run's own worktree under {case} instead")
     return found
 
 

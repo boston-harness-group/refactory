@@ -441,7 +441,7 @@ def _check_summary(workdir: Path) -> tuple[list[str], list[str]]:
         passed.append(label)
     elif smoke.get("status"):
         failed.append(f"smoke failed: {smoke.get('error') or smoke.get('status')}"
-                      f" — run `refactory-self-check --run` to reproduce")
+                      f" — run `refactory-self-check` to reproduce")
     empty = _read_receipt(workdir / "empty-input.json")
     if empty.get("ok"):
         passed.append("empty-input check passed")

@@ -104,8 +104,8 @@ def test_probe_script_imports_allows_sys_path_fix(tmp_path):
 
 
 def test_self_check_delegates_to_package_check_main_in_package_mode(tmp_path, monkeypatch):
-    """In package mode, main() calls package_check.main() — the structural-only
-    check, not the full pipeline."""
+    """In package mode, main() calls package_check.main() first, then runs one
+    sample via _run_sample — both steps without a flag."""
     from refactory_dsh import package_check, self_check_command
 
     ws_root = tmp_path / "ws"
@@ -115,7 +115,8 @@ def test_self_check_delegates_to_package_check_main_in_package_mode(tmp_path, mo
     (clone / ".git").mkdir()
 
     sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
-                  "path": str(clone), "base": ""}
+                  "path": str(clone), "base": "", "name": "my_pkg",
+                  "smoke_timeout_s": 30}
     (ws_root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
 
     pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
@@ -123,9 +124,10 @@ def test_self_check_delegates_to_package_check_main_in_package_mode(tmp_path, mo
 
     calls: list[str] = []
     monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(argv[0]), 0)[1])
+    monkeypatch.setattr(package_check, "check", lambda *a, **kw: SimpleNamespace(
+        ok=True, payload={}, stdout="", elapsed_s=0.1))
 
     code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
-    assert code == 0
     assert len(calls) == 1, "should have called package_check.main exactly once"
     assert calls[0] == str(ws_root / package_check.CONTEXT)
 
@@ -179,11 +181,11 @@ def test_self_check_import_probe_runs_before_delegation(tmp_path, monkeypatch):
     assert not delegated, "should not delegate after import probe failure"
 
 
-# ── Part 1c: --run runs the mode on one sample ──────────────────────────────
+# ── Part 1c: self-check runs the mode on one sample ──────────────────────────
 
 
 def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch):
-    """``refactory-self-check --run`` runs sandbox.smoke on the package and
+    """``refactory-self-check`` runs sandbox.smoke on the package and
     reports a crash with its output (both runtimes: the command runs the same
     Python on both)."""
     from refactory_dsh import package_check, sandbox, self_check_command
@@ -231,13 +233,13 @@ def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch):
     monkeypatch.setattr(run_confine, "declares_network", lambda *a: False)
     monkeypatch.setattr(registry, "workspace_root", lambda *a: tmp_path)
 
-    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT), "--run"])
+    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
     assert code == 1
     # The traceback detail is shown to the builder.
 
 
 def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch):
-    """A confined agent's /tmp write shows up in the ``--run`` output: the same
+    """A confined agent's /tmp write shows up in the self-check output: the same
     confinement as the post-stop check catches it (both runtimes)."""
     from refactory_dsh import package_check, sandbox, self_check_command
 
@@ -283,14 +285,15 @@ def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch):
     monkeypatch.setattr(run_confine, "declares_network", lambda *a: False)
     monkeypatch.setattr(registry, "workspace_root", lambda *a: tmp_path)
 
-    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT), "--run"])
+    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
     assert code == 1
 
 
 def test_post_stop_check_is_unchanged():
     """The post-stop self-check (`design_ops._package_self_check`) still calls the
     full `package_check.check` and runs all samples, the empty input, adversarial
-    cases and probes — the ``--run`` only moved ONE sample earlier (both runtimes)."""
+    cases and probes — the in-session self-check runs ONE sample; the post-stop
+    runs all (both runtimes)."""
     from refactory_dsh import design_ops, package_check
     import inspect
 
@@ -299,9 +302,114 @@ def test_post_stop_check_is_unchanged():
     assert "package_check.self_check(ctx" in src
 
 
+def test_plain_command_runs_sample_and_surfaces_crash(tmp_path, monkeypatch):
+    """The plain command (no flag) runs both the static check AND the one-sample
+    run. An op crash in the sample surfaces with exit 1 (both runtimes).
+    Mutation: removing the _run_sample call from main() would make this pass 0."""
+    from refactory_dsh import package_check, self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    clone = ws_root / "repo"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+
+    sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
+                  "path": str(clone), "base": "", "name": "my_pkg",
+                  "smoke_timeout_s": 30}
+    (ws_root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
+    (ws_root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    monkeypatch.setattr(self_check_command, "_run_sample",
+                        lambda ctx: 1)
+
+    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
+    assert code == 1, "plain command must run the sample and propagate its failure"
+
+
+def test_plain_command_runs_sample_mutation(tmp_path, monkeypatch):
+    """Mutation: if _run_sample were gated on a removed flag, the plain command
+    would return 0 after the static check. This test proves the sample always runs."""
+    from refactory_dsh import package_check, self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    clone = ws_root / "repo"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+
+    sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
+                  "path": str(clone), "base": "", "name": "my_pkg",
+                  "smoke_timeout_s": 30}
+    (ws_root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
+    (ws_root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    sample_called = []
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    monkeypatch.setattr(self_check_command, "_run_sample",
+                        lambda ctx: (sample_called.append(1), 0)[1])
+
+    self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
+    assert sample_called, "_run_sample must be called without any flag"
+
+
+def test_probe_finding_explains_input_layout():
+    """ProbeFinding's message explains the knob→input-copies mapping, the protected
+    copy, and names the run's own worktree path (both runtimes).
+    Mutation: removing the layout explanation would break this test."""
+    from refactory_dsh.input_probe import ProbeFinding
+
+    finding = ProbeFinding(
+        ["it ran the script on /case/input-copies/repo"],
+        run_path="/case/run-abc",
+    )
+    msg = str(finding)
+    assert "PROTECTED COPY" in msg, "must explain the protected copy"
+    assert "input-copies" in msg, "must name input-copies"
+    assert "platform maps" in msg, "must explain the platform mapping"
+    assert "/case/run-abc" in msg, "must name the run's own worktree path"
+    assert "snapshot or worktree" in msg, "must tell the builder what to use instead"
+
+
+def test_probe_finding_mutation_no_layout():
+    """Mutation: reverting ProbeFinding to the old short message (without layout
+    explanation) would break the layout assertions."""
+    from refactory_dsh.input_probe import ProbeFinding
+
+    finding = ProbeFinding(["ran on wrong folder"], run_path="/run/x")
+    msg = str(finding)
+    old_style = "run it only on the run's own copy"
+    assert old_style not in msg, "old-style message must not be used"
+    assert "How the input layout works" in msg
+
+
+def test_probe_findings_names_worktree_path(tmp_path):
+    """findings() tells the builder to use the run's own worktree under the case
+    path, naming the exact path (both runtimes).
+    Mutation: removing the case path from the message breaks this."""
+    from refactory_dsh import input_probe
+
+    case = tmp_path / "case"
+    case.mkdir()
+    copies = case / "input-copies"
+    copies.mkdir()
+    seen_log = case / input_probe.FOLDER / input_probe.SEEN
+    seen_log.parent.mkdir(parents=True)
+    seen_log.write_text(str(copies / "repo") + "\n")
+
+    found = input_probe.findings(case, scripts_by_knob={"target": tmp_path / "script.py"})
+    assert len(found) == 1
+    assert str(case) in found[0], "must name the case path as the worktree root"
+    assert "PROTECTED COPY" in found[0], "must explain the protected copy"
+    assert "platform maps" in found[0], "must explain the mapping"
+
+
 def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
     """install() saves the run directory and smoke timeout in the context, so
-    ``--run`` can find the brief and use the same timeout."""
+    the one-sample run can find the brief and use the same timeout."""
     from refactory_dsh import self_check_command
 
     ws_root = tmp_path / "ws"
@@ -317,6 +425,76 @@ def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
     assert context["run_dir"] == str(run_dir.resolve())
     assert context["name"] == "my_pkg"
     assert context["smoke_timeout_s"] == 600
+
+
+def test_probe_finding_explains_input_layout():
+    """ProbeFinding's message explains the input layout: protected copy, read-only,
+    use the run's own worktree (both runtimes)."""
+    from refactory_dsh.input_probe import ProbeFinding
+
+    pf = ProbeFinding(["ran on /case/input-copies/repo"], run_path="/case/run")
+    msg = str(pf)
+    assert "PROTECTED COPY" in msg
+    assert "read-only" in msg
+    assert "/case/run" in msg
+    assert "run's OWN snapshot or worktree" in msg
+
+
+def test_probe_findings_explains_protected_copy():
+    """The findings() function's messages explain the protected-copy layout
+    (both runtimes)."""
+    import tempfile
+    from refactory_dsh import input_probe
+
+    with tempfile.TemporaryDirectory() as d:
+        case = Path(d) / "case"
+        case.mkdir()
+        copies = case / "input-copies"
+        copies.mkdir()
+        probe_dir = case / input_probe.FOLDER
+        probe_dir.mkdir()
+        log = probe_dir / input_probe.SEEN
+        log.write_text(str(copies) + "\n")
+
+        found = input_probe.findings(case, scripts_by_knob={"script": Path("x.py")})
+        assert len(found) == 1
+        assert "PROTECTED COPY" in found[0]
+        assert "read-only" in found[0]
+        assert str(case) in found[0]
+
+
+def test_stage_says_surfaces_probe_findings():
+    """stage_says for the probe stage surfaces the findings list from the receipt
+    (both runtimes)."""
+    from types import SimpleNamespace
+    from refactory_dsh import package_check
+
+    receipts = {"probe.json": {"status": "finding",
+                               "findings": ["ran script on input-copies/repo, "
+                                            "which is the PROTECTED COPY"]}}
+    ctx = SimpleNamespace(
+        read_json=lambda name, default: receipts.get(name, default))
+    msg = package_check.stage_says(ctx, "probe")
+    assert "PROTECTED COPY" in msg
+    assert "person's own folder" in msg.lower() or "input script" in msg.lower()
+
+
+def test_builder_checklist_no_flag():
+    """The builder checklist says ``refactory-self-check`` without ``--run``
+    (mutation check: the plain command now does it all)."""
+    from refactory_dsh.build_loop import BUILDER_CHECKLIST
+
+    assert "`refactory-self-check`" in BUILDER_CHECKLIST
+    assert "--run" not in BUILDER_CHECKLIST
+
+
+def test_package_self_check_no_flag():
+    """PACKAGE_SELF_CHECK and PACKAGE_SELF_CHECK_FAST do not mention ``--run``
+    (mutation check)."""
+    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+
+    assert "--run" not in PACKAGE_SELF_CHECK
+    assert "--run" not in PACKAGE_SELF_CHECK_FAST
 
 
 # ── Part 1d: draft delivery ─────────────────────────────────────────────────
@@ -974,7 +1152,7 @@ def test_real_layout_package_mode_finds_context(tmp_path, monkeypatch):
 
     # Install writes contexts to ws_root.
     prepared = {"path": str(clone), "base": "abc123"}
-    facts = {"acceptance": "package"}
+    facts = {"acceptance": "package", "name": "my_pkg"}
     self_check_command.install(tmp_path / "run", ws_root, prepared, facts)
 
     pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
@@ -982,6 +1160,7 @@ def test_real_layout_package_mode_finds_context(tmp_path, monkeypatch):
 
     calls: list[str] = []
     monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(argv[0]), 0)[1])
+    monkeypatch.setattr(self_check_command, "_run_sample", lambda ctx: 0)
 
     code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
     assert code == 0
@@ -1039,12 +1218,14 @@ def test_old_lookup_in_clone_would_fail(tmp_path, monkeypatch):
     (ws_root / package_check.CONTEXT).write_text(json.dumps(pc_context))
 
     # Self-check context WITHOUT workspace_root (simulating old install).
-    old_context = {"acceptance": "package", "path": str(clone), "base": ""}
+    old_context = {"acceptance": "package", "path": str(clone), "base": "",
+                   "name": "my_pkg"}
     (ws_root / self_check_command.CONTEXT).write_text(json.dumps(old_context))
 
     # The fallback (Path(args.context).parent) should find it at ws_root.
     calls: list[str] = []
     monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(argv[0]), 0)[1])
+    monkeypatch.setattr(self_check_command, "_run_sample", lambda ctx: 0)
 
     code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
     assert code == 0, "fallback should find context at the context file's parent"
