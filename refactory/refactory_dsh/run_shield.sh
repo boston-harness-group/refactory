@@ -160,7 +160,7 @@ case "$kind" in
         # and cannot be blocked here; credential variables are still dropped.
         # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        for name in $(dropped); do unset "$name"; done
+        for name in $(dropped "$granted"); do unset "$name"; done
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
         if [ "$cover" = ":" ] || [ -z "$cover" ]; then
             ll_args+=(--ro /)

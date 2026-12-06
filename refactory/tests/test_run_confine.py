@@ -764,6 +764,43 @@ def test_granted_secret_reaches_agent_shell_and_undeclared_does_not(
     assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
 
 
+@needs_node
+def test_granted_secret_survives_under_landlock_restrict(tmp_path, request_cleanup, monkeypatch):
+    """Under landlock-restrict (no user namespaces), a granted name survives dropped()
+    and an undeclared credential is still dropped.
+
+    Mutation: remove granted from landlock-restrict return in shield() → SLACK_TOKEN
+    is dropped because dropped() receives no skip list."""
+    kind = _runner()
+    if kind != "landlock":
+        pytest.skip("needs Landlock")
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    run = _run_folder(tmp_path / "runs" / "lr-granted")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False,
+                     granted_secrets=("SLACK_TOKEN",))
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield("landlock", ROOT, confinement, run,
+                                     granted=confinement.granted_secrets)
+    assert runner is not None, why
+    assert runner[3] == "landlock-restrict"
+    commands = [
+        'echo "SLACK=$SLACK_TOKEN OTHER=$OTHER_TOKEN"',
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "commands": commands, "runner": list(runner),
+        "env": {**confinement.environment(),
+                "SLACK_TOKEN": "xoxb-test-granted-value",
+                "OTHER_TOKEN": "other-should-be-dropped"}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    output = results[0]["stdout"]
+    assert "xoxb-test-granted-value" in output, f"granted secret not delivered: {output}"
+    assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:

@@ -519,7 +519,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             grants = _landlock_restrict_grants(root_resolved, launcher)
             return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
                     launcher, str(os.getuid()), str(os.getgid()),
-                    grants, ":", "none"), (
+                    grants, ":", "none",
+                    ":".join(granted)), (
                         "Landlock cannot stop a command reaching unix sockets; "
                         "credential files and /tmp writes are blocked")
     elif kind != "bwrap":
