@@ -981,7 +981,7 @@ def _deliver_overwatch(ctx, sites_by_text, kinds=None):
         rows.append(row)
     ctx.write_json(evidence.AUDIT, {"requirements": rows})
     ctx.write_text("reviews/overwatch.md", "VERDICT: PASS")
-    finish(ctx.workdir, worker)
+    finish(ctx.workdir, "overwatch")
 
 
 _CAUGHT = [{"site": "calc.py:3", "tests": ["test_calc.py::test_validate"], "scope": "local"}]
