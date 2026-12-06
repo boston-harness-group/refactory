@@ -33,12 +33,13 @@ CHANGES = "Changes"
 TESTS = "Tests"
 GUARDEDNESS_EXEMPTIONS = "Test guardedness exemptions"
 SITE_REVERT_EXEMPTIONS = "Site revert exemptions"
+DEPENDENCIES = "Dependencies"
 ANTI_PATTERNS = "Anti-patterns to avoid"
 #: Added by apply_corrections when the person corrected the design at the approval gate.
 CORRECTIONS = "Corrections at approval"
 #: What design must write (the light template). Every other section is optional,
 #: and each consumer of one treats its absence as a design without it.
-REQUIRED_SECTIONS = (SUMMARY, CHANGES, TESTS)
+REQUIRED_SECTIONS = (SUMMARY, DEPENDENCIES, CHANGES, TESTS)
 #: The sections a design needs to be read as a contract design (`parse`), so its
 #: summary, its changes and any rule sites it lists are taken from their sections.
 CONTRACT_SECTIONS = (SUMMARY, CHANGES)
@@ -567,6 +568,9 @@ PACKAGE_WORDING = {
     "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
               "name alone as the title."),
     "summary": "`## Summary` — what the package does and for whom, in two to four sentences.",
+    "dependencies": ("`## Dependencies` — which third-party libraries the package will use "
+                     "and why (e.g. `numpy + scipy for vectorised point-cloud processing`), "
+                     "or `none` with the reason."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
                 "`path` — what it holds. For a revision, only the files it adds, changes "
@@ -600,6 +604,8 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "title": ("An H1 heading (`#`) that says what the change does. Never use "
                   "the run name or artifact name as the title."),
         "summary": "`## Summary` — the problem and the change, in two to four sentences.",
+        "dependencies": ("`## Dependencies` — any third-party libraries the change adds "
+                         "or removes and why, or `none added`."),
         "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
                     "`path` — what changes. This is the one section the build cannot "
                     "proceed without."),
@@ -640,8 +646,9 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "Your design.md must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
-        f"3. {said['changes']}\n\n"
-        f"4. {said['tests']}\n\n"
+        f"3. {said['dependencies']}\n\n"
+        f"4. {said['changes']}\n\n"
+        f"5. {said['tests']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"

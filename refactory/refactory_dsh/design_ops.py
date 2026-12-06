@@ -1516,7 +1516,10 @@ def design_card(facts: dict, design_text: str = "") -> str:
         lines.append(f"What it will build: {shown}")
 
     if design_text:
-        # 2+3. Inputs and outputs / How it works: the Changes bullets.
+        # 2. Dependencies.
+        _card_section(design_text, "Dependencies", "Dependencies:", lines)
+
+        # 3+4. Inputs and outputs / How it works: the Changes bullets.
         _card_section(design_text, "Changes", "How it works:", lines)
 
         # 4. How success is checked.
