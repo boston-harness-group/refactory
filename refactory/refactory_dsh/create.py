@@ -888,6 +888,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
                 "## The perspectives\n{{strategy_plan}}\n\n"
+                "## Perspective details\n{{perspectives_content}}\n\n"
                 "## What went wrong last time\n{{design_review}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
@@ -896,7 +897,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             strategy_reads=("brief.json", "survey.json", "research-plan.json",
                             "strategy-review.txt",
-                            "research/", "strategy/", SURVEY_FILE, REFERENCE_FILE),
+                            "research/", SURVEY_FILE, REFERENCE_FILE),
             design_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
@@ -948,7 +949,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "route_perspectives", "gate", evaluator="refactory_dsh.plan_step:route_perspectives",
             writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
+            produces=("strategy_plan", "perspectives_content"),
             knobs=("perspectives",),
             max_iterations=16,
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): the perspectives run, or the plan "

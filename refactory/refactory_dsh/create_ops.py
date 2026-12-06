@@ -475,18 +475,33 @@ def record_perspectives(ctx: Any) -> dict[str, Any]:
     files (``strategy/<slug>.md``).  This op reads the plan and formats it
     into the fact that tells ``synthesize_strategy`` what to compile,
     the same shape ``skip_perspectives`` sets when perspectives are off.
+
+    It also reads every perspective file and concatenates them into
+    ``perspectives_content`` so the synthesis prompt carries the full text
+    and the agent does not need file-read tool calls (which cause O(N²)
+    token growth in multi-turn runtimes).
     """
     raw = ctx.read_text("strategy-plan.json")
     entries = _plan(raw)
     if not entries:
-        return {"strategy_plan": "(perspectives were written but their plan did not parse)"}
+        return {
+            "strategy_plan": "(perspectives were written but their plan did not parse)",
+            "perspectives_content": "",
+        }
     lines = []
+    content_parts: list[str] = []
     for entry in entries:
         slug = entry.get("slug") or entry.get("perspective") or ""
         perspective = entry.get("perspective") or slug
         ids = entry.get("ids") or []
         lines.append(f"- **{perspective}** (`strategy/{slug}.md`): {', '.join(ids)}")
-    return {"strategy_plan": "\n".join(lines)}
+        path = f"strategy/{slug}.md"
+        if ctx.exists(path):
+            content_parts.append(f"### {perspective} (`{path}`)\n\n{ctx.read_text(path)}")
+    return {
+        "strategy_plan": "\n".join(lines),
+        "perspectives_content": "\n\n---\n\n".join(content_parts),
+    }
 
 
 def record_findings(ctx: Any) -> dict[str, Any]:

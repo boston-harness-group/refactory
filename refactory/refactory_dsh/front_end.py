@@ -141,9 +141,9 @@ def wire_front_end(
         graph.add(Node(
             "record_perspectives", "op",
             call="refactory_dsh.create_ops:record_perspectives",
-            reads=("strategy-plan.json",),
-            produces=("strategy_plan",),
-            notes="set the strategy_plan fact from the written perspective plan",
+            reads=("strategy-plan.json", "strategy/"),
+            produces=("strategy_plan", "perspectives_content"),
+            notes="set strategy_plan and perspectives_content facts from the written perspectives",
         ))
 
     # ── strategy (always single-shot: strategy_plan is set before entry) ──

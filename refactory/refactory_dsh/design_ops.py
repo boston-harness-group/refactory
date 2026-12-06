@@ -685,6 +685,7 @@ def route_refine_design(ctx: Any) -> Any:
     ctx.set_fact("pitfalls_attempts_used", 0)
     ctx.set_fact("pitfalls_advisory", "")
     ctx.set_fact("strategy_plan", refine_context)
+    ctx.set_fact("perspectives_content", "")
     ctx.set_fact("strategy", LIGHT_REFINE_PLAN)
     ctx.set_fact("refine_context", refine_context)
     # No code context: the explorer step is skipped with research.
@@ -708,11 +709,13 @@ def route_refine_design(ctx: Any) -> Any:
 def skip_perspectives(ctx: Any, plan: str) -> None:
     """Leave what the perspectives step would, empty, when it does not run: the
     ``strategy_plan`` fact (*plan*, what the plan step is told instead), an empty
-    ``strategy-plan.json`` and an empty ``strategy/``. The plan and design steps declare
+    ``strategy-plan.json`` and an empty ``strategy/``, and an empty
+    ``perspectives_content`` fact. The plan and design steps declare
     the last two as inputs, and the spine refuses a declared input that is not on disk.
     Design's scoped change (`route_strategy`) and create's perspectives switch
     (`plan_step.route_perspectives`) skip them this way."""
     ctx.set_fact("strategy_plan", plan)
+    ctx.set_fact("perspectives_content", "")
     ctx.write_text("strategy-plan.json", "[]\n")
     ctx.path("strategy").mkdir(parents=True, exist_ok=True)
 

@@ -441,7 +441,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
             produces=("research", "findings_recorded", "research_review",
                       "research_attempts_used", "research_advisory",
                       "pitfalls", "pitfalls_review", "pitfalls_attempts_used",
-                      "pitfalls_advisory", "strategy_plan", "strategy", "refine_context",
+                      "pitfalls_advisory", "strategy_plan", "perspectives_content",
+                      "strategy", "refine_context",
                       "graph_context", "finish_gate"),
             max_iterations=2,
             notes="on a refine, skip research and strategy and go straight to design; on a "
@@ -591,6 +592,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
                 "## The perspectives\n{{strategy_plan}}\n\n"
+                "## Perspective details\n{{perspectives_content}}\n\n"
                 + _ACCEPTANCE_BASELINE
                 + "Compile the perspectives into one plan: what will be built, which files "
                 "it needs, how the check will pass, and what is deliberately out of "
@@ -602,15 +604,14 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if deliverable_kind != 'repository_change' %} For exchange formats, plan "
                 "acceptance by an established consuming application or independent format "
                 "reader, not just a parser the artifact author writes.{% endif %}"
-                "\n\nThe research detail files (`research/*.md`) and strategy detail "
-                "files (`strategy/*.md`) are available as reads. Each carries finding "
+                "\n\nThe research detail files (`research/*.md`) carry finding "
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
                 "citing their ids; the rest stay in those files for the design to read.\n\n"
                 "Write `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", "
                 "\"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`."
             ),
             strategy_reads=("brief.json", "research-plan.json", "pitfalls.json",
-                            "research/", "strategy/", GRAPH_CONTEXT),
+                            "research/", GRAPH_CONTEXT),
             design_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"
@@ -721,7 +722,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "route_strategy", "gate", evaluator=f"{OPS}:route_strategy",
             writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
+            produces=("strategy_plan", "perspectives_content"),
             max_iterations=8,
             notes="a scoped change is planned straight from the research; a full design weighs perspectives",
         ))

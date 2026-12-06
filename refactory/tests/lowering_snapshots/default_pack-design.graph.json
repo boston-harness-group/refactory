@@ -682,13 +682,14 @@
     "record_perspectives": {
       "id": "record_perspectives",
       "reads": [
-        "strategy-plan.json"
+        "strategy-plan.json",
+        "strategy/"
       ],
       "writes": [],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.create_ops:record_perspectives",
       "callable_name": "refactory_dsh.create_ops:record_perspectives",
-      "notes": "set the strategy_plan fact from the written perspective plan",
+      "notes": "set strategy_plan and perspectives_content facts from the written perspectives",
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
@@ -845,8 +846,7 @@
         "graph-context.md",
         "pitfalls.json",
         "research-plan.json",
-        "research/",
-        "strategy/"
+        "research/"
       ],
       "writes": [
         "strategy.json"
@@ -854,7 +854,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. The strategy is what the person approved; the design is how to build it; the person's gate corrections override both. Where the design contradicts the strategy and no correction explains it, follow the strategy and say so in your summary.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user\u2019s agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != 'repository_change' %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.\n\nWrite `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", \"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`.",
+      "prompt_template": "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}; read what is there before choosing.\nThe check, run from {{check_root}}:\n    {{check}}\n\n## Pitfalls\n{{pitfalls}}\n\n{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\n## Perspective details\n{{perspectives_content}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. The strategy is what the person approved; the design is how to build it; the person's gate corrections override both. Where the design contradicts the strategy and no correction explains it, follow the strategy and say so in your summary.\n\nCompile the perspectives into one plan: what will be built, which files it needs, how the check will pass, and what is deliberately out of scope with the user\u2019s agreement. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. For each ask distinguish what the supplied check establishes from what still needs independent evidence. Plan executable semantic checks for the gaps; a successful command or an existing output file does not establish that the output means what the user requested.{% if deliverable_kind != 'repository_change' %} For exchange formats, plan acceptance by an established consuming application or independent format reader, not just a parser the artifact author writes.{% endif %}\n\nThe research detail files (`research/*.md`) carry finding ids (`FND-<slug>-<n>`). Use the findings that change what will be built, citing their ids; the rest stay in those files for the design to read.\n\nWrite `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", \"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`.",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
