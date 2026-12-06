@@ -550,11 +550,11 @@ def render(project: Path | None = None) -> str:
             "the same step on the runtime that ships: a real DSH run, its artifacts on disk",
             ".venv/bin/python -m refactory_dsh.interactive counting_pack/fixed_step \\\n"
             '  --intent "count up to five"',
+            'refactory: counting_pack/fixed_step finished\n\n'
+            '// .refactory/run-summary.json (machine-readable, not printed)\n'
             '{\n  "mode": "counting_pack-fixed_step",\n  "session_id": "session-a48dee17-…",\n'
             '  "workdir": "<checkout>/.factory/interactive/counting_pack-fixed_step",\n'
-            '  "final": "The workflow graph is already at **done** — all four nodes\n'
-            '            (`start`, `step`, `check`, `finish`) completed, with the\n'
-            '            `check` gate retrying twice and then proceeding."\n}\n\n'
+            '  "final": "…"\n}\n\n'
             '// .factory/interactive/counting_pack-fixed_step/result.json\n'
             '{\n  "final_count": 6,\n  "steps_taken": 3,\n  "closeness": 0.5\n}\n'
             "// plus facts.json, trace.json, state.json, intent-ledger.md and graphs/",
