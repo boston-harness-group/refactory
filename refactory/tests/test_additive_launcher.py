@@ -103,7 +103,7 @@ def test_additive_composes_web_and_refactory_without_copying_web(additive_home):
         page = opener.open(base + "/?token=" + token, timeout=20).read().decode()
         presets = rpc(opener, base, "agentPresets/list", {})["presets"]
         assert {"standard", "ptc", "minimal", "cordis", "ceo"} <= {row["id"] for row in presets}
-        assert [row["id"] for row in presets if row.get("isDefault")] == ["run"]
+        assert [row["id"] for row in presets if row.get("isDefault")] == ["ceo"]
         assert all(not row.get("broken") for row in presets)
         assert "@deepseek-ai/dsh-client-ui-refactory" in page
         assert "@deepseek-ai/dsh-client-ui-brand-refactory" not in page
