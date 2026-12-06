@@ -469,8 +469,8 @@ def test_a_confined_command_imports_the_library_and_cannot_write_the_environment
         project, tmp_path, monkeypatch):
     """Through the shield a built mode's agents run under (`run_confine.shield`): the
     environment, outside the run, is read only there, and ``python`` on the agent's PATH
-    imports the library. The cache sits outside /tmp, as refactory's home does: the shield
-    gives each command a /tmp of its own."""
+    imports the library. The cache sits outside /tmp and /dev, as refactory's home does: the
+    shield gives each command a /tmp of its own, and bubblewrap a /dev."""
     import tempfile
 
     from refactory_dsh import run_confine, workspace
@@ -478,9 +478,8 @@ def test_a_confined_command_imports_the_library_and_cannot_write_the_environment
     kind = workspace.confinement({"worker_backend": "dsh"}, SOURCE_ROOT.parent)[0]
     if not kind:
         pytest.skip("nothing on this machine can confine a command")
-    if not os.access("/dev/shm", os.W_OK):
-        pytest.skip("no writable /dev/shm to keep the cache outside /tmp")
-    cache = Path(tempfile.mkdtemp(dir="/dev/shm", prefix="refactory-envs-"))
+    # Beside the checkout: outside /tmp, and not under /dev, which bubblewrap gives afresh.
+    cache = Path(tempfile.mkdtemp(dir=SOURCE_ROOT.parent, prefix=".envs-"))
     try:
         monkeypatch.setenv(package_env.ROOT_ENV, str(cache))
         root = _package(project, tmp_path, "env_confined", requirements=_requires_dep(tmp_path))
