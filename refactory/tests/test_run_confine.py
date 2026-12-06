@@ -507,6 +507,47 @@ _CONNECT = ("import socket, sys\n"
             "        print('blocked', path, type(error).__name__)\n")
 
 
+def test_a_socket_reached_through_an_absolute_symlink_is_covered(tmp_path, monkeypatch, request_cleanup):
+    """Ubuntu's /var/run is an absolute symlink to /run, and bubblewrap resolves a mount's
+    destination inside the new root, where such a link leads nowhere: the shield resolves
+    each path it covers first, so a socket named through one is covered and the command runs."""
+    import socket
+    import tempfile
+
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    if NODE is None:
+        pytest.skip("no node to drive DSH's sandbox provider")
+    # Outside /tmp (each command gets a /tmp of its own) and short enough for a socket path.
+    base = Path(tempfile.mkdtemp(dir=ROOT, prefix=".sock-"))
+    request_cleanup.append(base)
+    (base / "real").mkdir()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(base / "real" / "d.sock"))
+    server.listen(1)
+    (base / "link").symlink_to(base / "real")
+    monkeypatch.setattr(run_confine, "SOCKET_FILES", (str(base / "link" / "d.sock"),))
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        pytest.skip(why)
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "runner": list(runner), "env": confinement.environment(),
+        "commands": [f"test -S {base}/real/d.sock && echo SOCKET || echo covered"]}))
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                               "provider"], capture_output=True, text=True, timeout=300)
+    finally:
+        server.close()
+    assert done.returncode == 0, done.stderr[-3000:]
+    [result] = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    assert result["status"] == 0, result["stderr"][-2000:]
+    assert result["stdout"].strip() == "covered"
+
 @needs_node
 @pytest.mark.parametrize("network", [False, True], ids=["no-network", "NETWORK"])
 def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it(

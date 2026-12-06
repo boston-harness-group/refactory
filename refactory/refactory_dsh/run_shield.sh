@@ -117,12 +117,19 @@ case "$kind" in
         [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
         [ "$network" = none ] && extra+=(--unshare-net)
         IFS=: read -r -a covered <<< "$cover"
+        # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
+        # one (Ubuntu's /var/run -> /run) leads nowhere: each path is resolved here first.
         for c in "${covered[@]}"; do
             [ -n "$c" ] && [ -e "$c" ] || continue
-            if [ -d "$c" ] && [ ! -L "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
+            c="$(readlink -f -- "$c")"
+            if [ -d "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
         done
         IFS=: read -r -a kept <<< "$keep"
-        for k in "${kept[@]}"; do [ -n "$k" ] && [ -e "$k" ] && extra+=(--ro-bind "$k" "$k"); done
+        for k in "${kept[@]}"; do
+            [ -n "$k" ] && [ -e "$k" ] || continue
+            k="$(readlink -f -- "$k")"
+            extra+=(--ro-bind "$k" "$k")
+        done
         declare -A _dropped=()
         for name in $(dropped); do extra+=(--unsetenv "$name"); _dropped[$name]=1; done
         for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
