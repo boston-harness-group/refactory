@@ -100,9 +100,9 @@ REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversari
                    "probe.json", "claim-check.json")
 
 #: What the self-check is, in its record.
-SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
-                   "samples, with its input empty, on its adversarial cases and with its input "
-                   "scripts probed, at once")
+SELF_CHECK_SAYS = ("the package check: its structure, then one sample as a fail-fast gate, "
+                   "then the mode run on the brief's samples, with its input empty, on its "
+                   "adversarial cases and with its input scripts probed, at once")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
@@ -440,14 +440,48 @@ def problems_text(problems: list[str]) -> str:
             + "\n".join(f"- {problem}" for problem in problems))
 
 
+def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
+    """Smoke on one sample as a fail-fast gate before the full check.
+
+    Returns ``None`` when the smoke passed or could not run (the full check
+    handles infrastructure issues), or the exception when the mode itself
+    failed (``smoke.json`` written with ``sandboxed=True, ok=False``).
+    """
+    from refactory_dsh import create_ops
+    from refactory_dsh.budgets import BudgetExhausted
+
+    saved = ctx.knobs.get("smoke_items")
+    ctx.knobs["smoke_items"] = 1
+    try:
+        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke",
+                         check_input=False)
+        return None
+    except BudgetExhausted:
+        raise
+    except Exception as exc:
+        receipt = ctx.read_json("smoke.json", {}) or {}
+        if receipt.get("ok") is False and receipt.get("sandboxed"):
+            return exc
+        return None
+    finally:
+        if saved is not None:
+            ctx.knobs["smoke_items"] = saved
+        else:
+            ctx.knobs.pop("smoke_items", None)
+
+
 def check(ctx: Any, *, attempt: str = "") -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
-    The structural check first; then, only when it passed, the smoke, the empty-input run
-    and the adversarial cases at once, each in its own input-guard window (`_run_stages`).
-    Beside the reviews, a passing self-check of the same tree stands for them
-    (`_reusable`), and only a case it did not judge runs. See the module's docstring for
-    what passes, what goes back to the builder, and what is raised.
+    The structural check first; then, for a self-check, a fail-fast prepass: the smoke on
+    one sample (`_prepass_smoke`), which catches a crash in seconds instead of after the
+    full 20-minute check.  Only when the prepass passes does the full check run.
+
+    The full check runs the smoke, the empty-input run and the adversarial cases at once,
+    each in its own input-guard window (`_run_stages`).  Beside the reviews, a passing
+    self-check of the same tree stands for them (`_reusable`), and only a case it did not
+    judge runs. See the module's docstring for what passes, what goes back to the builder,
+    and what is raised.
     """
     from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
@@ -477,6 +511,19 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     literal = literal_advice(ctx, view)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
+    # Fail-fast prepass: a self-check runs the smoke on one sample first. A crash here
+    # returns the fix-up in seconds, before the full check would spend minutes on every
+    # stage. The full check re-runs the smoke with all samples when the prepass passes.
+    if self_check:
+        prepass_exc = _prepass_smoke(ctx, view, guard)
+        if prepass_exc is not None:
+            prepass_elapsed = round(time.monotonic() - started, 3)
+            action, detail = create_ops.smoke_failure(ctx, prepass_exc,
+                                                      guard=guard / "prepass-smoke")
+            if action == "halt":
+                raise BuildLoopStop(detail) from prepass_exc
+            return result(False, detail, stage="smoke",
+                          prepass=True, prepass_elapsed_s=prepass_elapsed)
     reused = None if self_check else _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None

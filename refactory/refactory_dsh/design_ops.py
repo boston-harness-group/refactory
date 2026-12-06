@@ -2786,6 +2786,9 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         ran=True, early_stop=False, targeted_command=None, check_mode="targeted", result=None,
         digest_text="" if result.ok else str(result.stdout or ""),
         selection=[name], ran_ids=[name], commands=[name], elapsed_s=elapsed)
+    payload = result.payload or {}
+    prepass_failed = bool(payload.get("prepass"))
+    prepass_elapsed = payload.get("prepass_elapsed_s")
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
@@ -2793,7 +2796,9 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "ran": [name], "cut": [], "commands": [name],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
-        "duration_s": elapsed, "timings": [], "stage": stage}
+        "duration_s": elapsed, "timings": [], "stage": stage,
+        **({"prepass_failed": True, "prepass_elapsed_s": prepass_elapsed}
+           if prepass_failed else {})}
     if result.ok:
         unparsed = ""
     else:

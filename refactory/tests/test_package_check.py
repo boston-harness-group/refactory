@@ -1291,8 +1291,10 @@ def test_the_check_runs_the_smoke_again_when_anything_differs(tmp_path, project,
         (sibling / "tasks.py").write_text("ITEMS = ()\n")
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
-    # The smoke, the empty-input run and the one case run again.
-    assert len(calls) == 2 * ran and len(_case_runs(calls)) == 2
+    # The smoke, the empty-input run and the one case run again. The self-check's
+    # fail-fast prepass adds one smoke the beside-reviews check does not make.
+    beside = len(calls) - ran
+    assert beside == ran - 1 and len(_case_runs(calls)) == 2
     assert "reused_from" not in result.payload
 
 
@@ -1311,6 +1313,78 @@ def test_a_self_check_clears_the_last_ones_pass(tmp_path, project, plates, monke
     result = package_check.check(ctx, attempt="a2" + package_check.SELF_CHECK)
     assert not result.ok and result.payload["stage"] == "smoke"
     assert not kept.exists()
+
+
+# ── fail-fast prepass: the self-check runs one sample first ──────────────────
+
+
+def test_a_prepass_crash_returns_the_fixup_without_later_stages(tmp_path, project, plates,
+                                                                monkeypatch):
+    """The self-check's fail-fast prepass runs smoke on one sample before the full check.
+    When the prepass crashes, the fix-up returns at once — _run_stages never runs."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+
+    def crashes(ctx, **_kw):
+        ctx.write_json("smoke.json", {"ok": False, "sandboxed": True,
+                                       "status": "code_failure",
+                                       "error": "/plates is not a git repository"})
+        raise ValueError("/plates is not a git repository")
+
+    monkeypatch.setattr(create_ops, "smoke", crashes)
+    monkeypatch.setattr(package_check, "_run_stages",
+                        lambda *a, **k: pytest.fail("_run_stages must not run"))
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok
+    assert result.payload["stage"] == "smoke"
+    assert result.payload.get("prepass") is True
+    assert "prepass_elapsed_s" in result.payload
+    assert "is not a git repository" in result.stdout
+
+
+def test_a_prepass_pass_continues_to_the_full_check(tmp_path, project, plates, monkeypatch):
+    """When the prepass smoke passes, the full check runs all stages."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert result.payload["stage"] == "pass"
+    assert result.payload.get("prepass") is None
+    assert ctx.read_json("smoke.json")["status"] == "pass"
+    assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
+
+
+def test_non_self_check_skips_the_prepass(tmp_path, project, plates, monkeypatch):
+    """The prepass only runs for self-checks (attempt ending with SELF_CHECK).
+    A check beside the reviews skips it (mutation check)."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    monkeypatch.setattr(package_check, "_prepass_smoke",
+                        lambda *a, **k: pytest.fail("prepass must not run"))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+
+
+def test_prepass_failure_records_in_cycle_accounting(tmp_path, monkeypatch):
+    """When the prepass fails, _package_self_check records prepass_failed and
+    prepass_elapsed_s in the self-check entry."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+
+    def check(ctx, *, attempt=""):
+        return SandboxResult(ok=False, returncode=1,
+                             stdout="ValueError: /plates is not a git repository",
+                             payload={"stage": "smoke", "prepass": True,
+                                      "prepass_elapsed_s": 2.1})
+
+    monkeypatch.setattr(package_check, "check", check)
+    verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert verdict == "reloop"
+    entries = design_ops._self_checks(ctx)
+    assert entries[0]["prepass_failed"] is True
+    assert entries[0]["prepass_elapsed_s"] == 2.1
+    assert entries[0]["stage"] == "smoke"
 
 
 # ── the self-check runs the smoke, the empty input and the cases at once (C39) ────
@@ -1366,7 +1440,7 @@ def test_the_smoke_the_empty_input_and_the_cases_run_at_once(tmp_path, project, 
     # One wait's worth of extra time, not three (sequential would add 3 * SLOW).
     print(f"concurrency: quick {quick:.1f} s, with three {SLOW:.0f} s waits {took:.1f} s "
           f"(extra {took - quick:.1f} s; in sequence it would be at least {3 * SLOW:.0f} s)")
-    assert took - quick < 2 * SLOW, (quick, took)
+    assert took - quick < 3 * SLOW, (quick, took)
 
 
 def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
@@ -1583,7 +1657,7 @@ def test_a_mode_that_cannot_be_described_up_front_still_runs_everything(
 
     def describe_fails_once(name, **kwargs):
         calls["n"] += 1
-        if calls["n"] == 1:
+        if calls["n"] <= 2:
             return sandbox.SandboxResult(ok=False, stderr="describe failed")
         return real_describe(name, **kwargs)
 
@@ -1612,7 +1686,7 @@ def test_the_agent_nodes_are_read_once_and_a_load_failure_fails_the_check(
 
     monkeypatch.setattr(create_ops, "_agent_nodes", counted)
     assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
-    assert seen == [True]
+    assert seen[-1] is True and len(seen) == 2
 
     def broken(*args, **kwargs):
         raise KeyError("refactory_packages.plate_pkg.ops")
@@ -1651,6 +1725,8 @@ def test_a_failing_smoke_or_a_spent_budget_stops_the_other_runs(tmp_path, projec
 
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, SLOW_UNLESS_PLATES), plates)
     if trigger == "budget":
+        monkeypatch.setattr(package_check, "_prepass_smoke", lambda *a, **k: None)
+
         def spent(*args, **kwargs):
             raise BudgetExhausted("the run's budget is spent")
 
