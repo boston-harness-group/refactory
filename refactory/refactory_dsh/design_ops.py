@@ -4366,10 +4366,32 @@ FINDINGS_FILE = "reviews/findings.json"
 _FINDING_SOURCES = (("reviews/code-review.md", "code_reviewer", "R"),
                     ("reviews/qa.md", "qa_director", "Q"))
 
+_PROBE_FAIL = _re.compile(r"^-\s*FAIL\b[:\s]*(.+)", _re.IGNORECASE)
+
+
+def _probe_findings(text: str) -> list[str]:
+    """Failed probes from a reviewer's ``## Probes`` section."""
+    lines = text.splitlines()
+    in_probes = False
+    fails: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if _re.match(r"^#{1,6}\s+[Pp]robes\s*$", stripped):
+            in_probes = True
+            continue
+        if in_probes and _re.match(r"^#{1,6}\s+", stripped):
+            break
+        if in_probes:
+            m = _PROBE_FAIL.match(stripped)
+            if m:
+                fails.append(m.group(1).strip())
+    return fails
+
 
 def design_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's core findings, each with a stable id: every BLOCKING line not marked
     non-core in the code review (``R1``, ``R2``...) and the QA director's report (``Q1``...),
+    plus every failed probe from either reviewer's ``## Probes`` section,
     in the order they wrote them (`create_ops.blocking_findings`, `split_core`)."""
     from refactory_dsh.create_ops import blocking_findings, split_core
 
@@ -4377,9 +4399,15 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
     for name, source, letter in _FINDING_SOURCES:
         if not ctx.exists(name):
             continue
-        core, _ = split_core(blocking_findings(ctx.read_text(name)))
-        found += [{"id": f"{letter}{number}", "source": source, "text": text}
-                  for number, text in enumerate(dict.fromkeys(core), 1)]
+        text = ctx.read_text(name)
+        core, _ = split_core(blocking_findings(text))
+        core_set = set(core)
+        for probe_fail in _probe_findings(text):
+            if probe_fail not in core_set:
+                core.append(probe_fail)
+                core_set.add(probe_fail)
+        found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
+                  for number, text_item in enumerate(dict.fromkeys(core), 1)]
     return found
 
 

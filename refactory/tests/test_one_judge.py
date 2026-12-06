@@ -76,6 +76,41 @@ def test_no_findings_no_section(tmp_path):
     assert design_ops.design_findings(ctx) == []
 
 
+# ── failed probes become findings ────────────────────────────────────────────
+
+
+def test_failed_probe_in_pass_review_becomes_a_finding(tmp_path):
+    """A reviewer whose summary says PASS but whose probe list contains a FAIL
+    gets that failure into findings.json and the synthesis's finding section."""
+    qa_with_fail_probe = (
+        "# QA\n\nAll checks pass.\n\n"
+        "## Probes\n"
+        "- PASS: basic input works (python tool.py sample.txt)\n"
+        "- FAIL: indented continuation inside list item is misclassified (python probe.py)\n"
+    )
+    ctx = _ctx(tmp_path, qa=qa_with_fail_probe)
+    findings = design_ops.design_findings(ctx)
+    probe_findings = [f for f in findings if "indented continuation" in f["text"]]
+    assert probe_findings, f"failed probe should be a finding, got {findings}"
+    assert probe_findings[0]["source"] == "qa_director"
+    design_ops.synthesize_qa(ctx)
+    synthesis = ctx.read_text(design_ops.QA_SYNTHESIS)
+    section = synthesis.split("## Findings to account for", 1)[1]
+    assert "indented continuation" in section
+
+
+def test_all_pass_probes_add_no_findings(tmp_path):
+    """A probe list with only PASS entries adds nothing to findings."""
+    qa_all_pass = (
+        "# QA\n\nAll checks pass.\n\n"
+        "## Probes\n"
+        "- PASS: basic input works (python tool.py sample.txt)\n"
+        "- PASS: edge case handled (python tool.py edge.txt)\n"
+    )
+    ctx = _ctx(tmp_path, code="# Code review\n\nfine\n", qa=qa_all_pass)
+    assert design_ops.design_findings(ctx) == []
+
+
 # ── what accounts for a finding ──────────────────────────────────────────────
 
 @pytest.mark.parametrize("must_fix, dismissed, left", [

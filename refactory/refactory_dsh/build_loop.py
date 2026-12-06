@@ -275,6 +275,13 @@ FINDING_PATH_RULE = (
     "with that document's path."
 )
 
+PROBE_LIST_RULE = (
+    "End your report with a `## Probes` section listing every probe you ran: "
+    "`- PASS: <description> (<command or script>)` or "
+    "`- FAIL: <description> (<command or script>)`. "
+    "A failed probe is a finding even when your summary says PASS.\n\n"
+)
+
 #: What holds a change back, for the judge: remote-factory design-v2's rule. The
 #: reviews report; a judge decides on substance, so a review's wording or markers decide
 #: nothing, and its gate applies the same rule to what the judge names (`judges.blocks`).
@@ -983,8 +990,10 @@ def wire_build_loop(
             "Record findings, and every command with its exact output, in "
             "`reviews/code-review.md`. A defect that would stop the artifact working, or "
             "anything above that fails, is written as BLOCKING: <path>: <description> "
-            + FINDING_PATH_RULE + " A check you did not run is not a check that passed.\n"            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
-            "{{review_instructions}}\n"
+            + FINDING_PATH_RULE + " A check you did not run is not a check that passed.\n"
+            + SEVERITY_RULE + " " + MARKER_RULE + "\n"
+            + PROBE_LIST_RULE
+            + "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n"
             + CORRECTION_SITES_RULE + "\n"
             + extra.get("code_reviewer", "")
@@ -1025,7 +1034,8 @@ def wire_build_loop(
             "breaks an ask in the brief is written as BLOCKING: <path>: <description> "
             + FINDING_PATH_RULE + "\n"
             + SEVERITY_RULE + " " + MARKER_RULE + "\n"
-            "{{review_instructions}}\n"
+            + PROBE_LIST_RULE
+            + "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n\n"
             + extra.get("qa_director", "")
         ),
