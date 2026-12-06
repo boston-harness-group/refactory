@@ -841,8 +841,6 @@ class AutoresearchOptimizer(Optimizer):
 
         return run
 
-    # What its renderings read again is kept for the round only (`evidence.keeping`).
-    @keeping()
     def _room(self, fixed: int) -> int:
         """``fixed`` (a call's room on a large-window model), capped by this optimizer's
         model's own window (`analysts.window_room`): a request sized to fit it, not to
@@ -852,6 +850,8 @@ class AutoresearchOptimizer(Optimizer):
         room = analysts.window_room(self._client)
         return min(fixed, room) if room else fixed
 
+    # What its renderings read again is kept for the round only (`evidence.keeping`).
+    @keeping()
     def _round_analysis(self, ctx: ProposalContext) -> dict[str, Any] | None:
         """The analysis of this proposal step, made once: keyed by the epoch, the
         generation, the edited candidate, its train records, the stage's settings and
