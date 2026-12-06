@@ -317,3 +317,62 @@ def test_the_builder_and_the_strategy_are_told_briefly():
     graph = CreateMode().build()
     assert "outcomes.not_reproducible" in graph.nodes["emit"].prompt_template
     assert '"claim":' in graph.nodes["synthesize_strategy"].prompt_template
+
+
+# ── re-run against the input copy, not the mutated worktree ─────────────────
+
+def test_rerun_uses_input_copy_when_worktree_was_patched(tmp_path):
+    """A mode patches its worktree after recording the before-check. The re-run
+    must use the immutable input copy, not the patched worktree, so the check
+    still agrees with the recorded 'claim held'.
+
+    Mutation: remove input-copy cwd substitution in _confirm → false disagreement."""
+    import sys
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "target"})
+    smoke_workdir = tmp_path / "smoke" / "abc"
+    input_copy = smoke_workdir / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "file.txt").write_text("BUG\n")
+    worktree = tmp_path / "worktrees" / "target-abc" / "run-def"
+    worktree.mkdir(parents=True)
+    (worktree / "file.txt").write_text("FIXED\n")
+    script = (f"{sys.executable} -c \"import sys, pathlib; "
+              "sys.exit(1 if 'BUG' in pathlib.Path('file.txt').read_text() else 0)\"")
+    before = outcomes.ClaimRun(
+        holds=True, detail="bug found", deterministic=True,
+        invocation={"kind": "script", "cmd": script,
+                    "cwd": str(worktree), "holds_when_exit": "nonzero"})
+    reason, advice = claim_check._confirm(ctx, before, [], "target",
+                                          smoke_workdir=smoke_workdir)
+    assert not reason, f"should agree using input copy: {reason}"
+
+
+def test_a_genuinely_false_claim_is_still_caught(tmp_path):
+    """When the claim does not hold on the original either, the re-run detects
+    the disagreement even when cwd is redirected to the input copy.
+
+    Mutation: always skip re-run → false claims pass uncaught."""
+    import sys
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "target"})
+    smoke_workdir = tmp_path / "smoke" / "abc"
+    input_copy = smoke_workdir / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "file.txt").write_text("ALL CLEAR\n")
+    worktree = tmp_path / "worktrees" / "target-abc" / "run-def"
+    worktree.mkdir(parents=True)
+    (worktree / "file.txt").write_text("ALL CLEAR\n")
+    script = (f"{sys.executable} -c \"import sys, pathlib; "
+              "sys.exit(1 if 'BUG' in pathlib.Path('file.txt').read_text() else 0)\"")
+    before = outcomes.ClaimRun(
+        holds=True, detail="claimed bug", deterministic=True,
+        invocation={"kind": "script", "cmd": script,
+                    "cwd": str(worktree), "holds_when_exit": "nonzero"})
+    reason, _advice = claim_check._confirm(ctx, before, [], "target",
+                                           smoke_workdir=smoke_workdir)
+    assert reason and "does not" in reason, f"false claim must be caught: {reason}"

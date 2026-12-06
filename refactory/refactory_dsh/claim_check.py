@@ -140,7 +140,8 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                       f"in `{knob}` holding ({why}); the sample's claim must reproduce before "
                       f"a change is evidence of anything")
         else:
-            reason, advice = _confirm(ctx, holding[0], afters, knob)
+            reason, advice = _confirm(ctx, holding[0], afters, knob,
+                                        smoke_workdir=workdir)
     receipt = {"claim": knob, "before": [str(path) for path in befores],
                "status": "finding" if reason else "pass", "advice": advice,
                **({"reason": reason} if reason else {})}
@@ -152,14 +153,23 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
 
 
 def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
-             knob: str) -> tuple[str, list[str]]:
+             knob: str, *, smoke_workdir: Path | None = None) -> tuple[str, list[str]]:
     """Run the kept checks again and compare: a mismatch is a finding; a check that cannot
-    be run again (not a test or a script, or its folder gone) is advice."""
+    be run again (not a test or a script, or its folder gone) is advice.
+
+    The before-run's cwd may point to a worktree that the agent patched after recording the
+    claim. The re-run uses the immutable input copy (``smoke_workdir/input-copies/knob-…``)
+    instead, so it reproduces the state the claim was made on."""
     if not before.deterministic or not before.invocation:
         return "", [f"the before-run of the claim in `{knob}` names no check to run again "
                     "(it is not from claim_from_tests or claim_from_script): confirm it ran"]
+    invocation = dict(before.invocation)
+    if smoke_workdir is not None:
+        input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
+        if input_copy.is_dir():
+            invocation["cwd"] = str(input_copy)
     scratch = ctx.workdir / "claim-rerun"
-    again = _rerun(before.invocation, scratch / "before")
+    again = _rerun(invocation, scratch / "before")
     if again is None:
         return "", [f"the before-run's check of the claim in `{knob}` could not be run again "
                     "(its folder is gone): confirm it ran"]
