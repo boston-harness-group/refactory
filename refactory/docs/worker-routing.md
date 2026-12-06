@@ -194,12 +194,12 @@ for Run/authoring; `resolved-profile.json` records it for optimization. Worker
 receipts under `.refactory/workers` record the requested and actual route. A
 preview is configuration evidence; the actual receipt establishes dispatch.
 
-### Example: routing design_doc to a stronger model
+### Example: routing design to a stronger model
 
 ```json
 {
   "node_routes": {
-    "design_doc": {"model": "claude-opus-4-20250514"}
+    "design": {"model": "claude-opus-4-20250514"}
   }
 }
 ```

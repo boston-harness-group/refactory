@@ -658,9 +658,9 @@ loop.
 **design-v2**: a research director chooses what has to be learned and has a
 subagent answer each question, a strategy director chooses the perspectives and
 records which asks each one covers, `synthesize_strategy` compiles them into one
-intent-faithful plan, and design-v2 adds `design_doc` — the design document the
+intent-faithful plan, and design-v2 adds `design` — the design document the
 code is written from. Research, strategy and
-design go straight to the person's gate: **no reviewer** sits between `design_doc` and
+design go straight to the person's gate: **no reviewer** sits between `design` and
 `gate_strategy`, at either scale. Two deterministic steps run there. The
 `check_design_claims` op verifies each claim in the subject-at-citation-quote format:
 that the cited path names a file (as written, or the one tracked file that ends with it,
@@ -725,7 +725,7 @@ perspectives step.
 
 **Sizing before research.** On `route_refine_design`'s `proceed` edge the change is
 sized before research, so a small fix gets a lean research plan (a refine never reaches
-it: `route_refine_design` sends a refine straight to `design_doc`). First the code is
+it: `route_refine_design` sends a refine straight to `design`). First the code is
 mapped: `build_code_graph` starts the background graph build, `await_code_graph` waits up
 to `code_graph_wait_s` for it, `fork_explore` starts `explore_code` (optional, 600 s, read
 only), which maps the code the brief names with `refactory graph query|explain|path`, or
@@ -753,9 +753,9 @@ decision; the findings stay in `research/` and `strategy/` for the design writer
 read.
 
 **Light refine.** A refine skips more than the perspectives step. `route_refine_design`,
-right after `prepare`, answers `light` on every refine and the run goes straight to `design_doc`: no research, pitfalls or strategy agent runs.
+right after `prepare`, answers `light` on every refine and the run goes straight to `design`: no research, pitfalls or strategy agent runs.
 The gate writes those steps' files and facts as "skipped" sentinels, so every later node
-finds its declared reads on both runtimes, and gives `design_doc` the pull request it
+finds its declared reads on both runtimes, and gives `design` the pull request it
 follows up as `refine_context`: its description (framed as other people's words and
 capped at 6,000 characters), and its diff stat and changed files against its base branch
 as GitHub has it now ("unavailable" when that cannot be read, never "empty"). A person's
@@ -789,7 +789,7 @@ run that can approve its own plan is not reviewed at all, so a walker run stops 
 the gate and records the visit; a headless DSH run stops and prints the steer and resume commands;
 the caller can supply the verdict up front via the ledger. Create and edit then run design mode's build loop (`build_loop.wire_build_loop`), the same nodes and ops, with a package's acceptance check (`package_check`) in place of the test command and an install in place of the pull request (`package_delivery`); docs/authoring-validation.md has the shape. Before the review fork, a **self-check** runs: an attempt's first runs the whole check once, beside an **early asks judge** that reads the diff against the brief's asks and the approved corrections, and a fix-up's runs the last failures and the tests that what the fix-up changed can break, in chunks within a time limit. The attempt's own failures and the asks the judge found not built go back to the builder together as a fix-up, amended into the same attempt, without spending an attempt or running the reviews; a failure the base shares is inherited unless the brief or a correction names it, in the self-check and in the whole check alike (docs/hardening.md, "Self-check inside the attempt"). In design mode the check runs **beside the reviews**, as a branch of the review fork, on the commit `prepare_check` settles first, reusing the first self-check's run while the attempt is unchanged, and `gate_check` routes on it after the join (docs/hardening.md, "The check beside the reviews"). Then two
 reviews (a code review and an adversarial QA pass) run **in
-parallel** and merge into one synthesis. In design, create and edit **judges decide**: a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and the synthesis and writes a JSON verdict (pass, or redo with what must be fixed). Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design_doc: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
+parallel** and merge into one synthesis. In design, create and edit **judges decide**: a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and the synthesis and writes a JSON verdict (pass, or redo with what must be fixed). Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
 overwatch reloop goes back to the emit step, not to the plan a person approved.
 
 **Core and non-core findings.** Every post-build reviewer (the two reviews, and the fast

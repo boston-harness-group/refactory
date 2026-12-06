@@ -807,7 +807,7 @@ TEMPLATE = """<!DOCTYPE html>
       <h2>design-v2</h2>
       <p class="lede"><code>default_pack/design</code> is design-v2: the same v2 head — research, strategy, a
       person's approval — but its output is a checked <strong>artifact</strong> rather than a package. The
-      <code>design_doc</code> node writes the design the code is then written from, and the check gate runs
+      <code>design</code> node writes the design the code is then written from, and the check gate runs
       <em>your</em> command to decide whether the artifact works.</p>
       <h3>The pipeline</h3>
       {design_pipeline}

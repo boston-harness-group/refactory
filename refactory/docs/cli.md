@@ -113,7 +113,7 @@ item is a note. `[x]` marks an item resolved. You may tick a box or write anythi
 block or around it: a finish changes nothing it did not decide.
 
 `refactory ceo "<brief>" --check "<command>" --refine <PR> --finish` finishes it, the way a
-person would after review. It is a light refine (no research or strategy), and design_doc
+person would after review. It is a light refine (no research or strategy), and design
 is given a short fix plan for exactly the selected items: every open item that is not a
 `judgment_call`, or those `--items qa-1,cf-2` names. `--review-comments` adds the pull
 request's reviews as usual; `--no-pr` is refused.

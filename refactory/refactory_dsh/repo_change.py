@@ -597,7 +597,7 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
     else:
         probe_instruction = ""
 
-    # Design probe instruction: for the design writer (design_doc)
+    # Design probe instruction: for the design writer (design)
     if in_worktree and located.get("worktree") and located["worktree"] != NO_WORKTREE:
         design_probe_instruction = (
             "\n## Design probe\n\n"

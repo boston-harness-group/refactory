@@ -7,7 +7,7 @@ review: read those items, fix the ones named, and push onto the same pull reques
 - **Which items.** `prepare` reads the description (`select`): the ids the
   ``finish_items`` knob names, or every open item that is not a ``judgment_call``.
 - **Light path.** It is a refine, so `route_refine_design` skips research and strategy;
-  design_doc is shown exactly the selected items (`context_block`). ``environment``
+  design is shown exactly the selected items (`context_block`). ``environment``
   items are never shown to it, nor to the builder: the run's own check re-evaluates
   them (`results`).
 - **The approval gate.** When every selected item the builder gets is concrete (a
@@ -247,20 +247,20 @@ def builder_items(found: dict[str, Any]) -> list[OpenItem]:
     return [item for item in _selected(found) if item.effective_kind != "environment"]
 
 
-#: What design_doc is told on a finish, above the items.
+#: What design is told on a finish, above the items.
 FIX_PLAN = ("This is a finish run: a truncated refine that fixes exactly the open items below, "
             "each with the evidence that it is open. Write a short fix plan: for each item, the "
             "file and function to change and the test that proves it fixed. Change nothing else.")
 
 
 def context_block(found: dict[str, Any]) -> str:
-    """The items design_doc plans for, after the pull request in its ``refine_context``."""
+    """The items design plans for, after the pull request in its ``refine_context``."""
     return ("### Open items this finish run fixes\n" + FIX_PLAN + "\n\n"
             + "\n".join(_line(item) for item in builder_items(found)) + "\n\n")
 
 
 def shown_description(body: str) -> str:
-    """A finish's pull request description as design_doc sees it: without its Open items,
+    """A finish's pull request description as design sees it: without its Open items,
     which `context_block` gives selected, and without a draft's unresolved findings."""
     from refactory_dsh.delivery import _without_draft_section
 

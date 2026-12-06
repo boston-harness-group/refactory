@@ -1,6 +1,6 @@
 """The design-document contract: what design.md must contain.
 
-Defined once; read by design_doc, gate_design_review, delivery and the audit.
+Defined once; read by design, gate_design_review, delivery and the audit.
 No split_clauses: the overwatch audit enumerates each constraint's clauses
 itself, and audit_problems checks them.
 
@@ -36,7 +36,7 @@ SITE_REVERT_EXEMPTIONS = "Site revert exemptions"
 ANTI_PATTERNS = "Anti-patterns to avoid"
 #: Added by apply_corrections when the person corrected the design at the approval gate.
 CORRECTIONS = "Corrections at approval"
-#: What design_doc must write (the light template). Every other section is optional,
+#: What design must write (the light template). Every other section is optional,
 #: and each consumer of one treats its absence as a design without it.
 REQUIRED_SECTIONS = (SUMMARY, CHANGES, TESTS)
 #: The sections a design needs to be read as a contract design (`parse`), so its
@@ -589,7 +589,7 @@ PACKAGE_WORDING = {
 
 
 def prompt_contract(wording: dict[str, str] | None = None) -> str:
-    """The text the design_doc prompt appends: the light template.
+    """The text the design prompt appends: the light template.
 
     Three sections are required; the rest are optional, and every consumer of an
     optional section treats its absence as a design without it. ``wording`` replaces the

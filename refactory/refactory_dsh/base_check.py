@@ -2725,15 +2725,16 @@ def _pytest_test_ids(root: Path, test_file: str) -> list[str]:
     except (SyntaxError, ValueError, OSError):
         return []
     ids: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name.startswith("test_"):
-                for parent in ast.walk(tree):
-                    if isinstance(parent, ast.ClassDef) and node in ast.iter_child_nodes(parent):
-                        ids.append(f"{test_file}::{parent.name}::{node.name}")
-                        break
-                else:
-                    ids.append(f"{test_file}::{node.name}")
+
+    def _visit(node: ast.AST, class_path: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                _visit(child, f"{class_path}{child.name}::" if class_path else f"{child.name}::")
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if child.name.startswith("test_"):
+                    ids.append(f"{test_file}::{class_path}{child.name}")
+
+    _visit(tree, "")
     return sorted(set(ids))
 
 
@@ -2853,7 +2854,9 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
         else:
             failing_set = set(failing_ids)
             all_ids = _pytest_test_ids(attempt_path, tf) if runner == "pytest" else []
-            all_ids_set = set(all_ids) | failing_set
+            parametrized_bases = {aid for aid in all_ids
+                                 if any(fid.startswith(aid + "[") for fid in failing_set)}
+            all_ids_set = (set(all_ids) - parametrized_bases) | failing_set
             tests = [{"name": t, "on_base": "fail" if t in failing_set else "pass",
                        "guarding": t in failing_set}
                       for t in sorted(all_ids_set)]

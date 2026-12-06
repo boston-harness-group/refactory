@@ -143,10 +143,10 @@ runs the tests its change touches and the brief's own example as often as it nee
 leaving the full suite to the check, and the runtime writes `emit.txt` from the clone's
 diff. The clone is prepared once per run
 and installs again only when the manifests change. See docs/hardening.md, "Agent
-workspaces". Design's emit prompt no longer names the builder probe; `design_doc` still
+workspaces". Design's emit prompt no longer names the builder probe; `design` still
 uses it (`--command`), below.
 
-The `design_doc` worker can also probe the current codebase
+The `design` worker can also probe the current codebase
 via `--command` (no `--emission`), to verify mechanisms the design relies on.
 The probe runs at the run's base (no candidate emission), with the same isolation
 guarantees: throwaway standalone clone, hooks off, isolated HOME/DSH_HOME, deleted
@@ -184,7 +184,7 @@ refused.
 
 ## Design-document contract
 
-The design_doc node writes `design.md` to a light template (`design_contract.prompt_contract`). Three sections are required, after an H1 heading that says what the change does (never the run name or artifact name):
+The design node writes `design.md` to a light template (`design_contract.prompt_contract`). Three sections are required, after an H1 heading that says what the change does (never the run name or artifact name):
 
 1. **`## Summary`** — the problem and the change, in two to four sentences.
 2. **`## Changes`** — one bullet per file the change adds or modifies, and what changes in it. This is the one section the build cannot proceed without.
@@ -208,19 +208,19 @@ Every other section is **optional**, and every consumer of one treats its absenc
 
 **Citation format for claims about existing code:** Use the subject-at-citation-quote form: `` `name()` at `path/to/file.py:42`: `def name(self):` ``. The subject (the backtick span before `at`) names the function, attribute or class the claim is about; the quote (the backtick span after `:`) is the line content at that position. This form is mechanically checked by `check_design_claims`. Bare citations without a quoted line (for files being added, or site markers) are not claims and are not checked by the claims checker. Site markers are accepted in bare, bold, backtick-wrapped, and colon-description forms (`[changed]`, `**[changed]**`, `` `[changed]` ``, `[changed: description]`), with the bare form as canonical; `[new]` is treated as equivalent to `changed`, and a colon description is carried into the PR body's "Changes" for a file no `## Changes` bullet describes.
 
-**Before the design gate (one design pass):** No reviewer sits between `design_doc` and the person's gate. A deterministic `check_design_claims` op verifies each claim in the subject-at-citation-quote format: that the cited path names a file (as written, or the one tracked file that ends with it; a path that is absolute, holds `..`, or is a symlink out of the checkout names none), that the quoted line is within ±20 lines of the citation (with the note "cited N, found at M" when it drifted; a quote with "…" or "..." matches where its parts appear in order within the cited lines plus two, at most fifteen, and its first part must hold a word, not only punctuation), and that named identifiers from the claim's subject are present (Python via `ast`, TypeScript via word-boundary search). It never sends the design back: what it cannot confirm is an unverified claim, listed first on the approval card. `gate_design_review` sends a design back to `design_doc` only when `## Changes` is missing or empty, at most `design_review_attempts` times (default 1). Every other finding is listed as advisory at the person's gate: a missing `## Summary` or `## Tests`, a citation past the end of its file, a quotation the brief does not contain, a rule site marked `[left]` without a reason or with no marker, and a title that is the run name. It never reads a review.
+**Before the design gate (one design pass):** No reviewer sits between `design` and the person's gate. A deterministic `check_design_claims` op verifies each claim in the subject-at-citation-quote format: that the cited path names a file (as written, or the one tracked file that ends with it; a path that is absolute, holds `..`, or is a symlink out of the checkout names none), that the quoted line is within ±20 lines of the citation (with the note "cited N, found at M" when it drifted; a quote with "…" or "..." matches where its parts appear in order within the cited lines plus two, at most fifteen, and its first part must hold a word, not only punctuation), and that named identifiers from the claim's subject are present (Python via `ast`, TypeScript via word-boundary search). It never sends the design back: what it cannot confirm is an unverified claim, listed first on the approval card. `gate_design_review` sends a design back to `design` only when `## Changes` is missing or empty, at most `design_review_attempts` times (default 1). Every other finding is listed as advisory at the person's gate: a missing `## Summary` or `## Tests`, a citation past the end of its file, a quotation the brief does not contain, a rule site marked `[left]` without a reason or with no marker, and a title that is the run name. It never reads a review.
 
 **Probe evidence in claims (dm-133):** A claim line can carry an inline `(probe <id>: <status>)` annotation, where `<id>` is the 12-hex-char probe identifier returned by `run_design_probe` and written to `probes.jsonl`. `check_design_claims` verifies that the cited id exists in `probes.jsonl` with the stated status; an unknown id or a mismatched status is an unverified claim. Probe evidence supplements but never replaces static checks: a static mismatch with a valid probe annotation is still unverified. The `design_probe_instruction` fact is injected by `steering.for_run` into the structurally identified design writer — an agent whose output a person's gate reads, checked by a step between it and the gate that sends it back (found by graph pattern match, not mode names) — so this applies to both runtimes (DSH and the walker).
 
-### Routing design_doc to a stronger model
+### Routing design to a stronger model
 
-`design_doc` uses the default `ceo` role. To route it to a stronger model, use
+`design` uses the default `ceo` role. To route it to a stronger model, use
 `node_routes` in `refactory.workers.json`:
 
 ```json
 {
   "node_routes": {
-    "design_doc": {"model": "claude-opus-4-20250514"}
+    "design": {"model": "claude-opus-4-20250514"}
   }
 }
 ```

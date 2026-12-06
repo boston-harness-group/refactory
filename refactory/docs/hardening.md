@@ -184,7 +184,7 @@ The emit prompt's "do not apply or test your change anywhere", which the emissio
 builders carried, existed because direct edits to the worktree bypass materialise and
 the check; every shipped builder now works in a workspace. The builder probe gave design's builder a safe way to test
 before its workspace did; its prompt no longer names it. Since dm-133, the probe is
-also available to `design_doc` via `--command` (no `--emission`); the clone
+also available to `design` via `--command` (no `--emission`); the clone
 runs at the run's base with `emission=None`, and the same isolation guarantees
 apply:
 
@@ -749,7 +749,7 @@ serialized. Verified both ways — restoring the hardcoded `fn` fails the first.
 
 ## 10. Planning steps changed the person's git hooks (#347)
 
-**What happened.** In a design run, while `design_doc` ran, an install in the
+**What happened.** In a design run, while `design` ran, an install in the
 run's worktree re-ran the repository's `lefthook install` postinstall. The hooks
 in `.git/hooks/` (pre-commit, pre-merge-commit, pre-push) are shared by every
 worktree of the repository, so the person's checkout changed before anything was
@@ -769,7 +769,7 @@ reported the change only at materialise, 45 minutes later.
    the step.
 3. **Planning guard.** Design's `prepare_design` passes its planning steps
    (`research_director`, `pitfalls_researcher`, `strategy_director`,
-   `synthesize_strategy`, `design_doc`) to `repo_change.locate` as
+   `synthesize_strategy`, `design`) to `repo_change.locate` as
    `output_only`, which merges them
    with `OUTPUT_ONLY = ("emit",)` at `target_guard.record`. The watch/strayed
    bracket that catches emit editing the target now catches a planning step
@@ -1078,7 +1078,7 @@ unchanged.
 
 **What the issue is.** A post-build reviewer finding that cites only a run document (e.g. `design.md`) sends the run back to `emit`, which cannot change that file. The run produces an empty attempt, which `#369` refuses. The run must be stopped and replayed by hand. b24ar_hooks_refine's attempt 2 was blocked this way: all three reviews cited design.md's backtick-wrapped markers as their only finding, the code itself was complete.
 
-**The rule.** A finding blocks only when the step it is sent back to can fix it. Post-build gate evaluators classify each blocking finding by the structured form `<path>: <text>` at its start. When that path matches a file declared in a node's `writes` (from `.refactory/declarations.json`), the finding is about a run document and is downgraded to a non-blocking note naming the owning step. Every other finding — free-form text, or a path not in any node's `writes` — stays blocking. A finding like `BLOCKING: the change does not implement design.md's Rule 2` stays blocking because it does not start with a structured path; a finding like `BLOCKING: design.md: site markers are in backticks` is downgraded because `design.md` is declared in `design_doc`'s writes.
+**The rule.** A finding blocks only when the step it is sent back to can fix it. Post-build gate evaluators classify each blocking finding by the structured form `<path>: <text>` at its start. When that path matches a file declared in a node's `writes` (from `.refactory/declarations.json`), the finding is about a run document and is downgraded to a non-blocking note naming the owning step. Every other finding — free-form text, or a path not in any node's `writes` — stays blocking. A finding like `BLOCKING: the change does not implement design.md's Rule 2` stays blocking because it does not start with a structured path; a finding like `BLOCKING: design.md: site markers are in backticks` is downgraded because `design.md` is declared in `design`'s writes.
 
 **Owner derivation.** Owners are derived from the running graph's node `writes` declarations in `.refactory/declarations.json`, not from a hard-coded map. This holds for any graph: design, create, edit, refine, and a user's own mode with its own documents. A path no node writes is not a run document. `_run_doc_owners()` in `create_ops.py` builds the mapping at gate time.
 
@@ -1087,7 +1087,7 @@ unchanged.
 **Which gates enforced this.**
 
 - **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`, now deleted) enforced this. Both called `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
-- **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design_doc` only when `design.md` has no `## Changes`.
+- **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design` only when `design.md` has no `## Changes`.
 - **`check_artifact`** (`design_ops.py`) does not need it — its findings come from test runner output (assertion errors, test names), not from free-form review text parsed by `blocking_findings()`.
 
 **Held by (until C36, tests deleted with the code).** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
@@ -3222,9 +3222,9 @@ and in both of the CLI's prints when a run stops at a user gate.
 A design-mode refine (`--refine <PR>`) follows up an open pull request.  The
 `route_refine_design` gate skips the
 research, pitfalls and strategy phases and goes from `prepare` straight to
-`design_doc`.  The gate writes sentinel facts and files — research, pitfalls,
+`design`.  The gate writes sentinel facts and files — research, pitfalls,
 strategy_plan, strategy — so every downstream node finds its declared inputs on
-disk on the spine, and gives `design_doc` the pull request as `refine_context`:
+disk on the spine, and gives `design` the pull request as `refine_context`:
 its description, framed as other people's words and capped at 6,000
 characters, and its diff stat and changed files from where its head left its
 base branch, with the base read from GitHub by URL (never from a
@@ -3245,7 +3245,7 @@ reached.
 
 If the person reloops at `gate_strategy`, the existing reloop edge goes to
 `synthesize_strategy`, which gets the pull request block as its
-`strategy_plan` along with the person's note.  The run reaches `design_doc`,
+`strategy_plan` along with the person's note.  The run reaches `design`,
 which still gets `refine_context`, and the gate again, without running
 research, pitfalls or `strategy_director`.
 
@@ -3469,11 +3469,11 @@ build-loop limit and ended with nothing delivered:
 On full runs b39a, b39b, b40a and b41a (2026-10-24/25) the design phase took 81–87
 minutes, against a target of about 35–40 (and under 10–15 for a small change).
 
-- `design_doc` was written three or four times, about 32–35 minutes. `check_design_claims`
+- `design` was written three or four times, about 32–35 minutes. `check_design_claims`
   sent it back for a line that had drifted ("quote not found near line 940 … found at
   line 944"), for a quote with "…" in it, and for an ambiguous bare file name
   ("run.py is ambiguous"): 13–33 minutes per run.
-- The design-review agent took 9–23 minutes per round, and the `design_doc` rewrite its
+- The design-review agent took 9–23 minutes per round, and the `design` rewrite its
   BLOCKING findings triggered made it 38–54 minutes per full run. It still missed what
   the person at the gate had to correct.
 
@@ -3483,11 +3483,11 @@ Design mode's design phase now runs the same pattern: research, strategy and
 design go straight to the person's gate, and that gate is the design check.
 
 - **No design reviewer.** The `design_review` agent node and the `route_design_review`
-  gate are removed, not renamed: `design_doc → check_design_claims → gate_design_review →
+  gate are removed, not renamed: `design → check_design_claims → gate_design_review →
   gate_strategy` at every scale. A reviewer that cost 9–23 minutes a round and still
   missed what the person corrected was not earning its place before a person who reads
   the design anyway.
-- **A light template.** `design_doc` must write `## Summary`, `## Changes` (one bullet
+- **A light template.** `design` must write `## Summary`, `## Changes` (one bullet
   per file and what changes) and `## Tests` (repo-relative ids and what each proves);
   `apply_corrections` adds `## Corrections at approval`. Every other section is optional,
   and every consumer of one treats its absence as a design without it
@@ -3560,7 +3560,7 @@ The gates and the claims check are Python on both runtimes; the spine runs each 
 `python -m refactory_dsh.run`. Each node declares the facts it sets: `claims_check` and
 `claims_check_feedback` (`check_design_claims`), `research_advisory` and
 `pitfalls_advisory` (the two research gates). The design probe still reaches
-`design_doc`: `steering.design_probe_steps` finds the writer whose output a person's gate
+`design`: `steering.design_probe_steps` finds the writer whose output a person's gate
 reads and a check between it and its reloop gate reads too, so it needs no reviewer.
 The probe's call-site review line (`design_probe_review`) went with the reviewer.
 

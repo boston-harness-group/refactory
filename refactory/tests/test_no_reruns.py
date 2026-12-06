@@ -465,6 +465,54 @@ def test_all_non_guarding_file_still_works(tmp_path):
     assert all(t["on_base"] == "pass" for t in entry["tests"])
 
 
+def test_nested_class_test_gets_full_class_path(tmp_path):
+    """A test inside a nested class gets the full Outer::Inner::test_x id, not just Inner::test_x."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_nested.py": (
+                      "import tool\n\n"
+                      "class TestOuter:\n"
+                      "    class TestInner:\n"
+                      "        def test_deep(self):\n"
+                      "            assert tool.V == 2\n\n"
+                      "    def test_shallow(self):\n"
+                      "        assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    entry = record["results"][0]
+    by_name = {t["name"]: t for t in entry["tests"]}
+    assert "tests/test_nested.py::TestOuter::TestInner::test_deep" in by_name, \
+        f"expected full class path, got {list(by_name)}"
+    assert by_name["tests/test_nested.py::TestOuter::TestInner::test_deep"]["guarding"] is True
+    assert "tests/test_nested.py::TestOuter::test_shallow" in by_name
+    assert "tests/test_nested.py::TestInner::test_deep" not in by_name, \
+        "inner-only class path should not appear"
+
+
+def test_parametrized_test_counted_correctly(tmp_path):
+    """A parametrized test that partially fails on base counts each param instance."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_param.py": (
+                      "import pytest, tool\n\n"
+                      "@pytest.mark.parametrize('x', [1, 2])\n"
+                      "def test_check(x):\n"
+                      "    assert x == tool.V\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] >= 1
+    entry = record["results"][0]
+    names = [t["name"] for t in entry["tests"]]
+    assert any("[" in n for n in names), f"parametrized ids should have brackets, got {names}"
+    assert not any(n == "tests/test_param.py::test_check" for n in names), \
+        "bare function name should not appear alongside parametrized instances"
+
+
 # ── 5. the check copy is prepared once per commit ─────────────────────────────
 
 def test_the_check_copy_is_prepared_once_for_the_check_and_its_targeted_reruns(tmp_path):
