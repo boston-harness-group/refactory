@@ -10228,7 +10228,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is installed with known issues in the README, unless a conflict blocks it",
       "role": "ceo"
     },
     {
@@ -10237,7 +10237,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed; a draft with safety findings halts for person approval; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -11032,7 +11032,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "449d27c1c03d7e1d079a443c14d028ede16baa54c8e65319a4a53d99987a416e"
+    "reviewed_schema": "0e5fd76de54e957b505d943a91fee69d47b4c1dc99a0bf586f504c31a4dd6a2e"
   }
 }
 ```
@@ -11338,7 +11338,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is installed with known issues in the README, unless a conflict blocks it",
       "role": "ceo"
     },
     {
@@ -11347,7 +11347,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed; a draft with safety findings halts for person approval; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -11809,7 +11809,7 @@ Build a small reusable package with a strategist, a workspace coder and focused 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "05b5f1af0a3f73a94a62d84c2eeea190a4fe977af41b66c3dfb7fa52efbdfc23"
+    "reviewed_schema": "e5335b5bbcb8d5a12084d0f3078cf5cd53cfdc978ae1b4c35b8dd12e6e24631f"
   }
 }
 ```
@@ -14340,7 +14340,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is installed with known issues in the README, unless a conflict blocks it",
       "role": "ceo"
     },
     {
@@ -14349,7 +14349,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed; a draft with safety findings halts for person approval; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -15144,7 +15144,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "524058964afdbf41db474f317490da4597468bcf63f129bab116c2471994e2a7"
+    "reviewed_schema": "fa8476558167ca0df39ad95c9ad6b88e83ca8f68967a5d70f6d2312f93eac1b6"
   }
 }
 ```
@@ -15366,7 +15366,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is installed with known issues in the README, unless a conflict blocks it",
       "role": "ceo"
     },
     {
@@ -15375,7 +15375,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed; a draft with safety findings halts for person approval; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -15781,7 +15781,7 @@ Revise a small mode package with a workspace coder that starts from its files, t
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "aae4f0564cdfe2e7f5583ae8459630c45cc76c06397b092e4671e2f395ae0b6c"
+    "reviewed_schema": "9a44a64a940c9327e232d5500dcda977c90dd6c4f1a1ee09e225b81d79a85f6e"
   }
 }
 ```
