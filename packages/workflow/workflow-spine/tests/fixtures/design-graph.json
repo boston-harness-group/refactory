@@ -195,6 +195,10 @@
       "max_iterations": 45,
       "_type": "GateNode"
     },
+    "prepare_research": {
+      "id": "prepare_research",
+      "_type": "FnNode"
+    },
     "presize_scale": {
       "id": "presize_scale",
       "_type": "FnNode"
@@ -407,18 +411,18 @@
     },
     {
       "source": "gate_pitfalls",
-      "target": "research_director",
+      "target": "prepare_research",
+      "condition": "reloop"
+    },
+    {
+      "source": "gate_research",
+      "target": "prepare_research",
       "condition": "reloop"
     },
     {
       "source": "gate_research",
       "target": "record_pitfalls",
       "condition": "proceed"
-    },
-    {
-      "source": "gate_research",
-      "target": "research_director",
-      "condition": "reloop"
     },
     {
       "source": "gate_strategy",
@@ -486,8 +490,13 @@
       "condition": "draft"
     },
     {
-      "source": "presize_scale",
+      "source": "prepare_research",
       "target": "research_director",
+      "condition": null
+    },
+    {
+      "source": "presize_scale",
+      "target": "prepare_research",
       "condition": null
     },
     {
@@ -557,7 +566,7 @@
     },
     {
       "source": "scope_reloop",
-      "target": "research_director",
+      "target": "prepare_research",
       "condition": "research"
     },
     {
@@ -577,7 +586,7 @@
     },
     {
       "source": "widen_research",
-      "target": "research_director",
+      "target": "prepare_research",
       "condition": "reloop"
     },
     {
