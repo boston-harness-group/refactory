@@ -868,7 +868,9 @@ Running code we did not write.
 | class | `SandboxResult` | `(ok: 'bool', payload: 'dict[str, Any]' = <factory>, returncode: 'int' = 0, stdout: 'str' = '', stderr: 'str' = '', timed_out: 'bool' = False, timeout_s: 'int \| None' = None, elapsed_s: 'float \| None' = None, progress: 'dict[str, Any]' = <factory>, prep_failure: 'dict[str, Any] \| None' = None, cwd_outside: 'str \| None' = None, change_caused_prep: 'dict[str, Any] \| None' = None, timeout_kind: 'str \| None' = None, output_bytes: 'int \| None' = None) -> None` |
 | function | `ast_check` | `(name: 'str', project: 'Path \| None' = None) -> 'list[str]'` |
 | function | `describe_package` | `(name: 'str', *, project: 'Path \| None' = None, include_contracts: 'bool' = False, **kwargs: 'Any') -> 'SandboxResult'` |
+| function | `drop_credentials` | `(env: 'dict[str, str]') -> 'dict[str, str]'` |
 | function | `git_config_env` | `(source: 'dict[str, str]', kept: 'dict[str, str]') -> 'dict[str, str]'` |
+| function | `is_credential_name` | `(name: 'str') -> 'bool'` |
 | function | `is_secret` | `(name: 'str') -> 'bool'` |
 | function | `is_signal_crash` | `(result: 'SandboxResult') -> 'tuple[bool, str]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
@@ -894,7 +896,9 @@ Running code we did not write.
 - **`SandboxResult`** — What a sandboxed run produced.
 - **`ast_check`** — Everything wrong with a package that can be seen without importing it.
 - **`describe_package`** — A package's manifest and mode ids, read without importing it here.
+- **`drop_credentials`** — Return *env* without credential-like entries or URL-embedded passwords.
 - **`git_config_env`** — ``kept`` with git's environment configuration whole or not at all (C63).
+- **`is_credential_name`** — Whether ``name`` is a credential-like environment variable.
 - **`is_secret`** — Whether an environment name looks like a credential, which a sandboxed run never sees.
 - **`is_signal_crash`** — Whether a sandbox result is a signal crash that survived run_command's retry.
 - **`main`** — ``python -m refactory_dsh.sandbox --ast <pkg> | --smoke <pkg>/<mode>``.
