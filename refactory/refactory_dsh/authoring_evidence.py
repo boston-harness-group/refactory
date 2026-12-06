@@ -1773,7 +1773,7 @@ def restore_receipts(ctx: Any) -> list[str]:
             continue
         copy = history / name
         if copy.is_file() and hashlib.sha256(copy.read_bytes()).hexdigest() == expected:
-            ctx.write_text(name, copy.read_text())
+            path.write_text(copy.read_text())
             restored.append(name)
     return restored
 

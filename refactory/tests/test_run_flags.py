@@ -54,11 +54,10 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--omit-steering": (False, ["--omit-steering"]),
     "--unverified-ok": (False, ["--unverified-ok"]),
     "--network": (False, ["--network"]),
-    "--source-project": (False, ["--source-project", "/tmp/proj"]),
-    "--repair-attempts": (False, ["--repair-attempts", "1"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
-REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both"}
+REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both",
+           "--source-project": "both", "--repair-attempts": "both"}
 
 
 def _shared_options() -> set[str]:

@@ -229,7 +229,7 @@ def test_a_native_backend_runs_under_its_own_sandbox_with_its_own_login(tmp_path
 
 def test_a_client_that_cannot_run_in_a_workspace_is_refused(tmp_path):
     class TextOnly:
-        def complete(self, prompt, *, system="", workdir=None, **_kw):
+        def complete(self, prompt, *, system="", workdir=None):
             return "an answer"
 
     workdir = tmp_path / "run"
