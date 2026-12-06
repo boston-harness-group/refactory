@@ -421,6 +421,50 @@ def test_a_timed_out_run_that_named_failures_is_not_kept(tmp_path, monkeypatch):
     assert not (fx.ctx.workdir / base_check.GUARDEDNESS_CACHE_FILE).exists()
 
 
+def test_mixed_guarding_and_non_guarding_reports_each_test(tmp_path):
+    """A file with 3 tests, 1 guarding (fails on base) and 2 non-guarding (pass on base),
+    reports all 3 individually with correct on_base outcome."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_mix.py": ("import tool\n\n"
+                                        "def test_guards():\n    assert tool.V == 2\n\n"
+                                        "def test_passes_a():\n    assert True\n\n"
+                                        "def test_passes_b():\n    assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] == 1
+    assert s["not_guarding"] == 2
+    assert s["total_new_tests"] == 3
+    entry = record["results"][0]
+    by_name = {t["name"]: t for t in entry["tests"]}
+    assert by_name["tests/test_mix.py::test_guards"]["guarding"] is True
+    assert by_name["tests/test_mix.py::test_guards"]["on_base"] == "fail"
+    assert by_name["tests/test_mix.py::test_passes_a"]["guarding"] is False
+    assert by_name["tests/test_mix.py::test_passes_a"]["on_base"] == "pass"
+    assert by_name["tests/test_mix.py::test_passes_b"]["guarding"] is False
+
+
+def test_all_non_guarding_file_still_works(tmp_path):
+    """A file where every test passes on the base reports all tests as non-guarding."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tests/test_pass.py": ("def test_a():\n    assert True\n\n"
+                                         "def test_b():\n    assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] == 0
+    assert s["not_guarding"] == 2
+    assert s["total_new_tests"] == 2
+    entry = record["results"][0]
+    assert all(not t["guarding"] for t in entry["tests"])
+    assert all(t["on_base"] == "pass" for t in entry["tests"])
+
+
 # ── 5. the check copy is prepared once per commit ─────────────────────────────
 
 def test_the_check_copy_is_prepared_once_for_the_check_and_its_targeted_reruns(tmp_path):

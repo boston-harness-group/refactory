@@ -20,6 +20,7 @@ environment cannot be prepared, the run stops as unavailable.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -2697,7 +2698,8 @@ def compute_test_guardedness(
         if entry.get("file_level") == "cannot_run_on_base":
             cannot_run += 1
         elif entry.get("tests"):
-            guarding += len(entry["tests"])
+            guarding += sum(1 for t in entry["tests"] if t.get("guarding"))
+            not_guarding += sum(1 for t in entry["tests"] if not t.get("guarding"))
         elif entry.get("guarding"):
             guarding += 1
         else:
@@ -2713,6 +2715,26 @@ def compute_test_guardedness(
             "total_new_tests": guarding + not_guarding + cannot_run,
         },
     }
+
+
+def _pytest_test_ids(root: Path, test_file: str) -> list[str]:
+    """The pytest-style IDs (``file::name``) of the test functions defined in ``test_file``."""
+    path = root / test_file
+    try:
+        tree = ast.parse(path.read_text(errors="replace"), filename=str(path))
+    except (SyntaxError, ValueError, OSError):
+        return []
+    ids: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test_"):
+                for parent in ast.walk(tree):
+                    if isinstance(parent, ast.ClassDef) and node in ast.iter_child_nodes(parent):
+                        ids.append(f"{test_file}::{parent.name}::{node.name}")
+                        break
+                else:
+                    ids.append(f"{test_file}::{node.name}")
+    return sorted(set(ids))
 
 
 def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, runner: str,
@@ -2815,7 +2837,7 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
     # Build the guardedness record (correction 4: distinguish import errors)
     records: dict[str, dict] = {}
     for tf in new_test_files:
-        tests_in_file = sorted(
+        failing_ids = sorted(
             f for f in base_failures
             if f.startswith(tf + "::") or f.startswith(tf + " > ")
         )
@@ -2823,21 +2845,21 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
             e.startswith(tf) or e.endswith("/" + tf)
             for e in collection_errors
         )
-        if has_collection_error and not tests_in_file:
-            # The test cannot be collected or imported on the base (correction 4):
-            # reported as "cannot run on the base", not evidence of guarding.
+        if has_collection_error and not failing_ids:
             records[tf] = {"file": tf, "tests": [], "file_level": "cannot_run_on_base",
                            "guarding": False}
-        elif tests_in_file:
-            # Assertion-level failures: real evidence of guarding
-            records[tf] = {"file": tf, "tests": [
-                {"name": t, "on_base": "fail", "guarding": True} for t in tests_in_file]}
-        elif not test_result.ok and not has_collection_error:
-            # The test file failed but we can't parse which tests
-            # Fall back to file-level assessment
+        elif not test_result.ok and not failing_ids and not has_collection_error:
             records[tf] = {"file": tf, "tests": [], "file_level": "fail", "guarding": True}
         else:
-            records[tf] = {"file": tf, "tests": [], "file_level": "pass", "guarding": False}
+            failing_set = set(failing_ids)
+            all_ids = _pytest_test_ids(attempt_path, tf) if runner == "pytest" else []
+            all_ids_set = set(all_ids) | failing_set
+            tests = [{"name": t, "on_base": "fail" if t in failing_set else "pass",
+                       "guarding": t in failing_set}
+                      for t in sorted(all_ids_set)]
+            has_guarding = bool(failing_set)
+            records[tf] = {"file": tf, "tests": tests,
+                           **({"file_level": "pass", "guarding": False} if not has_guarding else {})}
     # A failure that named no test may be the environment's, not the file's: not kept.
     keep = keep and not any(r.get("file_level") == "fail" for r in records.values())
     return records, keep
