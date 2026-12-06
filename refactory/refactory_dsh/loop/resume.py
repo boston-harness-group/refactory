@@ -55,6 +55,7 @@ from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
 from refactory_dsh.loop.config import JOURNAL, LoopConfig, LoopError, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS, _item_sources
+from refactory_dsh.loop.evaluate import _other_value
 
 
 def _selection_warning_fields(warning: str) -> dict[str, str]:
@@ -64,9 +65,6 @@ def _selection_warning_fields(warning: str) -> dict[str, str]:
     if warning == NO_DATA_ITEMS:
         return {"note": warning}
     return {"warning": warning}
-
-from refactory_dsh.loop.evaluate import _other_value
-
 
 
 class _ResumeMixin:
