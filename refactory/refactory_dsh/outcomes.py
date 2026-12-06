@@ -227,15 +227,33 @@ class ScriptOutcome:
         return f"exited {self.returncode}" + (" on purpose" if self.failed_on_purpose else "")
 
 
+def _strip_pytest_prefix(args: Sequence[str]) -> list[str]:
+    """Strip a ``python -m pytest`` or ``python<X> -m pytest`` prefix from ``args`` when
+    present: ``run_tests`` already prepends ``python -m pytest``, and passing the person's
+    full test command (e.g. ``shlex.split("python -m pytest tests/ -v")``) would double-wrap
+    it, making pytest treat ``python`` as a path argument."""
+    cleaned = [str(a) for a in args]
+    if len(cleaned) >= 3:
+        base = os.path.basename(cleaned[0])
+        if re.match(r"python[\w.]*$", base) and cleaned[1] == "-m" and cleaned[2] == "pytest":
+            return cleaned[3:]
+    return cleaned
+
+
 def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None = None,
               *, python: str | None = None, judge: Sequence[str] | None = None,
               inactivity_s: int | None = None) -> TestOutcome:
     """Run ``python -m pytest <args>`` in ``cwd`` and classify every test (module docstring).
 
+    ``args`` are pytest arguments (paths, flags, node ids), not a full command: this
+    function already prepends ``python -m pytest``. A ``python ... -m pytest`` prefix in
+    ``args`` is stripped so a caller that passes the person's whole test command still works.
+
     ``judge`` lists the node ids, files or folders (relative to ``cwd``) the verdict is
     about; every test counts when it is None. ``python`` is the interpreter that has
     pytest and the target's dependencies (this one unless given); ``env`` is added to this
     process's environment. Never raises on what the tests do."""
+    args = _strip_pytest_prefix(args)
     report_dir = Path(tempfile.mkdtemp(prefix="refactory-outcomes-"))
     report = report_dir / "report.xml"
     try:

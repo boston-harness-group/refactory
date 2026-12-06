@@ -138,5 +138,14 @@ case "$kind" in
         exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
             bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$root" "$@"
         fail "cannot make the command's namespaces" ;;
+    landlock-restrict)
+        # Landlock layer only (no user namespaces): a second ruleset that omits /tmp
+        # intersects with DSH's outer layer, blocking /tmp writes with EPERM while the
+        # run folder ($root) and its $TMPDIR stay writable. Sockets and credentials need
+        # mount namespaces and are not covered here; credential variables are still dropped.
+        [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
+        for name in $(dropped); do unset "$name"; done
+        exec "$landlock" --ro / --rw /dev/null --rw "$root" -- "$@"
+        fail "cannot start the Landlock launcher" ;;
     *) fail "unknown runner $kind" ;;
 esac

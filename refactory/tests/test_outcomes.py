@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from refactory_dsh import activity, outcomes
-from refactory_dsh.outcomes import run_script, run_tests
+from refactory_dsh.outcomes import _strip_pytest_prefix, run_script, run_tests
 
 
 def _project(tmp_path: Path, **files: str) -> Path:
@@ -530,3 +530,29 @@ def test_an_abnormal_pytest_exit_is_a_crash(tmp_path):
     fake.chmod(0o755)
     outcome = run_tests(["test_p.py"], cwd=repo, python=str(fake))
     assert "Exit7" in [c["type"] for c in outcome.crashed]
+
+
+# ── _strip_pytest_prefix: a full test command passed to run_tests (D1 wave 8) ───────
+
+
+@pytest.mark.parametrize("args, expected", [
+    (["python", "-m", "pytest", "tests/", "-v"], ["tests/", "-v"]),
+    (["python3.11", "-m", "pytest", "tests/"], ["tests/"]),
+    (["/usr/bin/python", "-m", "pytest", "tests/"], ["tests/"]),
+    (["/venv/bin/python3", "-m", "pytest", "-x"], ["-x"]),
+    (["tests/", "-v"], ["tests/", "-v"]),
+    (["-p", "no:cacheprovider", "tests/"], ["-p", "no:cacheprovider", "tests/"]),
+    (["python", "-m", "pytest"], []),
+    (["python", "-v"], ["python", "-v"]),
+    (["python", "-m", "unittest"], ["python", "-m", "unittest"]),
+])
+def test_strip_pytest_prefix_removes_python_m_pytest_and_nothing_else(args, expected):
+    assert _strip_pytest_prefix(args) == expected
+
+
+def test_a_full_test_command_passed_to_run_tests_still_works(tmp_path):
+    """D1 wave 8: the builder passed the person's full test command to run_tests, causing
+    pytest to treat 'python' as a path argument. run_tests now strips that prefix."""
+    repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
+    outcome = run_tests(["python", "-m", "pytest", "test_a.py"], cwd=repo)
+    assert outcome.all_passed, outcome.summary

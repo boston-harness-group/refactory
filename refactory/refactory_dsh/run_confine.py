@@ -20,9 +20,11 @@ model through the same call (`model.DshModelClient.complete`, from the spine's
   still read them: that needs read confinement, which is later work.
 - **A temporary folder of its own**: ``TMPDIR`` and the package caches (pip, uv, npm, pnpm,
   ``XDG_CACHE_HOME``) point inside the run, so installs work, from a cold cache. Under
-  bubblewrap ``/tmp`` is the command's own; under Landlock and Seatbelt the host's ``/tmp``
-  stays writable, and only ``TMPDIR`` steers a tool away from it (`reach_scan` reports a
-  ``/tmp`` path an agent names).
+  bubblewrap ``/tmp`` is the command's own; under Landlock a second Landlock layer blocks
+  ``/tmp`` writes with EPERM (the full shield with user namespaces gives an ephemeral
+  ``/tmp``; the ``landlock-restrict`` fallback achieves the same through Landlock layer
+  intersection); under Seatbelt the host's ``/tmp`` stays writable, and only ``TMPDIR``
+  steers a tool away from it (`reach_scan` reports a ``/tmp`` path an agent names).
 
 Where nothing can confine the agent (no runner on the machine, or a worker backend that
 brings its own settings) it runs with full access, said in one line. Network is off for
@@ -397,6 +399,13 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     known socket files and the person's credentials, drops credential variables, and makes
     the run's .refactory read only. Under bubblewrap it adds those to bubblewrap's profile;
     under Landlock, which governs none of them, it needs unprivileged user namespaces.
+
+    Without user namespaces, the full shield is unavailable but a Landlock-only restriction
+    still blocks ``/tmp`` writes: a second Landlock layer that grants only the run folder
+    intersects with DSH's outer layer (which grants the workspace and ``/tmp``), so the
+    effective writable set is the run folder alone. Sockets, credentials and PID isolation
+    need mount namespaces and are not covered in this case; credential environment variables
+    are still dropped. Both runtimes reach here through the same ``DshModelClient`` path.
     """
     import sys
 
@@ -404,10 +413,6 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         return None, f"no socket shield on {sys.platform}"
     launcher = "-"
     if kind == "landlock":
-        if not _user_namespaces():
-            return None, ("Landlock cannot stop a command reaching sockets outside the run (tmux's, "
-                          "ssh-agent's, docker's), and this machine allows no unprivileged user "
-                          "namespace to hide them")
         from refactory_dsh.paths import dsh_root
         from refactory_dsh.workspace import _landlock_launcher
 
@@ -415,6 +420,13 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         if found is None:
             return None, "DSH's Landlock launcher is not installed"
         launcher = str(found)
+        if not _user_namespaces():
+            # No mount/PID/network namespace, but Landlock layers intersect: a second
+            # ruleset that omits /tmp makes /tmp writes fail with EPERM, while $TMPDIR
+            # (inside the run) stays writable. Covers both runtimes (spine and walker).
+            script = Path(__file__).with_name("run_shield.sh")
+            return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
+                    launcher, str(os.getuid()), str(os.getgid()), ":", ":", "none"), ""
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
     import shutil

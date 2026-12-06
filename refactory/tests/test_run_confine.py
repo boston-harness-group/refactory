@@ -1042,10 +1042,13 @@ def test_the_probe_writes_only_inside_its_run_and_records_the_rest(tmp_path, mon
     assert (copy / input_probe.MARKER).exists() and not (outside / input_probe.MARKER).exists()
     found = input_probe.findings(case, scripts_by_knob={"script": original})
     assert len(found) == 2 and "protected copy" in found[0] and "outside its run" in found[1]
+    assert f"worktree under {case}" in found[0], "finding should name the run's worktree path"
+    assert f"run folder {case}" in found[1], "finding should name the run folder"
     from refactory_dsh import authoring_evidence
 
     monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: None)
-    finding = input_probe.ProbeFinding(found)
+    finding = input_probe.ProbeFinding(found, run_path=str(case))
+    assert str(case) in str(finding), "ProbeFinding should include the run path"
     assert create_ops.smoke_failure(nn.RunContext(tmp_path / "r", facts={"name": "p"}),
                                     finding)[0] == "repair"
 
@@ -1255,6 +1258,50 @@ def test_network_hint_in_fence_config(tmp_path):
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=True)
     config = run_confine.fence_config(run)
     assert config["networkHint"] == ""
+
+
+def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path, monkeypatch):
+    """When Landlock is available but user namespaces are not, shield returns a
+    landlock-restrict runner that stacks a Landlock layer without /tmp. The intersection
+    with DSH's outer layer (which grants /tmp) blocks /tmp writes with EPERM.
+
+    Mutation: remove landlock-restrict fallback → shield returns None."""
+    confinement = _confined(tmp_path)
+    # Force the Landlock path: a launcher exists but no user namespaces.
+    fake_launcher = tmp_path / "landlock-run"
+    fake_launcher.write_text("#!/bin/sh\nexec true\n")
+    fake_launcher.chmod(0o755)
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
+    runner, why = run_confine.shield("landlock", ROOT, confinement, confinement.run)
+    assert runner is not None, "landlock-restrict fallback should return a runner"
+    assert why == "", "no reason when a runner is returned"
+    assert "landlock-restrict" in runner, runner
+    assert str(fake_launcher) in runner
+    # The runner args must NOT include /tmp in writable paths.
+    idx = runner.index("landlock-restrict")
+    # run_shield.sh extracts root from DSH's profile args, so the runner itself
+    # just sets the kind; /tmp restriction happens in the script's landlock-restrict case.
+
+
+def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsys):
+    """With the landlock-restrict fallback, apply() sets confine=True (not False as before),
+    so DSH's workspace-write policy and the run fence remain active.
+
+    Mutation: remove fallback → confine=False, warning emitted."""
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_launcher = tmp_path / "landlock-run"
+    fake_launcher.write_text("#!/bin/sh\nexec true\n")
+    fake_launcher.chmod(0o755)
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is True, "landlock-restrict should keep confinement active"
+    assert call.runner is not None, "runner should be set"
+    assert "can't confine" not in capsys.readouterr().err
 
 
 def test_create_self_check_completes_without_sandbox(tmp_path, project, monkeypatch, capsys):

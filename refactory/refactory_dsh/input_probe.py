@@ -96,15 +96,18 @@ class ProbeFinding(ValueError):
     """The mode ran the person's script on what stands for their own folder: a repairable
     code finding, typed so its text (paths the mode chose) is never classified by words."""
 
-    def __init__(self, findings: list[str], receipt: dict[str, Any] | None = None):
+    def __init__(self, findings: list[str], receipt: dict[str, Any] | None = None,
+                 run_path: str = ""):
         self.findings = list(findings)
         self.receipt = receipt or {}
         super().__init__(
             "the mode ran the person's script on their own folder, not on the run's copy: "
             + "; ".join(self.findings[:4])
             + (f" (and {len(self.findings) - 4} more)" if len(self.findings) > 4 else "")
-            + ". A script the person gives may write: run it only on the run's own copy (the "
-            "snapshot, clone or worktree inside the run), never on a path the person named")
+            + ". A script the person gives may write: run it only on the run's own "
+            "snapshot, clone or worktree"
+            + (f" (under {run_path})" if run_path else "")
+            + ", never on a path the person named or on the protected input copy")
 
 
 def scripts(samples: dict[str, str], declared: tuple[str, ...], project: Path) -> dict[str, Path]:
@@ -158,10 +161,11 @@ def findings(case: Path, *, scripts_by_knob: dict[str, Path]) -> list[str]:
     for folder in seen(case):
         if folder == copies or copies in folder.parents:
             found.append(f"it ran the script it was given as {names} on {folder}, its protected "
-                         "copy of the person's input: in real use that is the person's own folder")
+                         f"copy of the person's input: in real use that is the person's own "
+                         f"folder; use the run's own worktree under {case} instead")
         elif folder != case and case not in folder.parents:
             found.append(f"it ran the script it was given as {names} on {folder}, outside its "
-                         "run folder")
+                         f"run folder {case}")
     return found
 
 
@@ -242,7 +246,7 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     if probe_findings:
         receipt.update(status="finding", findings=probe_findings)
         ctx.write_json(RECEIPT, receipt)
-        raise ProbeFinding(probe_findings, receipt)
+        raise ProbeFinding(probe_findings, receipt, run_path=str(case))
     if written:
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(RECEIPT, receipt)
