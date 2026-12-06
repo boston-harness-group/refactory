@@ -504,17 +504,15 @@ def test_package_check_calls_ensure_before_smoke(monkeypatch):
     assert "package_env.ensure" in src
 
 
-def test_self_check_run_calls_ensure_before_smoke():
-    """_run_sample in self_check_command calls package_env.ensure() before
-    sandbox.smoke() (both runtimes)."""
+def test_self_check_run_calls_package_check():
+    """_run_sample in self_check_command calls package_check.check(), which
+    runs the same code path as the post-stop self-check (both runtimes)."""
     import inspect
     from refactory_dsh import self_check_command
     src = inspect.getsource(self_check_command._run_sample)
-    assert "package_env.ensure" in src
-    lines = src.split("\n")
-    ensure_line = next(i for i, l in enumerate(lines) if "package_env.ensure" in l)
-    smoke_line = next(i for i, l in enumerate(lines) if "sandbox.smoke(" in l)
-    assert ensure_line < smoke_line, "ensure must be called before smoke"
+    assert "package_check.check(" in src, "_run_sample must call package_check.check"
+    assert "smoke_items" in src, "_run_sample must set smoke_items knob"
+    assert "stage_says" in src, "_run_sample must report failures with stage_says"
 
 
 def test_install_package_calls_ensure_before_swap():

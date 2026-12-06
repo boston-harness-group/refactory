@@ -182,8 +182,8 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
     "1. Run `refactory-self-check --run` before stopping; fix until it passes. "
-    "Checks structure, imports, runs one sample. "
-    "After you stop, all samples and adversarial cases run; "
+    "Full check on one sample: structure, smoke, empty input, cases. "
+    "After you stop, all samples run; "
     "a failure comes back to you.\n"
     "2. `$TMPDIR` for temp files, never `/tmp`. Stay in the run folder.\n"
     "3. A crash or import error is a failure — raise it; never fake success.\n"

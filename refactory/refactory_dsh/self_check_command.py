@@ -4,12 +4,11 @@ A thin wrapper: the script import probe (`probe_script_imports`, shared with
 ``design_ops._script_import_probe``), then the mode's static check:
 
 - **Package mode:** ``refactory-package-check`` (structural check: files, README,
-  graph, contracts — no model, no sandbox).  ``--run`` also runs the mode on ONE
-  of the brief's samples in a sandbox, using the same code path as the post-stop
-  self-check (`package_check.check` / `sandbox.smoke`), so the builder sees an op
-  crash or a confinement violation before it stops.  The post-stop self-check
-  still runs all samples, the empty input, the adversarial cases and the probes;
-  this only moves one sample's run earlier.
+  graph, contracts — no model, no sandbox).  ``--run`` runs the full package check
+  (`package_check.check`) restricted to one sample (``smoke_items=1``): structure,
+  smoke, empty-input run, adversarial cases, input probe — the same code path as
+  the post-stop self-check.  A failure exits non-zero with the same fix-up message
+  the post-stop check would produce (``stage_says``).
 
 - **Design mode:** ``refactory-targeted-tests`` (test selection, run with proper
   output showing test names and assertions, exit 2 when untargetable).
@@ -137,8 +136,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     The context carries what `main` needs: the acceptance kind, the workspace
     root (where the other commands' context files live), the checkout path,
     the base commit (for the import probe), the run directory (for ``--run``:
-    the smoke on one sample, using the same code path as the post-stop check),
-    and the smoke settings the run was given.
+    the full package check on one sample), and the smoke settings the run was
+    given.
     """
     root = Path(root)
     context: dict[str, Any] = {
@@ -170,16 +169,16 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
 
 
 def _run_sample(context: dict[str, Any]) -> int:
-    """Run the package on ONE sample in a sandbox: the same code path as the
-    post-stop self-check (`package_check.check` → `sandbox.smoke`), restricted
-    to one sample, so the builder sees a crash or confinement violation before
-    it stops.
+    """The full package check restricted to one sample: ``package_check.check``
+    with ``smoke_items=1``.
 
-    Uses the run's inactivity timeout (``smoke_timeout_s`` in the context,
-    defaulting to the ``self_check_timeout_s`` knob, 300 s), the same model
-    route, and the same confinement the post-stop check uses.
+    Runs exactly the same code path as the post-stop self-check: structure,
+    smoke on one sample, empty-input run, adversarial cases, input probe.
+    Reports failures with ``stage_says`` — the same message the fix-up would
+    carry — so a builder who sees PASSED here will not be sent back after stop.
     """
     import os
+    import shutil
     import traceback
     import uuid
 
@@ -193,7 +192,6 @@ def _run_sample(context: dict[str, Any]) -> int:
         print(f"{COMMAND} --run: no package name in the context.")
         return 2
     if not project_str:
-        # Fall back to the package-check context for the project path.
         from refactory_dsh import package_check
         ws_root = Path(context.get("workspace_root") or "")
         pc_ctx = ws_root / package_check.CONTEXT
@@ -205,74 +203,38 @@ def _run_sample(context: dict[str, Any]) -> int:
         return 2
 
     started = time.monotonic()
-    print(f"{COMMAND} --run: running {name} on one sample in a sandbox "
-          f"(inactivity timeout {timeout_s}s)...", flush=True)
+    print(f"{COMMAND} --run: running the full package check on one sample "
+          f"(timeout {timeout_s}s)...", flush=True)
 
     try:
-        from refactory_dsh import package_check, registry, sandbox
-        from refactory_dsh.model import DshModelClient
-        from refactory_dsh.workspace import OWN
+        from refactory_dsh import package_check
+        from refactory_dsh.nn.executor.context import RunContext
 
         os.environ["REFACTORY_PROJECT"] = project_str
-        project = Path(project_str)
-        view_dir = clone / OWN / "self-check-run" / "view"
-        view = package_check.build_view(view_dir, name, project=project,
-                                        source=clone)
-        from refactory_dsh import package_env
-        package_env.ensure(registry.workspace_root(view) / name)
-        described = sandbox.describe_package(name, project=view)
-        if not described.ok or not described.payload.get("ids"):
-            print(f"{COMMAND} --run: FAILED: the package could not be loaded: "
-                  f"{described.problem()}")
-            return 1
-
-        identifier = str(described.payload["ids"][0])
-        # The brief's samples, from the run directory when available.
-        samples: dict[str, str] = {}
-        brief_path = run_dir / "brief.json" if run_dir.is_dir() else None
-        if brief_path and brief_path.exists():
-            brief = json.loads(brief_path.read_text())
-            raw = brief.get("samples")
-            if isinstance(raw, dict):
-                samples = {str(k): str(v) for k, v in raw.items()}
-
-        # The model context from the credential store (the same route the
-        # post-stop check uses).
-        model_context = DshModelClient().context()
-
-        # Whether the mode has agent nodes (needs a model).
-        try:
-            with registry.LOAD_LOCK:
-                package = registry.load(name, view)
-                mode = package.modes[0]()
-                has_agents = any(node.kind == "agent"
-                                for node in mode.build().nodes.values())
-        except Exception:
-            has_agents = False
-
-        workdir = clone / OWN / "self-check-run" / uuid.uuid4().hex
-        workdir.mkdir(parents=True, exist_ok=True)
-
-        from refactory_dsh import run_confine
-        run_confine.mark(workdir, package=name, by=run_confine.SMOKE,
-                         allow=(str(view),) if run_confine.in_a_run(view) else (),
-                         network=run_confine.declares_network(
-                             registry.workspace_root(view) / name))
-
-        result = sandbox.smoke(
-            identifier, workdir, project=view, model=has_agents,
-            knobs=samples or None, model_context=model_context,
-            timeout_s=timeout_s,
+        check_dir = clone / ".refactory" / "self-check-run" / uuid.uuid4().hex
+        check_dir.mkdir(parents=True, exist_ok=True)
+        brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
+        if brief_src and brief_src.is_file():
+            shutil.copy2(brief_src, check_dir / "brief.json")
+        ctx = RunContext(
+            check_dir,
+            facts={"name": name, "artifact": str(clone)},
+            knobs={"smoke_items": 1, "smoke_timeout_s": timeout_s},
+            enforce_writes=False,
         )
+        attempt = uuid.uuid4().hex
+        result = package_check.check(ctx, attempt=attempt)
+
         elapsed = round(time.monotonic() - started, 1)
+        stage = str((result.payload or {}).get("stage") or "")
         if result.ok:
-            score = result.payload.get("score")
+            score = (ctx.read_json("smoke.json", {}) or {}).get("score")
             print(f"\n{COMMAND} --run: PASSED ({elapsed}s, score {score})")
             return 0
-        error = result.problem() or str(result.payload.get("error") or "")
-        tail = str(result.stdout or "")[-2000:]
+        detail = package_check.stage_says(ctx, stage)
         print(f"\n{COMMAND} --run: FAILED ({elapsed}s):")
-        print(f"  {error}")
+        print(f"  {detail}")
+        tail = str(result.stdout or "")[-2000:]
         if tail.strip():
             print(f"\nOutput tail:\n{tail}")
         print(f"\n{COMMAND} --run: fix the above and run `{COMMAND} --run` again.")
@@ -288,9 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then delegate to the mode's existing command.
 
     Package mode: ``refactory-package-check`` (structural check: files, README,
-    graph, contracts — fast, no model).  ``--run`` also runs the mode on ONE of
-    the brief's samples in a sandbox, the same code path as the post-stop check,
-    so the builder sees a crash before it stops.
+    graph, contracts — fast, no model).  ``--run`` runs the full package check
+    (``package_check.check``) restricted to one sample: structure, smoke,
+    empty-input, adversarial cases, input probe.  A failure exits non-zero with
+    the same fix-up message the post-stop check would produce.
 
     Design mode: ``refactory-targeted-tests`` (test selection, run with
     proper output showing test names and assertions, exit 2 when
@@ -298,13 +261,12 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog=COMMAND, description="Run the import probe and the static package "
-        "check (package mode) or the targeted tests (design mode). --run also "
-        "runs the mode on one sample in a sandbox.")
+        "check (package mode) or the targeted tests (design mode). --run runs "
+        "the full package check on one sample.")
     parser.add_argument("context", help=argparse.SUPPRESS)
     parser.add_argument("--run", action="store_true", dest="run_sample",
-                        help="(package mode) also run the mode on one of the "
-                        "brief's samples in a sandbox, using the same code path "
-                        "as the post-stop self-check")
+                        help="(package mode) run the full package check on one "
+                        "sample — the same code path as the post-stop self-check")
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
