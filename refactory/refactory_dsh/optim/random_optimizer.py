@@ -704,11 +704,11 @@ class AutoresearchOptimizer(Optimizer):
         from . import memory
 
         split = getattr(build, "parts", None)
-        parts = split(memory.MEMORY_ROOM) if callable(split) else None
+        parts = split(self._room(memory.MEMORY_ROOM)) if callable(split) else None
         if parts:
             return self._write_memory_split(epoch=epoch, generation=generation,
                                             request=build, parts=parts)
-        prompt, clip = build(memory.MEMORY_ROOM)
+        prompt, clip = build(self._room(memory.MEMORY_ROOM))
         clip = dict(clip)
         counts = {"calls": 0, "cached": 0}
 
@@ -751,7 +751,7 @@ class AutoresearchOptimizer(Optimizer):
         def compare(numbered: tuple[int, list[Any]]) -> dict[str, Any]:
             number, part = numbered
             items = [str(entry["id"]) for entry in part]
-            prompt, clip = request.compare_prompt(part, number, total, memory.MEMORY_ROOM)
+            prompt, clip = request.compare_prompt(part, number, total, self._room(memory.MEMORY_ROOM))
             clip = dict(clip)
 
             def smaller(room: int) -> str:
@@ -786,7 +786,7 @@ class AutoresearchOptimizer(Optimizer):
                     "cached": all(r["cached"] for r in results), "prompt_chars": 0,
                     "error": f"comparison part {failed[0]['part']} of {total} failed: "
                              f"{failed[0]['error']}"}
-        prompt, cuts = request.synthesis_prompt(results, memory.MEMORY_ROOM)
+        prompt, cuts = request.synthesis_prompt(results, self._room(memory.MEMORY_ROOM))
         cuts = dict(cuts)
 
         def smaller(room: int) -> str:
@@ -843,6 +843,15 @@ class AutoresearchOptimizer(Optimizer):
 
     # What its renderings read again is kept for the round only (`evidence.keeping`).
     @keeping()
+    def _room(self, fixed: int) -> int:
+        """``fixed`` (a call's room on a large-window model), capped by this optimizer's
+        model's own window (`analysts.window_room`): a request sized to fit it, not to
+        fill it, so a small-window model gets room to answer."""
+        from . import analysts
+
+        room = analysts.window_room(self._client)
+        return min(fixed, room) if room else fixed
+
     def _round_analysis(self, ctx: ProposalContext) -> dict[str, Any] | None:
         """The analysis of this proposal step, made once: keyed by the epoch, the
         generation, the edited candidate, its train records, the stage's settings and
@@ -906,11 +915,13 @@ class AutoresearchOptimizer(Optimizer):
         if not failures and not successes:
             return None
         pipeline = analysts.pipeline_text(ctx)
+        analyst_room = self._room(analysts.ANALYST_ROOM)
         # Batches of up to group_size, each closed early rather than cut when the next
         # item whole would not fit the call's room: every item whole, in one batch.
         plan, left = analysts.batches(failures, successes, group_size=conf["group_size"],
                                       max_batches=conf["max_batches"],
-                                      fits=analysts.packer(ctx, pipeline, failures, successes))
+                                      fits=analysts.packer(ctx, pipeline, failures, successes,
+                                                           room=analyst_room))
         totals = {kind: sum(1 for k, _i, _g in plan if k == kind) for kind in analysts.KINDS}
         analysed = {str(r.get("id")) for _k, _i, group in plan for r in group}
         counts = {"calls": 0, "cached": 0}
@@ -928,7 +939,7 @@ class AutoresearchOptimizer(Optimizer):
             kind, index, group = batch
             items = [str(r.get("id")) for r in group]
             prompt, clip = analysts.analyst_batch(ctx, kind, index, totals[kind], group,
-                                                  pipeline)
+                                                  pipeline, room=analyst_room)
 
             def smaller(room: int) -> str:
                 # The same batch re-clipped within ``room``; its clipping is the one
@@ -1108,8 +1119,11 @@ class AutoresearchOptimizer(Optimizer):
             ctx = replace(ctx, reader_findings=findings, reader_failures=failures)
         suffix = (f"\n\nPropose at most {max(1, n)} update(s). "
                   "Reply with the JSON object described under 'Answer' and nothing else.")
-        # The request's room (``PROPOSAL_ROOM``) is the whole call's: the system prompt
-        # and this closing line come off it before the context fits itself in.
+        # The request's room (``PROPOSAL_ROOM``, capped by the model's window: `_room`) is
+        # the whole call's: the system prompt and this closing line come off it before the
+        # context fits itself in.
+        if ctx.request_room:
+            ctx = replace(ctx, request_room=self._room(ctx.request_room))
         ctx = replace(ctx, proposals=max(1, n), request_room=(
             max(1, ctx.request_room - len(self._system or "") - len(suffix))
             if ctx.request_room else 0))
