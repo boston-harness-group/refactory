@@ -101,7 +101,7 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     if new_cwd is None or new_cwd == old_cwd:
         return invocation
     invocation = {**invocation, "cwd": new_cwd}
-    if old_cwd and isinstance(invocation.get("cmd"), list):
+    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(invocation.get("cmd"), list):
         invocation["cmd"] = [arg.replace(old_cwd, new_cwd) if old_cwd in arg else arg
                              for arg in invocation["cmd"]]
     return invocation
