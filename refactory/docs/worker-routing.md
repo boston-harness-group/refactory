@@ -32,7 +32,7 @@ a native model. DSH also accepts `provider` and `effort`; `claude_code` accepts
 `setting_sources`: `none` or a comma list of `user`, `project` and `local`, the
 Claude Code settings it loads (as `claude --setting-sources`), at the run level of
 the file or a route map, in an optimization profile's `setting_sources`, or with
-`--setting-sources` on `refactory ceo`. Unset, it loads all of
+`--setting-sources` on `refactory run`. Unset, it loads all of
 them, or none for a node with `tool_policy="none"` or `"refused"`; set, it replaces
 either default, and such a node still gets no tools (a `refused` node loads none, whatever
 the route says). The worker record's `actual_route` shows the
@@ -89,7 +89,7 @@ stopped at its turn cap before writing its notes leaves the next to run without 
 Code it runs instead of the one bundled with the pinned Agent SDK (Claude Code
 2.1.281). Each model needs a recent enough one: the Claude 5 family (`claude-opus-5-*`,
 `claude-sonnet-5-*`, ...) needs 2.1.280 or newer. Set it in a route map, at the run
-level of the file, with `--claude-executable` on `refactory ceo`, the walker's mains
+level of the file, with `--claude-executable` on `refactory run`, the walker's mains
 and `refactory optimize`, or with `REFACTORY_CLAUDE_EXECUTABLE` (a leading `~` is
 expanded). Node beats role beats run flag or file beats the variable beats the
 bundled one. `actual_route` records the executable. A run whose claude_code route cannot run its

@@ -23,7 +23,7 @@ Counts to a target.
 
 ## How to run it
 
-From the project folder: `refactory ceo looped_counter/counter --knob target=3`
+From the project folder: `refactory run looped_counter/counter --knob target=3`
 
 ## Outputs
 
@@ -84,7 +84,7 @@ def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
     installed = project / ".factory" / "packages" / "looped_counter"
     assert said[0] == ("refactory: Done. Package looped_counter installed "
                        "(self-check passed on attempt 1 after 1 fix-up · the check passed · checks scored 3.0).")
-    assert said[1] == f"  Run it: cd {project} && refactory ceo looped_counter/counter --knob target=3"
+    assert said[1] == f"  Run it: cd {project} && refactory run looped_counter/counter --knob target=3"
     assert said[2] == f"  Installed at: {installed}"
     assert said[3].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
                               "looped_counter-counter/ (--workdir picks another folder)")
@@ -102,7 +102,7 @@ def test_the_run_command_is_typed_as_this_machine_runs_refactory(tmp_path, monke
                                                 "registered": "looped_counter/counter"})
     (project / ".factory/packages/looped_counter/README.md").write_text("# looped_counter\n")
     from refactory_dsh.paths import venv_bin
-    assert f"&& {venv_bin() / 'refactory'} ceo looped_counter/counter" in ending.ending(run)
+    assert f"&& {venv_bin() / 'refactory'} run looped_counter/counter" in ending.ending(run)
 
 
 def test_a_package_that_changes_a_repository_says_its_patch_lands_in_the_run_folder(tmp_path):

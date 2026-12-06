@@ -95,7 +95,7 @@ export interface GraphStartupValues {
    * Off is the one-shot run scripts and CI get: send the driving task, report the
    * result, exit. On, the runner prints each turn and reads a line between turns,
    * so a person can steer the CEO (`wf_edit` + `wf_redo`, skip, route) while the
-   * graph is still running. `ceo` asks for it unless `--headless` was given.
+   * graph is still running. `run` asks for it unless `--headless` was given.
    */
   chat: boolean
 }

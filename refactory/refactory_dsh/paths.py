@@ -58,7 +58,7 @@ def project_root() -> Path:
     invisible to the next, and which one you got depended on where you stood.
 
     ``REFACTORY_PROJECT`` overrides it for a checkout that keeps its packages
-    somewhere else. `person_project` is the answer for a person's `refactory ceo` and
+    somewhere else. `person_project` is the answer for a person's `refactory run` and
     `refactory list`, which also find the trusted project they stand in.
     """
     return Path(os.environ.get("REFACTORY_PROJECT") or REPO_ROOT)
@@ -116,7 +116,7 @@ def untrusted_project() -> Path | None:
 
 
 def person_project() -> Path:
-    """The project `refactory ceo <package>/<mode>` and `refactory list` resolve against:
+    """The project `refactory run <package>/<mode>` and `refactory list` resolve against:
     `trusted_project`, else this checkout. A run anywhere inside a trusted project finds
     the packages installed there; an untrusted one's code never runs."""
     return trusted_project() or REPO_ROOT

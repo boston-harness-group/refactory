@@ -99,7 +99,7 @@ export function apply(ctx: Context): void {
   ): Promise<AskUserQuestionAnswer> => {
     // Delegate unless this is a live chat session with a real terminal.
     // Headless mode (startup.chat === false) must never prompt, even at a TTY:
-    // running `refactory ceo ... --headless` in tmux would otherwise prompt
+    // running `refactory run ... --headless` in tmux would otherwise prompt
     // instead of refusing.
     if (startup === undefined || !startup.chat || !process.stdin.isTTY) return next()
     const answers = []

@@ -191,7 +191,7 @@ def _walker(world: World) -> subprocess.CompletedProcess[str]:
 
 def _spine(world: World) -> subprocess.CompletedProcess[str]:
     (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
-    return world.call([REFACTORY, "ceo", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
+    return world.call([REFACTORY, "run", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
                        "--headless", *FLAGS])
 
 

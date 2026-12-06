@@ -565,7 +565,7 @@ def _opened(github: Path, tmp_path: Path) -> tuple[Path, str, dict]:
 
 # ── every route that starts a design run says how it is delivered ──────────
 def _launched(monkeypatch) -> list[list[str]]:
-    """What a `refactory ceo` run would have handed DSH; nothing is launched."""
+    """What a `refactory run` run would have handed DSH; nothing is launched."""
     from refactory_dsh import workers, interactive, dsh_profile
 
     class _Run:

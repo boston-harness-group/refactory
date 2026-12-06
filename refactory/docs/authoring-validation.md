@@ -278,10 +278,10 @@ reads it (`create_ops.readme_argv`): a `# comment` and everything from the first
 `[...]` part and a trailing `...` are left out; a line no shell could read (an
 unbalanced quote) is skipped. The rest is parsed with the CLI's own parser: one that
 does not parse, such as the invented `refactory run ...`, is a finding, while a verb
-named without its target (`refactory ceo --mode create`) is a mention, not a command. A `refactory ceo <package>/<mode>` (or
+named without its target (`refactory run --mode create`) is a mention, not a command. A `refactory run <package>/<mode>` (or
 `refactory optimize`) must name this package, one of its modes and only knobs that mode
 declares (`--knob <name>=<value>`). A new package's README must show at least one
-`refactory ceo <package>/<mode>` command.
+`refactory run <package>/<mode>` command.
 
 The builder's prompt (create, edit and their fast variants) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their

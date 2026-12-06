@@ -95,7 +95,7 @@ def _as_driver(monkeypatch, checkout: Path) -> None:
 
 
 def _record(run: Path, *, checkout: Path, pin: Path | None = None) -> None:
-    """What `refactory ceo` records at launch (`pin.record_driver`), and a pinned resume adds."""
+    """What `refactory run` records at launch (`pin.record_driver`), and a pinned resume adds."""
     config = run / target_guard.RUN_CONFIG
     config.parent.mkdir(parents=True, exist_ok=True)
     saved = json.loads(config.read_text()) if config.exists() else {}

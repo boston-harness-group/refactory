@@ -1,6 +1,6 @@
 """create-mode: a mode whose output is a whole package.
 
-Internal entry point.  The public way to run create mode is ``refactory ceo``
+Internal entry point.  The public way to run create mode is ``refactory run``
 or ``refactory create`` (the CLI).  ``python -m refactory_dsh.create`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -219,7 +219,7 @@ README_OUTLINE = (
     "## How to run it\n"
     "From the project folder, or any folder inside it (refactory finds the package in the "
     "project's `.factory/packages/`):\n"
-    "`refactory ceo {{name}}/<mode> --knob <name>=<value>`\n"
+    "`refactory run {{name}}/<mode> --knob <name>=<value>`\n"
     "<each knob it needs, and what it means>\n\n"
     "## Outputs\n"
     "Each run writes to its run folder, `.factory/interactive/{{name}}-<mode>/` in the "
@@ -362,7 +362,7 @@ BUILT_TOOL_REVIEW = (
     "acting on a claim checks it on the original before any change, keeps both checks "
     "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (g) Its "
     "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
-    "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
+    "README's run command is `refactory run {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
     "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
     "there), is a finding. A "
@@ -1112,7 +1112,7 @@ class CreateConfig:
     verdicts: dict[str, str] = field(default_factory=dict)
     resource_limits: dict[str, Any] | None = None
     #: The run's knobs as its flags gave them (`run_flags.knobs`), applied last, as
-    #: `refactory ceo` applies its own: the same flags configure the same run.
+    #: `refactory run` applies its own: the same flags configure the same run.
     knobs: list[str] = field(default_factory=list)
 
 
@@ -1271,7 +1271,7 @@ def result_from_run(run: RunResult) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.create --name <n> --brief <text> [--extends <mode>]``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134).
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134).
     """
     import argparse
     import sys
@@ -1430,7 +1430,7 @@ def main(argv: list[str] | None = None) -> int:
                     verdicts=parse_verdicts(args.verdict),
                     resource_limits=run_flags.resource_limits(args),
                     # The attempts, the check and every other knob the flags set travel as
-                    # the knobs `refactory ceo` gives the spine.
+                    # the knobs `refactory run` gives the spine.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name),
                 ),
                 client=client,

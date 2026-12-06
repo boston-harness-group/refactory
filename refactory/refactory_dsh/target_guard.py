@@ -732,7 +732,7 @@ def restore_target(root: Path, before: dict[str, Any],
 # recorded run gets a snapshot of its tracked files, and a change there is refused; what
 # happens to the files is :data:`CHECKOUT_POLICY`'s.
 
-#: Where a run's launch is recorded: `refactory ceo` writes the ``driver`` (`pin.record_driver`)
+#: Where a run's launch is recorded: `refactory run` writes the ``driver`` (`pin.record_driver`)
 #: and a pinned resume adds its ``pin_checkout`` (`pin.resolve_pin`).
 RUN_CONFIG = Path(".refactory/run-config.json")
 

@@ -378,7 +378,7 @@ def test_brief_echo_shortened_to_first_line(monkeypatch, capsys):
     long_brief = "First line of the brief\nSecond paragraph with details\nThird paragraph"
     # Mock _forward to avoid actually running anything
     monkeypatch.setattr(cli, "_forward", lambda *a, **k: 0)
-    assert cli.main(["ceo", long_brief, "--mode", "design", "--check", "echo ok"]) == 0
+    assert cli.main(["run", long_brief, "--mode", "design", "--check", "echo ok"]) == 0
     captured = capsys.readouterr()
     assert "First line of the brief" in captured.err
     assert "Second paragraph" not in captured.err
@@ -565,7 +565,7 @@ def test_interactive_run_refuses_when_the_profile_links_to_another_checkout(
 
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_a_cli_run_lists_its_warnings_when_it_ends(monkeypatch, tmp_path, capsys, returncode):
-    """`refactory ceo` runs the configured graph, where nobody is made to read `ran`.
+    """`refactory run` runs the configured graph, where nobody is made to read `ran`.
 
     The CEO is told to pass a warning on, but a headless run's turns go unread, so
     the run itself lists what its steps warned about, whether or not it succeeded.

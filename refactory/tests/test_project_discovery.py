@@ -1,4 +1,4 @@
-"""`refactory ceo <package>/<mode>` run from inside a project the person trusts finds the
+"""`refactory run <package>/<mode>` run from inside a project the person trusts finds the
 packages installed there, walking up from the working directory as git does
 (`paths.find_project`, `paths.person_project`); ``REFACTORY_PROJECT`` wins when set, and
 with no project the checkout is used.
@@ -8,7 +8,7 @@ work, so finding one is not enough: an untrusted project's code never runs (`tru
 built-in package is never replaced by a project's, and an untrusted project's file sets no
 execution setting.
 
-Every created package's README documents `refactory ceo <package>/<mode> --knob ...`
+Every created package's README documents `refactory run <package>/<mode> --knob ...`
 (`create.README_OUTLINE`), and before this a person who ran it from the project folder got
 ``PackageError: cannot import package`` unless they also set ``REFACTORY_PROJECT``.
 """
@@ -101,7 +101,7 @@ def test_an_untrusted_projects_code_never_runs_and_list_says_how_to_trust_it(tmp
     assert "evil" not in said.out
     assert said.err.count("\n") == 1 and f"refactory trust {project.resolve()}" in said.err
     # `ceo` says the same before it resolves anything, and runs none of it.
-    assert cli.main(["ceo", "evil/mode", "--headless"]) != 0
+    assert cli.main(["run", "evil/mode", "--headless"]) != 0
     assert not marker.exists()
     assert f"refactory trust {project.resolve()}" in capsys.readouterr().err
 
@@ -222,7 +222,7 @@ def test_the_readme_command_runs_from_a_folder_inside_the_project(tmp_path, monk
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
     monkeypatch.chdir(project / "src" / "deep")
     seen = _offline_run(monkeypatch)
-    code = cli.main(["ceo", f"{PACKAGE}/fixed_step", "--knob", "target=4", "--headless"])
+    code = cli.main(["run", f"{PACKAGE}/fixed_step", "--knob", "target=4", "--headless"])
     assert code == 0, capsys.readouterr().err
     assert seen["env"]["REFACTORY_PROJECT"] == str(project.resolve())
     knobs = json.loads(seen["argv"][seen["argv"].index("--knobs") + 1])
@@ -241,7 +241,7 @@ def test_refactory_project_still_names_the_project_for_a_run(tmp_path, monkeypat
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
     monkeypatch.chdir(elsewhere)
     seen = _offline_run(monkeypatch)
-    code = cli.main(["ceo", f"{PACKAGE}/fixed_step", "--headless",
+    code = cli.main(["run", f"{PACKAGE}/fixed_step", "--headless",
                      "--workdir", str(tmp_path / "run")])
     assert code == 0, capsys.readouterr().err
     assert seen["env"]["REFACTORY_PROJECT"] == str(project)

@@ -7,7 +7,7 @@ design design.md, and the person's approval, the build and the install go as bef
 arms: without a code spec; with one; with one and every send-back a run can take before the
 build (the review's, the person's "document" one, then an approval with a correction); and
 an edit with one. The walker runs each through ``python -m refactory_dsh.create`` (or
-``.edit``); the spine through ``refactory ceo``. Both drive the same scripted agents
+``.edit``); the spine through ``refactory run``. Both drive the same scripted agents
 (`parity_dsh.py`).
 """
 from __future__ import annotations

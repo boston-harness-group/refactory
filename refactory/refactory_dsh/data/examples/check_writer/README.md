@@ -12,7 +12,7 @@ else goes back to the model with what the runs said.
 
 From the project folder, or any folder inside it (refactory finds the package in the
 project's `.factory/packages/`):
-`refactory ceo check_writer/write_check --knob target=<repository> --knob fix_patch=<patch> --knob defect=<what is wrong>`
+`refactory run check_writer/write_check --knob target=<repository> --knob fix_patch=<patch> --knob defect=<what is wrong>`
 
 - `target`: the repository or plain folder with the defect. It is only read: the run
   works in its own copy.

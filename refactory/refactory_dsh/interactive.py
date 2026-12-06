@@ -264,7 +264,7 @@ def prepare(
                     steering.for_run(workflow, stage_dir or workdir, omit_steering=omit_steering),
                     workdir, model_context, lowering.node_declarations(state)),
                 runtime="spine",
-                command="refactory ceo",
+                command="refactory run",
                 resume_command=f"refactory graph-control resume --run {workdir}",
                 worker_backend=model_context.get("worker_backend", "dsh"),
                 resource_limits=resource_limits,
@@ -870,7 +870,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("mode", help="the mode to run, as <package>/<name>")
     from refactory_dsh import run_flags
-    # A run's flags, as `refactory ceo` spells them: one definition, so they cannot drift.
+    # A run's flags, as `refactory run` spells them: one definition, so they cannot drift.
     run_flags.add_run_arguments(parser)
     parser.add_argument("--resume", action="store_true", help="recover a stopped known boundary, preserving completed stages")
     args = parser.parse_args(argv)

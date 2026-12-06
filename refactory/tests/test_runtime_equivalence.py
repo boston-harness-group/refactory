@@ -5,7 +5,7 @@ runtime's real entry point, and what each left behind is compared:
 
 - **the walker** through its main, `python -m refactory_dsh.design`, whose agents call
   `DshModelClient`;
-- **the spine** through `refactory ceo`, which lowers the graph, writes the worker specs and
+- **the spine** through `refactory run`, which lowers the graph, writes the worker specs and
   starts `dsh --profile graph run`. That launch is handed to `graph-owner.mjs`: the real
   graph-startup row and the real spine plugin, mounted as the graph profile mounts them,
   with a scripted person at the user gates instead of a CEO model. Commands run as the
@@ -161,7 +161,7 @@ class World:
         return self.base / "github"
 
     def call(self, argv: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
-        """A command a person runs, from the checkout, as `refactory ceo` runs DSH."""
+        """A command a person runs, from the checkout, as `refactory run` runs DSH."""
         done = subprocess.run(argv, env=self.env, cwd=REPO_ROOT, capture_output=True, text=True,
                               timeout=timeout)
         with (self.base / "commands.log").open("a") as log:
@@ -249,7 +249,7 @@ def _spine_status(world: World) -> str:
 
 
 def _spine_at_the_card(world: World) -> None:
-    """The spine: `refactory ceo`, the person answering the gate's question in place."""
+    """The spine: `refactory run`, the person answering the gate's question in place."""
     done = _ceo(world)
     assert done.returncode == 0 and _spine_status(world) == "done", done.stderr[-5000:]
 
@@ -503,7 +503,7 @@ def _config_identity(artifacts: dict[str, str], world: World, runtime: str, *,
     expected = ({"runtime": "walker", "command": command, "resume_command": resume.format(run=world.run),
                  "owner_argv": None}
                 if runtime == "walker" else
-                {"runtime": "spine", "command": "refactory ceo",
+                {"runtime": "spine", "command": "refactory run",
                  "resume_command": f"refactory graph-control resume --run {world.run}",
                  "owner_argv": ["-m", "refactory_dsh.interactive", mode_id]})
     assert {key: config.get(key) for key in expected} == expected, config
@@ -908,7 +908,7 @@ _COMPLEX_SCRIPT: dict[str, list[Any]] = {
 
 
 def _write_complex_mode_package(project: Path) -> None:
-    """Write a Mode package for the complex scenario so `refactory ceo --mode` can run it."""
+    """Write a Mode package for the complex scenario so `refactory run --mode` can run it."""
     pkg = project / ".factory" / "packages" / "complex_test"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
@@ -1069,7 +1069,7 @@ def _complex_world(base: Path, gh_shim: Path, answers: list[Any]) -> World:
     # and the walker's main (`mode_walker`) are processes of their own that import the
     # test ops (`loop_ops`) and `mode_walker` by name.
     # REFACTORY_PROJECT points at the app directory so the registry finds the workspace
-    # package (complex_test) when `refactory ceo --mode` resolves it.
+    # package (complex_test) when `refactory run --mode` resolves it.
     env.update({
         "PATH": os.pathsep.join([str(base / "bin"), str(gh_shim), os.environ.get("PATH", "")]),
         "FAKE_GH_ROOT": str(github), "GH_CONFIG_DIR": str(base / "gh"),
@@ -1103,7 +1103,7 @@ COMPLEX_KNOBS = ["test_knob=hello", f"name={NAME}", f"brief={BRIEF}", "check=tru
 
 
 def _complex_ceo(world: World) -> subprocess.CompletedProcess[str]:
-    """Run the complex scenario on the spine via `refactory ceo --mode`."""
+    """Run the complex scenario on the spine via `refactory run --mode`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
     return world.call([REFACTORY, "ceo", COMPLEX_MODE, *knobs, "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
@@ -1172,7 +1172,7 @@ def test_complex_scenario_runtimes_agree(tmp_path, _real_gh_shim):
     stop + resume after the first gate round.
 
     Walker: `python -m mode_walker` (prepare_run, `DshModelClient`) → steer → `--resume`.
-    Spine: `refactory ceo complex_test/complex` → steer → `graph-control resume`.
+    Spine: `refactory run complex_test/complex` → steer → `graph-control resume`.
     Both runs' agents reach the same fake dsh. Everything `observe()` reads is compared
     -- visits, verdicts, facts, files, prompts, routes, commits, delivery -- through
     differences()/unexplained() with SCENARIO_GAPS["complex"] empty.
@@ -1219,7 +1219,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
     """Brief ask 3: a halt inside a fork branch is recorded as halted on both runtimes.
 
     Two-runtime equivalence test: drives a fork graph with a halt gate through both
-    the walker (execute) and the spine (refactory ceo → lowering → graph-owner.mjs).
+    the walker (execute) and the spine (refactory run → lowering → graph-owner.mjs).
     Both must record the run as halted.
     """
     from refactory_dsh.nn import Graph, Node
@@ -1251,7 +1251,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
         assert walker_status == "halted", f"Walker status file says {walker_status!r}"
 
     # ── Spine side ───────────────────────────────────────────────────
-    # Write the halt mode as a workspace package so `refactory ceo --mode` can run it.
+    # Write the halt mode as a workspace package so `refactory run --mode` can run it.
     shim = _real_gh_shim[0]
     spine_base = tmp_path / "spine"
     spine_base.mkdir(parents=True)
@@ -1369,7 +1369,7 @@ def _correction_walk(world: World) -> None:
 
 
 def _correction_spine(world: World) -> None:
-    """The spine: the same flow through `refactory ceo` and `graph-control resume`."""
+    """The spine: the same flow through `refactory run` and `graph-control resume`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
     first = world.call([REFACTORY, "ceo", "complex_test/correction", *knobs, "--workdir", str(world.run),
                         "--headless", "--omit-steering"])
@@ -1393,7 +1393,7 @@ def test_correction_via_steer_subprocess(tmp_path, _real_gh_shim):
     """A correction given with the approval through `refactory steer` reaches
     apply_corrections exactly once on both runtimes, and is not re-applied.
 
-    Each runtime goes through its real entry point (`mode_walker` / `refactory ceo`) and
+    Each runtime goes through its real entry point (`mode_walker` / `refactory run`) and
     `refactory steer` as a subprocess: stopped at gate_strategy, steered proceed with the
     correction, resumed to gate_build; then a stray `gate_strategy=proceed` with a note
     of its own, and gate_build sends the design back; a second resume redoes the design,

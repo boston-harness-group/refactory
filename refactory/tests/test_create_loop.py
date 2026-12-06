@@ -88,7 +88,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     assert "refactory-package-check" in _builder_prompts(model)[0]
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
-    assert f"refactory ceo {NAME}/<mode> --knob" in _builder_prompts(model)[0]
+    assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
     assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
@@ -570,7 +570,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     assert BUILT_TOOL_RULES in emit
     for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
                  "(c) What it produces", "(d) It never writes into its inputs",
-                 "adversarial_samples.json", "refactory ceo {{name}}/<mode> --knob"):
+                 "adversarial_samples.json", "refactory run {{name}}/<mode> --knob"):
         assert rule in emit, rule
     for reviewer in build_loop.REVIEWERS:
         assert BUILT_TOOL_REVIEW in nodes[reviewer].prompt_template, reviewer

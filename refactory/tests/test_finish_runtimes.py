@@ -4,7 +4,7 @@ A fixture repository is published on the fake GitHub with a draft pull request w
 description lists its Open items. Each case then runs through
 
 - **the walker**, `python -m refactory_dsh.design --refine <PR> --finish`, and
-- **the spine**, `refactory ceo ... --refine <PR> --finish --headless`, which lowers the
+- **the spine**, `refactory run ... --refine <PR> --finish --headless`, which lowers the
   graph and drives it through `graph-owner.mjs` with nobody at the gates,
 
 each agent answered by node id by the fake dsh (`parity_dsh.py`), as

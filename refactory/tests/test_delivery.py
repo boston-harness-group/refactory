@@ -1361,25 +1361,25 @@ def test_a_run_approved_up_front_says_how_it_will_be_delivered_before_it_starts(
                                                                                 capsys):
     seen = _launched(monkeypatch)
     run = tmp_path / "run"
-    assert cli.main(["ceo", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run),
+    assert cli.main(["run", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run),
                      "--approve", "gate_strategy=proceed", "--headless"]) == 0
     said = f"refactory: delivery — once the reviews pass, this run creates the private GitHub repository {LOGIN}/{NAME}"
     assert said in capsys.readouterr().err and seen
     assert json.loads((run / delivery.SHOWN).read_text())["action"] == "create"
     # The same mode named directly, with a knob given last winning as it does in the run.
-    assert cli.main(["ceo", "default_pack/design", "--knob", "name=first", "--knob", f"name={NAME}",
+    assert cli.main(["run", "default_pack/design", "--knob", "name=first", "--knob", f"name={NAME}",
                      "--knob", "brief=a tool", "--knob", "check=true", "--workdir", str(tmp_path / "named"),
                      "--approve", "gate_strategy=proceed", "--headless"]) == 0
     assert said in capsys.readouterr().err
     # A gate that will be asked shows delivery.md instead, and an earlier announcement goes.
-    assert cli.main(["ceo", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run), "--headless"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run), "--headless"]) == 0
     assert "refactory: delivery" not in capsys.readouterr().err and not (run / delivery.SHOWN).exists()
 
 
 def test_the_command_line_hands_the_delivery_flags_to_the_run_as_knobs(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-pr", "--refine", "acme/app#3", "--review-comments"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--no-pr", "--refine", "acme/app#3", "--review-comments"]) == 0
     knobs = [seen[-1][i + 1] for i, arg in enumerate(seen[-1]) if arg == "--knob"]
     assert {"pr=0", "refine=acme/app#3", "review_comments=1"} <= set(knobs)
 
@@ -1388,7 +1388,7 @@ def test_the_refine_design_flag_is_gone(capsys):
     """A refine always designs straight from the pull request: `--refine-design` (and
     its `full` value, the whole design phase) no longer exists."""
     with pytest.raises(SystemExit):
-        cli.main(["ceo", "a tool", "--check", "true", "--refine", "acme/app#3",
+        cli.main(["run", "a tool", "--check", "true", "--refine", "acme/app#3",
                   "--refine-design", "full"])
     assert "--refine-design" in capsys.readouterr().err
     assert "refine_design" not in DesignMode().state_dict()["knobs"]
@@ -1427,9 +1427,9 @@ def test_a_run_approved_up_front_does_only_what_it_announced(github, tmp_path, c
 
 
 def test_the_command_line_refuses_delivery_flags_that_cannot_apply(capsys):
-    assert cli.main(["ceo", "a tool", "--check", "true", "--refine", "acme/app#3", "--base", "main"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--review-comments"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree", "--refine", "acme/app#3"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--refine", "acme/app#3", "--base", "main"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--review-comments"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--no-worktree", "--refine", "acme/app#3"]) == 2
     err = capsys.readouterr().err
     assert "takes no --base" in err and "goes with --refine" in err
     assert "--no-worktree cannot take --refine" in err

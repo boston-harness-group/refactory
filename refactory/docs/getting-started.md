@@ -37,7 +37,7 @@ A workspace-wide build stamp covers all TypeScript packages the runtime loads.
 At launch, `require_build()` compares the stamp against the current source. When
 the build is stale:
 
-- **CLI** (`refactory ceo`, `refactory optimize`): the launcher automatically runs
+- **CLI** (`refactory run`, `refactory optimize`): the launcher automatically runs
   `pnpm run build` before starting the run, unless a live run uses the same
   checkout — in that case it warns and continues on the existing build.  When the
   rebuild itself fails (e.g. a syntax error in a TS source), the launch continues
@@ -113,7 +113,7 @@ To start a run from your uncommitted changes, set `--knob include_uncommitted=tr
 Start an interactive terminal run:
 
 ```bash
-uv run refactory ceo counting_pack/fixed_step \
+uv run refactory run counting_pack/fixed_step \
   --knob target=8 --knob step=2 --intent "Count to eight and explain the recorded result."
 ```
 
@@ -122,7 +122,7 @@ The knobs supply the operation's inputs; prose intent does not change determinis
 To author a small artifact:
 
 ```bash
-uv run refactory ceo \
+uv run refactory run \
   "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt." \
   --mode design --name wordcount \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
@@ -150,7 +150,7 @@ uv run refactory task check my_task.toml
 Create builds a reusable package of modes from a description:
 
 ```bash
-uv run refactory ceo "A harness that solves Game of 24 puzzles" \
+uv run refactory run "A harness that solves Game of 24 puzzles" \
   --mode create --name game24_pack \
   --task refactory_packages.game24.tasks:Game24Task
 ```
@@ -158,7 +158,7 @@ uv run refactory ceo "A harness that solves Game of 24 puzzles" \
 Edit revises an existing package in place:
 
 ```bash
-uv run refactory ceo "Also report the average time per puzzle" \
+uv run refactory run "Also report the average time per puzzle" \
   --mode edit --revise game24_pack/solve --name game24_pack
 ```
 

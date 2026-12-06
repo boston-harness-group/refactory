@@ -137,7 +137,7 @@ Next: [drive it from the GUI](05-drive-it-from-the-gui.md).
 
 ### One execution owns its run directory
 
-`console run` and `ceo` keep the selected work directory exclusively owned from
+`console run` and `run` keep the selected work directory exclusively owned from
 before input/ledger preparation until their DSH process settles. A second run, or
 `console open`, refuses an owned directory before archiving its invocation. Wait
 for the owner to finish or choose another `--workdir`. Once it finishes, a new
@@ -160,7 +160,7 @@ the selected runtime's shutdown, as described below.
 
 ### Timeout and interruption await owned shutdown
 
-On POSIX, `ceo` and `console run` request the selected DSH CLI's graceful shutdown
+On POSIX, `run` and `console run` request the selected DSH CLI's graceful shutdown
 when their deadline expires or the calling thread is interrupted, and wait up to
 ten seconds before forced-exit escalation. A deadline still fails; ordinary
 nonzero child exits remain failures. An uncooperative runtime produces an explicit

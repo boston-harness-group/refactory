@@ -1,14 +1,14 @@
 /**
- * dm-255: a user gate put to the person at the terminal, in the composition `refactory ceo` boots.
+ * dm-255: a user gate put to the person at the terminal, in the composition `refactory run` boots.
  *
- * `refactory ceo` runs `dsh --profile graph`: dsh-base's rows, then this bundle's patch. The
+ * `refactory run` runs `dsh --profile graph`: dsh-base's rows, then this bundle's patch. The
  * spine used to read the user-questions service once, when it was applied, and the loader
  * applies rows as their modules arrive, so on a cold start it found none and refused every
  * user gate ("this composition mounts no user-questions channel") while the terminal answerer
  * sat mounted beside it. The CEO then invented a command to answer it with.
  *
  * Each case boots that composition in a process of its own (`terminal-gate-run.mjs`), as each
- * `refactory ceo` is, against the built packages (`pnpm run build`), and plays the CEO's one
+ * `refactory run` is, against the built packages (`pnpm run build`), and plays the CEO's one
  * call at a user gate — `wf_verdict` with the gate alone — against a stand-in terminal. The
  * fix is in the engine, so it holds for every person-answered gate: a generic one, and the
  * user gates of the shipped design, create, edit and review modes, as lowered.

@@ -6,7 +6,7 @@ case, beside the reviews, finds the crash it counts as a caught defect, as advic
 judges, never a send-back; the success author, started before the first build, writes a
 sealed case whose run is advice too; and a builder that rewrites its own failing case is
 refused. The walker runs it through ``python -m refactory_dsh.create``; the spine through
-``refactory ceo --mode create``, each node its own process, with the same scripted agents
+``refactory run --mode create``, each node its own process, with the same scripted agents
 (`parity_dsh.py`).
 """
 from __future__ import annotations

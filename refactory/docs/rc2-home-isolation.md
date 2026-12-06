@@ -123,7 +123,7 @@ provisions the home the run will actually use.
 
 ```bash
 cd /path/to/refactory-dsh
-REFACTORY_MODEL_DSH_HOME="$HOME/.dsh-rc2" uv run refactory ceo "an idea" --mode design
+REFACTORY_MODEL_DSH_HOME="$HOME/.dsh-rc2" uv run refactory run "an idea" --mode design
 ```
 
 Verified by probe: with `DSH_HOME=/tmp/probe-dsh` and `REFACTORY_MODEL_DSH_HOME=/tmp/probe-refactory`, `DshModelClient()._dsh_home` resolved to `/tmp/probe-refactory` and both child variables carried that value. With `REFACTORY_MODEL_DSH_HOME` unset, `DSH_HOME=/tmp/probe-dsh` was honoured. With neither set, it resolved to `/home/kai/.dsh`.

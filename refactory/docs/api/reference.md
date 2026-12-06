@@ -1178,7 +1178,7 @@ The one command: `refactory`.
 - **`cmd_ceo`** — Describe what you want: an authoring mode, or a mode to run.
 - **`cmd_doctor`** — Whether this machine can run a mode, and what to do about anything missing.
 - **`cmd_list`** — What this checkout can do.
-- **`cmd_trust`** — Trust a project, so `ceo` and `list` run its packages (`trust`).
+- **`cmd_trust`** — Trust a project, so `run` and `list` run its packages (`trust`).
 - **`cmd_ui`** — The GUI, launched from this checkout (the panel and the tool both live here).
 - **`main`** — Dispatch one verb onto the module that owns it.
 

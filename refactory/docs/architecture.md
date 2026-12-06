@@ -376,7 +376,7 @@ the same thing both ways and compare:
   real model calls, so it runs only with `--run-integration`.
 - `refactory/tests/test_runtime_equivalence.py` runs one scripted design run on each
   runtime through its real entry point: `python -m refactory_dsh.design` on the walker,
-  `refactory ceo` on the spine, with the real lowering, spine and workers, and one fake
+  `refactory run` on the spine, with the real lowering, spine and workers, and one fake
   `dsh` answering by node id. It compares node visits and outcomes, gate verdicts, facts,
   run files, each agent's prompt and model route, the commits pushed and the pull request.
   It runs in the ordinary suite.
@@ -414,7 +414,7 @@ What the two share, rather than each doing its own way:
   console reports its kind as `walker` and offers no graph controls, graph-control
   refuses it naming the walker's own resume command, and `invocations.prepare` archives a
   walked directory's files for a new run even when it was walked without declarations.
-- **One set of run flags** (`run_flags`, dm-134). `refactory ceo` and the walker's mains
+- **One set of run flags** (`run_flags`, dm-134). `refactory run` and the walker's mains
   (`python -m refactory_dsh.design | create | edit`) add the same flags, and turn them
   into the same `NAME=VALUE` knob list, model route and resource limits: the brief, the
   name and the check travel as knobs on both, not as the walker's task. `--verdict` is
@@ -646,9 +646,9 @@ All three produce something **new** and never mutate their input.
 
 | mode | also an entry point | input | output |
 |---|---|---|---|
-| `default_pack/create` | `uv run refactory ceo "…" --mode create --task <module:Class>\|--single` | a brief, and which of the two things it is building | a package: `__init__.py`, `mode.py`, `ops.py` |
-| `default_pack/edit` | `uv run refactory ceo "…" --mode edit` | a brief + an existing mode | a revised package, recording `revision_of` **and the state it came from** |
-| `default_pack/design` | `uv run refactory ceo "…" --mode design` | a brief | a checked software artifact |
+| `default_pack/create` | `uv run refactory run "…" --mode create --task <module:Class>\|--single` | a brief, and which of the two things it is building | a package: `__init__.py`, `mode.py`, `ops.py` |
+| `default_pack/edit` | `uv run refactory run "…" --mode edit` | a brief + an existing mode | a revised package, recording `revision_of` **and the state it came from** |
+| `default_pack/design` | `uv run refactory run "…" --mode design` | a brief | a checked software artifact |
 
 They are discovered and validated like any other mode, and they are also entry
 points because a creation is a thing you run once from a shell as often as from a
@@ -1047,7 +1047,7 @@ after its Follow-ups.
 mode declared a gate a person answers, so the path had nothing to exercise it.
 
 ```bash
-uv run refactory ceo review_pack/review \
+uv run refactory run review_pack/review \
   --knob 'topic=circle packing' \
   --intent "draft a note about circle packing and let me approve it"
 ```
@@ -1188,7 +1188,7 @@ newcomer's first reading a description of the wrong system.
 
 ### Fresh graph invocation ownership
 
-Terminal `ceo` and console/GUI `wf_open` share `interactive.prepare`. Preparation
+Terminal `run` and console/GUI `wf_open` share `interactive.prepare`. Preparation
 stages a complete lowering before retiring any previous state. Prior declared
 outputs and runtime facts, run-retention memory, graph declarations/status and agent-delivery receipts
 are archived under `.refactory/invocations/<id>/artifacts/`, with an `archive.json`
@@ -1287,7 +1287,7 @@ naming product modules by string:
    caching.
 
 **Behaviour changes:** Behaviour is unchanged on both runtimes
-(`python -m refactory_dsh.design` and `refactory ceo`). After pulling:
+(`python -m refactory_dsh.design` and `refactory run`). After pulling:
 `uv sync` is needed to register the new entry point
 (`refactory.owner_module`). Runs created before this change respawn through
 the `refactory.owner_module` entry point, so `uv sync` is required. No

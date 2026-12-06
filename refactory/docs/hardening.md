@@ -1835,7 +1835,7 @@ files. Before, a created mode reported done over a verifier that had named the d
 (`verification.UNVERIFIED_EXIT_CODE`), not 0, and its ending says so; `refactory status`
 gives it the state `finished_unverified` (`finished` stays true) with `verified: false`
 and the unresolved findings; on the walker `RunResult.verified` is false and
-`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo`, the console's `run` and
+`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory run`, the console's `run` and
 `python -m refactory_dsh.interactive`) keeps exit 0 for a script that only asks whether
 the run finished. The console maps exit 5 to `ok: true`, `outcome: "done, unverified"`,
 `unverified: true` and the ending's one line (`unverified_note`), not all of stderr; the
@@ -3644,7 +3644,7 @@ generator rewrites tracked files. The target guard's own snapshot is unchanged.
   walker (`python -m refactory_dsh.design` and the outer loop) that is the driver. On
   the spine, a pinned run's worker re-executes under the pin's Python
   (`worker_node.main`), so it is the pin.
-- **The run's record.** `refactory ceo` records the driver in
+- **The run's record.** `refactory run` records the driver in
   `.refactory/run-config.json` (`pin.record_driver`), and a pinned resume adds
   `pin_checkout` (`pin.resolve_pin`). The pin is watched when the run is pinned, the
   driver otherwise.

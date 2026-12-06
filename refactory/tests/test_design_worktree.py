@@ -1161,17 +1161,17 @@ def test_ceo_passes_the_worktree_flags_to_design_and_refuses_them_where_they_can
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     monkeypatch.chdir(tmp_path)
-    assert cli.main(["ceo", "a tool", "--check", "true", "--target", ".", "--base", "v1", "--setup", "make",
+    assert cli.main(["run", "a tool", "--check", "true", "--target", ".", "--base", "v1", "--setup", "make",
                      "--generate", "make"]) == 0
     assert {f"target={tmp_path.resolve()}", "base=v1", "setup=make", "generate=make"} <= set(seen[0])
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--no-worktree"]) == 0
     assert "worktree=0" in seen[1]
     for refused in (["--mode", "create", "--single", "--target", "."], ["--no-worktree", "--target", "."]):
-        assert cli.main(["ceo", "a tool", "--check", "true", *refused]) == 2
+        assert cli.main(["run", "a tool", "--check", "true", *refused]) == 2
     err = capsys.readouterr().err
     assert "does not take --target" in err and "--no-worktree cannot take --target" in err
     assert len(seen) == 2, "a refused flag forwards nothing"
-    assert cli.main(["ceo", "default_pack/design", "--target", "."]) == 0
+    assert cli.main(["run", "default_pack/design", "--target", "."]) == 0
     assert f"target={tmp_path.resolve()}" in seen[2], "a named mode takes them as knobs"
 
 

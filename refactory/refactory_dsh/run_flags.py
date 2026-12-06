@@ -1,6 +1,6 @@
 """One run's flags, for every command that starts one (dm-134, #436 gap 22).
 
-`refactory ceo`, which runs on the spine (through `refactory_dsh.interactive`), and the
+`refactory run`, which runs on the spine (through `refactory_dsh.interactive`), and the
 walker's mains, `python -m refactory_dsh.design | create | edit`, take a run's flags from
 here: one spelling, one parse, one meaning on both runtimes.
 
@@ -117,7 +117,7 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
     """What any run is told: its knobs and directory, the model route, the resource
     limits, the gates it answers up front, the items it reads, and how it is driven.
     The spine's own launcher (``python -m refactory_dsh.interactive``) takes exactly
-    these, so its flags cannot drift from ``refactory ceo``'s."""
+    these, so its flags cannot drift from ``refactory run``'s."""
     parser.add_argument(
         "--knob", action="append", default=[], metavar="NAME=VALUE",
         help="set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
@@ -223,7 +223,7 @@ def refusal(args: argparse.Namespace, mode_id: str | None, *, runtime: str, labe
     """Why this run's flags cannot be honoured as given, or ``None``.
 
     ``mode_id`` is the authoring mode the run starts, or ``None`` for a mode run by name
-    (`refactory ceo <package>/<mode>`), whose knobs the mode itself checks. ``label`` is
+    (`refactory run <package>/<mode>`), whose knobs the mode itself checks. ``label`` is
     how the message names the mode (`--mode create`, `--fast`). The same flags give the
     same message on either runtime, except where a runtime cannot honour one.
     """
@@ -266,7 +266,7 @@ def refusal(args: argparse.Namespace, mode_id: str | None, *, runtime: str, labe
     for flag, given in (("--intent", args.intent), ("--source", args.source),
                         ("--source-format", args.source_format)):
         if given:
-            return (f"refactory: {flag} is for running a mode (`refactory ceo <package>/<mode> {flag} ...`); "
+            return (f"refactory: {flag} is for running a mode (`refactory run <package>/<mode> {flag} ...`); "
                     "an authoring run takes its brief as its intent and reads no items")
     if located and mode_id not in DESIGN_MODES:
         return (f"refactory: {label} does not take {', '.join(located)}: only --mode design "

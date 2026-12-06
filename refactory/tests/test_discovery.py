@@ -106,7 +106,7 @@ PACKAGE = nn.Package(name='discovery_fixture', description='A discovery fixture'
     assert mode['coverage_warnings']
     metadata = {'purpose': 'Exercise a tiny mode', 'doc': 'refactory/docs/discovery.md',
                 'examples': [{'knobs': {'extra': 4}, 'explanation': 'Four examples.'}],
-                'interfaces': {'cli': 'refactory ceo discovery_fixture/probe', 'chat': 'wf_open', 'panel': 'Mode picker'},
+                'interfaces': {'cli': 'refactory run discovery_fixture/probe', 'chat': 'wf_open', 'panel': 'Mode picker'},
                 'reviewed_schema': discovery.digest(discovery.mode_facts(mode))}
     assert gen_discovery.check_coverage({}, [mode], {'operations': {}, 'modes': {mode['id']: metadata}}) == []
     assert discovery.mode_help(mode, metadata)['coverage_warnings'] == []

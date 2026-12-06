@@ -8,12 +8,12 @@
 #
 #   uv run refactory doctor      is this machine ready?
 #   uv run refactory list        what can this checkout run?
-#   uv run refactory ceo "an idea" --mode design
+#   uv run refactory run "an idea" --mode design
 #
 #   git clone https://github.com/boston-harness-group/refactory.git
 #   cd refactory
 #   ./install.sh
-#   uv run refactory ceo "a mode that drafts a haiku and counts its syllables" --mode create
+#   uv run refactory run "a mode that drafts a haiku and counts its syllables" --mode create
 #
 # It provisions the default install and one optional piece:
 #
@@ -32,7 +32,7 @@
 # It deliberately leaves out one opt-in, non-shipping piece:
 #
 #   * `refactory/vendor/srf/graphs`, the legacy graph directory for the low-level
-#     `dsh --profile graph run` path. The public `uv run refactory ceo
+#     `dsh --profile graph run` path. The public `uv run refactory run
 #     <package>/<mode>` route lowers the mode and supplies its own graph directory,
 #     so a fresh checkout does not need it.
 #
@@ -243,5 +243,5 @@ echo
 echo
 echo "  done. next:"
 echo "    uv run refactory list"
-echo "    uv run refactory ceo \"an idea\" --mode design"
+echo "    uv run refactory run \"an idea\" --mode design"
 echo "    uv run refactory ui          # or: $HERE/refactory-dsh --port 3081 --no-open"

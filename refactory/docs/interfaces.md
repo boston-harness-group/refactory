@@ -6,8 +6,8 @@ Both interfaces use the same mode catalogue and run artifacts. The terminal is u
 
 | Action | Terminal | GUI |
 |---|---|---|
-| Create, Edit, Design | `refactory ceo` with the authoring mode | CEO chat for stepwise control; select a mode and **Run once** for execution |
-| Run an existing mode interactively | `refactory ceo package/mode` | CEO chat for stepwise control; **Run once** for execution |
+| Create, Edit, Design | `refactory run` with the authoring mode | CEO chat for stepwise control; select a mode and **Run once** for execution |
+| Run an existing mode interactively | `refactory run package/mode` | CEO chat for stepwise control; **Run once** for execution |
 | Configure and start optimization | `refactory optimize` | CEO chat can launch a saved profile through Refactory tools; Modes → **Optimize**: saved profile or explicit controls → **Preview launch contract** → **Start optimization** |
 | Inspect an existing run | `status --follow`, `artifacts`, `comparison`, `candidate` | **Runs and pending questions** or **Existing run directory → Read this run**; live activity and Steering |
 | Add instructions or answer gates | Conversation and `refactory steer` | Chat and the attached run's Steering controls |

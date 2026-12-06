@@ -34,7 +34,7 @@ dsh plugin --profile graph remove @deepseek-ai/dsh-graph
 
 ### Run a mode
 
-For normal use, run `uv run refactory ceo <package>/<mode>` from the checkout. The Python bridge lowers the selected mode, supplies its graph directory and Python environment, and enables interactive chat unless `--headless` is given. The lower-level example below retains the legacy SRF defaults and requires its own graph files; it is not the new-user quickstart. See [the interface guide](../../../refactory/docs/interfaces.md).
+For normal use, run `uv run refactory run <package>/<mode>` from the checkout. The Python bridge lowers the selected mode, supplies its graph directory and Python environment, and enables interactive chat unless `--headless` is given. The lower-level example below retains the legacy SRF defaults and requires its own graph files; it is not the new-user quickstart. See [the interface guide](../../../refactory/docs/interfaces.md).
 
 ```text
 dsh --profile graph run --mode gepa --task circle_packing --budget 20
@@ -117,7 +117,7 @@ These limits define the current headless run. They are current package constrain
 - **Node commands run unconfined** — graph commands are trusted ops and run with full sandbox access. `ceoDeny` constrains the CEO's own tool list only. A subagent started through `subagent` or `subagent_fork` gets the delegation rows' allow-list, with no `bash`, but its `write` and `edit` are not yet confined to the run directory.
 - **PTC mode is outside the allow-list** — with `DSH_TOOLS_MODE` set to a PTC mode, every agent also gets `run_code`, which runs model-written code, is added after tool filters apply and cannot be named by one.
 - **`best_score` is read from the work directory** — the runner prefers the mode's known state file and otherwise takes the first JSON file with a numeric `best_score`, so a mode that records its score elsewhere reports 0.
-- **One workflow per process** — the default low-level run is one-shot. `--chat` keeps a conversation between turns; the public `refactory ceo` command enables it by default.
+- **One workflow per process** — the default low-level run is one-shot. `--chat` keeps a conversation between turns; the public `refactory run` command enables it by default.
 - **Separate limits** — this profile supplies `maxIterations: 500` as a fallback; a gate can declare its own cap. `--budget` reaches operations as `SRF_BUDGET`, not as a global time/token limit.
 
 <a id="dev-note"></a>

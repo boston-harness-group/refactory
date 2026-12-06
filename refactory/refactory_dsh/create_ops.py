@@ -2107,7 +2107,7 @@ def readme_problems(root: Path) -> list[str]:
 
 
 #: How a README documents running a package's mode: the only form the CLI has.
-RUN_COMMAND_FORM = "refactory ceo {name}/<mode> --knob <name>=<value>"
+RUN_COMMAND_FORM = "refactory run {name}/<mode> --knob <name>=<value>"
 
 
 #: Where a documented command starts: after a ``$`` prompt, ``VAR=value`` settings and
@@ -2176,9 +2176,9 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
                             required: bool = False) -> list[str]:
     """Every documented run command in the package's README that is not a real refactory
     invocation of one of its modes (C33): parsed by the CLI's own parser, then a
-    ``refactory ceo <package>/<mode>`` (or ``optimize``) is held to this package, a mode
+    ``refactory run <package>/<mode>`` (or ``optimize``) is held to this package, a mode
     it has and knobs that mode declares. ``required`` (a new package): a README that shows
-    no ``refactory ceo {name}/<mode>`` command is refused too. ``modes`` maps each
+    no ``refactory run {name}/<mode>`` command is refused too. ``modes`` maps each
     ``<package>/<mode>`` to its knobs (the sandboxed check's); without it only the parse
     is checked."""
     import contextlib
@@ -2204,14 +2204,14 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
             said = errors.getvalue().strip().splitlines()
             if stopped.code == 0 or (said and "the following arguments are required" in said[-1]):
                 # `refactory --help`, or a verb named in prose without its target:
-                # `refactory ceo`, `refactory ceo --mode create`.
+                # `refactory run`, `refactory run --mode create`.
                 continue
             problems.append(f"the README's command `{command}` is not a refactory command"
                             f"{f' ({said[-1]})' if said else ''}; document running the mode "
                             f"as `{form}`")
             continue
         verb = getattr(args, "verb", "")
-        if verb == "ceo":
+        if verb == "run":
             target = next((t for t in (args.what, args.mode) if "/" in t and " " not in t), "")
         elif verb == "optimize":
             target = args.mode
@@ -2228,7 +2228,7 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
             problems.append(f"the README's command `{command}` runs {target}, which the package "
                             f"does not have: {', '.join(sorted(modes)) or '(no modes)'}")
             continue
-        if verb != "ceo":
+        if verb != "run":
             continue
         runs += 1
         for setting in getattr(args, "knob", None) or []:

@@ -620,14 +620,14 @@
       "verify": "pnpm exec vitest run packages/bundle/graph/tests/runner.spec.ts",
       "status": "done",
       "commit": "8b7c4a574c",
-      "observed": "The offline recipe set passes 15/15 in a fresh clone; `refactory ceo --mode create` completed all 23 nodes of create-v2 on DSH and produced haiku_pack/haiku (one agent node), which `refactory run haiku_pack/haiku --intent \"a haiku about the ocean\"` then ran to a real 5-7 haiku with syllable_accuracy 1.0.",
+      "observed": "The offline recipe set passes 15/15 in a fresh clone; `refactory run --mode create` completed all 23 nodes of create-v2 on DSH and produced haiku_pack/haiku (one agent node), which `refactory run haiku_pack/haiku --intent \"a haiku about the ocean\"` then ran to a real 5-7 haiku with syllable_accuracy 1.0.",
       "evidence": "A root pyproject.toml with the three local packages as editable sources makes `uv sync` the whole install and `uv run refactory …` every command (install.sh does submodules + pnpm + uv sync + the DSH profile). `cli.py` is one verb per question, dispatching onto the module that owns it; `ceo \"<an idea>\" --mode design|create|edit` runs the authoring mode on DSH with the terminal attached, with name/brief/check travelling as knobs and `--approve GATE=VALUE` for an unattended run. The graph profile mounts tool-subagent foreground-only and the runner reads .refactory/spine-status.json, failing with the nodes still due instead of exiting 0 on an abandoned graph. Node commands resolve the project through paths.project_for_nodes() (REFACTORY_PROJECT, set by the graph bundle), so a created package lands in the workspace rather than inside the run. tools/recipes.py is the single list of documented commands: the HTML tour renders it and check_recipes executes it. Also fixed on the way: `interactive`/`refactory run` refused to start because DSH needs an absolute session cwd."
     },
     {
       "id": "revision-compare",
       "issue": 13,
       "title": "The revision comparison lived in a function the console script never called",
-      "why": "`refactory ceo \"…\" --mode edit` documents a revision that refuses a regression. A run of it showed no comparison happened at all on that path: `facts.json` recorded `revision_of` and nothing else, the package's `.origin.json` said only `origin: create-mode`, and the whole comparison — before score, after score, the source state and its digest — existed only in `edit.edit()`, which the CLI never reaches. The `edit-mode` recipe asserted `before_score`/`after_score` in the output, strings the run could not produce, at a tier no gate runs by default.",
+      "why": "`refactory run \"…\" --mode edit` documents a revision that refuses a regression. A run of it showed no comparison happened at all on that path: `facts.json` recorded `revision_of` and nothing else, the package's `.origin.json` said only `origin: create-mode`, and the whole comparison — before score, after score, the source state and its digest — existed only in `edit.edit()`, which the CLI never reaches. The `edit-mode` recipe asserted `before_score`/`after_score` in the output, strings the run could not produce, at a tier no gate runs by default.",
       "verify": "pytest refactory/tests/test_edit_design.py -q",
       "status": "done",
       "commit": "2195b411d5",
@@ -829,7 +829,7 @@
       "verify": "pytest refactory/tests/test_create.py refactory/tests/test_cli.py -q",
       "status": "done",
       "commit": "78b19bdd5d",
-      "evidence": "task_ref now implies the data node (data_node or bool(task_ref)); neither --task nor --single is refused before any model call -- verified by running it: `refactory ceo \"count to ten\" --mode create` exits 2 in 0.165s printing CREATION_DIRECTIVE, and `console create --name x --brief y` returns exit_code 2 with the same text. check_package refuses a package that bakes items in (inline_items, named file:line) or whose data node names neither a task_ref nor a source_path+source_format. Task.prompt removed from the protocol, the two shipped Tasks and the tutorial's hook table. 819 passed, 10 skipped."
+      "evidence": "task_ref now implies the data node (data_node or bool(task_ref)); neither --task nor --single is refused before any model call -- verified by running it: `refactory run \"count to ten\" --mode create` exits 2 in 0.165s printing CREATION_DIRECTIVE, and `console create --name x --brief y` returns exit_code 2 with the same text. check_package refuses a package that bakes items in (inline_items, named file:line) or whose data node names neither a task_ref nor a source_path+source_format. Task.prompt removed from the protocol, the two shipped Tasks and the tutorial's hook table. 819 passed, 10 skipped."
     },
     {
       "id": "off-sample-grading",

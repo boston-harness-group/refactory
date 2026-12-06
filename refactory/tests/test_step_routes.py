@@ -87,7 +87,7 @@ def _store_choice() -> None:
 def test_the_spine_s_worker_makes_the_step_s_call_on_its_route(tmp_path, fake_dsh, capsys):
     _store_choice()
     run = tmp_path / "run"
-    assert cli.main(["ceo", MODE, "--workdir", str(run), "--headless"]) == 0, \
+    assert cli.main(["run", MODE, "--workdir", str(run), "--headless"]) == 0, \
         capsys.readouterr().err
     assert _asked(run) == {"draft": ("chosen-model", "", "", "chosen-model"),
                            "polish": ("small-model", "low", "900", "small-model")}

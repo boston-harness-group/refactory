@@ -124,7 +124,7 @@ _PLATE_README = """\
 Summarise a folder of plate CSVs.
 
 ## Usage
-Run `refactory ceo {name}/plate --knob input_dir=<folder of plate CSVs>`.
+Run `refactory run {name}/plate --knob input_dir=<folder of plate CSVs>`.
 
 ## Outputs
 Produces a summary JSON with plate statistics.

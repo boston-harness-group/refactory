@@ -264,7 +264,7 @@ def test_the_spine_run_exits_with_its_own_code_and_says_done_unverified(tmp_path
 def test_ceo_forwards_unverified_ok():
     from refactory_dsh import cli
 
-    args = cli.build_parser().parse_args(["ceo", "fix_pack/make_pass", "--unverified-ok"])
+    args = cli.build_parser().parse_args(["run", "fix_pack/make_pass", "--unverified-ok"])
     assert "--unverified-ok" in cli._run_argv("fix_pack/make_pass", args)
 
 

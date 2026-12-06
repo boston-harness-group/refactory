@@ -14,7 +14,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=annealing_pack/anneal; use refactory help topic=annealing_pack/anneal first",
-        "cli": "refactory ceo annealing_pack/anneal",
+        "cli": "refactory run annealing_pack/anneal",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "hill-climb a greedy circle packing by accepting non-worsening moves. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -32,7 +32,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=banking77/route; use refactory help topic=banking77/route first",
-        "cli": "refactory ceo banking77/route",
+        "cli": "refactory run banking77/route",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "classify bank customer messages into one of 12 confusable intents. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -55,7 +55,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=circle_packing/adaptive; use refactory help topic=circle_packing/adaptive first",
-        "cli": "refactory ceo circle_packing/adaptive",
+        "cli": "refactory run circle_packing/adaptive",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "population search over circle placements with a budget gate. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -74,7 +74,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=counting_pack/fixed_step; use refactory help topic=counting_pack/fixed_step first",
-        "cli": "refactory ceo counting_pack/fixed_step",
+        "cli": "refactory run counting_pack/fixed_step",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "count up to a target in fixed steps; no RNG, so no seed knob. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -93,7 +93,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=counting_pack/random_walk; use refactory help topic=counting_pack/random_walk first",
-        "cli": "refactory ceo counting_pack/random_walk",
+        "cli": "refactory run counting_pack/random_walk",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "count up to a target in reproducible random steps, one draw per step. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -111,7 +111,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=dataset_probe/dataset; use refactory help topic=dataset_probe/dataset first",
-        "cli": "refactory ceo dataset_probe/dataset",
+        "cli": "refactory run dataset_probe/dataset",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "iterate a Task's items and score the passes it verified. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -131,7 +131,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=default_pack/create; use refactory help topic=default_pack/create first",
-        "cli": "refactory ceo default_pack/create",
+        "cli": "refactory run default_pack/create",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
@@ -182,7 +182,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=default_pack/design; use refactory help topic=default_pack/design first",
-        "cli": "refactory ceo default_pack/design",
+        "cli": "refactory run default_pack/design",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
@@ -202,7 +202,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=default_pack/edit; use refactory help topic=default_pack/edit first",
-        "cli": "refactory ceo default_pack/edit",
+        "cli": "refactory run default_pack/edit",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
@@ -218,7 +218,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=discovery_math/c2",
-        "cli": "refactory ceo discovery_math/c2",
+        "cli": "refactory run discovery_math/c2",
         "panel": "Mode picker; sealed-script candidate for the second autocorrelation inequality."
       },
       "purpose": "sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).",
@@ -234,7 +234,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=discovery_math/circle_packing",
-        "cli": "refactory ceo discovery_math/circle_packing",
+        "cli": "refactory run discovery_math/circle_packing",
         "panel": "Mode picker; sealed-script candidate for circle packing in the unit square."
       },
       "purpose": "sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).",
@@ -250,7 +250,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=discovery_math/heilbronn",
-        "cli": "refactory ceo discovery_math/heilbronn",
+        "cli": "refactory run discovery_math/heilbronn",
         "panel": "Mode picker; sealed-script candidate for the Heilbronn problem (13 points, convex)."
       },
       "purpose": "sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).",
@@ -270,7 +270,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=fix_pack/make_pass; use refactory help topic=fix_pack/make_pass first",
-        "cli": "refactory ceo fix_pack/make_pass",
+        "cli": "refactory run fix_pack/make_pass",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
@@ -288,7 +288,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=java_build_pack/build; use refactory help topic=java_build_pack/build first",
-        "cli": "refactory ceo java_build_pack/build",
+        "cli": "refactory run java_build_pack/build",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "write a build script that compiles and runs any small Java tree. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -309,7 +309,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=lean_pack/prover; use refactory help topic=lean_pack/prover first",
-        "cli": "refactory ceo lean_pack/prover",
+        "cli": "refactory run lean_pack/prover",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "prove a theorem in Lean and score what the Lean checker accepted. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -328,7 +328,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=livemath/skill_graph; use refactory help topic=livemath/skill_graph first",
-        "cli": "refactory ceo livemath/skill_graph",
+        "cli": "refactory run livemath/skill_graph",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve each LiveMathematicianBench item with arm A's seed skill as an explicit graph (arm C): compare every option, check theorem-level precision and hypotheses in parallel, then decide (only decide answers; the three analysis steps write notes); graded by livemath/solver's grader. Each step has an open system-prompt knob (compare__system_prompt, ...; seeded with its skill section) and an open task-text knob (compare_task, ...); no knob shows an item's theorem or sketch (the theorem states the answer); 4 model calls per item. There is no skill knob.",
@@ -348,7 +348,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=livemath/solver; use refactory help topic=livemath/solver first",
-        "cli": "refactory ceo livemath/solver",
+        "cli": "refactory run livemath/solver",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a LiveMathematicianBench multiple-choice item with a single agent call and grade the answer with SkillOpt's evaluator. The prompt never carries the item's theorem or proof sketch (SkillOpt's use_theorem / use_sketch, off in its runs, are not ported: the theorem states the correct option). max_completion_tokens caps each solve-node model call (default 0 = no cap, as arm A's claude_chat solver runs; a run setting the search does not move). data_parallelism sets how many items the data node runs at once (default 1, sequential; --knob data_parallelism=24 matches arm A's workers 24). Arm-A parity: --worker-backend claude_code --permission-mode dontAsk --model claude-opus-4-6 --effort medium --setting-sources project --knob data_parallelism=24 --strategy skillopt (see the mode's docstring). Requires LIVEMATH_DATA_PATH pointing at qa_*_final.json files. Optimize only when scored; higher is better.",
@@ -368,7 +368,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=livemath/solver_judge; use refactory help topic=livemath/solver_judge first",
-        "cli": "refactory ceo livemath/solver_judge",
+        "cli": "refactory run livemath/solver_judge",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "fork two independent solve attempts for each LiveMathematicianBench item, join them, then let a judge agent pick the best answer. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 3 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -388,7 +388,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=livemath/solver_self_check; use refactory help topic=livemath/solver_self_check first",
-        "cli": "refactory ceo livemath/solver_self_check",
+        "cli": "refactory run livemath/solver_self_check",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve each LiveMathematicianBench item then ask the same agent to re-evaluate the answer with SkillOpt's multi-turn refinement prompt. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 2 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -408,7 +408,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=livemath/solver_verify; use refactory help topic=livemath/solver_verify first",
-        "cli": "refactory ceo livemath/solver_verify",
+        "cli": "refactory run livemath/solver_verify",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve each LiveMathematicianBench item then verify the answer with a second agent call. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 2 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -428,7 +428,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=loop_mode/loop; use refactory help topic=loop_mode/loop first",
-        "cli": "refactory ceo loop_mode/loop",
+        "cli": "refactory run loop_mode/loop",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "The optimizer loop's eight steps as a runnable, searchable graph.. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better. The frozen integrity_judge knob (off by default) turns on the loop's integrity judge as LoopConfig.integrity_judge does.",
@@ -447,7 +447,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=review_pack/review; use refactory help topic=review_pack/review first",
-        "cli": "refactory ceo review_pack/review",
+        "cli": "refactory run review_pack/review",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "draft, check, and let a person approve before publishing. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -466,7 +466,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=spreadsheetbench/agent; use refactory help topic=spreadsheetbench/agent first",
-        "cli": "refactory ceo spreadsheetbench/agent",
+        "cli": "refactory run spreadsheetbench/agent",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a SpreadsheetBench item as SkillOpt's Claude Code agent harness does (claude_code_exec, mode single): one sealed Claude Code session with Read and Bash, given SkillOpt's prompt byte for byte, works in a workspace holding the input, the skill as .agents/skills/skillopt-target/SKILL.md, task.md and run_solution.py, its commands seeing only that workspace and the pinned interpreter as python, and writes solution.py; that code (else the reply's first fenced block) is run against a copy of the input in the code sandbox and graded by SkillOpt's cell comparison (SB_GRADER=recalc by default). No gold feedback reaches the agent, as in SkillOpt's single path. The session ends on inactivity with no wall (SkillOpt: 600 s per item). Needs the claude_code worker in skip (bypassPermissions) mode; the thinking budget (16384) is a frozen knob. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Requires SB_DATA. Optimize only when scored; higher is better.",
@@ -485,7 +485,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=spreadsheetbench/solver; use refactory help topic=spreadsheetbench/solver first",
-        "cli": "refactory ceo spreadsheetbench/solver",
+        "cli": "refactory run spreadsheetbench/solver",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a SpreadsheetBench item as SkillOpt's SpreadsheetBench target agent does (multi mode): each turn one claude -p call whose prompt is the whole conversation in a History: block, its first fenced block run against a copy of the input by a pinned interpreter in a sandbox that cannot see the answer, an execution error as the next message, up to 30 turns, each call ending on inactivity with no wall (SkillOpt: 600 s per item), an item past the harness backstop (REFACTORY_MODEL_BACKSTOP_S) a harness incident; graded by SkillOpt's cell comparison, with a LibreOffice-recalculated copy when the answer cells hold formulas (SB_GRADER=recalc, default; cached is SkillOpt's alone; a failed recalculation is a harness incident). On a train evaluation that asks for gold feedback (the SkillOpt strategy's train rollout, and the default loop's own train evaluations) a wrong clean run is told which cells are wrong and gets another turn, its train score staying its first attempt's. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Requires SB_DATA. Optimize only when scored; higher is better.",
@@ -504,7 +504,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=spreadsheetbench_v2/agent; use refactory help topic=spreadsheetbench_v2/agent first",
-        "cli": "refactory ceo spreadsheetbench_v2/agent",
+        "cli": "refactory run spreadsheetbench_v2/agent",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a SpreadsheetBench 2 task with SkillOpt's Claude Code agent harness (the graph of spreadsheetbench/agent): one sealed Claude Code session with Read and Bash, given SkillOpt's prompt and a task.md holding V2's instruction, input file and output path, writes solution.py, which is run on a copy of the input in the code sandbox; the output is recalculated by LibreOffice as V2's open_spreadsheet.py does and graded by V2's evaluation.py (1% tolerance, 99.8% of unchanged cells). Items are the 277 file-graded tasks of the prepared release, split by workbook/project (66 train, 38 val, 173 test). No gold feedback; no wall-clock or turn cap. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA (a prepared directory) and LibreOffice. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Optimize only when scored; higher is better.",
@@ -525,7 +525,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=spreadsheetbench_v2/steps; use refactory help topic=spreadsheetbench_v2/steps first",
-        "cli": "refactory ceo spreadsheetbench_v2/steps",
+        "cli": "refactory run spreadsheetbench_v2/steps",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a SpreadsheetBench 2 task with V2's agent setup (as spreadsheetbench_v2/swe) split into its workflow's steps: inspect -> plan -> implement -> verify, four sealed Claude Code sessions with Bash, view_xlsx and LibreOffice on the PATH. Each step's prompt is V2's instance template with the workflow cut to its stages plus a section naming its files, and V2's system template appended; both are the step's own open knobs (<step>__task, <step>__system_prompt). Steps hand on inspect_notes.md, plan.md and output.xlsx; verify may correct output.xlsx, which is graded by V2's pipeline after the last step; no output.xlsx fails the item. Same 277 items and split as spreadsheetbench_v2/agent. Each step has the 50-turn cap, 60 s per Bash command and 10,000 characters of output shown; final.json records each step's turns and the total. The skill (one SKILL.md every step reads; empty by default) and the eight step texts are open knobs; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. A different starting point from V2's one session: baseline to be measured. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA, LibreOffice and Linux. Optimize only when scored; higher is better.",
@@ -546,7 +546,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=spreadsheetbench_v2/swe; use refactory help topic=spreadsheetbench_v2/swe first",
-        "cli": "refactory ceo spreadsheetbench_v2/swe",
+        "cli": "refactory run spreadsheetbench_v2/swe",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve a SpreadsheetBench 2 task with V2's own agent setup (SWE-agent/config/spreadsheet.yaml ported to one sealed Claude Code session): V2's instance template as the prompt (Bash for bash, view_xlsx run as a command, submit meaning ending the turn) and V2's system template appended to Claude Code's; the session has Claude Code's Bash, view_xlsx and LibreOffice on its PATH and a /tmp of its own, edits the workbook and writes output.xlsx, which is recalculated by LibreOffice as V2's open_spreadsheet.py does and graded by V2's evaluation.py; no output.xlsx fails the item. Same 277 items and split as spreadsheetbench_v2/agent. Turn cap 50 (V2's call cap, Claude Code's --max-turns), 60 s per Bash command and 10,000 characters of output shown (V2's); a session stopped at the cap is graded on what it left and its record says so. No gold feedback. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA (a prepared directory), LibreOffice and Linux. The skill (empty by default, then not mentioned) is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Optimize only when scored; higher is better.",
@@ -566,7 +566,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=sympy_pack/exact; use refactory help topic=sympy_pack/exact first",
-        "cli": "refactory ceo sympy_pack/exact",
+        "cli": "refactory run sympy_pack/exact",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "establish closed forms of sums with sympy and score what checked out. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -584,7 +584,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=game24/solve; use refactory help topic=game24/solve first",
-        "cli": "refactory ceo game24/solve",
+        "cli": "refactory run game24/solve",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -728,65 +728,43 @@
       "purpose": "Read one candidate and its parent diff using the run and candidate IDs.",
       "reviewed_schema": "94afab565e1fcda9c75ccda9a93b861a75c546a40ccd8ff970a4f12f782c7f5d"
     },
-    "cli:ceo": {
+    "cli:create": {
       "doc": "refactory/docs/cli.md",
       "examples": [
         {
           "arguments": {
-            "knob": [
-              "step=1",
-              "target=5"
-            ],
-            "what": "counting_pack/fixed_step"
+            "what": "a classifier",
+            "task_ref": "my_tasks:ClassifyTask"
           },
-          "explanation": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct."
-        },
-        {
-          "arguments": {
-            "check": "python -m pytest -q",
-            "mode": "design",
-            "target": "/path/to/repository",
-            "what": "add a --json flag to the report command"
-          },
-          "explanation": "Change an existing repository: the run works on its own branch in a worktree of it, and the checkout at /path/to/repository is left as it is. Once its reviews pass it opens a pull request into the repository's default branch, which its approval gate names first (a run approved up front with --approve says it when it starts); --no-pr keeps the branch local. Without --target, a design run starts a new project in ~/refactory-projects, whose private GitHub repository is created at delivery."
-        },
-        {
-          "arguments": {
-            "check": "python -m pytest -q",
-            "mode": "design",
-            "refine": "https://github.com/owner/repository/pull/12",
-            "review_comments": true,
-            "what": "rename the --json flag to --format json, as the review asked"
-          },
-          "explanation": "Follow up an open pull request: a new run starts from its branch, designs straight from the pull request (its description and diff; no research or strategy step), goes through the full review, and pushes onto that branch, fast-forward only, leaving its title and description alone."
-        },
-        {
-          "arguments": {
-            "check": "python -m pytest -q",
-            "mode": "design",
-            "what": "finish the pull request's open items",
-            "finish": true,
-            "refine": "https://github.com/owner/repository/pull/12"
-          },
-          "explanation": "Finish a pull request's Open items: a truncated refine (no research or strategy) that works on every open item that is not a judgment_call (--items id1,id2 to choose), gets one fix round, pushes onto the same branch and updates each item in the description as resolved or still open, with its evidence. It skips the approval gate when every item worked on is concrete and the design review passed, resolves an item only on evidence (its tests passed, or the QA judge confirmed it), and re-checks environment items with the run's check instead of giving them to the builder."
-        },
-        {
-          "arguments": {
-            "check": "python -m pytest -q",
-            "mode": "design",
-            "target": "/path/to/repository",
-            "what": "add a --json flag to the report command"
-          },
-          "explanation": "Change an existing repository on a branch of its own, in a worktree of it; the checkout is left as it is. An interactive run pauses at the design card for approval; a headless run proceeds. Design opens a pull request when the target has a GitHub remote."
+          "explanation": "Create a new package \u2014 equivalent to refactory run --mode create."
         }
       ],
       "interfaces": {
-        "chat": "Unavailable as a direct chat mutation; use the documented CLI/panel route.",
-        "cli": "refactory ceo",
-        "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
+        "chat": "Equivalent to ceo --mode create; use the ceo operation.",
+        "cli": "refactory create \"<what you want>\" --task <module:Class>",
+        "panel": "Equivalent to ceo --mode create; use the ceo operation."
       },
-      "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-      "reviewed_schema": "dbd7cb9db6d87bd63fe48fefee50450a10efa000e8ba54d45bb49ddd856f0cde"
+      "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
+      "reviewed_schema": "a38ae7a02ac5999ff9bc8cd4399eca97b3f71cb2f3e322ab4f73b844666120b7"
+    },
+    "cli:design": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "what": "add a healthcheck endpoint",
+            "check": "pytest -q"
+          },
+          "explanation": "Design a checked artifact \u2014 equivalent to refactory run --mode design."
+        }
+      ],
+      "interfaces": {
+        "chat": "Equivalent to ceo --mode design; use the ceo operation.",
+        "cli": "refactory design \"<what you want>\" --check \"<command>\"",
+        "panel": "Equivalent to ceo --mode design; use the ceo operation."
+      },
+      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
+      "reviewed_schema": "4c5255e6e00f34f90b30c08591e5c503976e767559050f8bb756c93698567e7d"
     },
     "cli:doctor": {
       "doc": "refactory/docs/cli.md",
@@ -809,6 +787,25 @@
       },
       "purpose": "Inspect prerequisites, the run model and the chosen provider's configured credential (never the headless profile's default) without a model call; with --run, also report a run's driver pin state. Configured does not mean authenticated.",
       "reviewed_schema": "70ed865990a4b3979383d83aa6cae6fa005f787dea18cc94e4f389a5e317e469"
+    },
+    "cli:edit": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "what": "improve accuracy",
+            "revise": "my_pack/my_mode"
+          },
+          "explanation": "Edit an existing mode \u2014 equivalent to refactory run --mode edit."
+        }
+      ],
+      "interfaces": {
+        "chat": "Equivalent to ceo --mode edit; use the ceo operation.",
+        "cli": "refactory edit \"<what you want>\" --revise <package>/<mode>",
+        "panel": "Equivalent to ceo --mode edit; use the ceo operation."
+      },
+      "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
+      "reviewed_schema": "b255c7d9249f99f24d940ed1124d6cf18af1addc14001d436088af22ed02537a"
     },
     "cli:final-eval": {
       "doc": "refactory/docs/cli.md",
@@ -993,42 +990,6 @@
       "purpose": "Manage driver pins: list active pins and their runs, or prune those no run refers to. A pin is a prepared worktree of the commit a run was launched with, shared across runs at the same commit.",
       "reviewed_schema": "a95b31fa5b665dd2340cd02cd23631c3c7107377d99e03d62e8719974de00c26"
     },
-    "cli:task": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "task_action": "check"
-          },
-          "explanation": "Run cheap checks (reference scoring, determinism, leaks, IDs, label balance) on a task before optimizing on it: refactory task check my_tasks:QA"
-        },
-        {
-          "arguments": {
-            "task_action": "check"
-          },
-          "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
-        },
-        {
-          "arguments": {
-            "task_action": "from"
-          },
-          "explanation": "Generate a TOML task card from a JSONL file, inferring fields and kind: refactory task from data.jsonl --out my_task.toml"
-        },
-        {
-          "arguments": {
-            "task_action": "from"
-          },
-          "explanation": "Generate a card from a Hugging Face dataset, limiting to 100 rows: refactory task from hf:squad:validation --limit 100"
-        }
-      ],
-      "interfaces": {
-        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-        "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR] | refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S] [--out FILE]",
-        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
-      },
-      "purpose": "Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.",
-      "reviewed_schema": "6ab5c0e141b123eeea16c3905c2593f308b9dc1f13dce2825e2305e9f98827ea"
-    },
     "cli:projects": {
       "doc": "refactory/docs/cli.md",
       "examples": [
@@ -1075,7 +1036,7 @@
             "provider": "deepseek-official",
             "run_flag": "/path/to/existing-run"
           },
-          "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory ceo`, so a home with no stored choice needs --provider and --model."
+          "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory run`, so a home with no stored choice needs --provider and --model."
         }
       ],
       "interfaces": {
@@ -1084,7 +1045,103 @@
         "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
       },
       "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
-      "reviewed_schema": "490073a8bf7bd514fa540d3c9fb464d200f1fb71b866658b0438e33d0ea9fbe8"
+      "reviewed_schema": "82ec041c884ee85043accef042cac72d0b5452afd837b046e61dae842f427f83"
+    },
+    "cli:run": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "knob": [
+              "step=1",
+              "target=5"
+            ],
+            "what": "counting_pack/fixed_step"
+          },
+          "explanation": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct."
+        },
+        {
+          "arguments": {
+            "check": "python -m pytest -q",
+            "mode": "design",
+            "target": "/path/to/repository",
+            "what": "add a --json flag to the report command"
+          },
+          "explanation": "Change an existing repository: the run works on its own branch in a worktree of it, and the checkout at /path/to/repository is left as it is. Once its reviews pass it opens a pull request into the repository's default branch, which its approval gate names first (a run approved up front with --approve says it when it starts); --no-pr keeps the branch local. Without --target, a design run starts a new project in ~/refactory-projects, whose private GitHub repository is created at delivery."
+        },
+        {
+          "arguments": {
+            "check": "python -m pytest -q",
+            "mode": "design",
+            "refine": "https://github.com/owner/repository/pull/12",
+            "review_comments": true,
+            "what": "rename the --json flag to --format json, as the review asked"
+          },
+          "explanation": "Follow up an open pull request: a new run starts from its branch, designs straight from the pull request (its description and diff; no research or strategy step), goes through the full review, and pushes onto that branch, fast-forward only, leaving its title and description alone."
+        },
+        {
+          "arguments": {
+            "check": "python -m pytest -q",
+            "mode": "design",
+            "what": "finish the pull request's open items",
+            "finish": true,
+            "refine": "https://github.com/owner/repository/pull/12"
+          },
+          "explanation": "Finish a pull request's Open items: a truncated refine (no research or strategy) that works on every open item that is not a judgment_call (--items id1,id2 to choose), gets one fix round, pushes onto the same branch and updates each item in the description as resolved or still open, with its evidence. It skips the approval gate when every item worked on is concrete and the design review passed, resolves an item only on evidence (its tests passed, or the QA judge confirmed it), and re-checks environment items with the run's check instead of giving them to the builder."
+        },
+        {
+          "arguments": {
+            "check": "python -m pytest -q",
+            "mode": "design",
+            "target": "/path/to/repository",
+            "what": "add a --json flag to the report command"
+          },
+          "explanation": "Change an existing repository on a branch of its own, in a worktree of it; the checkout is left as it is. An interactive run pauses at the design card for approval; a headless run proceeds. Design opens a pull request when the target has a GitHub remote."
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI/panel route.",
+        "cli": "refactory run",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
+      },
+      "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
+      "reviewed_schema": "f7221d4a88fc9c2ba3c0f6491decbaecaf5ec9be1edb09509bd4897a09dc26f1"
+    },
+    "cli:task": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "task_action": "check"
+          },
+          "explanation": "Run cheap checks (reference scoring, determinism, leaks, IDs, label balance) on a task before optimizing on it: refactory task check my_tasks:QA"
+        },
+        {
+          "arguments": {
+            "task_action": "check"
+          },
+          "explanation": "Check only 10 items and get machine-readable JSON output: refactory task check my_tasks:QA --json --items 10"
+        },
+        {
+          "arguments": {
+            "task_action": "from"
+          },
+          "explanation": "Generate a TOML task card from a JSONL file, inferring fields and kind: refactory task from data.jsonl --out my_task.toml"
+        },
+        {
+          "arguments": {
+            "task_action": "from"
+          },
+          "explanation": "Generate a card from a Hugging Face dataset, limiting to 100 rows: refactory task from hf:squad:validation --limit 100"
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR] | refactory task from <source> [--id F] [--inputs F,...] [--answer F] [--kind K] [--scorer S] [--out FILE]",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Task utilities: offline sanity checks (task check) and card generation from data sources (task from). No model calls. Exit 0 when no check FAILs.",
+      "reviewed_schema": "6ab5c0e141b123eeea16c3905c2593f308b9dc1f13dce2825e2305e9f98827ea"
     },
     "cli:trust": {
       "doc": "refactory/docs/cli.md",
@@ -1093,7 +1150,7 @@
           "arguments": {
             "folder": "/path/to/project"
           },
-          "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
+          "explanation": "Trust a project so `refactory run` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
         }
       ],
       "interfaces": {
@@ -1102,7 +1159,7 @@
         "panel": "Unavailable as a panel control: trusting a project lets its code run, so only the person grants it, at the terminal."
       },
       "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
-      "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
+      "reviewed_schema": "6e8dc04a2be33afa858d4660594937f31e635ecd5918ae61bc7f69d68d5275c0"
     },
     "cli:ui": {
       "doc": "refactory/docs/cli.md",
@@ -1983,63 +2040,6 @@
       },
       "purpose": "Inspect effective project worker routing and provenance. Configure refactory.workers.json, CLI or panel; this read-only action never changes workers or the CEO model.",
       "reviewed_schema": "a1bb9679c2ec344660c96344388a3f919fca22beea74498046bd0d093a5afec8"
-    },
-    "cli:design": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "what": "add a healthcheck endpoint",
-            "check": "pytest -q"
-          },
-          "explanation": "Design a checked artifact \u2014 equivalent to refactory ceo --mode design."
-        }
-      ],
-      "interfaces": {
-        "chat": "Equivalent to ceo --mode design; use the ceo operation.",
-        "cli": "refactory design \"<what you want>\" --check \"<command>\"",
-        "panel": "Equivalent to ceo --mode design; use the ceo operation."
-      },
-      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory ceo --mode design.",
-      "reviewed_schema": "6954b700e5f958bd5743c24cfe1ff02fb193b8596f19caa8ebeb3a9028ff91bd"
-    },
-    "cli:create": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "what": "a classifier",
-            "task_ref": "my_tasks:ClassifyTask"
-          },
-          "explanation": "Create a new package \u2014 equivalent to refactory ceo --mode create."
-        }
-      ],
-      "interfaces": {
-        "chat": "Equivalent to ceo --mode create; use the ceo operation.",
-        "cli": "refactory create \"<what you want>\" --task <module:Class>",
-        "panel": "Equivalent to ceo --mode create; use the ceo operation."
-      },
-      "purpose": "Build a new package of modes. Equivalent to refactory ceo --mode create.",
-      "reviewed_schema": "6e5714244379f9e02dd9c8f818dc815a417bedc124b993df86a70aea14f736e4"
-    },
-    "cli:edit": {
-      "doc": "refactory/docs/cli.md",
-      "examples": [
-        {
-          "arguments": {
-            "what": "improve accuracy",
-            "revise": "my_pack/my_mode"
-          },
-          "explanation": "Edit an existing mode \u2014 equivalent to refactory ceo --mode edit."
-        }
-      ],
-      "interfaces": {
-        "chat": "Equivalent to ceo --mode edit; use the ceo operation.",
-        "cli": "refactory edit \"<what you want>\" --revise <package>/<mode>",
-        "panel": "Equivalent to ceo --mode edit; use the ceo operation."
-      },
-      "purpose": "Revise an existing mode. Equivalent to refactory ceo --mode edit.",
-      "reviewed_schema": "380f42570b2003e5eb6a1e3f095732a710acf04a669c4182ea647456196b042e"
     }
   }
 }

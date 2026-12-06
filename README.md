@@ -56,7 +56,7 @@ The target must be a git repository with at least one commit. On a machine where
 
 ```bash
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
-uv run refactory ceo \
+uv run refactory run \
   "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
   --mode design --name wordcount --target ~/wordcount \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
@@ -108,7 +108,7 @@ Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random 
 
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
-uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" \
+uv run --project ~/refactory refactory run "A harness that solves Game of 24 puzzles" \
   --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
@@ -116,7 +116,7 @@ Create also pauses at the design gate for approval; add `--approve gate_strategy
 
 ```bash
 cd ~/refactory-projects/game24_pack
-uv run --project ~/refactory refactory ceo "Also report how many puzzles were solved and the average time per puzzle" \
+uv run --project ~/refactory refactory run "Also report how many puzzles were solved and the average time per puzzle" \
   --mode edit --revise game24_pack/solve --name game24_pack
 uv run --project ~/refactory refactory list    # still one game24_pack
 ```
@@ -189,7 +189,7 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 
 ## Terminal and browser
 
-- **Terminal:** `refactory ceo` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
+- **Terminal:** `refactory run` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
 - **Browser:** start the UI, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`); if port 3081 is taken, pick another, such as `--port 3082`. The Modes panel runs and optimizes modes and shows the live graph.
 
   ```bash

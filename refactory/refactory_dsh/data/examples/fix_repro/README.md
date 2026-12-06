@@ -14,7 +14,7 @@ when the test and the rest of the suite pass with nothing crashed; that run is k
 
 From the project folder, or any folder inside it (refactory finds the package in the
 project's `.factory/packages/`):
-`refactory ceo fix_repro/fix --knob target=<repository> --knob test=<tests/test_x.py::test_y>`
+`refactory run fix_repro/fix --knob target=<repository> --knob test=<tests/test_x.py::test_y>`
 
 - `target`: the repository or plain folder to fix. It is only read: the run works in its
   own copy.

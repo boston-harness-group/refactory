@@ -1088,7 +1088,7 @@ _RUNNER_README = """\
 Run a check script on a folder.
 
 ## Usage
-Run `refactory ceo {name}/runner --knob target=<folder> --knob script=<check.py>`.
+Run `refactory run {name}/runner --knob target=<folder> --knob script=<check.py>`.
 
 ## Outputs
 Produces report.json with the number of files and the script's output.

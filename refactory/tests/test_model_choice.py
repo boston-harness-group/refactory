@@ -211,7 +211,7 @@ def test_a_terminal_run_hands_the_stored_choice_to_the_ceo_and_every_worker(tmp_
     keys(home, {}, harness_default="deepseek-official/deepseek-flash")
     run = tmp_path / "run"
 
-    assert cli.main(["ceo", MODE, "--workdir", str(run), "--headless"]) == 0, capsys.readouterr().err
+    assert cli.main(["run", MODE, "--workdir", str(run), "--headless"]) == 0, capsys.readouterr().err
 
     assert fake_dsh.routes() == [("graph", "chosen-prov", "chosen-model"),
                                  ("headless", "chosen-prov", "chosen-model"),
@@ -229,7 +229,7 @@ def test_a_deepseek_key_never_routes_a_run_that_chose_another_provider(tmp_path,
     keys(home, {"chosen-prov": "chosen-model"}, deepseek=True, harness_default="deepseek-official/deepseek-flash")
     run = tmp_path / "run"
 
-    assert cli.main(["ceo", MODE, "--workdir", str(run), "--headless"]) == 0, capsys.readouterr().err
+    assert cli.main(["run", MODE, "--workdir", str(run), "--headless"]) == 0, capsys.readouterr().err
 
     calls = fake_dsh.calls()
     assert len(calls) == 3
@@ -255,9 +255,9 @@ def test_flags_override_the_choice_and_route_maps_still_apply(tmp_path, fake_dsh
 
 
 _NO_CHOICE_ENTRY_POINTS = {
-    "ceo": ["ceo", MODE, "--headless"],
-    "create": ["ceo", "a counter that counts", "--mode", "create", "--single", "--name", "counted", "--headless"],
-    "edit": ["ceo", "make it terser", "--mode", "edit", "--revise", MODE, "--name", "terser", "--headless"],
+    "ceo": ["run", MODE, "--headless"],
+    "create": ["run", "a counter that counts", "--mode", "create", "--single", "--name", "counted", "--headless"],
+    "edit": ["run", "make it terser", "--mode", "edit", "--revise", MODE, "--name", "terser", "--headless"],
     "optimize": ["optimize", MODE, "--evaluator", "dsh", "--max-evaluations", "1"],
     "package smoke": ["package", "smoke", MODE, "--model"],
 }
@@ -334,12 +334,12 @@ def test_one_keyed_provider_is_used_saved_and_said_once(tmp_path, fake_dsh, no_m
     keys(no_model_choice, {"fakeprov": "fake-model"}, ("otherprov",), harness_default="deepseek-official/deepseek-flash")
     line = "Using fakeprov/fake-model, the only provider with a key; change it with `refactory model set`"
 
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "first"), "--headless"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "first"), "--headless"]) == 0
     assert line in capsys.readouterr().err
     assert dsh_profile.stored_model_choice() == {"provider": "fakeprov", "model": "fake-model"}
     assert set(fake_dsh.routes()) == {("graph", "fakeprov", "fake-model"), ("headless", "fakeprov", "fake-model")}
 
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "second"), "--headless"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "second"), "--headless"]) == 0
     assert "Using " not in capsys.readouterr().err
     assert len(fake_dsh.calls()) == 6
     assert {(provider, model) for _profile, provider, model in fake_dsh.routes()} == {("fakeprov", "fake-model")}
@@ -347,7 +347,7 @@ def test_one_keyed_provider_is_used_saved_and_said_once(tmp_path, fake_dsh, no_m
 
 def test_two_keyed_providers_refuse_a_headless_run_and_list_them(tmp_path, fake_dsh, no_model_choice, capsys):
     keys(no_model_choice, {"fakeprov": "fake-model"}, deepseek=True)
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
     said = capsys.readouterr().err
     assert "several providers have a key: deepseek-official, fakeprov" in said
     assert "refactory model set --provider <provider> --model <model>" in said
@@ -383,7 +383,7 @@ def test_two_keyed_providers_at_a_terminal_ask_once_and_keep_the_answer(tmp_path
 
 def test_no_keyed_provider_refuses_with_the_instruction(tmp_path, fake_dsh, no_model_choice, capsys):
     keys(no_model_choice, {}, ("fakeprov", "otherprov"), harness_default="deepseek-official/deepseek-flash")
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
     assert capsys.readouterr().err.strip().endswith(MESSAGE)
     assert fake_dsh.calls() == []
 
@@ -393,7 +393,7 @@ def test_a_stored_choice_is_never_replaced_by_a_keyed_provider(tmp_path, fake_ds
     stored = store_model_choice(home, "chosen-prov", "chosen-model")
     before = stored.read_bytes()
     keys(home, {"fakeprov": "fake-model"})
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 0
     assert "Using " not in capsys.readouterr().err
     assert stored.read_bytes() == before
     assert {(provider, model) for _profile, provider, model in fake_dsh.routes()} == {("chosen-prov", "chosen-model")}
@@ -429,7 +429,7 @@ _GUI_PATCH = '''\
 def test_a_choice_made_in_the_gui_is_used_by_a_terminal_run_as_it_is(tmp_path, fake_dsh, capsys):
     path = dsh_profile.model_choice_path()
     path.write_text(_GUI_PATCH)
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 0
     assert {(provider, model) for _profile, provider, model in fake_dsh.routes()} == {("anthropic", "claude-opus-4-6")}
     assert path.read_text() == _GUI_PATCH
     assert "Using " not in capsys.readouterr().err
@@ -657,7 +657,7 @@ def test_with_no_choice_the_walker_authoring_commands_refuse(module, argv, tmp_p
 def test_a_headless_run_of_deterministic_nodes_needs_no_choice(tmp_path, fake_dsh, no_model_choice, capsys):
     """The README's first steps call no model, so they are not asked for one."""
     keys(no_model_choice, {"fakeprov": "fake-model"})
-    assert cli.main(["ceo", "counting_pack/fixed_step", "--workdir", str(tmp_path / "run"), "--headless"]) == 0
+    assert cli.main(["run", "counting_pack/fixed_step", "--workdir", str(tmp_path / "run"), "--headless"]) == 0
     assert fake_dsh.routes() == [("graph", None, None)]
     assert "Using " not in capsys.readouterr().err
     assert dsh_profile.stored_model_choice() == {"provider": "", "model": ""}
@@ -708,7 +708,7 @@ def test_a_provider_named_without_a_model_is_refused_unless_it_is_the_stored_one
                                                                                  capsys, monkeypatch):
     """`--provider X` alone never borrows the stored model of another provider."""
     store_model_choice(Path(os.environ["DSH_HOME"]), "chosen-prov", "chosen-model")
-    argv = ["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]
+    argv = ["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]
     if named_by == "flag":
         argv += ["--provider", "otherprov"]
     elif named_by == "environment":
@@ -723,9 +723,9 @@ def test_a_provider_named_without_a_model_is_refused_unless_it_is_the_stored_one
 def test_the_stored_provider_named_alone_keeps_its_model_and_a_model_alone_keeps_the_provider(tmp_path, fake_dsh,
                                                                                               capsys):
     store_model_choice(Path(os.environ["DSH_HOME"]), "chosen-prov", "chosen-model")
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "one"), "--headless", "--provider", "chosen-prov"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "one"), "--headless", "--provider", "chosen-prov"]) == 0
     assert {(provider, model) for _profile, provider, model in fake_dsh.routes()} == {("chosen-prov", "chosen-model")}
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "two"), "--headless", "--model", "other-model"]) == 0
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "two"), "--headless", "--model", "other-model"]) == 0
     assert {(provider, model) for _profile, provider, model in fake_dsh.routes()[3:]} == {("chosen-prov", "other-model")}
     capsys.readouterr()
 
@@ -801,7 +801,7 @@ def test_a_first_run_choice_that_cannot_be_stored_is_a_refusal(tmp_path, fake_ds
     path = dsh_profile.model_choice_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("  - id: ui\n    config:\n      theme: dark\n")
-    assert cli.main(["ceo", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
+    assert cli.main(["run", MODE, "--workdir", str(tmp_path / "run"), "--headless"]) == 1
     said = capsys.readouterr().err
     assert "fakeprov/fake-model could not be stored" in said and "could not be edited in place" in said
     assert fake_dsh.calls() == []

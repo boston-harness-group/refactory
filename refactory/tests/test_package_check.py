@@ -641,33 +641,33 @@ def _readme(root: Path, usage: str) -> Path:
 
 
 @pytest.mark.parametrize("usage, required, found", [
-    (f"`refactory ceo {NAME}/plate --knob input_dir=<a folder of CSVs>`", True, ""),
-    (f"```\n$ REFACTORY_PROJECT=. uv run refactory ceo {NAME}/plate \\\n"
+    (f"`refactory run {NAME}/plate --knob input_dir=<a folder of CSVs>`", True, ""),
+    (f"```\n$ REFACTORY_PROJECT=. uv run refactory run {NAME}/plate \\\n"
      "    --knob input_dir=plates\n```", True, ""),
     ("Run it from the CLI.", False, ""),
-    ("`refactory ceo` runs a mode; `refactory --help` lists the verbs.", False, ""),
-    ("`refactory run` runs it.", False, "invalid choice: 'run'"),
+    ("`refactory run` runs a mode; `refactory --help` lists the verbs.", False, ""),
+    ("`refactory run` runs it.", False, ""),
     ("Run it from the CLI.", True, "shows no command that runs the mode"),
-    (f"`refactory run {NAME}/plate --knob input_dir=plates`", False,
-     "is not a refactory command (refactory: error: argument verb: invalid choice: 'run'"),
-    (f"`refactory ceo {NAME}/plate --input-dir plates`", False, "is not a refactory command"),
-    ("`refactory ceo other_pkg/plate`", False, "runs other_pkg/plate, not a mode of this"),
-    (f"`refactory ceo {NAME}/summary`", False, f"runs {NAME}/summary, which the package"),
-    (f"`refactory ceo {NAME}/plate --knob folder=plates`", False,
+    (f"`refactory exec {NAME}/plate --knob input_dir=plates`", False,
+     "is not a refactory command (refactory: error: argument verb: invalid choice: 'exec'"),
+    (f"`refactory run {NAME}/plate --input-dir plates`", False, "is not a refactory command"),
+    ("`refactory run other_pkg/plate`", False, "runs other_pkg/plate, not a mode of this"),
+    (f"`refactory run {NAME}/summary`", False, f"runs {NAME}/summary, which the package"),
+    (f"`refactory run {NAME}/plate --knob folder=plates`", False,
      "sets the knob 'folder', which plate_pkg/plate does not declare: input_dir"),
-    (f"`refactory ceo {NAME}/plate --knob input_dir`", False, "a knob is set as --knob"),
+    (f"`refactory run {NAME}/plate --knob input_dir`", False, "a knob is set as --knob"),
     (f"`refactory optimize {NAME}/summary`", False, "which the package does not have"),
     # What a shell would read, not what the line says beside it.
-    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates  # run it\n```", True, ""),
-    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates | tee log\n```", True, ""),
-    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=plates > out 2>&1\n```", True, ""),
-    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a; ls out\n```", True, ""),
-    (f"```\nrefactory ceo {NAME}/plate --knob input_dir=a && cat out\n```", True, ""),
-    (f"`refactory ceo {NAME}/plate --knob input_dir=plates ...`", True, ""),
-    (f"`refactory ceo {NAME}/plate [--knob input_dir=<v>]`", True, ""),
-    ("It was made with `refactory ceo --mode create`.", False, ""),
-    (f"`refactory ceo {NAME}/plate --knob input_dir=it's`", False, ""),
-    (f"```\nrefactory run {NAME}/plate | tee log\n```", False, "invalid choice: 'run'"),
+    (f"```\nrefactory run {NAME}/plate --knob input_dir=plates  # run it\n```", True, ""),
+    (f"```\nrefactory run {NAME}/plate --knob input_dir=plates | tee log\n```", True, ""),
+    (f"```\nrefactory run {NAME}/plate --knob input_dir=plates > out 2>&1\n```", True, ""),
+    (f"```\nrefactory run {NAME}/plate --knob input_dir=a; ls out\n```", True, ""),
+    (f"```\nrefactory run {NAME}/plate --knob input_dir=a && cat out\n```", True, ""),
+    (f"`refactory run {NAME}/plate --knob input_dir=plates ...`", True, ""),
+    (f"`refactory run {NAME}/plate [--knob input_dir=<v>]`", True, ""),
+    ("It was made with `refactory run --mode create`.", False, ""),
+    (f"`refactory run {NAME}/plate --knob input_dir=it's`", False, ""),
+    (f"```\nrefactory exec {NAME}/plate | tee log\n```", False, "invalid choice: 'exec'"),
 ])
 def test_the_readmes_run_commands_are_real_invocations_of_the_package(tmp_path, usage, required,
                                                                       found):
@@ -680,10 +680,10 @@ def test_the_readmes_run_commands_are_real_invocations_of_the_package(tmp_path, 
 
 
 @pytest.mark.parametrize("command, argv", [
-    ("refactory ceo p/m --knob a=b  # note", ["ceo", "p/m", "--knob", "a=b"]),
-    ("refactory ceo p/m > out 2>&1", ["ceo", "p/m"]),
-    ("refactory ceo p/m --knob d=<a folder> [--knob x=<v>] ...", ["ceo", "p/m", "--knob", "d=VALUE"]),
-    ("refactory ceo 'p/m", None),
+    ("refactory run p/m --knob a=b  # note", ["run", "p/m", "--knob", "a=b"]),
+    ("refactory run p/m > out 2>&1", ["run", "p/m"]),
+    ("refactory run p/m --knob d=<a folder> [--knob x=<v>] ...", ["run", "p/m", "--knob", "d=VALUE"]),
+    ("refactory run 'p/m", None),
 ])
 def test_a_documented_command_is_read_as_a_shell_reads_it(command, argv):
     assert create_ops.readme_argv(command) == argv
@@ -692,13 +692,13 @@ def test_a_documented_command_is_read_as_a_shell_reads_it(command, argv):
 def test_an_invented_run_command_goes_back_before_anything_runs(tmp_path, project, plates,
                                                                 monkeypatch):
     files = plate_files(NAME, REFUSES)
-    files["README.md"] = files["README.md"].replace("refactory ceo", "refactory run")
+    files["README.md"] = files["README.md"].replace("refactory run", "refactory exec")
     ctx = _run(tmp_path, monkeypatch, files, plates)
     monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: pytest.fail("ran"))
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == "structure"
-    assert f"`refactory run {NAME}/plate" in result.stdout
-    assert f"refactory ceo {NAME}/<mode> --knob <name>=<value>" in result.stdout
+    assert f"`refactory exec {NAME}/plate" in result.stdout
+    assert f"refactory run {NAME}/<mode> --knob <name>=<value>" in result.stdout
 
 
 _HELPER = '''\
@@ -759,6 +759,11 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     bin_dir = tmp_path / "node" / "bin"
     assert prepared["env"]["PATH"] == f"{bin_dir}:/usr/bin"
     command = bin_dir / package_check.COMMAND
+    # Worktree testing: the generated script uses `-I` (isolated mode), which ignores
+    # PYTHONPATH.  When running from a worktree that is not installed into the venv,
+    # drop `-I` so the subprocess picks up the worktree code via PYTHONPATH.
+    if os.environ.get("PYTHONPATH"):
+        command.write_text(command.read_text().replace(" -I ", " "))
     env = {**os.environ, "PATH": prepared["env"]["PATH"]}
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
                           timeout=300, check=False)

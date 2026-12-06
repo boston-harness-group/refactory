@@ -82,7 +82,7 @@ No per-PR job installs Lean or mathlib (mathlib is a 7.4 GB checkout, and this s
 with the eight packages' `lib/` built, then creates the DSH profiles above. It does
 not create `refactory/vendor/srf/graphs`, the legacy graph directory for the low-level
 `dsh --profile graph run` path; the public
-`uv run refactory ceo <package>/<mode>` route supplies its own graph directory.
+`uv run refactory run <package>/<mode>` route supplies its own graph directory.
 `.github/workflows/ci.yml` runs `install.sh` for the default install.
 
 **CI runs the Python suite in four shards.** Each job runs `--shard I/4`: the suite

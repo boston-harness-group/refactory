@@ -1,6 +1,6 @@
 """Create and edit fall back to ~/refactory-projects/<name> when no project is named.
 
-The defect: a fresh-clone user running ``refactory ceo ... --mode create`` from the
+The defect: a fresh-clone user running ``refactory run ... --mode create`` from the
 checkout gets ``CheckoutProjectError`` because ``person_project()`` returns
 ``REPO_ROOT`` and ``project_for_writes`` correctly refuses to write packages there.
 

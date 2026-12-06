@@ -443,7 +443,7 @@ def test_each_example_is_small_honest_and_documented(name):
     assert len(cases) == 2 and any("crash" in case["why"] or "not text" in case["why"] for case in cases)
     assert "fail" in {case["expect"] for case in cases}
     readme = (root / "README.md").read_text()
-    for said in (f"refactory ceo {name}/", "From the project folder", f".factory/interactive/{name}-",
+    for said in (f"refactory run {name}/", "From the project folder", f".factory/interactive/{name}-",
                  "result/", "not reproducible"):
         assert said in readme, said
     assert create_ops.readme_problems(root) == []

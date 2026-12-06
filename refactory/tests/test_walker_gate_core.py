@@ -197,7 +197,7 @@ def test_create_gate_stop(tmp_path, monkeypatch, capsys):
     _patch_model(monkeypatch, fake)
     monkeypatch.chdir(tmp_path)
 
-    # No --check: create declares none, so it is refused by name, as `refactory ceo` refuses it (dm-134).
+    # No --check: create declares none, so it is refused by name, as `refactory run` refuses it (dm-134).
     code = create.main([
         "--name", "probe_tool", "--brief", "a tool",
         "--single", "--workdir", RUN])

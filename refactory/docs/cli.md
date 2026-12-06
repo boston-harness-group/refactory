@@ -15,10 +15,10 @@ Saved configurations use [optimization profiles](optimization-profiles.md); dura
 | `refactory create "<what you want>" --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
 | `refactory create "<what you want>" --single` | the special case: a harness that runs once, for one input, with no Task binding. |
 | `refactory edit "<what you want>" --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
-| `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
-| `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
+| `refactory run <package>/<mode>` | run that mode instead of authoring anything. |
+| `refactory trust [<folder>]` | let `run` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
 
-`refactory ceo --mode design|create|edit` is the older form and continues to work unchanged.
+`refactory run --mode design|create|edit` is the older form and continues to work unchanged.
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
@@ -112,7 +112,7 @@ An item's kind is `change_failure`, `unfinished_ask`, `qa_finding`, `judgment_ca
 item is a note. `[x]` marks an item resolved. You may tick a box or write anything in the
 block or around it: a finish changes nothing it did not decide.
 
-`refactory ceo "<brief>" --check "<command>" --refine <PR> --finish` finishes it, the way a
+`refactory run "<brief>" --check "<command>" --refine <PR> --finish` finishes it, the way a
 person would after review. It is a light refine (no research or strategy), and design
 is given a short fix plan for exactly the selected items: every open item that is not a
 `judgment_call`, or those `--items qa-1,cf-2` names. `--review-comments` adds the pull
@@ -245,7 +245,7 @@ knob is on (off by default; off, the builder's prompt is as it was).
 
 ## Use a mode
 
-`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory run <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `run` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `run` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
 **A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
 
@@ -270,7 +270,7 @@ When it ends, the run says what it made (`refactory_dsh.ending`). A finished cre
 
 ```text
 refactory: finished -- built the package wordcount (wordcount/count), installed at <project>/.factory/packages/wordcount
-  Run it: cd <project> && refactory ceo wordcount/count --knob path=<file>
+  Run it: cd <project> && refactory run wordcount/count --knob path=<file>
   Results: each run writes to <project>/.factory/interactive/wordcount-count/ (--workdir picks another folder); its README (...) lists the outputs
   Checks: self-check passed on attempt 1 · the check passed · smoke score 1.0
   The run's full report: <run>/.refactory/final-report.md
@@ -280,14 +280,14 @@ The run command is the package README's own, from the project folder. A halted r
 
 | command | what it does |
 |---|---|
-| `refactory ceo <package>/<mode> --intent "<what it is for>"` | run the mode on DSH with your terminal attached, so a gate reaches you. |
-| `refactory ceo <package>/<mode> --knob name=value` | set one of the mode's knobs for this run. |
-| `refactory ceo <package>/<mode> --source <dir>` | read the items from here instead of the source the mode declares. |
-| `refactory ceo <package>/<mode> --source-format directory\|jsonl\|csv` | how to read `--source` (default: a directory of one item per subdirectory). |
-| `refactory ceo <package>/<mode> --workdir <dir>` | where the run's evidence lands. |
-| `refactory ceo <package>/<mode> --timeout <seconds>` | how long to wait at a gate; `0` waits for you. |
-| `refactory ceo <package>/<mode> --model <id> --provider <route>` | the model this run uses. |
-| `refactory ceo <package>/<mode> --approve <gate>=<value>` | answer a gate before the run instead of at it, for a run nobody can ask. In live mode, a gate a person owns is shown at the terminal with its prompt and accepted verdicts; the person picks one. |
+| `refactory run <package>/<mode> --intent "<what it is for>"` | run the mode on DSH with your terminal attached, so a gate reaches you. |
+| `refactory run <package>/<mode> --knob name=value` | set one of the mode's knobs for this run. |
+| `refactory run <package>/<mode> --source <dir>` | read the items from here instead of the source the mode declares. |
+| `refactory run <package>/<mode> --source-format directory\|jsonl\|csv` | how to read `--source` (default: a directory of one item per subdirectory). |
+| `refactory run <package>/<mode> --workdir <dir>` | where the run's evidence lands. |
+| `refactory run <package>/<mode> --timeout <seconds>` | how long to wait at a gate; `0` waits for you. |
+| `refactory run <package>/<mode> --model <id> --provider <route>` | the model this run uses. |
+| `refactory run <package>/<mode> --approve <gate>=<value>` | answer a gate before the run instead of at it, for a run nobody can ask. In live mode, a gate a person owns is shown at the terminal with its prompt and accepted verdicts; the person picks one. |
 
 ## Optimization
 
@@ -443,7 +443,7 @@ The three are also persistent settings, read for design runs only: the project's
 
 Read [Models](models.md) for managed credentials, resolved routing, worker receipts and unsupported backend capabilities. A random seed does not make provider responses deterministic. Candidate counts, elapsed time and tokens have separate limits; repeated trials and final holdout measurements consume the shared resource allocation. Token enforcement occurs at usage boundaries and can overshoot during an in-flight request.
 
-For samples and resume on authoring APIs, use the documented Python Create/Edit/Design entry points and their `--help`; those flags are not all aliases on `refactory ceo`. [Authoring guide](tutorials/03-author-with-a-model.md).
+For samples and resume on authoring APIs, use the documented Python Create/Edit/Design entry points and their `--help`; those flags are not all aliases on `refactory run`. [Authoring guide](tutorials/03-author-with-a-model.md).
 
 ## Walker (direct Python execution)
 
@@ -457,7 +457,7 @@ python -m refactory_dsh.edit --mode <pkg>/<mode> --name <n>
 
 ### Common flags
 
-The walker's mains take `refactory ceo`'s run flags, spelled and parsed the same way
+The walker's mains take `refactory run`'s run flags, spelled and parsed the same way
 (`run_flags`): `--name`, `--check`, `--knob`, `--workdir`, `--target` and the other
 worktree and delivery flags, `--worker-backend`, `--effort`, `--setting-sources`, `--claude-executable`, `--permission-mode`,
 `--role-routes`, `--node-routes`, `--model-timeout`, the resource limits, `--provider`,
@@ -568,4 +568,4 @@ Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 
 | Command | Description |
 |---|---|
-| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |
+| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory run`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |

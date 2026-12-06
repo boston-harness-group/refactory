@@ -1450,7 +1450,7 @@ def test_a_dsh_no_tools_worker_is_enforced_only_once_the_plugin_sees_a_request(t
 
 
 def test_the_spine_launcher_refuses_an_old_claude_code_before_the_run_directory_exists(tmp_path, monkeypatch):
-    """`refactory ceo` (`interactive.run`) checks it with the run's model, before
+    """`refactory run` (`interactive.run`) checks it with the run's model, before
     `ownership` creates the run directory."""
     from refactory_dsh import dsh_profile, interactive, steer_probe
     monkeypatch.setattr(interactive, 'require_build', lambda **kw: None)

@@ -4,7 +4,7 @@ The scenario: a brief for a small counter package whose strategy has a form prob
 whose design lacks ## Changes (C42: both go to the person, not back), the person's
 approval, one build that passes the package check (its structure, its smoke and its
 empty-input run), passing reviews and judges, and the install. The walker runs it through
-``python -m refactory_dsh.create``; the spine through ``refactory ceo --mode create``, each
+``python -m refactory_dsh.create``; the spine through ``refactory run --mode create``, each
 node its own process. Both runtimes drive the same scripted agents (`parity_dsh.py`), and
 the test checks that each builds once, in its workspace, and installs the same package.
 """
@@ -168,7 +168,7 @@ def _walker(world: World) -> subprocess.CompletedProcess[str]:
 
 
 def _spine(world: World) -> subprocess.CompletedProcess[str]:
-    return world.call([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)])
+    return world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)])
 
 
 @pytest.fixture(scope="module")
@@ -275,7 +275,7 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
     installed = world.project / ".factory" / "packages" / NAME
     assert f"Package {NAME} installed" in ending_lines[0]
     assert any(line.startswith(f"  Run it: cd {world.project} && ") for line in ending_lines)
-    assert any(f" ceo {NAME}/counter" in line for line in ending_lines)
+    assert any(f" run {NAME}/counter" in line for line in ending_lines)
     assert any(line.startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
                for line in ending_lines)
     # refactory's own create installed the package, so the project is trusted, in

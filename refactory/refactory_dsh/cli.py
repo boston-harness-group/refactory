@@ -1,8 +1,8 @@
 """The one command: `refactory`.
 
-    refactory ceo "an idea" --mode design     describe it; the CEO designs and builds it
-    refactory ceo "an idea" --mode create     build a new package of modes
-    refactory ceo <package>/<mode>            use a mode, with you answering any gate
+    refactory run "an idea" --mode design     describe it; it designs and builds it
+    refactory run "an idea" --mode create     build a new package of modes
+    refactory run <package>/<mode>            use a mode, with you answering any gate
     refactory optimize <package>/<mode>       search a mode's architecture and knobs
     refactory list                            what this checkout can do
     refactory status|leaderboard|best|adopt … read and keep a run
@@ -14,10 +14,10 @@
 Every verb is a thin dispatcher onto the module that already owns it — `console`,
 `registry`, `loop`, `interactive`, `create`, `design`, `edit` — so there is one
 implementation and this file only decides how a person reaches it. The upstream
-project's shape is the model: one `ceo` command whose `--mode` picks what is built,
+project's shape is the model: one `run` command whose `--mode` picks what is built,
 because "describe what you want" is the use case, and everything else is plumbing.
 
-    uv run refactory ceo "a mode that drafts a haiku and checks the syllables" --mode create
+    uv run refactory run "a mode that drafts a haiku and checks the syllables" --mode create
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def _launcher() -> Path:
 def _run_argv(identifier: str, args: argparse.Namespace) -> list[str]:
     """One run's arguments, as `refactory_dsh.interactive` spells them.
 
-    `ceo` is the only way to use a mode, so the run options live on this parser and
+    `run` is the only way to use a mode, so the run options live on this parser and
     are forwarded only when the target actually names a mode. An option nobody gave
     is left out, so the interactive defaults are the ones that apply.
     """
@@ -278,7 +278,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         return _forward("refactory_dsh.console", ["modes"])
     from refactory_dsh.paths import person_project
 
-    # The trusted project the working directory is in, as `ceo` resolves a mode against it;
+    # The trusted project the working directory is in, as `run` resolves a mode against it;
     # an untrusted one's packages are never imported (`main` says how to trust it).
     print(registry.render_catalogue(person_project()), end="")
     return 0
@@ -296,7 +296,7 @@ def _say_if_untrusted() -> None:
 
 
 def cmd_trust(args: argparse.Namespace) -> int:
-    """Trust a project, so `ceo` and `list` run its packages (`trust`)."""
+    """Trust a project, so `run` and `list` run its packages (`trust`)."""
     from refactory_dsh.paths import find_project
     from refactory_dsh.trust import trust
 
@@ -305,7 +305,7 @@ def cmd_trust(args: argparse.Namespace) -> int:
         print(f"refactory: {folder} is not a folder", file=sys.stderr)
         return 2
     trusted = trust(folder)
-    print(f"refactory: trusted {trusted}: `refactory ceo` and `refactory list` run from it, or any "
+    print(f"refactory: trusted {trusted}: `refactory run` and `refactory list` run from it, or any "
           "folder inside it, now use the packages in its .factory/packages")
     return 0
 
@@ -595,7 +595,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             detail = f"{readiness['provider']}/{readiness['model']}: {readiness['status']}"
             if unverified:
                 detail += ("; credential store checked, authentication not tested"
-                           " — test the key with `uv run refactory ceo <pkg>/<mode>` on a cheap mode")
+                           " — test the key with `uv run refactory run <pkg>/<mode>` on a cheap mode")
             else:
                 detail += "; authentication not tested"
             if readiness.get("warning"):
@@ -615,7 +615,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if any(ok is None for _name, ok, _detail in checks):
         print("\nrefactory doctor: local prerequisites ready; model configuration unverified (authentication not tested)")
     else:
-        print("\nrefactory doctor: local configuration ready (authentication not tested) — try `refactory list`, or `refactory ceo \"an idea\" --mode design`")
+        print("\nrefactory doctor: local configuration ready (authentication not tested) — try `refactory list`, or `refactory run \"an idea\" --mode design`")
     return 0
 
 
@@ -676,7 +676,7 @@ def _smoke_without_a_model(identifier: str) -> str:
     return (
         f"refactory: {identifier} calls a model ({len(agents)} agent node(s): "
         f"{', '.join(agents)}), and `package smoke` supplies none by default.\n"
-        f"           add --model to score it, or use `refactory ceo {identifier}` to run it on DSH."
+        f"           add --model to score it, or use `refactory run {identifier}` to run it on DSH."
     )
 
 
@@ -715,48 +715,48 @@ def build_parser() -> argparse.ArgumentParser:
         description="Create a mode, use it, optimize it, use it again.",
         epilog=(
             "Start with `refactory doctor`, then `refactory list`, then "
-            "`refactory ceo \"an idea\" --mode design`."
+            "`refactory run \"an idea\" --mode design`."
         ),
     )
     sub = parser.add_subparsers(dest="verb", required=True)
 
-    ceo = sub.add_parser(
-        "ceo",
-        help="describe what you want: the CEO designs or builds it (or run the mode you name)",
+    run_parser = sub.add_parser(
+        "run",
+        help="describe what you want: it designs or builds it (or run the mode you name)",
         description=(
             "Give it an idea and a mode, or name a mode to run. An authoring mode runs on "
             "DSH with your terminal attached, so the plan-approval gate reaches you."
         ),
     )
-    ceo.add_argument("what", help="what you want, or <package>/<mode> to run")
-    ceo.add_argument(
+    run_parser.add_argument("what", help="what you want, or <package>/<mode> to run")
+    run_parser.add_argument(
         "--mode", default="",
         help="design (the default), create, edit, their _fast variants, or <package>/<mode>",
     )
-    ceo.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
-    ceo.add_argument(
+    run_parser.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
+    run_parser.add_argument(
         "--task", default="", metavar="TASK_REF", dest="task_ref",
         help="create only: the class of work, as a Task the produced harness binds a data "
              "node to (module:Class, or a registered name); the harness then runs its "
              "subgraph once per item the Task lists",
     )
-    ceo.add_argument(
+    run_parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",
         help="create only: build a harness for one run of one thing, with no Task "
              "binding; one of --task or --single is required",
     )
     # Every other flag is a run's, spelled as the walker's mains spell it (dm-134).
     from refactory_dsh import run_flags
-    run_flags.add_arguments(ceo)
+    run_flags.add_arguments(run_parser)
 
     # ── top-level authoring verbs: `refactory design|create|edit` ──
-    # Each is `refactory ceo --mode <verb>` with the same flags.
+    # Each is `refactory run --mode <verb>` with the same flags.
     for _verb, _desc in (
-        ("design", "describe what you want: the CEO designs a checked artifact (default mode)"),
-        ("create", "describe what you want: the CEO builds a new package of modes"),
-        ("edit", "describe what you want: the CEO revises an existing mode"),
+        ("design", "describe what you want: it designs a checked artifact (default mode)"),
+        ("create", "describe what you want: it builds a new package of modes"),
+        ("edit", "describe what you want: it revises an existing mode"),
     ):
-        _p = sub.add_parser(_verb, help=_desc, description=ceo.description)
+        _p = sub.add_parser(_verb, help=_desc, description=run_parser.description)
         _p.add_argument("what", help="what you want, or <package>/<mode> to run")
         _p.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
         _p.add_argument(
@@ -779,7 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_cli_arguments(optimize)
 
     trusting = sub.add_parser(
-        "trust", help="let `ceo` and `list` run the packages of a project you trust",
+        "trust", help="let `run` and `list` run the packages of a project you trust",
         description=("A project's packages are code, so a project found by walking up from "
                      "the working directory runs only once you trust it. Trust is kept in "
                      "refactory's own folder, never in the project."))
@@ -899,7 +899,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="(deprecated: use --run) path to the existing run directory")
     replay.add_argument("--commit", default="", help="commit hash to check out as a temporary worktree")
     replay.add_argument("--provider", default="",
-                        help="the verifier's provider route (default: as `refactory ceo` resolves it)")
+                        help="the verifier's provider route (default: as `refactory run` resolves it)")
     replay.add_argument("--model", default="", help="the verifier's model id")
     replay.add_argument("--effort", default="", help="the verifier's reasoning effort")
 
@@ -990,10 +990,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         return _forward("refactory_dsh.registry", argv[1:])
 
+    # Hidden alias: `refactory ceo …` → `refactory run …` with a one-line notice.
+    if argv and argv[0] == "ceo":
+        print("`refactory ceo` is now `refactory run`", file=sys.stderr)
+        argv[0] = "run"
+
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.verb == "ceo":
+    if args.verb == "run":
         _say_if_untrusted()
         return cmd_ceo(args)
     if args.verb in ("design", "create", "edit"):

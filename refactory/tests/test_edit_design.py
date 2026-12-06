@@ -904,7 +904,7 @@ def test_a_revision_records_the_state_it_came_from(tmp_path):
 
 # ── the comparison, on the path a person actually runs ─────────────────────
 #
-# `refactory ceo "…" --mode edit` lowers `default_pack/edit` and runs its nodes on
+# `refactory run "…" --mode edit` lowers `default_pack/edit` and runs its nodes on
 # DSH; it does not call `edit.edit()`. The comparison therefore belongs to the
 # `smoke` node, which is the step that has just scored the new mode, and these hold
 # it there. Before this existed the CLI recorded `revision_of` and nothing else: no

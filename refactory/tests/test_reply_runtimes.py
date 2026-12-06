@@ -6,7 +6,7 @@ correction>". The reply judge (`refactory_dsh.reply`, node ``read_reply``) is sc
 any agent, and the test checks what the code did with its reading on each runtime: the
 gate went on, and the correction, in the person's words, reached the design and the builder.
 
-- spine, at the question: `refactory ceo`, the person typing their answer where the spine
+- spine, at the question: `refactory run`, the person typing their answer where the spine
   asks it (the gate bridge's ``read``);
 - spine, stopped: a headless run stops at the gate; ``refactory steer --run <run>
   "<words>"`` answers it and continues the run itself;

@@ -257,7 +257,7 @@ _GOOD_README = """\
 A generated test package.
 
 ## Usage
-Run `refactory ceo {name}/{mode}`.
+Run `refactory run {name}/{mode}`.
 
 ## Outputs
 Produces a numeric score.

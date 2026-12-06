@@ -1,6 +1,6 @@
 """design-v2: a brief in, a checked software artifact out.
 
-Internal entry point.  The public way to run design mode is ``refactory ceo``
+Internal entry point.  The public way to run design mode is ``refactory run``
 or ``refactory design`` (the CLI).  ``python -m refactory_dsh.design`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -784,7 +784,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134): the same
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134): the same
     spelling and the same knobs, so a run started either way is configured the same.
     """
     import argparse
@@ -867,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
     from refactory_dsh.interactive import with_knobs
 
     mode = DesignMode()
-    # The run's settings travel as the knobs `refactory ceo` gives the spine, not as a task.
+    # The run's settings travel as the knobs `refactory run` gives the spine, not as a task.
     knobs = run_flags.knobs(args, mode_id, brief=args.brief, name=args.name)
     try:
         mode.load_state_dict(with_knobs(mode.state_dict(), knobs))

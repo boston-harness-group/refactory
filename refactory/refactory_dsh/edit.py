@@ -1,6 +1,6 @@
 """Revise an existing mode from a brief.
 
-Internal entry point.  The public way to run edit mode is ``refactory ceo``
+Internal entry point.  The public way to run edit mode is ``refactory run``
 or ``refactory edit`` (the CLI).  ``python -m refactory_dsh.edit`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -176,8 +176,8 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.edit --mode <pkg>/<mode> --brief <text>``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134); its
-    ``--mode`` is `refactory ceo --mode edit --revise`'s mode to revise.
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134); its
+    ``--mode`` is `refactory run --mode edit --revise`'s mode to revise.
     """
     import argparse
     import sys
@@ -190,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Revise an existing mode from a brief.",
     )
     parser.add_argument("--mode", required=False, default="",
-                        help="the mode to revise (`refactory ceo --mode edit --revise`)")
+                        help="the mode to revise (`refactory run --mode edit --revise`)")
     parser.add_argument("--brief", required=False, default="")
     run_flags.add_arguments(parser)
     parser.add_argument("--allow-regression", action="store_true",
@@ -305,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
                     verdicts=parse_verdicts(args.verdict),
                     resource_limits=run_flags.resource_limits(args),
                     # The attempts, the check and every other knob the flags set travel as
-                    # the knobs `refactory ceo` gives the spine, the mode to revise included.
+                    # the knobs `refactory run` gives the spine, the mode to revise included.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
                 ),
                 client=client,

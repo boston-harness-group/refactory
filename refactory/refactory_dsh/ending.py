@@ -236,9 +236,9 @@ def run_command(installed: Path, name: str, modes: list[str]) -> str:
         pass
     for command in documented:
         argv = readme_argv(command) or []
-        if len(argv) >= 2 and argv[0] == "ceo" and argv[1].split("/", 1)[0] == name:
+        if len(argv) >= 2 and argv[0] in ("run", "ceo") and argv[1].split("/", 1)[0] == name:
             return launcher() + command[len("refactory"):]
-    return f"{launcher()} ceo {modes[0]}" if modes else ""
+    return f"{launcher()} run {modes[0]}" if modes else ""
 
 
 def results_line(installed: Path, project: Path, mode: str) -> str:
