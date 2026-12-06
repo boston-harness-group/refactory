@@ -376,3 +376,75 @@ def test_a_genuinely_false_claim_is_still_caught(tmp_path):
     reason, _advice = claim_check._confirm(ctx, before, [], "target",
                                            smoke_workdir=smoke_workdir)
     assert reason and "does not" in reason, f"false claim must be caught: {reason}"
+
+
+def test_rerun_redirects_cmd_args_away_from_worktree(tmp_path):
+    """D1 w10 shape: the script takes the worktree path as a command argument. Redirecting
+    cwd alone is not enough — the cmd args must also point to the immutable copy.
+
+    Mutation: remove cmd-argument redirect in _redirect_to_immutable → cmd[2] still
+    points to the patched worktree."""
+    import sys
+
+    smoke = tmp_path / "smoke" / "d1w10"
+    input_copy = smoke / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-2c87e6be" / "run-e46f714da3e8"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script",
+                  "cmd": [sys.executable,
+                          str(smoke / "inputs" / "reproducer" / "r1_overlap.py"),
+                          str(wt)],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    assert result["cwd"] == str(input_copy)
+    assert result["cmd"][2] == str(input_copy), (
+        f"cmd arg must redirect to input copy, got {result['cmd'][2]}"
+    )
+    assert result["cmd"][1] == invocation["cmd"][1], "script path should not change"
+
+
+def test_snapshot_at_claim_time_creates_baseline(tmp_path):
+    """record_claim snapshots a worktree cwd to claim-baseline for the re-run safety net.
+
+    Mutation: remove _snapshot_worktree_cwd call → no baseline, re-run falls back to
+    the patched worktree."""
+    wt = tmp_path / "smoke" / ".refactory" / "worktrees" / "knob-target-aa" / "run-bb"
+    wt.mkdir(parents=True)
+    (wt / "data.txt").write_text("original\n")
+
+    run = outcomes.ClaimRun(holds=True, detail="ok", deterministic=True,
+                            invocation={"kind": "script", "cmd": "true",
+                                        "cwd": str(wt), "holds_when_exit": "zero"})
+    outcomes.record_claim(tmp_path / "smoke", outcomes.BEFORE, run)
+    baseline = tmp_path / "smoke" / "claim-baseline"
+    assert baseline.is_dir(), "claim-baseline should be created at claim time"
+    assert (baseline / "data.txt").read_text() == "original\n"
+
+
+def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
+    """When input-copies/knob-{knob} does not exist, the re-run uses claim-baseline.
+
+    Mutation: remove baseline fallback in _redirect_to_immutable → invocation unchanged,
+    still points to the patched worktree."""
+    import sys
+
+    smoke = tmp_path / "smoke" / "noinput"
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-cc" / "run-dd"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script",
+                  "cmd": [sys.executable, "check.py", str(wt)],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    assert result["cwd"] == str(baseline), (
+        f"should fall back to claim-baseline, got {result['cwd']}"
+    )
+    assert result["cmd"][2] == str(baseline), (
+        f"cmd arg must redirect to baseline, got {result['cmd'][2]}"
+    )

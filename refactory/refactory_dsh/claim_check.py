@@ -87,6 +87,26 @@ def _hand_written(paths: list[Path], key: str) -> list[str]:
     return found
 
 
+def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
+                           knob: str) -> dict[str, Any]:
+    """Replace a mutable worktree cwd (and matching command arguments) with the immutable
+    input copy or the claim-time snapshot, so the re-run sees the state the claim was
+    recorded on, not the agent's patches."""
+    old_cwd = str(invocation.get("cwd") or "")
+    input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
+    baseline = smoke_workdir / "claim-baseline"
+    new_cwd = (str(input_copy) if input_copy.is_dir()
+               else str(baseline) if baseline.is_dir()
+               else None)
+    if new_cwd is None or new_cwd == old_cwd:
+        return invocation
+    invocation = {**invocation, "cwd": new_cwd}
+    if old_cwd and isinstance(invocation.get("cmd"), list):
+        invocation["cmd"] = [arg.replace(old_cwd, new_cwd) if old_cwd in arg else arg
+                             for arg in invocation["cmd"]]
+    return invocation
+
+
 def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
     """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
     import json
@@ -157,17 +177,16 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     """Run the kept checks again and compare: a mismatch is a finding; a check that cannot
     be run again (not a test or a script, or its folder gone) is advice.
 
-    The before-run's cwd may point to a worktree that the agent patched after recording the
-    claim. The re-run uses the immutable input copy (``smoke_workdir/input-copies/knob-…``)
-    instead, so it reproduces the state the claim was made on."""
+    The before-run's cwd and command arguments may point to a worktree that the agent
+    patched after recording the claim. The re-run redirects them to the immutable input
+    copy (``smoke_workdir/input-copies/knob-…``) or the claim-time snapshot
+    (``smoke_workdir/claim-baseline``), so it reproduces the state the claim was made on."""
     if not before.deterministic or not before.invocation:
         return "", [f"the before-run of the claim in `{knob}` names no check to run again "
                     "(it is not from claim_from_tests or claim_from_script): confirm it ran"]
     invocation = dict(before.invocation)
     if smoke_workdir is not None:
-        input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
-        if input_copy.is_dir():
-            invocation["cwd"] = str(input_copy)
+        invocation = _redirect_to_immutable(invocation, smoke_workdir, knob)
     scratch = ctx.workdir / "claim-rerun"
     again = _rerun(invocation, scratch / "before")
     if again is None:

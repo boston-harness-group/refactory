@@ -711,6 +711,23 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
         signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
+def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
+    """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
+    when ``input-copies/`` was not created."""
+    import shutil
+
+    cwd = str(invocation.get("cwd") or "")
+    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+        return
+    baseline = workdir / "claim-baseline"
+    if baseline.exists():
+        return
+    try:
+        shutil.copytree(cwd, str(baseline))
+    except OSError:
+        pass
+
+
 def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> ClaimRun:
     """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
     the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
@@ -725,6 +742,8 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
         run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
                        "satisfied on this input", output=run.output,
                        deterministic=run.deterministic, invocation=run.invocation)
+    if stage == BEFORE and run.deterministic and run.invocation:
+        _snapshot_worktree_cwd(Path(workdir), run.invocation)
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     payload = {"stage": stage, **run.to_json(),
