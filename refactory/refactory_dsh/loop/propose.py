@@ -64,6 +64,13 @@ HEARTBEAT_INTERVAL_S: float = 120.0
 
 class _ProposeMixin:
 
+    def _proposer_model_name(self) -> str:
+        """The model the optimizer's calls are routed to, via the loop's public client."""
+        route_for = getattr(self.model, "for_node", None)
+        client = route_for("optimizer", role="optimizer") if callable(route_for) else self.model
+        route = client.route() if callable(getattr(client, "route", None)) else {}
+        return str((route or {}).get("model") or "")
+
     # ── optimizer ──────────────────────────────────────────────────────────
     def optimizer_step(
         self, run: Run | None = None
@@ -131,14 +138,9 @@ class _ProposeMixin:
         self._proposal_attempt = 0
         uses_model = getattr(self.optimizer, "uses_model", False)
         if uses_model:
-            model_name = ""
-            try:
-                route = self.optimizer._client.route  # noqa: SLF001
-                info = route() if callable(route) else {}
-                model_name = str(info.get("model") or "") if isinstance(info, dict) else ""
-            except Exception:
-                pass
-            self._progress("proposing", model=model_name, batch_size=n)
+            model_name = self._proposer_model_name()
+            self._progress("proposing", model=model_name, batch_size=n,
+                           runs_root=str(self.config.runs_root))
         heartbeat_stop = threading.Event()
         heartbeat_start = time.monotonic()
         def _heartbeat() -> None:

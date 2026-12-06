@@ -41,19 +41,6 @@ MEANINGFUL = frozenset({
 _ENVELOPE = ("step", "epoch", "generation", "evaluations", "time")
 
 
-_WARNINGS = frozenset({
-    "no validation items: selecting on train scores",
-})
-
-
-def _init_warning(warning: str) -> str:
-    if not warning:
-        return ""
-    if warning in _WARNINGS:
-        return f" · warning: {warning}"
-    return f" · {warning}"
-
-
 def _score(value: Any) -> str:
     """A score as a person reads it, or `-` when the candidate was not scored."""
     if isinstance(value, bool) or value is None:
@@ -78,16 +65,18 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
             f"{record.get('epochs', '?')} epoch(s) x {record.get('batch_size', '?')} · "
             f"population {record.get('population', '?')}"
             + (" · resumed" if record.get("resumed") else "")
-            + (_init_warning(record.get("warning", "")))
+            + (f" · warning: {record['warning']}" if record.get("warning") else "")
+            + (f" · {record['note']}" if record.get("note") else "")
             + (f" · no tool steps: {record['tools_not_offered']}"
                if record.get("tools_not_offered") else "")
         )
     if step == "proposing":
         model = record.get("model") or "the model"
         batch = record.get("batch_size", "?")
+        runs_root = record.get("runs_root") or "<runs-root>"
         return (
             f"epoch {epoch} · asking {model} for {batch} proposal(s) "
-            "(this can take several minutes; refactory status --run <runs-root> shows detail)"
+            f"(this can take several minutes; refactory status --run {runs_root} shows detail)"
         )
     if step == "proposing_heartbeat":
         minutes = int(record.get("elapsed_s", 0)) // 60

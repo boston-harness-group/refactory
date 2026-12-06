@@ -55,6 +55,16 @@ from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
 from refactory_dsh.loop.config import JOURNAL, LoopConfig, LoopError, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS, _item_sources
+
+
+def _selection_warning_fields(warning: str) -> dict[str, str]:
+    """The ``_progress("init", ...)`` kwargs for the selection warning."""
+    if not warning:
+        return {}
+    if warning == NO_DATA_ITEMS:
+        return {"note": warning}
+    return {"warning": warning}
+
 from refactory_dsh.loop.evaluate import _other_value
 
 
@@ -297,7 +307,7 @@ class _ResumeMixin:
                               reason="explicit search resume")
             self._write_state()
             self._progress("init", resumed=True, population=len(self.population),
-                           **({"warning": self.selection_warning} if self.selection_warning else {}),
+                           **_selection_warning_fields(self.selection_warning),
                            **({"tools_not_offered": why_not} if (why_not := self._tools_not_offered())
                               else {}),
                            epochs=self.config.epochs, batch_size=self.config.batch_size,
@@ -322,8 +332,7 @@ class _ResumeMixin:
         self._write_state()
         self._progress(
             "init",
-            # The run's events say it (the command line prints them): no val items.
-            **({"warning": self.selection_warning} if self.selection_warning else {}),
+            **_selection_warning_fields(self.selection_warning),
             **({"tools_not_offered": tools_not_offered} if tools_not_offered else {}),
             resumed=False,
             population=len(self.population),

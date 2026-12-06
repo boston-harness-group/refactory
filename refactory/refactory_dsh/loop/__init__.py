@@ -1008,10 +1008,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             "time": round(time.time(), 3),
             **fields,
         }
-        with (self.root / progress_file.PROGRESS).open("a") as handle:
-            handle.write(json.dumps(record, default=str) + "\n")
-        if self._printer is not None:
-            self._printer(record)
+        with self._state_lock:
+            with (self.root / progress_file.PROGRESS).open("a") as handle:
+                handle.write(json.dumps(record, default=str) + "\n")
+            if self._printer is not None:
+                self._printer(record)
 
     def _write_state(self) -> None:
         self._write(
