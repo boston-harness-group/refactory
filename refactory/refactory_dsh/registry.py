@@ -98,6 +98,26 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
     return root
 
 
+def uninstall_workspace(project: Path, *, project_override: Path | None = None) -> None:
+    """Remove workspace paths added by `install_workspace` from `refactory_packages.__path__`.
+
+    A project that extends the distribution's path must undo it when the project
+    is closed, so a later import scan of the distribution does not walk into a
+    directory that belongs to a finished run.
+    """
+    import refactory_packages
+
+    for p in (project, project_override):
+        if p is None:
+            continue
+        resolved = str(workspace_root(p).resolve())
+        try:
+            refactory_packages.__path__.remove(resolved)
+        except ValueError:
+            pass
+    importlib.invalidate_caches()
+
+
 def _after_installed(distribution: Any) -> int:
     """Where a workspace goes on the distribution's path: first after the installed
     packages, so an installed name always resolves to refactory's own package."""

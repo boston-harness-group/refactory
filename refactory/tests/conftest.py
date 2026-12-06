@@ -83,6 +83,15 @@ def no_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_package_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that calls `install_workspace` extends `refactory_packages.__path__` with a
+    temp directory; without isolation the next test on the same worker walks into it."""
+    import refactory_packages
+
+    monkeypatch.setattr(refactory_packages, "__path__", list(refactory_packages.__path__))
+
+
+@pytest.fixture(autouse=True)
 def _step_cgroups_released(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A sealed step a test prepared and never collected leaves no cgroup behind where the
     test runs in a delegated cgroup (`step_cgroups`): released when the test ends, while
