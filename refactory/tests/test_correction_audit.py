@@ -967,7 +967,7 @@ def _deliver_overwatch(ctx, sites_by_text, kinds=None):
 
     evidence.record(ctx, {"status": "pass", "command": "true", "stdout": "ok"})
     report = "reviews/overwatch.md"
-    begin(ctx.workdir, worker, "Audit each ask", [report, evidence.AUDIT])
+    begin(ctx.workdir, "overwatch", "Audit each ask", [report, evidence.AUDIT])
     rows = []
     for item in ctx.read_json(evidence.EVIDENCE)["requirements"]:
         row = {"id": item["id"], "requirement": item.get("text", ""), "status": "pass",

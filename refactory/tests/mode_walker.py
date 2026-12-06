@@ -60,7 +60,6 @@ def main(argv: list[str] | None = None) -> int:
                     workflow, stage_dir or workdir, omit_steering=True),
                 runtime="walker", command=COMMAND,
                 resume_command=f"{COMMAND} --resume --workdir {workdir}",
-                fast=False,
                 worker_backend=client.route().get("worker_backend", ""),
                 project=project, knobs=list(args.knob), model_context=walker_context(client),
                 omit_steering=True,
