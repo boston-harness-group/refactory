@@ -382,7 +382,7 @@ def test_the_run_start_records_the_packages_environment_for_its_agents(
                 dsh_runtime.evaluate_on_dsh(mode, mode.state_dict(), run)
     env = package_env.environment_for(registry.workspace_root(project) / "env_marked")
     assert seen == [env, None]
-    assert not (run / package_env.RUN_RECORD).exists()
+    assert json.loads((run / package_env.RUN_RECORD).read_text())["env"] is None
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -415,6 +415,29 @@ def test_an_agent_of_a_package_without_libraries_keeps_its_path(project, tmp_pat
          _client(_cli(tmp_path, _FAKE_DSH)))
     [call] = [json.loads(line) for line in log.read_text().splitlines()]
     assert str(package_env.envs_root()) not in call["PATH"] and call["imported"] == ""
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_run_without_libraries_nested_in_a_run_with_them_does_not_inherit_its_environment(
+        project, tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] Every run start writes its own record, ``"env": null`` for a package
+    that declares no libraries, so an agent of a run started inside another run's folder
+    finds its own run's answer first, never the outer run's environment."""
+    outer_root = _package(project, tmp_path, "env_outer", requirements=_requires_dep(tmp_path))
+    env = package_env.ensure(outer_root)
+    outer = tmp_path / "outer"
+    package_env.mark_run(outer, outer_root)
+    _package(project, tmp_path, "plain_inner", requirements=None,
+             mode_text=_AGENT_MODE.format(extra=""))
+    mode = registry.resolve(project, "plain_inner/probe")[1]()
+    log = tmp_path / "probe.jsonl"
+    monkeypatch.setenv("PROBE_LOG", str(log))
+    inner = outer / "runs" / "inner"
+    _run(runtime, mode, inner, tmp_path, monkeypatch, _client(_cli(tmp_path, _FAKE_DSH)))
+    [call] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert str(env) not in call["PATH"], call["PATH"]
+    assert call["VIRTUAL_ENV"] != str(env) and call["imported"] == ""
+    assert package_env.for_run(inner) is None and package_env.for_run(outer) == env
 
 
 def test_a_workspaces_own_path_does_not_take_the_environment_away(project, tmp_path):

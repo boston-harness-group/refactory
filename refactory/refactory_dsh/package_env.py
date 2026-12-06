@@ -297,23 +297,25 @@ def activate_for(target: str) -> Path | None:
 def mark_run(workdir: Path, package_dir: Path | None) -> Path | None:
     """At a run's start, on either runtime (`run_confine.mark_run`): record in the run the
     environment of the package its mode comes from (``package_dir``), for its agents
-    (`for_run`); remove the record when that package declares no libraries, so a folder
-    that once held such a run does not hand the next one its environment. Builds nothing:
-    raises `PackageEnvError` when the package declares libraries and none is built."""
+    (`for_run`). Every run writes its record, ``"env": null`` when its package declares no
+    libraries (or it has no package), so the nearest record above an agent's folder is
+    always its own run's: a run nested in another never takes the outer one's environment,
+    and a folder that once held such a run does not hand the next one its environment.
+    Builds nothing: raises `PackageEnvError` when the package declares libraries and none
+    is built."""
     path = Path(workdir) / RUN_RECORD
     env = environment_for(package_dir) if package_dir is not None else None
-    if env is None:
-        path.unlink(missing_ok=True)
-        return None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"package": Path(package_dir).name, "env": str(env)},
+    path.write_text(json.dumps({"package": Path(package_dir).name if package_dir else "",
+                                "env": str(env) if env is not None else None},
                                indent=1) + "\n")
     return env
 
 
 def for_run(workdir: Path | str | None) -> Path | None:
     """The environment recorded for the run ``workdir`` is (or lies in: an item's pass, a
-    workspace), from the nearest record above it; None when there is none. Raises
+    workspace), from the nearest record above it; None when that record names none or there
+    is none. Raises
     `PackageEnvError` when the recorded environment is no longer built."""
     if not workdir:
         return None
@@ -323,10 +325,13 @@ def for_run(workdir: Path | str | None) -> Path | None:
         if not path.is_file():
             continue
         try:
-            env = Path(json.loads(path.read_text())["env"])
+            recorded = json.loads(path.read_text())["env"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise PackageEnvError(f"the run's record of its package's environment {path} "
                                   f"cannot be read: {exc}") from exc
+        if recorded is None:
+            return None  # this run's package declares no libraries
+        env = Path(recorded)
         if not (env / MARKER).is_file():
             raise PackageEnvError(
                 f"the run's package environment {env} (recorded in {path}) is not built; it "
