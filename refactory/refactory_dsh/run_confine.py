@@ -395,6 +395,78 @@ def declares_network(root: Path | None) -> bool:
     return False
 
 
+def _landlock_restrict_grants(root: Path, launcher: str) -> str:
+    """Build a landlock-restrict grants string that hides credentials.
+
+    Instead of ``--ro /`` (which exposes all credential files), enumerate each
+    top-level entry of ``/`` and each entry of ``$HOME``, skipping credential
+    directories from ``CREDENTIALS`` and the DSH homes. The run root, refactory
+    checkout, and package-env cache are always granted.
+    """
+    import pwd
+
+    homes: set[Path] = {Path(pwd.getpwuid(os.getuid()).pw_dir)}
+    if os.environ.get("HOME"):
+        homes.add(Path(os.environ["HOME"]))
+    home_parents: set[Path] = set()
+    for home in homes:
+        if home.parent != Path("/"):
+            home_parents.add(home.parent)
+        else:
+            home_parents.add(home)
+    cred_set = set(CREDENTIALS)
+    dsh_homes: set[Path] = set()
+    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
+        val = os.environ.get(name)
+        if val:
+            dsh_homes.add(Path(val).resolve())
+    grants: list[str] = []
+    try:
+        for entry in sorted(Path("/").iterdir()):
+            if entry in home_parents or entry.resolve() in {p.resolve() for p in home_parents}:
+                continue
+            grants.append(str(entry))
+    except OSError:
+        grants.append("/")
+        return ",".join(grants)
+    for home in sorted(homes):
+        try:
+            for entry in sorted(home.iterdir()):
+                rel = str(entry.relative_to(home))
+                if rel in cred_set or entry.resolve() in dsh_homes:
+                    continue
+                skip = False
+                for cred in cred_set:
+                    cred_parts = cred.split("/", 1)
+                    if len(cred_parts) > 1 and rel == cred_parts[0]:
+                        skip = True
+                        break
+                if skip:
+                    _grant_dir_entries(entry, home, cred_set, grants)
+                else:
+                    grants.append(str(entry))
+        except OSError:
+            grants.append(str(home))
+    for extra_env in ("REFACTORY_PACKAGE_ENVS",):
+        val = os.environ.get(extra_env)
+        if val and val not in grants:
+            grants.append(val)
+    return ",".join(grants)
+
+
+def _grant_dir_entries(directory: Path, home: Path, cred_set: set[str],
+                       grants: list[str]) -> None:
+    """Add entries of ``directory`` to ``grants``, skipping credential subdirs."""
+    try:
+        for entry in sorted(directory.iterdir()):
+            rel = str(entry.relative_to(home))
+            if rel in cred_set:
+                continue
+            grants.append(str(entry))
+    except OSError:
+        pass
+
+
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            root: Path) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
@@ -430,9 +502,16 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             # No mount/PID/network namespace, but Landlock layers intersect: a second
             # ruleset that omits /tmp makes /tmp writes fail with EPERM, while $TMPDIR
             # (inside the run) stays writable. Covers both runtimes (spine and walker).
+            # Credentials are hidden by granting reads per-entry of / and $HOME, skipping
+            # the credential directories. Unix sockets are not a Landlock FS right.
             script = Path(__file__).with_name("run_shield.sh")
+            root_resolved = Path(root).resolve()
+            grants = _landlock_restrict_grants(root_resolved, launcher)
             return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
-                    launcher, str(os.getuid()), str(os.getgid()), ":", ":", "none"), ""
+                    launcher, str(os.getuid()), str(os.getgid()),
+                    grants, ":", "none"), (
+                        "Landlock cannot stop a command reaching unix sockets; "
+                        "credential files and /tmp writes are blocked")
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
     import shutil
@@ -486,6 +565,10 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
                               "running them with your account's access")
         path = confinement.run / RECORD
         path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
+    elif why:
+        target_guard.warn(why)
+        path = confinement.run / RECORD
+        path.write_text(json.dumps({**_read(path), "restricted": why}, indent=2) + "\n")
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
                 runner=shielded)
 

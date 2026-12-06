@@ -149,11 +149,21 @@ case "$kind" in
         # Landlock layer only (no user namespaces): a second ruleset that omits /tmp
         # intersects with DSH's outer layer, blocking /tmp writes with EPERM while the
         # run folder ($root) and its $TMPDIR stay writable. /dev/shm is granted for
-        # Python's multiprocessing (SemLock). Sockets and credentials need mount
-        # namespaces and are not covered here; credential variables are still dropped.
+        # Python's multiprocessing (SemLock). Unix sockets are not a Landlock FS right
+        # and cannot be blocked here; credential variables are still dropped.
+        # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
         for name in $(dropped); do unset "$name"; done
-        exec "$landlock" --ro / --rw /dev/null --rw /dev/shm --rw "$root" -- "$@"
+        ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
+        if [ "$cover" = ":" ] || [ -z "$cover" ]; then
+            ll_args+=(--ro /)
+        else
+            IFS=, read -r -a grants <<< "$cover"
+            for g in "${grants[@]}"; do
+                [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
+            done
+        fi
+        exec "$landlock" "${ll_args[@]}" -- "$@"
         fail "cannot start the Landlock launcher" ;;
     *) fail "unknown runner $kind" ;;
 esac

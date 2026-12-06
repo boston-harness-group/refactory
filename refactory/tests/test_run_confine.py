@@ -1317,13 +1317,12 @@ def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path,
     monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
     runner, why = run_confine.shield("landlock", ROOT, confinement, confinement.run)
     assert runner is not None, "landlock-restrict fallback should return a runner"
-    assert why == "", "no reason when a runner is returned"
+    assert "socket" in why, "reason mentions the socket gap"
     assert "landlock-restrict" in runner, runner
     assert str(fake_launcher) in runner
-    # The runner args must NOT include /tmp in writable paths.
-    idx = runner.index("landlock-restrict")
-    # run_shield.sh extracts root from DSH's profile args, so the runner itself
-    # just sets the kind; /tmp restriction happens in the script's landlock-restrict case.
+    # The grants field ($6) must not include credential paths.
+    grants_field = runner[7]  # cover field, 0-indexed after /bin/bash, script, ...
+    assert ".ssh" not in grants_field, "credentials must not appear in grants"
 
 
 def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsys):
@@ -1343,7 +1342,80 @@ def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsy
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is True, "landlock-restrict should keep confinement active"
     assert call.runner is not None, "runner should be set"
-    assert "can't confine" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "can't confine" not in err
+    assert "socket" in err, "warning about sockets should be printed"
+    record = json.loads((confinement.run / run_confine.RECORD).read_text())
+    assert "restricted" in record, "RECORD should note the restriction"
+
+
+@needs_node
+def test_confined_command_on_landlock_restrict_arm(tmp_path, monkeypatch, capsys):
+    """The landlock-restrict arm blocks /tmp writes (Landlock layer intersection),
+    hides credential files (not in the per-entry grants), and surfaces a warning
+    about unix sockets not being covered.
+
+    Mutation: remove landlock-restrict fallback → shield returns None, confine=False;
+    remove credential exclusion from grants → credentials readable;
+    remove warning surfacing in apply → no stderr about sockets."""
+    import pwd
+
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    confinement = run_confine.find(run)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"},
+                             runtime_root=ROOT, workdir=run, cwd=None,
+                             confine=False, env=None)
+    if not call.confine or call.runner is None:
+        pytest.skip("landlock-restrict not available on this machine")
+    err = capsys.readouterr().err
+    assert "socket" in err, "warning about sockets must be printed"
+
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    cred_target = None
+    for cred in run_confine.CREDENTIALS:
+        p = real_home / cred
+        if p.is_file():
+            cred_target = str(p)
+            break
+        if p.is_dir():
+            for f in sorted(p.iterdir()):
+                if f.is_file():
+                    cred_target = str(f)
+                    break
+            if cred_target:
+                break
+
+    shared = Path("/tmp") / f"refactory-restrict-test-{uuid.uuid4().hex}"
+    commands = [
+        f"echo x > {shared}",
+        'echo x > "$TMPDIR/ok.txt"',
+    ]
+    if cred_target:
+        commands.append(f"cat {cred_target} 2>&1")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "runner": list(call.runner),
+        "env": confinement.environment(), "commands": commands}))
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"),
+                               str(ROOT), str(request), "provider"],
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr[-3000:]
+        results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+        assert results[0]["status"] != 0, f"/tmp write should fail: {results[0]}"
+        assert not shared.exists(), "/tmp was not written"
+        assert results[1]["status"] == 0, f"TMPDIR should work: {results[1]}"
+        if cred_target:
+            out = results[2]["stdout"] + results[2]["stderr"]
+            assert "Permission denied" in out or results[2]["status"] != 0, \
+                f"credential {cred_target} should be blocked: {out}"
+    finally:
+        shared.unlink(missing_ok=True)
 
 
 def test_create_self_check_completes_without_sandbox(tmp_path, project, monkeypatch, capsys):
