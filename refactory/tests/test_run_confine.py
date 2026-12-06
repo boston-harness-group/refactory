@@ -236,7 +236,7 @@ def test_an_agent_in_the_run_is_confined_there_with_its_own_tmp_and_caches(tmp_p
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     fake_runner = ("/bin/bash", "shield")
     monkeypatch.setattr(run_confine, "shield",
-                        lambda kind, root, conf, where: (fake_runner, ""))
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
     passed = confinement.run / "passes" / "data" / "0_a"
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=passed, cwd=None, confine=False, env=None)
@@ -252,7 +252,7 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     fake_runner = ("/bin/bash", "shield")
     monkeypatch.setattr(run_confine, "shield",
-                        lambda kind, root, conf, where: (fake_runner, ""))
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
     place = confinement.run / ".refactory" / "workspaces" / "emit" / "scratch-1"
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=place, confine=True,
@@ -261,7 +261,7 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
     assert call.env["HOME"] == str(place) and call.env["TMPDIR"] == str(confinement.tmp())
     capsys.readouterr()
     monkeypatch.setattr(run_confine, "shield",
-                        lambda kind, root, conf, where: (None, "can't shield"))
+                        lambda kind, root, conf, where, **kw: (None, "can't shield"))
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=place, confine=False, env=None)
     assert call.confine is False and "can't confine" in capsys.readouterr().err
@@ -399,7 +399,8 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             # Every command goes through the shield (`run_confine.shield`), on both runtimes,
             # with no network: the package declares none.
             assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
-            assert runners[0][-1] == "none"
+            assert runners[0][-2] == "none"  # network
+            assert runners[0][-1] == ""  # granted (none for this package)
             assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
@@ -723,6 +724,44 @@ def test_a_credential_shaped_setenv_name_is_never_forwarded():
     forwarded = done.stdout.strip().split("forwarded:")[1].split()
     assert "TMPDIR" in forwarded, f"TMPDIR should be forwarded: {forwarded}"
     assert "HF_TOKEN" not in forwarded, f"HF_TOKEN should not be forwarded: {forwarded}"
+
+
+# ── granted secrets through the shield (finding #7) ─────────────────────────
+
+@needs_node
+def test_granted_secret_reaches_agent_shell_and_undeclared_does_not(
+        tmp_path, request_cleanup, monkeypatch):
+    """An agent shell command receives a granted name end to end through DSH's real
+    sandbox provider with the shield as runner.  An undeclared OTHER_TOKEN is absent.
+
+    Mutation: remove granted threading in shield() → SLACK_TOKEN is dropped."""
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    run = _run_folder(tmp_path / "runs" / "granted")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False,
+                     granted_secrets=("SLACK_TOKEN",))
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run,
+                                     granted=confinement.granted_secrets)
+    if runner is None:
+        pytest.skip(why)
+    commands = [
+        'echo "SLACK=$SLACK_TOKEN OTHER=$OTHER_TOKEN"',
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "commands": commands, "runner": list(runner),
+        "env": {**confinement.environment(),
+                "SLACK_TOKEN": "xoxb-test-granted-value",
+                "OTHER_TOKEN": "other-should-be-dropped"}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    output = results[0]["stdout"]
+    assert "xoxb-test-granted-value" in output, f"granted secret not delivered: {output}"
+    assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
 
 
 # ── the tool-call scan ────────────────────────────────────────────────────────
@@ -1171,13 +1210,56 @@ def test_network_flag_and_env_allow_network(tmp_path, monkeypatch):
         pytest.skip("nothing on this machine can confine a command")
     # Without the env var, network is "none".
     runner, _ = run_confine.shield(kind, ROOT, confinement, confinement.run)
-    assert runner is not None and runner[-1] == "none"
+    assert runner is not None and runner[-2] == "none"
     # With the env var set, network is "outbound".
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
     runner, why = run_confine.shield(kind, ROOT, confinement, confinement.run)
     if runner is None:
         pytest.skip(why)
-    assert runner[-1] == "outbound"
+    assert runner[-2] == "outbound"
+
+
+def test_dummy_mode_forces_network_off(tmp_path, monkeypatch, request_cleanup):
+    """Dummy mode forces the network off even for a NETWORK package.
+
+    Mutation: remove ``and not dummy`` from shield() → the shield passes 'outbound'
+    and the connect succeeds."""
+    import socket as _socket
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    if NODE is None:
+        pytest.skip("no node to drive DSH's sandbox provider")
+    listener = _socket.socket()
+    listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port = listener.getsockname()[1]
+    run = _run_folder(tmp_path / "runs" / "dummy")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=True)
+    monkeypatch.setenv("REFACTORY_SECRETS_DUMMY", "1")
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        listener.close()
+        pytest.skip(why)
+    assert runner[-2] == "none", "dummy mode should force network=none"
+    commands = [
+        f"{sys.executable} -c \"import socket; s = socket.socket(); s.settimeout(3); "
+        f"s.connect(('127.0.0.1', {port})); print('CONNECTED')\" || echo BLOCKED",
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
+                                   "env": confinement.environment()}))
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                               "provider"], capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr[-3000:]
+        results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+        assert "CONNECTED" not in results[0]["stdout"], \
+            "dummy mode should block network even for a NETWORK package"
+    finally:
+        listener.close()
 
 
 def test_network_hint_in_fence_config(tmp_path):

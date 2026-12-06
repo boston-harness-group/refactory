@@ -76,13 +76,15 @@ def emit(root: Path, kind: str, **fields: Any) -> dict[str, Any]:
              'invocation': invocation.get('id'), 'at': datetime.now(timezone.utc).isoformat(), 'kind': kind}
     path = root / EVENTS
     path.parent.mkdir(parents=True, exist_ok=True)
+    from refactory_dsh.secrets import mask as _mask_secrets
+    line = _mask_secrets(json.dumps(event, ensure_ascii=False)) + '\n'
     # Repair only the boundary after an interrupted write. The damaged bytes
     # remain as a visible journal gap; later events must still be readable.
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         size = os.fstat(fd).st_size
         separator = b'\n' if size and os.pread(fd, 1, size - 1) != b'\n' else b''
-        os.write(fd, separator + (json.dumps(event, ensure_ascii=False) + '\n').encode())
+        os.write(fd, separator + line.encode())
     finally:
         os.close(fd)
     return event
