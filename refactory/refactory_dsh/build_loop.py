@@ -181,13 +181,14 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 #: check still runs all samples, the empty input, the adversarial cases and the probes.
 BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
-    "1. Run `refactory-self-check --run` before stopping; fix and repeat until it passes. "
-    "It checks structure, imports, runs your mode on one sample. "
+    "1. Run `refactory-self-check --run` before stopping; fix until it passes. "
+    "Checks structure, imports, runs one sample. "
     "After you stop, all samples and adversarial cases run; "
     "a failure comes back to you.\n"
-    "2. Use `$TMPDIR` for temp files, never `/tmp`. Stay in the run folder.\n"
-    "3. A crash or import error is a failure — raise or report it; never fake success.\n"
-    "4. Libraries: `requirements.txt` beside `__init__.py`; import in steps only.\n\n"
+    "2. `$TMPDIR` for temp files, never `/tmp`. Stay in the run folder.\n"
+    "3. A crash or import error is a failure — raise it; never fake success.\n"
+    "4. Libraries: `requirements.txt` beside `__init__.py`; import in steps only.\n"
+    "5. Programs on the machine (node, CLI tools) are available to ops and agents.\n\n"
 )
 
 #: How design mode's builder is told to work in its workspace, which tests to run there,

@@ -4,11 +4,10 @@ Part 1: the shared `probe_script_imports` function is the SAME code path for bot
          `design_ops._script_import_probe` and `self_check_command.main`.
 Part 1b: package mode delegates to `package_check.main` (structural);
          design mode delegates to `targeted_tests.main`.
-Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
-         both runtimes call `workers.resumable()` and use the same session id.
-Part 1d: draft delivery installs the best attempt with known issues in the README;
-         a draft with safety findings halts for person approval; headless gets
-         ``delivered-draft`` status.
+Part 1d: draft delivery: the best attempt is delivered (NOT installed) with known
+         issues in the README; safety findings come from check records (input_guard,
+         input_probe, reach_scan); ``delivered-draft`` status on both runtimes.
+Part 1e: library wiring: package_env.ensure at check, self-check, install.
 Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
          both runtimes call `workers.resumable()` and use the same session id.
 Part 3: every emit prompt starts with `BUILDER_CHECKLIST`.
@@ -324,8 +323,8 @@ def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
 
 
 def test_draft_delivery_adds_known_issues_to_readme():
-    """A draft package's README gets a Known Issues section with the unresolved
-    findings (both runtimes: install_package is pure Python)."""
+    """A draft package's README gets a Known Issues section with per-failing-check
+    lines and what passed, plus open review findings (both runtimes)."""
     from refactory_dsh.package_delivery import _add_known_issues, _KNOWN_ISSUES_START
 
     import tempfile
@@ -333,16 +332,25 @@ def test_draft_delivery_adds_known_issues_to_readme():
         pkg = Path(d) / "my_pkg"
         pkg.mkdir()
         (pkg / "README.md").write_text("# my_pkg\n\nDoes things.\n")
+        # Simulate a run directory with check receipts.
+        run = Path(d) / "run"
+        run.mkdir()
+        (run / "smoke.json").write_text(json.dumps({
+            "ok": True, "score": 0.85, "sampled_items": ["A", "B"]}))
+        (run / "adversarial.json").write_text(json.dumps({
+            "status": "fail", "cases": [
+                {"name": "crashing_check", "status": "fail"}]}))
         unresolved = [
             {"text": "the mode crashes on empty input", "source": "gate", "rounds": [1]},
-            {"text": "output leaks to /tmp", "source": "judge", "rounds": [1, 2]},
         ]
-        _add_known_issues(pkg, "check attempts exhausted after 3 failures", unresolved)
+        _add_known_issues(pkg, "check attempts exhausted", unresolved, workdir=run)
         readme = (pkg / "README.md").read_text()
         assert _KNOWN_ISSUES_START in readme
         assert "## Known Issues" in readme
+        assert "runs on samples A, B" in readme
+        assert "adversarial cases" in readme
+        assert "crashing_check" in readme
         assert "the mode crashes on empty input" in readme
-        assert "output leaks to /tmp" in readme
         assert "check attempts exhausted" in readme
         assert "# my_pkg" in readme
 
@@ -355,46 +363,72 @@ def test_draft_delivery_creates_readme_when_missing():
     with tempfile.TemporaryDirectory() as d:
         pkg = Path(d) / "my_pkg"
         pkg.mkdir()
-        _add_known_issues(pkg, "limit reached", [{"text": "flaky score", "source": "gate"}])
+        _add_known_issues(pkg, "limit reached",
+                          [{"text": "flaky score", "source": "gate"}])
         readme = (pkg / "README.md").read_text()
         assert _KNOWN_ISSUES_START in readme
         assert "flaky score" in readme
 
 
-def test_has_safety_findings_detects_overwatch():
-    """Unresolved items from the overwatch (source='judge') are safety findings."""
+def test_has_safety_findings_detects_probe_failure():
+    """Safety findings come from check records: a failing input probe, input damage,
+    or reach outside (both runtimes)."""
     from refactory_dsh.package_delivery import has_safety_findings
 
-    assert has_safety_findings([
-        {"text": "the mode writes outside its sandbox", "source": "judge"},
-    ])
-    assert not has_safety_findings([
-        {"text": "the mode crashes on empty", "source": "gate"},
-    ])
-    assert not has_safety_findings([])
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d) / "run"
+        run.mkdir()
+        # A probe that found the mode ran on the person's folder.
+        (run / "probe.json").write_text(json.dumps({"status": "failed"}))
+        assert has_safety_findings(run)
+        # A passing probe is not a safety finding.
+        (run / "probe.json").write_text(json.dumps({"status": "pass"}))
+        assert not has_safety_findings(run)
+        # No records at all is not a safety finding.
+        (run / "probe.json").unlink()
+        assert not has_safety_findings(run)
 
 
-def test_gate_install_proceeds_on_delivered_draft_without_safety():
-    """A delivered-draft without safety findings auto-proceeds (both runtimes)."""
+def test_has_safety_findings_detects_input_damage():
+    """Input damage (input_guard) is a safety finding (both runtimes)."""
+    from refactory_dsh.input_guard import DAMAGE_FILE
+    from refactory_dsh.package_delivery import has_safety_findings
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        run = Path(d) / "run"
+        run.mkdir()
+        (run / DAMAGE_FILE).write_text(json.dumps({"history": [{"file": "x"}]}))
+        assert has_safety_findings(run)
+
+
+def test_gate_install_proceeds_on_delivered_draft():
+    """A delivered-draft always proceeds: the package is not installed, the person
+    chooses.  Both with and without safety findings (both runtimes)."""
     from refactory_dsh.package_delivery import gate_install, DELIVERED_DRAFT
 
     class Ctx:
         facts = {"install_result": DELIVERED_DRAFT,
-                 "has_safety_findings": False, "install_note": "installed as draft"}
+                 "has_safety_findings": False, "install_note": "delivered as draft"}
     assert str(gate_install(Ctx())) == "proceed"
 
-
-def test_gate_install_halts_on_delivered_draft_with_safety():
-    """A delivered-draft with safety findings halts for person approval (both runtimes)."""
-    from refactory_dsh.package_delivery import gate_install, DELIVERED_DRAFT
-
-    class Ctx:
+    class CtxSafety:
         facts = {"install_result": DELIVERED_DRAFT,
                  "has_safety_findings": True,
-                 "install_note": "installed as draft at /tmp/pkg (safety)"}
-    verdict = gate_install(Ctx())
-    assert str(verdict) == "halt"
-    assert "safety" in str(verdict.reason).lower()
+                 "install_note": "delivered as draft with safety findings"}
+    assert str(gate_install(CtxSafety())) == "proceed"
+
+
+def test_draft_not_installed():
+    """_deliver_draft returns installed=False and a draft_path: the package is NOT at
+    the installed location (both runtimes)."""
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+    import inspect
+    from refactory_dsh import package_delivery
+    src = inspect.getsource(package_delivery._deliver_draft)
+    assert "swap_in" not in src, "_deliver_draft must not call swap_in"
+    assert "installed=False" in src or "installed = False" in src
 
 
 def test_delivered_draft_status_distinct_from_draft():
@@ -403,6 +437,37 @@ def test_delivered_draft_status_distinct_from_draft():
     assert DELIVERED_DRAFT != DRAFT
     assert DELIVERED_DRAFT != INSTALLED
     assert DELIVERED_DRAFT == "delivered-draft"
+
+
+def test_draft_ending_shows_choices():
+    """The ending for a delivered-draft shows the draft path, install command, and
+    choices (both runtimes)."""
+    from refactory_dsh import ending
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        workdir = Path(d) / "run"
+        workdir.mkdir()
+        (workdir / ".refactory").mkdir()
+        (workdir / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "done"}))
+        (workdir / "facts.json").write_text(json.dumps({
+            "name": "my_pkg",
+            "install_result": "delivered-draft",
+            "draft_reason": "check attempts exhausted",
+            "draft_path": str(workdir / "delivered" / "my_pkg"),
+            "has_safety_findings": False,
+        }))
+        (workdir / ".refactory" / "run-config.json").write_text(json.dumps({
+            "mode": "default_pack/create",
+            "project": str(Path(d) / "project"),
+        }))
+        (workdir / "create.json").write_text("{}")
+        text = ending.ending(workdir)
+        assert "delivered as draft" in text
+        assert "delivered/my_pkg" in text
+        assert "Install as-is" in text or "install as-is" in text.lower()
+        assert "Choose" in text or "choose" in text.lower()
 
 
 # ── Part 1e: library wiring ─────────────────────────────────────────────────
@@ -465,11 +530,11 @@ def test_install_package_calls_ensure_before_swap():
     assert ensure_line < swap_line, "ensure must be called before swap_in"
 
 
-def test_install_draft_calls_ensure_before_swap():
-    """_install_draft calls package_env.ensure() before swapping in (both runtimes)."""
+def test_deliver_draft_calls_ensure():
+    """_deliver_draft calls package_env.ensure() on the delivered package (both runtimes)."""
     import inspect
     from refactory_dsh import package_delivery
-    src = inspect.getsource(package_delivery._install_draft)
+    src = inspect.getsource(package_delivery._deliver_draft)
     assert "package_env.ensure" in src
 
 
@@ -477,6 +542,13 @@ def test_builder_checklist_mentions_libraries():
     """The builder's checklist tells the builder about requirements.txt (both runtimes)."""
     assert "requirements.txt" in BUILDER_CHECKLIST
     assert "Libraries" in BUILDER_CHECKLIST or "libraries" in BUILDER_CHECKLIST
+
+
+def test_builder_checklist_mentions_machine_programs():
+    """The builder's checklist tells the builder that node and CLI tools are available
+    to ops and agents (both runtimes)."""
+    assert "node" in BUILDER_CHECKLIST.lower()
+    assert "ops and agents" in BUILDER_CHECKLIST
 
 
 def test_ensure_on_package_with_requirements(tmp_path, monkeypatch):
