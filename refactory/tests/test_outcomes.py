@@ -259,6 +259,12 @@ def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolle
     # other runners keep their exit code.
     assert 'python=py, judge=["tests/test_new.py::test_new"]' in emit
     assert "Only judged tests count." in emit
+    assert "`py` is the target's Python." in emit
+    assert "Other runners: use the exit code" in emit
+    for cls in (outcomes.TestOutcome, outcomes.ScriptOutcome):
+        import dataclasses
+        for f in dataclasses.fields(cls):
+            assert f"`{f.name}`" in emit, f"{cls.__name__}.{f.name} missing from prompt"
     example = BUILT_TOOL_RULES.split("```python\n", 1)[1].split("```", 1)[0]
     named = [attribute for line in example.splitlines() if "#" in line
              for attribute in re.findall(r"\.(\w+)", line.split("#", 1)[1])]
@@ -535,13 +541,25 @@ def test_an_abnormal_pytest_exit_is_a_crash(tmp_path):
 
 
 @pytest.mark.parametrize("args, expected", [
+    # prefix at position 0
     (["python", "-m", "pytest", "tests/", "-v"], ["tests/", "-v"]),
     (["python3.11", "-m", "pytest", "tests/"], ["tests/"]),
     (["/usr/bin/python", "-m", "pytest", "tests/"], ["tests/"]),
     (["/venv/bin/python3", "-m", "pytest", "-x"], ["-x"]),
+    (["python", "-m", "pytest"], []),
+    # prefix after leading flags (D1's exact shape: [*QUIET, *shlex.split("python -m pytest tests/ -v")])
+    (["-q", "--tb=no", "python", "-m", "pytest", "tests/", "-v"],
+     ["-q", "--tb=no", "tests/", "-v"]),
+    (["-p", "no:cacheprovider", "python3", "-m", "pytest", "tests/"],
+     ["-p", "no:cacheprovider", "tests/"]),
+    # bare pytest / py.test
+    (["pytest", "tests/", "-v"], ["tests/", "-v"]),
+    (["py.test", "tests/"], ["tests/"]),
+    (["/usr/bin/pytest", "-x"], ["-x"]),
+    (["-q", "pytest", "tests/"], ["-q", "tests/"]),
+    # no prefix to strip
     (["tests/", "-v"], ["tests/", "-v"]),
     (["-p", "no:cacheprovider", "tests/"], ["-p", "no:cacheprovider", "tests/"]),
-    (["python", "-m", "pytest"], []),
     (["python", "-v"], ["python", "-v"]),
     (["python", "-m", "unittest"], ["python", "-m", "unittest"]),
 ])
@@ -554,4 +572,15 @@ def test_a_full_test_command_passed_to_run_tests_still_works(tmp_path):
     pytest to treat 'python' as a path argument. run_tests now strips that prefix."""
     repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
     outcome = run_tests(["python", "-m", "pytest", "test_a.py"], cwd=repo)
+    assert outcome.all_passed, outcome.summary
+
+
+def test_d1_exact_call_shape_quiet_flags_before_full_command(tmp_path):
+    """D1's mode called run_tests([*QUIET, *shlex.split(test_cmd)]) where test_cmd was
+    'python -m pytest tests/ -v'. The QUIET flags precede the python -m pytest triple."""
+    import shlex
+    QUIET = ["-q", "--tb=no"]
+    test_cmd = "python -m pytest test_a.py -v"
+    repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
+    outcome = run_tests([*QUIET, *shlex.split(test_cmd)], cwd=repo)
     assert outcome.all_passed, outcome.summary

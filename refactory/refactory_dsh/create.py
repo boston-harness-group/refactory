@@ -230,6 +230,14 @@ README_OUTLINE = (
     "The run command takes only knobs the mode declares; there is no `refactory run`.\n\n"
 )
 
+def _outcome_fields(cls: type) -> str:
+    """Render a dataclass's field + property names for the builder prompt."""
+    import dataclasses as _dc
+    names = [f.name for f in _dc.fields(cls)]
+    names += sorted(n for n in dir(cls) if isinstance(getattr(cls, n, None), property))
+    return ", ".join(f"`{n}`" for n in names)
+
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
@@ -246,24 +254,16 @@ BUILT_TOOL_RULES = (
     "works on a copy or scratch repository and hands back files, a patch or a branch. "
     "The package check runs it on copies and sends back any write into them.\n"
     "- (e) It touches only its own run folder. The run copies each input in `INPUTS` into "
-    "the run and points its knob at the copy (a repo_change `target` at the run's snapshot or "
-    "clone); never reach the person's original by any other route. A script the person "
-    "gives (a reproducer, a check) may write: run it only on the run's own copy (the "
-    "snapshot, clone or worktree inside the run). Its agents may write only inside their run "
-    "folder (the run refuses writes anywhere else, and reads of other runs' folders) and "
-    "use `$TMPDIR`, which is inside the run, never a fixed `/tmp/...` path. "
-    "An op or agent that runs a subprocess (`subprocess.run`, `python3 -c`, `os.system`) "
-    "must set its cwd inside the run folder — "
-    "`subprocess.run([...], cwd=str(ctx.workdir))` or `cwd=str(Path(workdir) / 'scratch')` "
-    "— and never pass a path outside the run as an argument; operate on the copy the run "
-    "made, not the original. "
-    "Their commands "
-    "have no network unless `__init__.py` declares `NETWORK = True` (outbound only, for an "
-    "agent that must install or fetch); the person's credentials are hidden from them. "
-    "Give an agent "
-    "what it needs as a declared read or in its prompt, never by having it search. The "
-    "package check runs the mode with each input script swapped for a probe, and sends "
-    "back a run on the person's folder or an agent that reached outside its run.\n"
+    "the run and points its knob at the copy; never reach the person's original by any "
+    "other route. A script the person gives may write: run it only on the run's own copy. "
+    "Agents may write only inside their run folder and use `$TMPDIR` (inside the run), "
+    "never a fixed `/tmp/...` path. "
+    "Subprocesses must set cwd inside the run folder and never pass a path outside the run "
+    "as an argument. "
+    "No network unless `__init__.py` declares `NETWORK = True` (outbound only); "
+    "the person's credentials are hidden. "
+    "Give an agent what it needs as a declared read or in its prompt, never by having it "
+    "search. The package check probes for writes outside the run.\n"
     "- (f) Read every knob; a retry limit is a knob, compared with `ctx.attempt` (from 1). "
     "A mode that changes files declares `output_scope` (globs).\n\n"
     "## Test and script verdicts\n"
@@ -276,8 +276,13 @@ BUILT_TOOL_RULES = (
     "s = run_script([py, \"check.py\"], cwd=repo)  # .crashed, .failed_on_purpose\n"
     "```\n"
     "`run_tests` takes pytest args only — it prepends `python -m pytest`; "
-    "never pass the full command. ScriptOutcome has no `tail`; use `stdout`/`stderr`.\n"
-    "Only judged tests count.\n"
+    "never pass the full command.\n"
+    "`py` is the target's Python. Other runners: use the exit code, and check the "
+    "success condition itself. Only judged tests count.\n"
+    "TestOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
+        fromlist=["TestOutcome"]).TestOutcome) + ".\n"
+    "ScriptOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
+        fromlist=["ScriptOutcome"]).ScriptOutcome) + ".\n"
     "**A crash is never a success.** When `t.crashed` is non-empty (TestOutcome) or "
     "`s.crashed` is True (ScriptOutcome), the mode MUST raise an error (non-zero exit) "
     "and MUST NOT report success (score 0 or below, or stop). An import error, a "

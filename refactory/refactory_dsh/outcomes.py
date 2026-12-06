@@ -228,15 +228,26 @@ class ScriptOutcome:
 
 
 def _strip_pytest_prefix(args: Sequence[str]) -> list[str]:
-    """Strip a ``python -m pytest`` or ``python<X> -m pytest`` prefix from ``args`` when
-    present: ``run_tests`` already prepends ``python -m pytest``, and passing the person's
-    full test command (e.g. ``shlex.split("python -m pytest tests/ -v")``) would double-wrap
-    it, making pytest treat ``python`` as a path argument."""
+    """Strip a pytest invocation prefix from *args* wherever it appears.
+
+    Recognised forms (may be preceded by flags such as ``-q``):
+
+    * ``python[X] -m pytest …`` — a three-token triple
+    * ``pytest …`` or ``py.test …`` — a bare command token
+
+    ``run_tests`` already prepends ``python -m pytest``, so passing the person's
+    full test command (e.g. ``[*QUIET, *shlex.split("python -m pytest tests/ -v")]``)
+    would double-wrap it. This function removes exactly the first matching prefix."""
     cleaned = [str(a) for a in args]
-    if len(cleaned) >= 3:
-        base = os.path.basename(cleaned[0])
-        if re.match(r"python[\w.]*$", base) and cleaned[1] == "-m" and cleaned[2] == "pytest":
-            return cleaned[3:]
+    for i, tok in enumerate(cleaned):
+        base = os.path.basename(tok)
+        if (re.match(r"python[\w.]*$", base)
+                and i + 2 < len(cleaned)
+                and cleaned[i + 1] == "-m"
+                and cleaned[i + 2] == "pytest"):
+            return cleaned[:i] + cleaned[i + 3:]
+        if base in ("pytest", "py.test") or re.match(r"pytest[\w.]*$", base):
+            return cleaned[:i] + cleaned[i + 1:]
     return cleaned
 
 
