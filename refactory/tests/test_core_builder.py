@@ -433,10 +433,18 @@ def test_draft_not_installed():
 
 def test_delivered_draft_status_distinct_from_draft():
     """DELIVERED_DRAFT is a distinct status from DRAFT (both runtimes)."""
-    from refactory_dsh.package_delivery import DELIVERED_DRAFT, DRAFT, INSTALLED
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT, DRAFT, INSTALLED, EXIT_DELIVERED_DRAFT
     assert DELIVERED_DRAFT != DRAFT
     assert DELIVERED_DRAFT != INSTALLED
     assert DELIVERED_DRAFT == "delivered-draft"
+    assert EXIT_DELIVERED_DRAFT == 4
+
+
+def test_delivered_draft_outcome_is_draft():
+    """RunResult.outcome is 'draft' (not 'failed') for a delivered-draft (both runtimes)."""
+    from refactory_dsh.nn.mode import RunResult
+    r = RunResult(exit_ok=False, facts={"install_result": "delivered-draft"})
+    assert r.outcome == "draft"
 
 
 def test_draft_ending_shows_choices():

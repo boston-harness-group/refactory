@@ -152,9 +152,12 @@ class RunResult:
 
     @property
     def outcome(self) -> str:
-        """``done``, ``done, unverified`` (finished with ``verified: false``) or ``failed``,
+        """``done``, ``done, unverified``, ``draft`` or ``failed``,
         as the spine's run ending says them."""
         if not self.exit_ok:
+            from refactory_dsh.package_delivery import DELIVERED_DRAFT
+            if str(self.facts.get("install_result")) == DELIVERED_DRAFT:
+                return "draft"
             return "failed"
         return "done, unverified" if self.verified is False else "done"
 

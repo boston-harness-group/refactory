@@ -79,6 +79,18 @@ run flags, and turn them into the same knobs, route and limits. A flag only for 
 named mode (`--intent`, `--source`, `--source-format`) is refused by an authoring run, which
 takes its brief as its intent; it used to be dropped.
 
+### Exit codes (create and edit)
+
+| code | meaning |
+|------|---------|
+| 0 | success: package installed |
+| 1 | argument or setup error |
+| 2 | run error: halted, gate stop, exception, or `exit_ok` false |
+| 4 | delivered a draft with known issues; nothing installed |
+| 5 | done, unverified (`--unverified-ok` overrides to 0) |
+
+Code 4 is returned when a build exhausts its review or repair attempts and delivers the best attempt as a draft. The person's project is untouched; the ending tells them how to install as-is, give guidance, or discard. Scripts and CI can distinguish a draft (4) from a hard failure (2).
+
 ### Finishing a pull request
 
 A design run gets one fix round and always delivers a pull request; what it leaves is a

@@ -351,7 +351,8 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
         _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
         client=model,
     )
-    assert result.exit_ok
+    assert not result.exit_ok
+    assert result.outcome == "draft"
     assert str(result.facts.get("install_result")) == "delivered-draft"
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
     from refactory_dsh.fix_tier import FIX_MARK
@@ -3872,7 +3873,8 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
     )
-    assert result.exit_ok
+    assert not result.exit_ok
+    assert result.outcome == "draft"
     assert str(result.facts.get("install_result")) == "delivered-draft"
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
 

@@ -1252,7 +1252,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
     name = str(run.facts.get("name") or config.name)
     from refactory_dsh.package_delivery import DELIVERED_DRAFT
     if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
-        return RunResult(exit_ok=True, workdir=workdir, facts=run.facts,
+        return RunResult(exit_ok=False, workdir=workdir, facts=run.facts,
                          iterations=run.iterations, duration_s=run.duration_s)
     package = registry.load(name, project)
     return CreateResult(
@@ -1414,6 +1414,9 @@ def main(argv: list[str] | None = None) -> int:
                       ("name", "files", "package_path", "smoke_score", "validation")},
         }, indent=2, default=str))
         ending.say(workdir)
+        from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+        if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+            return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
     from refactory_dsh import ending, narration
@@ -1459,6 +1462,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"halted": True, "error": result.error}), file=sys.stderr)
             ending.say(workdir)
             return 2
+        from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+        if str(result.facts.get("install_result")) == DELIVERED_DRAFT:
+            print(json.dumps(result.facts, indent=2, default=str))
+            ending.say(workdir)
+            return EXIT_DELIVERED_DRAFT
     print(json.dumps(result.describe(), indent=2, default=str))
     ending.say(workdir)
     return 0

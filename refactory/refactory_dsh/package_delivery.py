@@ -50,6 +50,9 @@ INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
 #: A draft that was installed with its known issues in the README.
 DELIVERED_DRAFT = "delivered-draft"
 
+#: Exit code for a run that delivered a draft with known issues (nothing installed).
+EXIT_DELIVERED_DRAFT = 4
+
 
 def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list[str]]:
     """The run's scratch repository (`PACKAGE_REPO`), made when it does not exist yet.
