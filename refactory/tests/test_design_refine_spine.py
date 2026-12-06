@@ -248,13 +248,14 @@ def _to_research(spine: SpineRun, sizing: str | None) -> None:
 
 def _research(spine: SpineRun, plan: str) -> str:
     """research_director (stood in for), then the deterministic research nodes; the gate's verdict."""
+    spine.node("prepare_research")
     prompt = spine.agent("research_director",
                          {"research-plan.json": plan, "pitfalls.json": PITFALLS_ANSWER,
                           "pitfalls.md": "# Pitfalls\n"},
                          {"research": "found"})
-    # The explorer's file, once, headed by what it was made from.
-    assert prompt.count(SPINE_CONTEXT_LINE) == 1 and prompt.count("## Code context\n") == 1
-    assert "## Code context\nMade from file exploration: no code graph (" in prompt
+    # The explorer's file, once, via prepare_research's source_context fact.
+    assert prompt.count(SPINE_CONTEXT_LINE) == 1 and prompt.count("## Source context\n") == 1
+    assert "## Source context\n## graph-context.md\n\nMade from file exploration: no code graph (" in prompt
     spine.node("record_findings")
     assert spine.node("gate_research") == "proceed"
     spine.node("record_pitfalls")
@@ -301,17 +302,22 @@ def test_widening_on_the_spine(tmp_path):
     assert spine.node("widen_research") == "proceed"
     assert spine.facts()["research_widenings_used"] == 1
     assert _after_research(spine) == "proceed"
+    (spine.run / "strategy").mkdir(exist_ok=True)
+    perspectives = spine.agent("write_perspectives",
+                               {"strategy-plan.json": "[]", "strategy/p1.md": "perspective"},
+                               {})
+    assert f"Before research: scoped — {ONE_FUNCTION}\n" in perspectives
+    assert "Research was widened after a lean pass: changes a shared engine: app.py:1\n" in perspectives
+    assert "After research: full — changes a shared engine: app.py:1\n" in perspectives
+    assert SMALL_CHANGE not in perspectives and "short file" not in perspectives
+    assert not UNRENDERED.findall(perspectives) and "{%" not in perspectives
+    spine.node("record_perspectives")
     strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
-    assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
-    assert "Research was widened after a lean pass: changes a shared engine: app.py:1\n" in strategy
-    assert "After research: full — changes a shared engine: app.py:1\n" in strategy
-    # Research overruled the sizer: the strategy keeps today's depth.
-    assert SMALL_CHANGE not in strategy and "short file" not in strategy
     assert not UNRENDERED.findall(strategy) and "{%" not in strategy
 
 
 def test_full_sizing_on_the_spine_keeps_the_strategy_depth(tmp_path):
-    """Sized full before research: synthesize_strategy's prompt, as the worker renders it,
+    """Sized full before research: write_perspectives' prompt, as the worker renders it,
     names both scales and says nothing about a small change."""
     spine = _fresh(tmp_path)
     _to_research(spine, _sizing(engine=["app.py:1"]))
@@ -319,10 +325,13 @@ def test_full_sizing_on_the_spine_keeps_the_strategy_depth(tmp_path):
     _research(spine, RESEARCH_ANSWER)
     assert spine.node("widen_research") == "proceed"
     assert _after_research(spine) == "proceed"
-    strategy = spine.agent("synthesize_strategy", {"strategy.json": "{}"}, {"strategy": "{}"})
-    assert "Before research: full — changes a shared engine: app.py:1\n" in strategy
-    assert SMALL_CHANGE not in strategy and "short file" not in strategy
-    assert not UNRENDERED.findall(strategy) and "{%" not in strategy
+    (spine.run / "strategy").mkdir(exist_ok=True)
+    perspectives = spine.agent("write_perspectives",
+                               {"strategy-plan.json": "[]", "strategy/p1.md": "perspective"},
+                               {})
+    assert "Before research: full — changes a shared engine: app.py:1\n" in perspectives
+    assert SMALL_CHANGE not in perspectives and "short file" not in perspectives
+    assert not UNRENDERED.findall(perspectives) and "{%" not in perspectives
 
 
 def test_missing_sizer_on_the_spine_is_full(tmp_path):

@@ -235,17 +235,15 @@ def test_run_warnings_lists_what_the_steps_warned_and_nothing_else(tmp_path):
          "summary": "refactory: run warning: tracked files under /work/repo were put back"},
     )
     assert interactive.run_warnings(tmp_path) == "\n".join([
-        "refactory: what the run warned about —",
-        f"  prepare: {UNCOMMITTED}",
-        "  materialise: refactory: run warning: tracked files under /work/repo were put back",
+        "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run",
+        "  Warning: Tracked files under /work/repo were put back",
     ])
 
 
 def test_run_warnings_lists_each_warning_once_however_often_a_reloop_repeated_it(tmp_path):
     warning = {"kind": "run_warning", "node_id": "check", "state": "warning", "summary": UNCOMMITTED}
     _journal(tmp_path, warning, warning, warning)
-    assert interactive.run_warnings(tmp_path) == "\n".join(["refactory: what the run warned about —",
-                                                           f"  check: {UNCOMMITTED}"])
+    assert interactive.run_warnings(tmp_path) == "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run"
 
 
 def test_run_warnings_says_nothing_when_no_step_warned(tmp_path):
@@ -598,7 +596,7 @@ def test_a_cli_run_lists_its_warnings_when_it_ends(monkeypatch, tmp_path, capsys
 
     monkeypatch.setattr(workers, "run_graph_command", _graph)
     assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == returncode
-    assert f"refactory: what the run warned about —\n  prepare: {UNCOMMITTED}\n" in capsys.readouterr().err
+    assert "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run\n" in capsys.readouterr().err
 
 
 def test_a_done_spine_overrides_a_nonzero_process_exit(monkeypatch, tmp_path, capsys):

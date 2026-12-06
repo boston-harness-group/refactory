@@ -95,8 +95,42 @@ class TestSpineConfinement:
 
 class TestWorkerNodeConfinement:
 
-    def test_non_workspace_agent_node_confined(self, tmp_path, monkeypatch):
-        """worker_node.execute confines a non-workspace agent with tools to the run."""
+    def test_non_workspace_agent_node_confined_in_built_run(self, tmp_path, monkeypatch):
+        """worker_node.execute confines a non-workspace agent with tools when
+        the run has a confinement record (built-mode run)."""
+        monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+        seen: list[list[dict[str, Any]]] = []
+        monkeypatch.setattr(DshModelClient, "_run_completion", _capture_patch(seen))
+
+        from refactory_dsh.worker_node import execute
+
+        workdir = tmp_path / "run"
+        workdir.mkdir()
+        meta = workdir / ".refactory"
+        meta.mkdir()
+        (meta / "confine.json").write_text('{"package":"test","by":"test"}')
+        spec = {
+            "schema_version": 1,
+            "node_id": "code_reviewer",
+            "kind": "agent",
+            "prompt_template": "Review the code.",
+            "prompt": "Review the code.",
+            "reads": (),
+            "writes": ("reviews/code-review.md",),
+            "produces": ("code_review",),
+            "model_context": {"permission_mode": "skip"},
+        }
+        try:
+            execute(spec, workdir)
+        except Exception:
+            pass
+        policies = _policies(seen)
+        assert any(p["mode"] == "workspace-write" and p["workspaceRoot"] == str(workdir.resolve())
+                   for p in policies), f"expected workspace-write at run dir, got {policies}"
+
+    def test_authoring_agent_not_confined(self, tmp_path, monkeypatch):
+        """An authoring-loop agent (no confine.json) is NOT confined — platform
+        validation code needs write access outside the run (C2 regression fix)."""
         monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
         seen: list[list[dict[str, Any]]] = []
         monkeypatch.setattr(DshModelClient, "_run_completion", _capture_patch(seen))
@@ -122,8 +156,8 @@ class TestWorkerNodeConfinement:
         except Exception:
             pass
         policies = _policies(seen)
-        assert any(p["mode"] == "workspace-write" and p["workspaceRoot"] == str(workdir.resolve())
-                   for p in policies), f"expected workspace-write at run dir, got {policies}"
+        assert all(p["mode"] == "danger-full-access" for p in policies), \
+            f"authoring agent should get danger-full-access, got {policies}"
 
     def test_tool_policy_none_not_confined(self, tmp_path, monkeypatch):
         """An agent with tool_policy='none' is not confined (no tools to confine)."""
@@ -246,3 +280,42 @@ class TestMutationChecks:
         policies = _policies(seen)
         assert policies[0]["mode"] == "danger-full-access", \
             "confine=True without cwd should still produce danger-full-access"
+
+    def test_mutation_confine_json_required(self, tmp_path, monkeypatch):
+        """Mutation check: removing the confine.json condition would confine
+        authoring agents.  With confine.json -> confined; without -> not."""
+        monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+        from refactory_dsh.worker_node import execute
+
+        def _run(with_record: bool) -> list[dict[str, Any]]:
+            seen: list[list[dict[str, Any]]] = []
+            monkeypatch.setattr(DshModelClient, "_run_completion", _capture_patch(seen))
+            d = tmp_path / ("confined" if with_record else "authoring")
+            d.mkdir(exist_ok=True)
+            meta = d / ".refactory"
+            meta.mkdir(exist_ok=True)
+            if with_record:
+                (meta / "confine.json").write_text('{"package":"t","by":"t"}')
+            spec = {
+                "schema_version": 1,
+                "node_id": "overwatch",
+                "kind": "agent",
+                "prompt_template": "Run checks.",
+                "prompt": "Run checks.",
+                "reads": (),
+                "writes": ("overwatch.md",),
+                "produces": ("overwatch",),
+                "model_context": {"permission_mode": "skip"},
+            }
+            try:
+                execute(spec, d)
+            except Exception:
+                pass
+            return _policies(seen)
+
+        confined_policies = _run(True)
+        authoring_policies = _run(False)
+        assert any(p["mode"] == "workspace-write" for p in confined_policies), \
+            "built-mode run with confine.json should confine"
+        assert all(p["mode"] == "danger-full-access" for p in authoring_policies), \
+            "authoring run without confine.json must NOT confine"

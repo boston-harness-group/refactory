@@ -86,9 +86,13 @@ QA_PROCEED = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "d
 
 SCRIPT: dict[str, list[Any]] = {
     "research_director": [RESEARCH_ANSWER],
-    "synthesize_strategy": [{"text": UNWIRED, "files": {
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
+    "synthesize_strategy": [UNWIRED],
     "repair_strategy": [ONE_APPROACH],
     "design": [NO_CHANGES],
     "emit": [render(FILES)],

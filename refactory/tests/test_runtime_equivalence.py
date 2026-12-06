@@ -313,6 +313,7 @@ BOOKKEEPING = (
     ".refactory/prepare-", ".refactory/check-home/", ".refactory/base-check-home/",
     ".refactory/check-copy-home/", ".refactory/validation-history/", ".refactory/graph-control",
     ".refactory/code-graph/",
+    ".refactory/run-summary.json",
     ".refactory/set-aside/", "graphs/", "console.json", "recovery.log",
 )
 
@@ -329,6 +330,7 @@ class Normaliser:
     def __call__(self, text: str) -> str:
         for path, name in self.paths:
             text = text.replace(path, name)
+        text = text.replace(".venv/bin/python3", ".venv/bin/python")
         for pattern, name in (
             (r"run-[0-9a-f]{12}", "run-<ID>"), (r"app-[0-9a-f]{8}", "app-<H>"),
             (r"\b[0-9a-f]{64}\b", "<HASH>"), (r"\b[0-9a-f]{40}\b", "<SHA>"), (r"\b[0-9a-f]{32}\b", "<UUID>"),

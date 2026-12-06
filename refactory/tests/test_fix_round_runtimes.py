@@ -84,9 +84,13 @@ SCRIPT: dict[str, list[Any]] = {
                                                 "new_items": [], "shared_engine": []},
                                   "cross_cutting": []}])],
     "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "synthesize_strategy": [{"text": "one plan", "files": {
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
+    "synthesize_strategy": ["one plan"],
     "design": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER],
     "emit": [GOOD_EMIT_1, GOOD_EMIT_2],
