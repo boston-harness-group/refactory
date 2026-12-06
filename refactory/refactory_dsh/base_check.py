@@ -2781,6 +2781,12 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
             except OSError:
                 pass
 
+    base_test_ids: dict[str, set[str]] = {}
+    if runner == "pytest":
+        for tf in new_test_files:
+            if tf in base_tree_paths:
+                base_test_ids[tf] = set(_pytest_test_ids(base_path, tf))
+
     copied: list[Path] = []
     try:
         for tf in all_to_copy:
@@ -2854,13 +2860,18 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
         else:
             failing_set = set(failing_ids)
             all_ids = _pytest_test_ids(attempt_path, tf) if runner == "pytest" else []
-            parametrized_bases = {aid for aid in all_ids
-                                 if any(fid.startswith(aid + "[") for fid in failing_set)}
-            all_ids_set = (set(all_ids) - parametrized_bases) | failing_set
-            tests = [{"name": t, "on_base": "fail" if t in failing_set else "pass",
-                       "guarding": t in failing_set}
+            old_ids = base_test_ids.get(tf, set())
+            new_ids = [aid for aid in all_ids if aid not in old_ids]
+            new_failing = {fid for fid in failing_set
+                          if not any(fid == oid or fid.startswith(oid + "[")
+                                    for oid in old_ids)}
+            parametrized_bases = {aid for aid in new_ids
+                                 if any(fid.startswith(aid + "[") for fid in new_failing)}
+            all_ids_set = (set(new_ids) - parametrized_bases) | new_failing
+            tests = [{"name": t, "on_base": "fail" if t in new_failing else "pass",
+                       "guarding": t in new_failing}
                       for t in sorted(all_ids_set)]
-            has_guarding = bool(failing_set)
+            has_guarding = bool(new_failing)
             records[tf] = {"file": tf, "tests": tests,
                            **({"file_level": "pass", "guarding": False} if not has_guarding else {})}
     # A failure that named no test may be the environment's, not the file's: not kept.

@@ -491,6 +491,27 @@ def test_nested_class_test_gets_full_class_path(tmp_path):
         "inner-only class path should not appear"
 
 
+def test_existing_file_counts_only_new_tests(tmp_path):
+    """A file already on base with 3 tests gains 1 new test: only the new one is counted."""
+    check = f"{PYTEST} -q tests"
+    existing = ("def test_old_a():\n    assert True\n\n"
+                "def test_old_b():\n    assert True\n\n"
+                "def test_old_c():\n    assert True\n")
+    modified = existing + "\ndef test_new_one():\n    assert True\n"
+    fx = Fixture(tmp_path,
+                 {"tests/test_exist.py": existing},
+                 {"tests/test_exist.py": modified},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["total_new_tests"] == 1, f"expected 1 new test, got {s['total_new_tests']}"
+    assert s["not_guarding"] == 1
+    assert s["guarding"] == 0
+    entry = record["results"][0]
+    names = [t["name"] for t in entry["tests"]]
+    assert names == ["tests/test_exist.py::test_new_one"], f"unexpected tests: {names}"
+
+
 def test_parametrized_test_counted_correctly(tmp_path):
     """A parametrized test that partially fails on base counts each param instance."""
     check = f"{PYTEST} -q tests"
