@@ -369,7 +369,6 @@ def test_the_install_restores_a_design_a_correction_broke(tmp_path, project, mon
     from refactory_dsh import nn
 
     monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<kept>"))
-    monkeypatch.setattr(package_delivery, "release_worktree", lambda found: None)
     ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "draft_delivery": {
         "reason": "limit", "unresolved": []}})
     approved = "# Count\n\n## Summary\n\nCounts.\n\n## Changes\n\n- `ops.py` — the steps\n"

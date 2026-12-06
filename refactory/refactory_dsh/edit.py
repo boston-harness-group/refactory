@@ -166,6 +166,10 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     if not run.exit_ok:
         raise CreateError(f"revising {config.mode!r} failed: {run.error}")
 
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+    if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+        return {"exit_ok": True, "workdir": str(run_workdir), **run.facts}
+
     # The report node's payload also contains the Task/artifact contract and the
     # reason a model-based revision was not compared. Keep those fields intact.
     created = json.loads(run.facts["created"])

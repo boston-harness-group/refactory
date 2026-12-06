@@ -334,7 +334,7 @@ def test_on_the_spine_a_draft_while_judging_keeps_the_checked_package(tmp_path):
         if started.poll() is None:
             started.kill()
     assert "Understood: deliver what exists now as a draft." in done["text"]
-    _settled(world, "halted")
+    _settled(world, "done")
     created = json.loads((world.run / "create.json").read_text())
     assert created["draft"] is True and created["installed"] is False
     assert created["draft_reason"].startswith("the person asked for what exists now")

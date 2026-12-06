@@ -328,7 +328,7 @@ def smoke_facts(ctx: Any) -> dict[str, Any]:
 
 
 def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
-                   found: worktree.Worktree, commit: str, kept: str,
+                   found: worktree.Worktree | None, commit: str, kept: str,
                    shared: Path) -> dict[str, Any]:
     """Deliver a draft package: the best attempt, with known issues in the README, but
     NOT installed.  The person chooses: install as-is, give guidance, or discard.
@@ -340,20 +340,21 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
     findings (input_guard, input_probe, reach_scan, run fence, credential access) says so
     in plain words.
     """
-    from refactory_dsh.package_check import _archive
-
     unresolved = draft.get("unresolved", [])
     draft_dir = Path(ctx.workdir) / "delivered"
     package = draft_dir / name
     package.mkdir(parents=True, exist_ok=True)
-    _archive(Path(found.path), commit, package)
-    from refactory_dsh import package_env
-    package_env.ensure(package)
+    if found is not None:
+        from refactory_dsh.package_check import _archive
+        _archive(Path(found.path), commit, package)
+        from refactory_dsh import package_env
+        package_env.ensure(package)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
                       workdir=Path(ctx.workdir))
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
-    release_worktree(found)
+    if found is not None:
+        release_worktree(found)
     safety = has_safety_findings(Path(ctx.workdir))
     draft_path = str(package)
     note = (f"delivered as draft at {draft_path} ({draft.get('reason', '')}); "

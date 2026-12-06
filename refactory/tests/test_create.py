@@ -341,9 +341,9 @@ def test_a_broken_package_is_refused_and_then_regenerated(tmp_path):
 
 
 def test_a_package_that_never_works_fails_loudly(tmp_path):
-    """A package that never passes the package check is never installed: the build loop
-    sends it back within its bounds, then stops, and the run says why and where the work
-    is kept."""
+    """A package that never passes the package check is delivered as a draft (not installed):
+    the build loop sends it back within its bounds, then delivers the best attempt with
+    known issues.  The person's project is untouched."""
     broken = {"__init__.py": "PACKAGE = object()\n"}
     retouched = [render({"__init__.py": f"PACKAGE = object()  # try {n}\n"}) for n in range(12)]
     model = FakeModel([*create_script(NAME, [])[:3], render(broken), *retouched])
@@ -351,7 +351,8 @@ def test_a_package_that_never_works_fails_loudly(tmp_path):
         _config(name=NAME, brief="count", attempts=2, workdir=tmp_path / "run"),
         client=model,
     )
-    assert not result.exit_ok and "nothing was installed" in (result.error or "")
+    assert result.exit_ok
+    assert str(result.facts.get("install_result")) == "delivered-draft"
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
     from refactory_dsh.fix_tier import FIX_MARK
     prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
@@ -3854,8 +3855,8 @@ def test_reask_qa_walker_routes_through_rerun_node(tmp_path):
 
 def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
     """What ends a run whose reviews keep failing is the build loop's own bound: the overwatch
-    that always says redo sends the build back within ``fix_rounds``, then the run stops
-    as a draft, and nothing is installed."""
+    that always says redo sends the build back within ``fix_rounds``, then the run delivers
+    the best attempt as a draft (not installed).  The person's project is untouched."""
     from tests_support import overwatch_judgment
 
     redo = overwatch_judgment("redo", must_fix=[{"source": "qa_director", "where": "mode.py:1",
@@ -3871,8 +3872,8 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
         _config(name=NAME, brief="count to a target", workdir=tmp_path / "run"),
         client=model,
     )
-    assert not result.exit_ok and result.halted, "the run must halt, not crash"
-    assert "nothing was installed" in (result.error or "")
+    assert result.exit_ok
+    assert str(result.facts.get("install_result")) == "delivered-draft"
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
 
 

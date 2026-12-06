@@ -900,7 +900,7 @@ def test_a_draft_while_create_is_judged_delivers_the_checked_package_as_a_draft(
                          "The run stopped; what exists is being delivered as a draft.")
     facts = json.loads((run / "facts.json").read_text())
     assert facts["draft_delivery"]["reason"].startswith("the person asked for what exists now")
-    assert create.main(["--resume", str(run)]) == 2  # a draft is kept, not installed
+    assert create.main(["--resume", str(run)]) == 0  # delivered-draft proceeds
     created = json.loads((run / "create.json").read_text())
     assert created.get("draft") is True and created["installed"] is False
     assert "Write `overwatch-verdict.json`" not in "".join(fake.prompts)

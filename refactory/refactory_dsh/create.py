@@ -1250,6 +1250,10 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(f"creating {config.name!r} failed: {run.error}")
 
     name = str(run.facts.get("name") or config.name)
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+    if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+        return RunResult(exit_ok=True, workdir=workdir, facts=run.facts,
+                         iterations=run.iterations, duration_s=run.duration_s)
     package = registry.load(name, project)
     return CreateResult(
         package=name,
