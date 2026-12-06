@@ -129,7 +129,24 @@ def _iter_monthly_files(data_path: str) -> list[str]:
     return []
 
 
-# Ported from skillopt/envs/livemathematicianbench/dataloader.py:123-143 (MIT)
+#: The choice that marks LiveMathematicianBench's known shortcut: it is the correct answer in
+#: every item that offers it (85 of SkillOpt's 177), so a harness can score by spotting it
+#: rather than by doing the mathematics. Those items are never loaded (`load_items`): no run,
+#: split or tool can use them. The clean split (train 35, val 17, test 40) is what remains.
+SHORTCUT_CHOICE = "one of the remaining options is correct, but a stronger result can be proven"
+
+
+def _plain(text: Any) -> str:
+    return " ".join(str(text or "").lower().split()).rstrip(".")
+
+
+def is_shortcut_item(item: dict) -> bool:
+    """Whether ``item`` (normalised) offers the shortcut choice (`SHORTCUT_CHOICE`)."""
+    return any(_plain(choice.get("text")) == SHORTCUT_CHOICE for choice in item.get("choices") or ())
+
+
+# Ported from skillopt/envs/livemathematicianbench/dataloader.py:123-143 (MIT); items offering
+# the shortcut choice are left out (`SHORTCUT_CHOICE`).
 def load_items(data_path: str) -> list[dict]:
     """Load and normalise LiveMathematicianBench items from JSON files."""
     files = _iter_monthly_files(data_path)
@@ -147,7 +164,8 @@ def load_items(data_path: str) -> list[dict]:
             raise ValueError(f"Expected JSON array in {path}, got {type(raw).__name__}")
         for row_idx, item in enumerate(raw):
             norm = _normalize_item(item, row_idx=row_idx, source_path=path)
-            if norm["question"] and norm["choices"] and norm["correct_choice"]["label"]:
+            if norm["question"] and norm["choices"] and norm["correct_choice"]["label"] \
+                    and not is_shortcut_item(norm):
                 items.append(norm)
     if not items:
         raise ValueError(f"No valid LiveMathematicianBench items loaded from {data_path}")
