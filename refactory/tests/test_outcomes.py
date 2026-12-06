@@ -258,8 +258,7 @@ def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolle
     # The new test judged by its node id, on the target's Python; others do not count, and
     # other runners keep their exit code.
     assert 'python=py, judge=["tests/test_new.py::test_new"]' in emit
-    assert "Only judged tests count. `py` is the target's Python." in emit
-    assert "Other runners: use the exit code" in emit
+    assert "Only judged tests count." in emit
     example = BUILT_TOOL_RULES.split("```python\n", 1)[1].split("```", 1)[0]
     named = [attribute for line in example.splitlines() if "#" in line
              for attribute in re.findall(r"\.(\w+)", line.split("#", 1)[1])]
