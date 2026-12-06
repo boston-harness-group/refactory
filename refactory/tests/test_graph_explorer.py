@@ -418,7 +418,7 @@ def test_the_explorer_runs_before_sizing_and_the_sizer_before_research():
     edges = {(edge.source, edge.target) for edge in graph.edges}
     for pair in (("build_code_graph", "await_code_graph"), ("await_code_graph", "fork_explore"),
                  ("fork_explore", "join_explore"), ("join_explore", "record_graph_context"),
-                 ("record_graph_context", "clear_sizing"), ("presize_scale", "research_director")):
+                 ("record_graph_context", "clear_sizing"), ("presize_scale", "prepare_research")):
         assert pair in edges
     assert ("build_code_graph", "clear_sizing") not in edges
     assert ("presize_scale", "await_code_graph") not in edges

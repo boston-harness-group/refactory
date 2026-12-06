@@ -861,32 +861,34 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
+                "## Source context\n{{source_context}}\n\n"
                 + RESEARCH_DIRECTOR_ROLE
-                + "between three and five questions, each one answerable from this "
-                "checkout, from the reference package or from the API. "
+                + "between three and five questions, each one answerable from the "
+                "source context above (the survey, the reference package and the API). "
                 + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"
-                "## API\n{{api}}\n\n## Reference package\n{{reference}}\n"
             ),
-            research_reads=("brief.json", "survey.json", "research-review.txt", SURVEY_FILE,
-                            API_FILE, REFERENCE_FILE),
+            research_reads=("brief.json", "survey.json", "research-review.txt"),
+            research_source_reads=(SURVEY_FILE, API_FILE, REFERENCE_FILE),
             perspectives_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
                 + PERSPECTIVES_WRITER_ROLE
                 + " For a package, one perspective says what its acceptance criteria must "
                 "be, and an ask no perspective covers is named rather than left out.\n"
             ),
             perspectives_reads=("brief.json", "survey.json", "research-plan.json",
-                                "research/", SURVEY_FILE, REFERENCE_FILE),
+                                SURVEY_FILE, REFERENCE_FILE),
             strategy_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
                 "## The perspectives\n{{strategy_plan}}\n\n"
                 "## Perspective details\n{{perspectives_content}}\n\n"
                 "## What went wrong last time\n{{design_review}}\n\n"
@@ -897,7 +899,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             strategy_reads=("brief.json", "survey.json", "research-plan.json",
                             "strategy-review.txt",
-                            "research/", SURVEY_FILE, REFERENCE_FILE),
+                            SURVEY_FILE, REFERENCE_FILE),
             design_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"

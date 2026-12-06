@@ -183,7 +183,7 @@ def test_create_mode_is_itself_a_mode():
 
     mode = CreateMode()
     graph = mode.graph()
-    front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
+    front = {"prepare", "survey", "prepare_research", "research_director", "record_findings", "gate_research",
              "write_perspectives", "record_perspectives",
              "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
@@ -1164,7 +1164,7 @@ def test_the_gate_send_back_router_defaults_to_the_approach(tmp_path):
     assert routes[("route_redesign", "proceed")] == "design"
     assert routes[("scope_reloop", "approach")] == "route_plan"
     assert routes[("route_plan", "proceed")] == "synthesize_strategy"
-    assert routes[("scope_reloop", "research")] == "research_director"
+    assert routes[("scope_reloop", "research")] == "prepare_research"
 
 
 # ── C36-3: the person approves design.md, after design's checks ────────────

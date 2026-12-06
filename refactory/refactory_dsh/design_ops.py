@@ -673,8 +673,10 @@ def route_refine_design(ctx: Any) -> Any:
     # Write sentinel facts.  The pull request goes to design as `refine_context`,
     # which a reloop leaves alone: synthesize_strategy then replaces `strategy`, and
     # gets the same block as its `strategy_plan`.
+    ctx.set_fact("source_context", "")
     ctx.set_fact("research", "(light refine: research was skipped)")
     ctx.set_fact("findings_recorded", "")
+    ctx.set_fact("research_content", "")
     ctx.set_fact("research_review", "(light refine: research review was skipped)")
     ctx.set_fact("research_attempts_used", 0)
     ctx.set_fact("research_advisory", "")

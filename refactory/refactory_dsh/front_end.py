@@ -16,8 +16,12 @@ from refactory_dsh.nn import Graph, Node
 
 # ── entry and hook points ──────────────────────────────────────────────────
 #: The first node of the shared front end. The mode connects its prepare
-#: chain here.
-RESEARCH = "research_director"
+#: chain here.  ``prepare_research`` pre-reads source files into the prompt;
+#: then ``research_director`` answers from that content.
+RESEARCH = "prepare_research"
+
+#: The agent node that answers the research questions.
+RESEARCH_AGENT = "research_director"
 
 #: The perspectives step. When perspectives are on, the mode wires its
 #: routing here; when off, it goes directly to STRATEGY.
@@ -41,6 +45,7 @@ def wire_front_end(
     research_prompt: str,
     research_reads: tuple[str, ...],
     research_writes: tuple[str, ...] = ("research-plan.json",),
+    research_source_reads: tuple[str, ...] = (),
     # ── perspectives (fan-out before strategy) ──
     perspectives_prompt: str = "",
     perspectives_reads: tuple[str, ...] = (),
@@ -104,19 +109,26 @@ def wire_front_end(
 
     # ── research chain ──
     graph.add(Node(
-        RESEARCH, "agent",
+        RESEARCH, "op",
+        call="refactory_dsh.create_ops:prepare_research",
+        reads=research_source_reads,
+        produces=("source_context",),
+        notes="pre-read source files into the prompt to prevent tool-call file reads",
+    ))
+    graph.add(Node(
+        RESEARCH_AGENT, "agent",
         prompt_template=research_prompt,
         reads=research_reads,
         writes=research_writes,
         produces=("research",),
-        notes="choose the research directions and have a subagent answer each one",
+        notes="answer each research question directly, writing compact findings to files",
     ))
     graph.add(Node(
         "record_findings", "op", call="refactory_dsh.create_ops:record_findings",
-        reads=("research-plan.json",),
+        reads=("research-plan.json", "research/"),
         writes=("research/",),
-        produces=("findings_recorded",),
-        notes="write each direction's finding where the reviews will look for it",
+        produces=("findings_recorded", "research_content"),
+        notes="write each direction's finding and set research_content fact",
     ))
     graph.add(Node(
         "gate_research", "gate",
@@ -213,7 +225,8 @@ def wire_front_end(
     ))
 
     # ── shared edges ──
-    graph.connect(RESEARCH, "record_findings")
+    graph.connect(RESEARCH, RESEARCH_AGENT)
+    graph.connect(RESEARCH_AGENT, "record_findings")
     graph.connect("record_findings", "gate_research")
     graph.connect("gate_research", RESEARCH, condition="reloop")
     # gate_research "proceed": wired by the mode.

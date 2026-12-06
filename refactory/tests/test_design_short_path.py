@@ -41,7 +41,7 @@ def test_the_design_graph_routes_on_the_scale():
     assert ("gate_research", "record_pitfalls", "proceed") in edges
     assert ("record_pitfalls", "gate_pitfalls", None) in edges
     assert ("gate_pitfalls", "classify_scale", "proceed") in edges
-    assert ("gate_pitfalls", "research_director", "reloop") in edges
+    assert ("gate_pitfalls", "prepare_research", "reloop") in edges
     assert ("classify_scale", "widen_research", None) in edges
     assert ("widen_research", "route_strategy", "proceed") in edges
     assert ("route_strategy", "write_perspectives", "proceed") in edges
@@ -69,7 +69,7 @@ def test_the_spine_gets_the_same_routes():
     assert ("route_refine_design", "design", "light") in lowered
     assert ("record_pitfalls", "gate_pitfalls", None) in lowered
     assert ("gate_pitfalls", "classify_scale", "proceed") in lowered
-    assert ("gate_pitfalls", "research_director", "reloop") in lowered
+    assert ("gate_pitfalls", "prepare_research", "reloop") in lowered
     assert ("route_strategy", "synthesize_strategy", "scoped") in lowered
     assert ("check_design_claims", "gate_design_review", None) in lowered
     assert "design_review" not in workflow.nodes and "route_design_review" not in workflow.nodes
@@ -220,9 +220,9 @@ SIZING_CHAIN = {
     ("clear_sizing", "fork_size", None),
     ("fork_size", "join_size", None),
     ("join_size", "presize_scale", None),
-    ("presize_scale", "research_director", None),
+    ("presize_scale", "prepare_research", None),
     ("classify_scale", "widen_research", None),
-    ("widen_research", "research_director", "reloop"),
+    ("widen_research", "prepare_research", "reloop"),
     ("widen_research", "route_strategy", "proceed"),
 }
 
@@ -239,7 +239,7 @@ def test_the_sizing_chain_sits_before_research():
             ("route_refine_design", "build_code_graph", "proceed"),
             ("route_refine_design", "design", "light")}
         assert {e for e in edges if e[0] == "gate_research"} == {
-            ("gate_research", "research_director", "reloop"),
+            ("gate_research", "prepare_research", "reloop"),
             ("gate_research", "record_pitfalls", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
             ("route_strategy", "write_perspectives", "proceed"),

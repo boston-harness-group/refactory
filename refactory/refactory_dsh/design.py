@@ -438,7 +438,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
                     "strategy-plan.json", "strategy.json",
                     "research-review.txt", "pitfalls-review.txt",
                     "research/", "strategy/", GRAPH_CONTEXT),
-            produces=("research", "findings_recorded", "research_review",
+            produces=("source_context", "research", "findings_recorded",
+                      "research_content", "research_review",
                       "research_attempts_used", "research_advisory",
                       "pitfalls", "pitfalls_review", "pitfalls_attempts_used",
                       "pitfalls_advisory", "strategy_plan", "perspectives_content",
@@ -538,7 +539,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if presize_scope %}{% if presize_scope_reason %}Sized before research "
                 "by reading the code: {{presize_scope}} \u2014 {{presize_scope_reason}}. This is "
                 "context; you decide how many questions you need.\n\n{% endif %}{% endif %}"
-                + CODE_CONTEXT
+                "## Source context\n{{source_context}}\n\n"
                 + RESEARCH_DIRECTOR_ROLE +
                 "usually three to five questions for a "
                 "full design, while a scoped change often needs only one focused question "
@@ -559,7 +560,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "## The plan\u2019s shape\n" + DESIGN_RESEARCH_SCHEMA
                 + PITFALL_INSTRUCTIONS
             ),
-            research_reads=("brief.json", "research-review.txt", GRAPH_CONTEXT),
+            research_reads=("brief.json", "research-review.txt"),
+            research_source_reads=(GRAPH_CONTEXT,),
             research_writes=("research-plan.json", "pitfalls.json", "pitfalls.md"),
             perspectives_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
@@ -568,6 +570,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
                 "## Research scope\n{{research_scope}}\n\n"
                 "{% if presize_scope %}{% if presize_scope_reason %}Before research: "
                 "{{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}"
@@ -583,7 +586,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 + PERSPECTIVES_WRITER_ROLE + "\n"
             ),
             perspectives_reads=("brief.json", "research-plan.json", "pitfalls.json",
-                                "research/", GRAPH_CONTEXT),
+                                GRAPH_CONTEXT),
             strategy_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
                 "It is built in {{source}}; read what is there before choosing.\n"
@@ -591,6 +594,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
                 "## The perspectives\n{{strategy_plan}}\n\n"
                 "## Perspective details\n{{perspectives_content}}\n\n"
                 + _ACCEPTANCE_BASELINE
@@ -604,14 +608,14 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if deliverable_kind != 'repository_change' %} For exchange formats, plan "
                 "acceptance by an established consuming application or independent format "
                 "reader, not just a parser the artifact author writes.{% endif %}"
-                "\n\nThe research detail files (`research/*.md`) carry finding "
+                "\n\nThe research findings above carry finding "
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
-                "citing their ids; the rest stay in those files for the design to read.\n\n"
+                "citing their ids.\n\n"
                 "Write `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", "
                 "\"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`."
             ),
             strategy_reads=("brief.json", "research-plan.json", "pitfalls.json",
-                            "research/", GRAPH_CONTEXT),
+                            GRAPH_CONTEXT),
             design_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"

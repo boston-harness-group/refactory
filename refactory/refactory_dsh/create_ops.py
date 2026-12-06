@@ -504,6 +504,24 @@ def record_perspectives(ctx: Any) -> dict[str, Any]:
     }
 
 
+_RESEARCH_SOURCE_FILES = ("survey.md", "api.md", "reference.md", "graph-context.md")
+
+
+def prepare_research(ctx: Any) -> dict[str, Any]:
+    """Pre-read source files so the research agent gets them in the prompt.
+
+    Eliminates tool-call file reads that cause O(N²) token growth: the agent
+    answers from the prompt content instead of reading files one by one.
+    Create mode stages survey.md, api.md, reference.md; design mode stages
+    graph-context.md.  Files that do not exist are silently skipped.
+    """
+    parts: list[str] = []
+    for name in _RESEARCH_SOURCE_FILES:
+        if ctx.exists(name):
+            parts.append(f"## {name}\n\n{ctx.read_text(name)}")
+    return {"source_context": "\n\n---\n\n".join(parts) if parts else ""}
+
+
 def record_findings(ctx: Any) -> dict[str, Any]:
     """Put every direction's answer on disk, so the evidence exists before it is used.
 
@@ -512,9 +530,14 @@ def record_findings(ctx: Any) -> dict[str, Any]:
     the plan's `finding` field load-bearing rather than decorative, and it is why a
     walker run — where the agent's answer *is* the plan, and no subagent exists — leaves
     the same artifacts a DSH run does.
+
+    Also reads every research file and concatenates them into
+    ``research_content`` so downstream prompts carry the full text
+    and agents do not need file-read tool calls.
     """
     recorded: list[str] = []
-    for entry in _plan(ctx.read_text("research-plan.json")):
+    entries = _plan(ctx.read_text("research-plan.json"))
+    for entry in entries:
         slug = entry["slug"]
         if not slug or not RESEARCH_SLUG.fullmatch(slug):
             continue
@@ -524,7 +547,19 @@ def record_findings(ctx: Any) -> dict[str, Any]:
         fnd_id = f"FND-{slug}-1"
         ctx.write_text(path, f"### {fnd_id} \u2014 {entry['finding']}\n\n# {entry['focus']}\n\n{entry['finding']}\n")
         recorded.append(path)
-    return {"findings_recorded": recorded}
+    content_parts: list[str] = []
+    for entry in entries:
+        slug = entry.get("slug") or ""
+        if not slug or not RESEARCH_SLUG.fullmatch(slug):
+            continue
+        focus = entry.get("focus") or slug
+        path = f"research/{slug}.md"
+        if ctx.exists(path):
+            content_parts.append(f"### {focus} (`{path}`)\n\n{ctx.read_text(path)}")
+    return {
+        "findings_recorded": recorded,
+        "research_content": "\n\n---\n\n".join(content_parts),
+    }
 
 
 def research_problems(ctx: Any, raw: str, research_scope: str, *,

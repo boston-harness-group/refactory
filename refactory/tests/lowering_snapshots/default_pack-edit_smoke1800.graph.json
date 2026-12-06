@@ -539,6 +539,21 @@
       "max_iterations": 45,
       "_type": "GateNode"
     },
+    "prepare_research": {
+      "id": "prepare_research",
+      "reads": [
+        "api.md",
+        "reference.md",
+        "survey.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.create_ops:prepare_research",
+      "callable_name": "refactory_dsh.create_ops:prepare_research",
+      "notes": "pre-read source files into the prompt to prevent tool-call file reads",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
     "qa_director": {
       "id": "qa_director",
       "reads": [
@@ -582,7 +597,8 @@
     "record_findings": {
       "id": "record_findings",
       "reads": [
-        "research-plan.json"
+        "research-plan.json",
+        "research/"
       ],
       "writes": [
         "research/"
@@ -590,7 +606,7 @@
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_dsh.create_ops:record_findings",
       "callable_name": "refactory_dsh.create_ops:record_findings",
-      "notes": "write each direction's finding where the reviews will look for it",
+      "notes": "write each direction's finding and set research_content fact",
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
@@ -645,12 +661,9 @@
     "research_director": {
       "id": "research_director",
       "reads": [
-        "api.md",
         "brief.json",
-        "reference.md",
         "research-review.txt",
-        "survey.json",
-        "survey.md"
+        "survey.json"
       ],
       "writes": [
         "research-plan.json"
@@ -658,7 +671,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\nYou are the research director. Decide what has to be learned before this artifact can be designed: between three and five questions, each one answerable from this checkout, from the reference package or from the API. . Answer each question yourself by reading the code{% if graph_context %}, starting from the code context lines each question needs{% endif %}. Write each direction's findings to `research/<slug>.md` under the run directory, then write `research-plan.json`.\n\n## What was wrong with the last plan\n{{research_review}}\n\n## The plan's shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Usually three to five directions; you decide how many.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n\n## API\n{{api}}\n\n## Reference package\n{{reference}}\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## Source context\n{{source_context}}\n\nYou are the research director. Decide what has to be learned before this artifact can be designed: between three and five questions, each one answerable from the source context above (the survey, the reference package and the API). . Answer each question yourself by reading the code{% if graph_context %}, starting from the code context lines each question needs{% endif %}. Write each direction's findings to `research/<slug>.md` under the run directory, then write `research-plan.json`.\n\n## What was wrong with the last plan\n{{research_review}}\n\n## The plan's shape\nWrite one JSON array and nothing else, one object per direction:\n\n[{\"focus\": \"<the question this direction answers>\",\n  \"slug\": \"<a file-name-safe name for it>\",\n  \"finding\": \"<what the answer is, in one paragraph>\",\n  \"ids\": [\"FND-<slug>-1\", \"FND-<slug>-2\"]}]\n\nRules:\n- Usually three to five directions; you decide how many.\n- `slug` is lower-case letters, digits and dashes only, and `research/<slug>.md` is\n  where that direction's long form belongs.\n- `finding` states what the answer *is*. A direction nobody could answer says so in\n  the finding (\"not answered: <why>\") rather than being dropped or invented.\n- Each finding in `research/<slug>.md` is a heading `### FND-<slug>-<n> \u2014 <the finding>`,\n  numbered from 1 within the file, and `ids` lists them.\n- A plan that says subagents are still working is not a plan: by the time you answer,\n  the work is either done or it is not.\n\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -823,7 +836,6 @@
         "brief.json",
         "reference.md",
         "research-plan.json",
-        "research/",
         "strategy-review.txt",
         "survey.json",
         "survey.md"
@@ -834,7 +846,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\n## The perspectives\n{{strategy_plan}}\n\n## Perspective details\n{{perspectives_content}}\n\n## What went wrong last time\n{{design_review}}\n\n## Approval gate feedback\n{{gate_strategy_feedback}}\n\n## What this mode must take as input\n{{requires_input}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. The strategy is what the person approved; the design is how to build it; the person's gate corrections override both. Where the design contradicts the strategy and no correction explains it, follow the strategy and say so in your summary.\n\nCompile the perspectives into one plan, the strategy. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. Then decide the approach: consider at least two, say why the one you chose wins, say what it will not do, name the existing mode it is closest to, and describe the graph you intend to write.\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy mapping every finding id to the node or knob that handles it, or `[set-aside: reason]`.\n\nWrite one JSON object and nothing else:\n\n{\"considered\": [{\"approach\": \"...\", \"why_not\": \"...\"}],\n \"chosen\": \"<the approach>\",\n \"why\": \"<why it wins>\",\n \"will_not\": [\"<something deliberately out of scope>\"],\n \"closest_existing\": \"<package>/<mode>, or 'none'\",\n \"knobs\": [{\"name\": \"...\", \"kind\": \"int|float|bool|str|enum\", \"default\": ...,\n            \"lo\": null, \"hi\": null, \"enum\": [], \"description\": \"...\"}],\n \"nodes\": [{\"id\": \"...\", \"kind\": \"op|agent|gate|fork|join|data\",\n            \"reads\": [], \"writes\": [], \"produces\": [], \"knobs\": [],\n            \"notes\": \"...\"}],\n \"edges\": [{\"source\": \"...\", \"target\": \"...\", \"condition\": null}],\n \"start\": \"<node id>\",\n \"score\": \"<which produced fact score() reads, and why that is the right number>\",\n \"inputs\": [\"<knob names the mode must accept as input data, empty when the mode generates without input>\"],\n \"claim\": \"<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>\",\n \"needs\": {\"libraries\": \"<and why, or 'none'>\", \"programs\": \"<external programs, or 'none'>\", \"services\": \"<and keys, or 'none'>\"},\n \"samples\": {\"<input knob>\": \"<the sample the brief gives for it, copied exactly: a path or a short text>\"},\n \"output\": {\"kind\": \"changes_code|writes_test|writes_check|writes_report\",\n            \"success\": \"<when the mode's output counts as correct, in the brief's terms>\"},\n \"findings\": {\"FND-<slug>-<n>\": \"<node or knob that handles it, or [set-aside: reason]>\"}}\n\nRules:\n- At least two approaches in `considered`. One approach is not a choice.\n- `output` says what the mode produces and when that output has succeeded, as the brief\n  means it: a mode that writes a test to reproduce a bug succeeds when its test fails on\n  the code as it is, for that bug; one that fixes the bug succeeds when the fix works.\n  The run's verifier judges the output against this condition.\n- `nodes` and `edges` describe the graph you intend to write, so it can be checked\n  before any code exists. The node fields above are common fields, not a closed\n  list. Add the fields required by each node's kind below, at the node's top level;\n  putting them only in `notes` does not declare them. List each declared knob in\n  `knobs` on the nodes that consume it.\n- An `op` requires `call: \"<module>:<function>\"`.\n- An `agent` requires a nonempty `prompt_template` containing its actual worker\n  instructions. A `call` or a module path to a prompt constant is not a substitute\n  for `prompt_template`. It may also declare `role` and `tools`.\n- A function `gate` requires `evaluator: \"<module>:<function>\"`. A person-answered\n  or agent-answered gate instead declares `gate_kind: \"user\"` or `\"agent\"` and no\n  evaluator. Gates need at least two outgoing edges with distinct, nonempty\n  `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.\n{% if data_node == 'yes' %}- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first\n  and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a\n  runtime `source_path` and `source_format`; do not bake instances into the graph.\n  It writes `current_item.json` before each pass; declare that write when consumed.\n  {% if revision_of == '' %}A Task-bound data node MUST declare `produces=(\"item_scores\",)` so the spine\n  writes per-item scores to facts.json; without it, the run finishes but records\n  no results.{% endif %}\n  The subgraph is entered through these fields, NOT through an ordinary edge.\n  The data node has at most one outgoing edge, to the continuation AFTER all items;\n  the per-item exit does not need an edge back to the data node or to that\n  continuation. For example, `items` with subgraph_entry=`solve` and\n  subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish\n  and one outer edge items -> finish. Do not add items -> solve or publish -> finish.\n  {% if revision_of == '' %}When the requested harness is Task-bound, its start node is the data node\n  and it needs `parallelism_knob: \"data_parallelism\"` with a frozen int knob\n  (default 8, lo 1, hi 64). Default 1 when items share a mutable target.\n  For a Task-bound harness, `score()` MUST be the mean of `item_scores`:\n  `scores = [e[\"score\"] for e in run.facts.get(\"item_scores\", [])]` then\n  `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom\n  `score()` unless the brief explicitly asks for one.{% endif %}\n{% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`\n  naming the branch exits it waits for. These fields connect the parallel branches;\n  do not replace them with extra ordinary edges from the fork or to the join.\n- Omit kind-specific fields that do not apply to that node. All node ids named by\n  edges, subgraph boundaries, targets and sources must exist in `nodes`.\n- Every read must be written by some node, and every declared knob consumed.\n- Every fact an agent's prompt fills in must be in an earlier node's `produces`.\n- `closest_existing` must name a mode from the survey, or be 'none' if none is close.\n- `inputs` names every knob that receives *data to process* (a file, a folder, text),\n  as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a\n  declared knob with `required: true`. A mode that generates output without input data\n  has an empty `inputs` list. A folder or repository the mode reads or changes is an\n  input too, not only the item it processes (a repo *and* a bug report: two inputs).\n- A tool with a `claim` checks it on the original before any change or agent call, keeps\n  both checks, and stops with \"not reproducible\" when it does not hold (`outcomes`).\n- `samples` gives, for each input the brief names a sample for, that sample copied\n  exactly from the brief. The smoke runs the mode on them, on protected copies. Leave\n  out an input the brief gives no sample for; never invent one. Sample paths are not\n  knob defaults: the mode must not default an input to the person's sample.\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\n## Research findings detail\n{{research_content}}\n\n## The perspectives\n{{strategy_plan}}\n\n## Perspective details\n{{perspectives_content}}\n\n## What went wrong last time\n{{design_review}}\n\n## Approval gate feedback\n{{gate_strategy_feedback}}\n\n## What this mode must take as input\n{{requires_input}}\n\nAcceptance baseline: the original brief and explicit user steering, then any approved design. The brief's asks and every form it pins (a name, a field, a value, a test form) stand as written unless a person's explicit correction changed them; approving a design is not agreement to a narrowing inside it. A design's \"already works\", \"no change needed\" or \"handled elsewhere\" for an ask is a claim to check in the code on every runtime the brief names, not a waiver. Preserve non-goals the brief or the person's steering set. A README limitation, proposed exclusion, coordinator summary or reviewer note cannot waive a requested behavior without explicit user agreement to that change. Report conflicts instead of silently narrowing scope. The strategy is what the person approved; the design is how to build it; the person's gate corrections override both. Where the design contradicts the strategy and no correction explains it, follow the strategy and say so in your summary.\n\nCompile the perspectives into one plan, the strategy. Every remaining ask in the brief must appear in the plan; an unmet ask remains unresolved. Then decide the approach: consider at least two, say why the one you chose wins, say what it will not do, name the existing mode it is closest to, and describe the graph you intend to write.\n\nThe research detail files (`research/*.md`) and strategy detail files (`strategy/*.md`) are available as reads. Each carries finding ids (`FND-<slug>-<n>`). Include a `findings` field in the strategy mapping every finding id to the node or knob that handles it, or `[set-aside: reason]`.\n\nWrite one JSON object and nothing else:\n\n{\"considered\": [{\"approach\": \"...\", \"why_not\": \"...\"}],\n \"chosen\": \"<the approach>\",\n \"why\": \"<why it wins>\",\n \"will_not\": [\"<something deliberately out of scope>\"],\n \"closest_existing\": \"<package>/<mode>, or 'none'\",\n \"knobs\": [{\"name\": \"...\", \"kind\": \"int|float|bool|str|enum\", \"default\": ...,\n            \"lo\": null, \"hi\": null, \"enum\": [], \"description\": \"...\"}],\n \"nodes\": [{\"id\": \"...\", \"kind\": \"op|agent|gate|fork|join|data\",\n            \"reads\": [], \"writes\": [], \"produces\": [], \"knobs\": [],\n            \"notes\": \"...\"}],\n \"edges\": [{\"source\": \"...\", \"target\": \"...\", \"condition\": null}],\n \"start\": \"<node id>\",\n \"score\": \"<which produced fact score() reads, and why that is the right number>\",\n \"inputs\": [\"<knob names the mode must accept as input data, empty when the mode generates without input>\"],\n \"claim\": \"<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>\",\n \"needs\": {\"libraries\": \"<and why, or 'none'>\", \"programs\": \"<external programs, or 'none'>\", \"services\": \"<and keys, or 'none'>\"},\n \"samples\": {\"<input knob>\": \"<the sample the brief gives for it, copied exactly: a path or a short text>\"},\n \"output\": {\"kind\": \"changes_code|writes_test|writes_check|writes_report\",\n            \"success\": \"<when the mode's output counts as correct, in the brief's terms>\"},\n \"findings\": {\"FND-<slug>-<n>\": \"<node or knob that handles it, or [set-aside: reason]>\"}}\n\nRules:\n- At least two approaches in `considered`. One approach is not a choice.\n- `output` says what the mode produces and when that output has succeeded, as the brief\n  means it: a mode that writes a test to reproduce a bug succeeds when its test fails on\n  the code as it is, for that bug; one that fixes the bug succeeds when the fix works.\n  The run's verifier judges the output against this condition.\n- `nodes` and `edges` describe the graph you intend to write, so it can be checked\n  before any code exists. The node fields above are common fields, not a closed\n  list. Add the fields required by each node's kind below, at the node's top level;\n  putting them only in `notes` does not declare them. List each declared knob in\n  `knobs` on the nodes that consume it.\n- An `op` requires `call: \"<module>:<function>\"`.\n- An `agent` requires a nonempty `prompt_template` containing its actual worker\n  instructions. A `call` or a module path to a prompt constant is not a substitute\n  for `prompt_template`. It may also declare `role` and `tools`.\n- A function `gate` requires `evaluator: \"<module>:<function>\"`. A person-answered\n  or agent-answered gate instead declares `gate_kind: \"user\"` or `\"agent\"` and no\n  evaluator. Gates need at least two outgoing edges with distinct, nonempty\n  `condition` verdicts, no unconditional edge, and a bounded `max_iterations`.\n{% if data_node == 'yes' %}- A `data` node requires `subgraph_entry` and `subgraph_exit`, naming the first\n  and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a\n  runtime `source_path` and `source_format`; do not bake instances into the graph.\n  It writes `current_item.json` before each pass; declare that write when consumed.\n  {% if revision_of == '' %}A Task-bound data node MUST declare `produces=(\"item_scores\",)` so the spine\n  writes per-item scores to facts.json; without it, the run finishes but records\n  no results.{% endif %}\n  The subgraph is entered through these fields, NOT through an ordinary edge.\n  The data node has at most one outgoing edge, to the continuation AFTER all items;\n  the per-item exit does not need an edge back to the data node or to that\n  continuation. For example, `items` with subgraph_entry=`solve` and\n  subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish\n  and one outer edge items -> finish. Do not add items -> solve or publish -> finish.\n  {% if revision_of == '' %}When the requested harness is Task-bound, its start node is the data node\n  and it needs `parallelism_knob: \"data_parallelism\"` with a frozen int knob\n  (default 8, lo 1, hi 64). Default 1 when items share a mutable target.\n  For a Task-bound harness, `score()` MUST be the mean of `item_scores`:\n  `scores = [e[\"score\"] for e in run.facts.get(\"item_scores\", [])]` then\n  `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom\n  `score()` unless the brief explicitly asks for one.{% endif %}\n{% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`\n  naming the branch exits it waits for. These fields connect the parallel branches;\n  do not replace them with extra ordinary edges from the fork or to the join.\n- Omit kind-specific fields that do not apply to that node. All node ids named by\n  edges, subgraph boundaries, targets and sources must exist in `nodes`.\n- Every read must be written by some node, and every declared knob consumed.\n- Every fact an agent's prompt fills in must be in an earlier node's `produces`.\n- `closest_existing` must name a mode from the survey, or be 'none' if none is close.\n- `inputs` names every knob that receives *data to process* (a file, a folder, text),\n  as opposed to a *setting* (a threshold, a model name, a timeout). Each must be a\n  declared knob with `required: true`. A mode that generates output without input data\n  has an empty `inputs` list. A folder or repository the mode reads or changes is an\n  input too, not only the item it processes (a repo *and* a bug report: two inputs).\n- A tool with a `claim` checks it on the original before any change or agent call, keeps\n  both checks, and stops with \"not reproducible\" when it does not hold (`outcomes`).\n- `samples` gives, for each input the brief names a sample for, that sample copied\n  exactly from the brief. The smoke runs the mode on them, on protected copies. Leave\n  out an input the brief gives no sample for; never invent one. Sample paths are not\n  knob defaults: the mode must not default an input to the person's sample.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -847,7 +859,6 @@
         "brief.json",
         "reference.md",
         "research-plan.json",
-        "research/",
         "survey.json",
         "survey.md"
       ],
@@ -858,7 +869,7 @@
       "blocking": true,
       "role": "ceo",
       "model": "",
-      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\nFrom the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Write each perspective directly to `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Keep each perspective short: state only the findings that change what gets built. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective\u2019s file. Every ask must be covered. For a package, one perspective says what its acceptance criteria must be, and an ask no perspective covers is named rather than left out.\n",
+      "prompt_template": "{{intent}}\n\nPackage name: {{name}}\nBrief: {{brief}}\n\n## What already exists\n{{survey}}\n\n## What the research found\n{{research}}\n\n## Research findings detail\n{{research_content}}\n\nFrom the research, choose between two and five perspectives on how this artifact could be built \u2014 including the simplest thing that could pass the check, and one that says what the check will not catch. Write each perspective directly to `strategy/<slug>.md` under the run directory, with each finding as a heading `### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the file. Keep each perspective short: state only the findings that change what gets built. Then write `strategy-plan.json` as an array of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, where `intent_items` lists the asks from the brief that perspective covers and `ids` lists the `FND-<slug>-<n>` ids from that perspective\u2019s file. Every ask must be covered. For a package, one perspective says what its acceptance criteria must be, and an ask no perspective covers is named rather than left out.\n",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
@@ -944,7 +955,7 @@
     },
     {
       "source": "gate_research",
-      "target": "research_director",
+      "target": "prepare_research",
       "condition": "reloop"
     },
     {
@@ -1026,6 +1037,11 @@
       "source": "prepare_check",
       "target": "report",
       "condition": "draft"
+    },
+    {
+      "source": "prepare_research",
+      "target": "research_director",
+      "condition": null
     },
     {
       "source": "read_overwatch",
@@ -1119,7 +1135,7 @@
     },
     {
       "source": "scope_reloop",
-      "target": "research_director",
+      "target": "prepare_research",
       "condition": "research"
     },
     {
@@ -1139,7 +1155,7 @@
     },
     {
       "source": "survey",
-      "target": "research_director",
+      "target": "prepare_research",
       "condition": null
     },
     {
