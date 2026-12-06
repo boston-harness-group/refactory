@@ -219,6 +219,10 @@
       "id": "record_graph_context",
       "_type": "FnNode"
     },
+    "record_perspectives": {
+      "id": "record_perspectives",
+      "_type": "FnNode"
+    },
     "record_pitfalls": {
       "id": "record_pitfalls",
       "_type": "FnNode"
@@ -272,6 +276,12 @@
       "evaluator_type": "fn",
       "max_iterations": 1,
       "_type": "GateNode"
+    },
+    "write_perspectives": {
+      "id": "write_perspectives",
+      "role": "ceo",
+      "max_iterations": 1,
+      "_type": "AgentNode"
     }
   },
   "edges": [
@@ -501,6 +511,11 @@
       "condition": null
     },
     {
+      "source": "record_perspectives",
+      "target": "synthesize_strategy",
+      "condition": null
+    },
+    {
       "source": "record_pitfalls",
       "target": "gate_pitfalls",
       "condition": null
@@ -528,12 +543,12 @@
     {
       "source": "route_strategy",
       "target": "synthesize_strategy",
-      "condition": "proceed"
+      "condition": "scoped"
     },
     {
       "source": "route_strategy",
-      "target": "synthesize_strategy",
-      "condition": "scoped"
+      "target": "write_perspectives",
+      "condition": "proceed"
     },
     {
       "source": "scope_reloop",
@@ -569,6 +584,11 @@
       "source": "widen_research",
       "target": "route_strategy",
       "condition": "proceed"
+    },
+    {
+      "source": "write_perspectives",
+      "target": "record_perspectives",
+      "condition": null
     }
   ]
 }
