@@ -273,6 +273,18 @@ def test_provider_rows_preserves_explicit_stream_idle_timeout():
     assert rows[0]['config']['providers']['myProvider']['streamIdleTimeoutMs'] == 600000
 
 
+def test_provider_rows_defaults_cache_retention_short():
+    cfg = {"apiKeyEnv": "KEY"}
+    rows = workers.provider_rows({'worker_backend': 'dsh'}, {'myProvider': cfg})
+    assert rows[0]['config']['providers']['myProvider']['cacheRetention'] == 'short'
+
+
+def test_provider_rows_preserves_explicit_cache_retention():
+    cfg = {"apiKeyEnv": "KEY", "cacheRetention": "none"}
+    rows = workers.provider_rows({'worker_backend': 'dsh'}, {'myProvider': cfg})
+    assert rows[0]['config']['providers']['myProvider']['cacheRetention'] == 'none'
+
+
 def test_provider_rows_does_not_mutate_caller_config():
     cfg = {"apiKeyEnv": "KEY"}
     original = dict(cfg)

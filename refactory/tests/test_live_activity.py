@@ -656,6 +656,35 @@ def test_step_tokens_sums_workers_by_node_id(tmp_path):
     assert authoring['total_tokens'] == 12000
 
 
+def test_step_token_breakdown_records_cache_split(tmp_path):
+    """Worker receipts with breakdown fields sum per node."""
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'research_director',
+        'usage': {'status': 'measured', 'tokens': 6000,
+                  'input_tokens': 3000, 'output_tokens': 1000,
+                  'cache_read_tokens': 1500, 'cache_write_tokens': 500},
+    }))
+    (workers_dir / 'w2.json').write_text(json.dumps({
+        'worker_id': 'w2', 'node_id': 'research_director',
+        'usage': {'status': 'measured', 'tokens': 4000,
+                  'input_tokens': 2000, 'output_tokens': 800,
+                  'cache_read_tokens': 1000, 'cache_write_tokens': 200},
+    }))
+    spine = {'status': 'executing', 'nodes': ['design'],
+             'completed': ['research_director']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    authoring = console._authoring(tmp_path, spine)
+    bd = authoring['step_token_breakdown']['research_director']
+    assert bd['input_tokens'] == 5000
+    assert bd['output_tokens'] == 1800
+    assert bd['cache_read_tokens'] == 2500
+    assert bd['cache_write_tokens'] == 700
+
+
 def test_step_tokens_is_none_when_no_workers(tmp_path):
     """No worker receipts → step_tokens is None, not an empty dict."""
     directory = tmp_path / '.refactory'

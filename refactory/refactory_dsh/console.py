@@ -446,6 +446,8 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
     facts = _read_json(run_root / "facts.json")
     # Per-step token totals: sum worker receipts by node_id.
     step_tokens: dict[str, int] = {}
+    step_token_breakdown: dict[str, dict[str, int]] = {}
+    _BREAKDOWN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
     workers_dir = run_root / ".refactory" / "workers"
     if workers_dir.is_dir():
         for path in sorted(workers_dir.glob("*.json")):
@@ -462,6 +464,10 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
             tokens = usage.get("tokens") if usage.get("tokens") is not None else usage.get("known_tokens")
             if isinstance(tokens, (int, float)) and tokens >= 0:
                 step_tokens[node_id] = step_tokens.get(node_id, 0) + int(tokens)
+            if any(isinstance(usage.get(k), (int, float)) for k in _BREAKDOWN_KEYS):
+                prev = step_token_breakdown.get(node_id, {k: 0 for k in _BREAKDOWN_KEYS})
+                step_token_breakdown[node_id] = {
+                    k: prev[k] + int(usage.get(k, 0)) for k in _BREAKDOWN_KEYS}
     total_tokens = sum(step_tokens.values()) if step_tokens else 0
     return {
         "spine": spine.get("status"),
@@ -477,6 +483,7 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
         "regressed": facts.get("regressed"),
         "revision_note": facts.get("revision_note"),
         "step_tokens": step_tokens if step_tokens else None,
+        "step_token_breakdown": step_token_breakdown if step_token_breakdown else None,
         "total_tokens": total_tokens if step_tokens else None,
         "check_attempts_used": facts.get("check_attempts_used", 0),
         "review_attempts_used": facts.get("review_attempts_used", 0),

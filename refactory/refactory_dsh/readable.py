@@ -49,6 +49,15 @@ def format_status(payload: dict[str, Any]) -> str:
             if entries:
                 lines.append(f"Tokens per step: {', '.join(entries)}")
 
+        breakdown = authoring.get('step_token_breakdown')
+        if isinstance(breakdown, dict) and breakdown:
+            for node_id, parts in breakdown.items():
+                if isinstance(parts, dict):
+                    cached = parts.get('cache_read_tokens', 0)
+                    fresh = parts.get('input_tokens', 0)
+                    output = parts.get('output_tokens', 0)
+                    lines.append(f"  {node_id}: input {fresh:,} (cached {cached:,}), output {output:,}")
+
         total_tokens = authoring.get('total_tokens')
         if isinstance(total_tokens, (int, float)):
             lines.append(f"Total tokens: {total_tokens:,}")

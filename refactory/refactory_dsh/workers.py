@@ -559,6 +559,7 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
         # Agent-node completions can think for minutes before streaming
         # tokens; disable the idle timeout so long reasoning isn't killed.
         cfg.setdefault('streamIdleTimeoutMs', None)
+        cfg.setdefault('cacheRetention', 'short')
         providers[name] = cfg
     if providers:
         return [{'id': 'llm-pi-ai', 'config': {'providers': providers}}]
