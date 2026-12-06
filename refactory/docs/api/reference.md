@@ -777,6 +777,7 @@ Discover, list and resolve packages of modes.
 | function | `survey` | `(attribute: 'str', project: 'Path \| None' = None) -> 'tuple[dict[str, tuple[type, Package]], dict[str, str], dict[str, str]]'` |
 | function | `tool_report` | `(project: 'Path \| None' = None, name: 'str \| None' = None) -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `tools` | `(name: 'str', project: 'Path \| None' = None)` |
+| function | `uninstall_workspace` | `(project: 'Path', *, project_override: 'Path \| None' = None) -> 'None'` |
 | function | `usable_packages` | `(project: 'Path \| None' = None) -> 'dict[str, Package]'` |
 | function | `verify` | `(project: 'Path', name: 'str \| None' = None) -> 'dict[str, list[str]]'` |
 | function | `where` | `(name: 'str', project: 'Path \| None' = None) -> 'Path \| None'` |
@@ -808,6 +809,7 @@ Discover, list and resolve packages of modes.
 - **`survey`** — What the usable packages contribute under ``attribute`` (``strategies`` or
 - **`tool_report`** — Every declared tool of every package, with its status on this machine.
 - **`tools`** — The tools a package declares, read without importing it.
+- **`uninstall_workspace`** — Remove workspace paths added by `install_workspace` from `refactory_packages.__path__`.
 - **`usable_packages`** — The packages a run may take a mode, strategy or optimizer from: the enabled ones
 - **`verify`** — Import every mode of a package and say what is wrong with it.
 - **`where`** — Which root a package lives in, or ``None`` if it is not there.
