@@ -735,7 +735,6 @@ CREATE_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
 #: What the emit and review prompts show for the review gates' verdicts before any
 #: gate has refused anything. A fact no gate has produced yet would otherwise reach
 #: the worker as a raw ``{{qa_gate}}``, which reads as text to act on, not as "none".
-#: Fast modes say instead that they run no such gate (``fast_ops.FAST_UNREFUSED``).
 UNREFUSED = {
     "qa_gate": "(no review has refused anything yet)",
     "overwatch_review": "(no audit has refused anything yet)",

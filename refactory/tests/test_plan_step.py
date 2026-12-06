@@ -26,7 +26,6 @@ from refactory_dsh.nn import RunContext
 from refactory_dsh.nn.executor.context import render
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
 from refactory_dsh.edit import EditMode
-from refactory_dsh.fast import CreateFastMode, EditFastMode
 from refactory_dsh.interactive import with_knobs
 from refactory_dsh.nn import validate_state
 
@@ -69,9 +68,6 @@ def test_the_switches_default_to_todays_front_and_are_frozen():
         "plan_step": "split", "perspectives": True, "codespec": False}
     assert all(knobs[name].frozen for name in plan_step.KNOBS)
     assert all("TEMPORARY" in knobs[name].description for name in plan_step.KNOBS)
-    # The fast modes have no such front: they declare none of the switches.
-    for mode in (CreateFastMode, EditFastMode):
-        assert not set(plan_step.KNOBS) & set(mode.declare()), mode
 
 
 @pytest.mark.parametrize("mode", [CreateMode, EditMode])

@@ -21,9 +21,6 @@ from refactory_dsh.create import CreateConfig, CreateError, CreateMode
 from refactory_dsh import create_ops, sandbox
 from refactory_dsh.create_ops import parse_files
 from refactory_dsh.paths import REPO_ROOT, project_for_nodes
-from test_fast_modes import PLAN, QA_PASS
-from tests_support import FAST_RESEARCH, FAST_DESIGN
-FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
 import c46_cases
 from tests_support import (
     smoke_state,
@@ -116,29 +113,6 @@ def test_create_mode_loops_back_on_malformed_header(tmp_path):
     assert result.package == NAME
     from refactory_dsh.fix_tier import FIX_MARK
     emit_prompts = [p for p in model.prompts if "Write the package" in p or FIX_MARK in p]
-    assert len(emit_prompts) == 2, "emit must run twice"
-    assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
-
-
-def test_create_fast_mode_loops_back_on_malformed_header(tmp_path, monkeypatch):
-    """The same through the full create_fast graph: a builder whose answer changed nothing
-    goes back, with the reason, within the repair bound, and the next build passes."""
-    from refactory_dsh.fast import CreateFastMode
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    name = "fast_counter"
-    bad_emission = "===FILE: has space.txt===\ncontent\n"
-    good_emission = render(good_files(name))
-    mode = CreateFastMode()
-    state = mode.state_dict()
-    state["knobs"]["single_shot"]["value"] = True
-    mode.load_state_dict(state)
-    client = FakeModel([*FAST_FRONT, bad_emission, good_emission, QA_PASS])
-    run = mode.run(tmp_path / "run", model=client,
-                   verdicts={"gate_strategy": "proceed"},
-                   task={"name": name, "brief": "a reusable counter"})
-    assert run.exit_ok, run.error
-    emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
     assert len(emit_prompts) == 2, "emit must run twice"
     assert "no change from the last attempt" in emit_prompts[-1], "the retry must say why"
 
@@ -951,38 +925,6 @@ def test_walker_refuses_an_invalid_package_name(monkeypatch, capsys):
 # nested the package inside itself, and the run then failed with "__init__.py is
 # missing" four directories away from the mistake — with the guard passing, because
 # the nested path really is inside the root.
-
-
-@pytest.mark.parametrize("bad_path, said", [
-    ("mode\u202e.py", "U+202E RIGHT-TO-LEFT OVERRIDE"),
-    ("../outside.py", ""),
-    ("/etc/outside.py", "")], ids=["bidi", "dotdot", "absolute"])
-def test_create_fast_sends_a_path_it_cannot_place_back_to_emit(tmp_path, monkeypatch, bad_path, said):
-    """Review of #519, on the workspace builder: a file whose name materialise refuses goes
-    back to the builder with the reason instead of ending the run, and nothing of it is
-    committed; a path outside the package cannot be written from the workspace at all."""
-    from refactory_dsh.fast import CreateFastMode
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    name = "fast_counter"
-    mode = CreateFastMode()
-    state = mode.state_dict()
-    state["knobs"]["single_shot"]["value"] = True
-    mode.load_state_dict(state)
-    bad_emission = render(good_files(name)) + f"===FILE: {bad_path}===\ncontent\n"
-    fix = [f"===DELETE: {bad_path}===\n"] if said else []
-    client = FakeModel([*FAST_FRONT, bad_emission, *fix, QA_PASS])
-    run = mode.run(tmp_path / "run", model=client,
-                   verdicts={"gate_strategy": "proceed"},
-                   task={"name": name, "brief": "a reusable counter"})
-    assert run.exit_ok, run.error
-    emit_prompts = [p for p in client.prompts if "write the package in your workspace" in p]
-    assert len(emit_prompts) == (2 if said else 1)
-    if said:
-        assert said in emit_prompts[-1], "the retry prompt must say why the path was refused"
-    installed = registry.workspace_root(tmp_path) / name
-    assert (installed / "mode.py").exists()
-    assert not list(tmp_path.rglob("outside.py")) and not list(installed.rglob("mode\u202e.py"))
 
 
 def test_the_missing_manifest_reason_names_the_root_and_what_is_there(tmp_path):
@@ -3814,15 +3756,6 @@ def test_lowered_qa_director_lacks_do_not_repeat():
     assert QA_RUN_RULE in prompt and "{{package_view}}" in prompt
 
 
-def test_lowered_focused_qa_lacks_do_not_repeat():
-    """After lowering, focused_qa in create_fast must not say 'do not repeat'."""
-    from refactory_dsh.fast import CreateFastMode
-    graph = CreateFastMode().build()
-    prompt = graph.nodes["focused_qa"].prompt_template
-    assert "do not repeat a full model/Task feed" not in prompt
-    assert "Run the built mode as your QA instructions require" in prompt
-
-
 # ── qa evidence gaps route back to qa_director ────────────────────────────
 
 def test_the_judges_gate_has_no_reask_qa_edge():
@@ -3877,29 +3810,6 @@ def test_reask_qa_capped_by_qa_reasks_counter(tmp_path):
     assert result.outcome == "draft"
     assert str(result.facts.get("install_result")) == "delivered-draft"
     assert not (registry.workspace_root(project_for_nodes()) / NAME).exists()
-
-
-# ── Fast mode: the package check applies, no "do not repeat" ──────────────
-
-def test_fast_create_uses_gate_smoke():
-    """create_fast's focused check is the package check: it runs the smoke, so it reads
-    the smoke's knobs and writes its receipts."""
-    from refactory_dsh.build_loop import PACKAGE_CHECK_KNOBS, PACKAGE_CHECK_WRITES
-    from refactory_dsh.fast import CreateFastMode
-    graph = CreateFastMode().build()
-    check = graph.nodes["focused_check"]
-    assert set(PACKAGE_CHECK_KNOBS) <= set(check.knobs)
-    assert set(PACKAGE_CHECK_WRITES) <= set(check.writes)
-    assert "smoke" not in graph.nodes
-
-
-def test_fast_edit_uses_gate_smoke():
-    """And edit_fast's: its package check compares the revision with its source."""
-    from refactory_dsh.build_loop import PACKAGE_CHECK_KNOBS
-    from refactory_dsh.fast import EditFastMode
-    graph = EditFastMode().build()
-    assert set(PACKAGE_CHECK_KNOBS) <= set(graph.nodes["focused_check"].knobs)
-    assert "allow_regression" in graph.nodes["focused_check"].knobs
 
 
 def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
@@ -4156,104 +4066,6 @@ def test_c18_revision_source_gets_fresh_copies(tmp_path, monkeypatch):
     assert str(data_dir) != source_knob
 
 
-def test_fast_gate_qa_repeated_write_stops_with_the_damage_first(tmp_path, monkeypatch):
-    from refactory_dsh import fast_ops, nn
-
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    data_dir = tmp_path / "fast-data"
-    data_dir.mkdir()
-    (data_dir / "file.txt").write_text("original")
-    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
-                        knobs={"repair_attempts": "5"}, enforce_writes=False)
-    input_guard.baseline(run_dir, [input_guard.DeclaredInput(
-        kind="knob", name="input_path", path=data_dir.resolve())])
-    _rewrite_later(data_dir / "file.txt", "tampered")
-    with pytest.raises(input_guard.InputChanged):
-        input_guard.check(run_dir)
-    _rewrite_later(data_dir / "file.txt", "tampered")
-    monkeypatch.setattr(fast_ops, "_repair", lambda *a, **k: pytest.fail("must stop, not repair"))
-    with pytest.raises(BuildLoopStop, match="written again after the build went back") as stop:
-        fast_ops.gate_qa(ctx)
-    assert type(stop.value) is BuildLoopStop
-    assert str(stop.value).startswith("Your input was changed")
-
-
-def test_fast_gate_qa_catches_input_change(tmp_path, monkeypatch):
-    """Item 5: fast_ops.gate_qa appends input change to findings and sends to repair."""
-    from refactory_dsh import fast_ops, input_guard, nn
-
-    data_dir = tmp_path / "fast-data"
-    data_dir.mkdir()
-    (data_dir / "file.txt").write_text("original")
-
-    ctx = nn.RunContext(tmp_path, facts={"package_path": str(tmp_path)},
-                        knobs={"repair_attempts": "5"},
-                        enforce_writes=False)
-
-    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
-                                        path=data_dir.resolve())]
-    input_guard.baseline(tmp_path, inputs)
-    (data_dir / "file.txt").write_text("tampered")
-
-    repaired: list[list[str]] = []
-
-    def capture_repair(ctx_, findings, *, kind="check"):
-        repaired.append(findings)
-        return "reloop"
-
-    monkeypatch.setattr(fast_ops, "_repair", capture_repair)
-
-    result = fast_ops.gate_qa(ctx)
-    assert result == "reloop"
-    assert repaired, "fast_ops.gate_qa must send input change to _repair"
-    all_findings = " ".join(str(f) for f in repaired[0])
-    assert "modified the person's input" in all_findings
-
-
-
-@pytest.mark.parametrize("subpath", [
-    "credentials/keys.json",      # "credentials" → unavailable
-    "cancelled_orders.csv",       # "cancelled" → cancelled
-    "runs/timed out/log.txt",     # "timed out" → uncertain
-])
-def test_fast_gate_qa_input_change_path_words_not_classified(tmp_path, monkeypatch, subpath):
-    """An input-change finding quotes the person's paths; words in a path must not stop
-    the run (fast_ops.gate_qa word-scans refactory's own findings with failure_kind).
-    Mutant: drop the input-change exclusion from refactory_findings → ValueError stop."""
-    from refactory_dsh import fast_ops, input_guard, nn
-
-    # The person's input lives outside the run folder (the guard skips the run folder).
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    data_dir = tmp_path / "fast-data"
-    target = data_dir / subpath
-    target.parent.mkdir(parents=True)
-    target.write_text("original")
-
-    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
-                        knobs={"repair_attempts": "5"},
-                        enforce_writes=False)
-    inputs = [input_guard.DeclaredInput(kind="knob", name="input_path",
-                                        path=data_dir.resolve())]
-    input_guard.baseline(run_dir, inputs)
-    target.write_text("tampered")
-
-    repaired: list[list[str]] = []
-
-    def capture_repair(ctx_, findings, *, kind="check"):
-        repaired.append(findings)
-        return "reloop"
-
-    monkeypatch.setattr(fast_ops, "_repair", capture_repair)
-
-    assert fast_ops.gate_qa(ctx) == "reloop"
-    assert repaired, "an input change must go to repair, never stop the run"
-    joined = " ".join(str(f) for f in repaired[0])
-    assert "modified the person's input" in joined
-    assert subpath.split("/")[0] in joined
-
-
 # ── create's emit prompt says each rule once ────────────────────────────────
 
 def _rendered_emit(mode_class, tmp_path, task_refs, data_node):
@@ -4265,35 +4077,27 @@ def _rendered_emit(mode_class, tmp_path, task_refs, data_node):
     return render(mode_class().build().nodes["emit"].prompt_template, ctx)
 
 
-@pytest.mark.parametrize("fast", [False, True])
-def test_the_emit_prompt_states_each_harness_rule_once(tmp_path, fast):
+def test_the_emit_prompt_states_each_harness_rule_once(tmp_path):
     """Refusing missing input and protecting ungraded deliverables with invariants() are the
     API's to say (`api.md`, which the prompt points at); the harness rules and the API said
     each again. What the builder reads is the prompt and that file."""
-    from refactory_dsh.fast import CreateFastMode
-
-    prompt = _rendered_emit(CreateFastMode if fast else CreateMode, tmp_path, ["pkg.tasks:T"], True)
+    prompt = _rendered_emit(CreateMode, tmp_path, ["pkg.tasks:T"], True)
     read = prompt + create_ops.API
     assert read.count("naming what is missing") == 1
     assert read.count("producer in invariants()") == 1
     assert prompt.count("subgraph_entry") == 1 and prompt.count("never `inline_items`") == 1
-    # The design prompt reads the same API, and no longer says it again either.
     assert "Protect required ungraded producers" not in CreateMode().build().nodes["design"].prompt_template
 
 
-@pytest.mark.parametrize("fast", [False, True])
-def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path, fast):
+def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path):
     """How a harness takes a Task's items is for a harness with a `data` node: a Task-bound
     or data-fed one (`prepare`'s ``data_node`` fact, which outranks the knob), not a
     single-shot one."""
-    from refactory_dsh.fast import CreateFastMode
-
-    cls = CreateFastMode if fast else CreateMode
     for refs, data_node in ((["pkg.tasks:T"], True), ([], True)):
-        prompt = _rendered_emit(cls, tmp_path, refs, data_node)
+        prompt = _rendered_emit(CreateMode, tmp_path, refs, data_node)
         assert prompt.count("## The Task and the `data` node") == 1
         assert "per-item prompt" in prompt and "{%" not in prompt
-    single = _rendered_emit(cls, tmp_path, [], False)
+    single = _rendered_emit(CreateMode, tmp_path, [], False)
     assert "## The Task and the `data` node" not in single
     assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
     assert "Treat the Task input's documented JSON" not in single
@@ -4338,10 +4142,9 @@ def test_create_and_design_prompts_carry_no_math_wording(tmp_path):
     included, as its prompts point every node at it) speaks of mathematical reasoning,
     derivations or numeric grading. A math package says so in its own brief and modes."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import CreateFastMode, DesignFastMode
 
     texts = {"api.md": create_ops.API}
-    for mode in (CreateMode, CreateFastMode, DesignMode, DesignFastMode):
+    for mode in (CreateMode, DesignMode):
         for node in mode().build().nodes.values():
             texts[f"{mode.__name__}.{node.id}"] = (node.prompt_template or "") + str(node.notes or "")
     found = {name: _MATH_WORDING.findall(text) for name, text in texts.items()}
@@ -4494,17 +4297,6 @@ def test_overwatch_not_re_run_status():
     assert "not_re_run" in AUDIT_INSTRUCTIONS
 
 
-def test_pitfalls_wired_to_short_design():
-    """Item 9: pitfalls.md is wired as a read in short_design for create_fast and design_fast."""
-    from refactory_dsh.fast import CreateFastMode, DesignFastMode
-    for cls in (CreateFastMode, DesignFastMode):
-        g = cls().build()
-        sd = g.nodes.get("short_design")
-        assert sd is not None, f"{cls.name}: no short_design node"
-        assert "pitfalls.md" in sd.reads, f"{cls.name}: pitfalls.md not in short_design reads"
-        assert "pitfalls" in sd.prompt_template.lower(), f"{cls.name}: pitfalls not mentioned"
-
-
 def test_refactory_test_rules_gated_on_target():
     """Item 10: refactory-specific test rules (spine/walker, CI budget) only appear
     when target_is_refactory is true."""
@@ -4521,8 +4313,8 @@ def test_target_is_refactory_in_all_prepare_produces():
     prepare node's produces tuple."""
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import CreateFastMode, EditFastMode, DesignFastMode
-    for cls in (CreateMode, DesignMode, CreateFastMode, EditFastMode, DesignFastMode):
+    from refactory_dsh.edit import EditMode
+    for cls in (CreateMode, DesignMode, EditMode):
         g = cls().build()
         produces = g.nodes["prepare"].produces
         assert "target_is_refactory" in produces, f"{cls.name}"

@@ -792,18 +792,6 @@ def test_builder_checklist_is_first_in_all_emit_prompts():
     assert DESIGN_EMIT_PROMPT.startswith(BUILDER_CHECKLIST), "DESIGN_EMIT_PROMPT missing checklist"
 
 
-def test_builder_checklist_is_first_in_fast_mode_emit_prompts():
-    """Fast mode's inline emit prompts also start with BUILDER_CHECKLIST."""
-    from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
-
-    for mode_cls in (CreateFastMode, EditFastMode, DesignFastMode):
-        graph = mode_cls().build()
-        emit_node = graph.nodes["emit"]
-        template = emit_node.prompt_template
-        assert template.startswith(BUILDER_CHECKLIST), (
-            f"{mode_cls.__name__}'s emit prompt doesn't start with BUILDER_CHECKLIST")
-
-
 def test_builder_checklist_mentions_self_check_command():
     """The checklist tells the builder to run the self-check command."""
     assert COMMAND in BUILDER_CHECKLIST or "refactory-self-check" in BUILDER_CHECKLIST

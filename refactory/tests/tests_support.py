@@ -531,13 +531,6 @@ REVIEW_ANSWERS = [
 #: The verifier's answer: a passing verification with no blocking findings.
 VERIFICATION_ANSWER = "No blocking findings.\n\nVERDICT: PASS"
 
-#: Short front-end answers for create_fast / design_fast.
-FAST_RESEARCH = json.dumps([{"focus": "target structure", "slug": "structure",
-                             "finding": "the change modifies a single file", "ids": ["FND-structure-1"]}])
-FAST_DESIGN = json.dumps({"chosen": "direct edit", "why": "smallest change", "will_not": "refactor",
-                           "nodes": [{"file": "tool.py", "change": "write the tool"}],
-                           "edges": [], "score": 1})
-
 #: A contract-compliant design.md answer for design-mode's design agent.
 DESIGN_DOC_ANSWER = (
     "# Do the thing\n\n"

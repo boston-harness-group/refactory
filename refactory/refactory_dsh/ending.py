@@ -33,7 +33,7 @@ FINAL_REPORT = Path(".refactory") / "final-report.md"
 
 #: The authoring modes whose product is a package of modes.
 PACKAGE_MODES = frozenset({
-    "default_pack/create", "default_pack/create_fast", "default_pack/edit", "default_pack/edit_fast",
+    "default_pack/create", "default_pack/edit",
 })
 
 #: Files the runtime keeps in every run folder: not what a mode produced.

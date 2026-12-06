@@ -1429,13 +1429,10 @@ def test_a_run_approved_up_front_does_only_what_it_announced(github, tmp_path, c
 def test_the_command_line_refuses_delivery_flags_that_cannot_apply(capsys):
     assert cli.main(["ceo", "a tool", "--check", "true", "--refine", "acme/app#3", "--base", "main"]) == 2
     assert cli.main(["ceo", "a tool", "--check", "true", "--review-comments"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--no-pr"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--refine", "acme/app#3"]) == 2
     assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree", "--refine", "acme/app#3"]) == 2
     err = capsys.readouterr().err
     assert "takes no --base" in err and "goes with --refine" in err
-    assert "does not take --no-pr" in err and "--no-worktree cannot take --refine" in err
-    assert "--mode design_fast does not take --refine" in err
+    assert "--no-worktree cannot take --refine" in err
 
 
 def test_the_console_design_verb_forwards_how_the_run_is_delivered(monkeypatch):
@@ -1494,12 +1491,6 @@ def test_a_later_report_of_the_same_run_keeps_its_pull_request_in_the_registry(t
     projects.record_run(repo, run=tmp_path / "run", branch="refactory/run-0123456789ab", base="b", status="succeeded")
     [entry] = projects.load()["projects"]
     assert entry["runs"][-1]["pull_request"] == "https://github.com/a/b/pull/1"
-
-
-def test_design_fast_takes_none_of_delivery_s_knobs():
-    from refactory_dsh.fast import DesignFastMode
-
-    assert not {"pr", "repo_owner", "repo_visibility", "refine", "review_comments"} & set(DesignFastMode.declare())
 
 
 def test_a_cli_run_ends_by_naming_its_pull_request(tmp_path):

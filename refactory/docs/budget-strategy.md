@@ -134,4 +134,4 @@ cumulative context processing or guarantee efficient tool use. A file appearing
 on disk is never enough by itself to stop a worker or certify success: its
 declared contract, checks and side-effect boundary still need to be resolved.
 
-[Resource settings and recovery](budgets-fast-modes.md) · [Worker capabilities](models.md)
+[Worker capabilities](models.md)

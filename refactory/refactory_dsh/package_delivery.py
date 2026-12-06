@@ -155,8 +155,8 @@ def report_created(ctx: Any, *, require: Any = judged_complete) -> dict[str, Any
     """create mode's report on the build loop: ``create.json``, once the reviews and the
     judges passed, or for a draft.
 
-    Complete by ``require`` (design's rule, `judged_complete`, by default; create_fast
-    passes its own), or, for a draft, when the evidence is current. The package is read
+    Complete by ``require`` (design's rule, `judged_complete`, by default), or, for a
+    draft, when the evidence is current. The package is read
     from a view of the reviewed commit (`package_check.build_view`).
     """
     from refactory_dsh import create_ops, delivery, package_check, repo_change, sandbox

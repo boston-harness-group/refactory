@@ -25,7 +25,6 @@ import self_check_fakes
 from refactory_dsh import design_ops, failfast, lowering, repo_change, test_selection, worktree
 from refactory_dsh.check_digest import build_probe_command
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run import main as node_main
@@ -672,48 +671,6 @@ def test_an_amendment_that_died_before_its_record_is_dropped(tmp_path):
     worktree.commit_attempt(run, {Path("tool.py"): "VERSION = 4\n"}, "unused", amending=True)
     assert git(path, "show", "HEAD:tool.py") == "VERSION = 4"
     assert _commits(run) == [f"{NAME}: attempt 1"]
-
-
-# ── design_fast and the sequential check keep the dm-128 pre-pass ─────────────
-
-
-def test_design_fast_and_the_sequential_check_keep_the_dm128_prepass(tmp_path, monkeypatch):
-    """design_fast's focused_check and check_artifact pass no selection, so they run the
-    last check's failures only, from round 2, as before; neither writes a self-check. The
-    spy on the prepass is `self_check_fakes.record_prepass`, which reaches the op child the
-    walker runs focused_check in (`child_patches`)."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    monkeypatch.setenv(self_check_fakes.STATE_ENV, str(tmp_path / "spy.json"))
-    child_patches.for_test(monkeypatch).setattr(failfast, "targeted_prepass", self_check_fakes.record_prepass)
-    from tests_support import FAST_RESEARCH, FAST_DESIGN
-    qa = json.dumps({"status": "pass", "checks": [{"name": "behaviour", "command": "inspection",
-                                                   "status": "pass", "evidence": "it holds"}],
-                     "findings": [], "not_run": []})
-    bad = "===FILE: answer.py===\nassert False, 'test_bar'\n"
-    good = "===FILE: answer.py===\nassert True\n"
-    fast = DesignFastMode()
-    state = fast.state_dict()
-    state["knobs"]["repair_attempts"]["value"] = 2
-    fast.load_state_dict(state)
-    assert "self_check_fixups" not in state["knobs"] and "self_check_timeout_s" not in state["knobs"]
-    fast.run(tmp_path / "fast", model=FakeModel([FAST_RESEARCH, FAST_DESIGN, bad, good, qa]),
-             verdicts={"gate_strategy": "proceed"},
-             task={"name": "fast_tool", "brief": "assert true", "check": f"{sys.executable} answer.py"})
-    calls = self_check_fakes.prepass_calls()
-    assert calls and all("selection" not in kw for _, kw in calls)
-    # Round 1 has no last failure to rerun; round 2 reruns round 1's.
-    statuses = [status for status, _ in calls]
-    assert statuses[0] != "fail" and statuses[1] == "fail"
-    assert not (tmp_path / "fast" / SELF_CHECK_RECORD).exists()
-
-    (tmp_path / "spy.prepass.jsonl").unlink()
-    repo = _target(tmp_path / "repo", PINNED)
-    run = _spine_run(repo, tmp_path, monkeypatch, "abcdef500010")
-    _emit(run, render({"tool.py": "VERSION = 2\n"}), monkeypatch)
-    _node(run, f"{design_ops.__name__}:check_artifact", "check", "op", monkeypatch)
-    calls = self_check_fakes.prepass_calls()
-    assert calls and all("selection" not in kw for _, kw in calls)
-    assert not (run / SELF_CHECK_RECORD).exists()
 
 
 # ── review of #502: an undone attempt, collection errors, the cut's order ─────

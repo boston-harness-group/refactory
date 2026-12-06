@@ -11,8 +11,7 @@ back "not fixed" twice (the two-strike rule in `delta_review`).
 When a run stops without passing it ends as a DRAFT: the package and work are
 kept, with a summary of what passes and what is still open.
 
-Both full modes (design, create, edit) and fast modes (design_fast, create_fast,
-edit_fast) use the same logic; each has its own cap knob.
+The authoring modes (design, create, edit) use the same logic; each has its own cap knob.
 
 Facts
 ~~~~~

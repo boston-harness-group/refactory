@@ -99,10 +99,9 @@ def _snapshot_git_state(repo_path: Path) -> dict[str, Any]:
 
 def test_design_probe_steps_all_modes(tmp_path):
     """design_probe_steps selects exactly design for DesignMode and create's design
-    writer on both build() and to_workflow(), and nothing for the fast modes.
+    writer on both build() and to_workflow().
     """
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.create import CreateMode
 
     # DesignMode — pre-lowered graph (build())
@@ -119,13 +118,6 @@ def test_design_probe_steps_all_modes(tmp_path):
     assert result_ir == {"design": "writer"}, (
         f"to_workflow(): expected design, got {result_ir}"
     )
-
-    # DesignFastMode — short_design writes design.md
-    dfm = DesignFastMode()
-    assert steering.design_probe_steps(dfm.build()) == {"short_design": "writer"}
-    assert steering.design_probe_steps(
-        lowering.to_workflow(dfm.state_dict(), name="design_fast")
-    ) == {"short_design": "writer"}
 
     # CreateMode — its design writers, since C36-3 put design's claims check between them
     # and the design review, and the person's gate reads design.md, as in design mode:

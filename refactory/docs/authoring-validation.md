@@ -453,7 +453,7 @@ reviews; no receipt file is enforced. An unscored mode that exits 0 must produce
 least one of its terminal nodes' declared results, verified via
 `empty_input.describe`; data-body writes are checked under `passes/<node>/<item>/`.
 
-### Repository questions (design and design_fast only)
+### Repository questions (design only)
 
 For repository-change runs (those with a `target`, `refine`, or `source_project`),
 each reviewer must answer three structured questions per changed function:
@@ -525,7 +525,7 @@ Missing repository questions are advisory at every gate, and nothing is re-run f
 them: they are the reviewers' bookkeeping, not a defect in the change. A post-build
 gate used to re-run every reviewer once when they were its only problem; on a measured
 run (dm-149, 2026-10-22) that cost ten minutes and left the same answer missing. The
-gate records them in `reviews/qa-gate.txt` or fast mode's `fast-report.json`, and the pull request's Verification section lists them. They
+gate records them in `reviews/qa-gate.txt`, and the pull request's Verification section lists them. They
 never send a build back, re-run a review, or end a run.
 
 
@@ -597,7 +597,7 @@ the declaration's boolean knob and help. All reach the same `_revision` operatio
 historical report fields stay readable.
 
 Implementation: [graphs](../refactory_dsh/create.py),
-[fast graphs](../refactory_dsh/fast.py), [operations](../refactory_dsh/create_ops.py),
+[operations](../refactory_dsh/create_ops.py),
 [evidence contract](../refactory_dsh/authoring_evidence.py),
 [delivery](../refactory_dsh/agent_delivery.py),
 [controls](../tests/test_authoring_evidence.py).

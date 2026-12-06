@@ -580,34 +580,14 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     assert "a change to either breaks rule (d) below" in qa
     assert qa.count("Checksum (`sha256`)") == 1
 
-
-@pytest.mark.parametrize("name", ["create_fast", "edit_fast"])
-def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
-    from refactory_dsh import fast
-    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES
-
-    mode_class = {"create_fast": fast.CreateFastMode, "edit_fast": fast.EditFastMode}[name]
-    nodes = mode_class().build().nodes
-    assert BUILT_TOOL_RULES in nodes["emit"].prompt_template
-    assert BUILT_TOOL_REVIEW in nodes["focused_qa"].prompt_template
-
-
-@pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
+@pytest.mark.parametrize("name", ["create", "edit"])
 def test_each_builder_is_told_when_its_adversarial_cases_run(name):
-    """The full loop's self-check runs the cases before any review; a fast mode's focused
-    check runs them before its focused QA. Each builder is told its own."""
-    from refactory_dsh import fast
-    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+    from refactory_dsh.create import PACKAGE_SELF_CHECK
 
-    mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
-                  "edit_fast": fast.EditFastMode}[name]
+    mode_class = {"create": CreateMode, "edit": EditMode}[name]
     emit = mode_class().build().nodes["emit"].prompt_template
-    if name.endswith("_fast"):
-        assert PACKAGE_SELF_CHECK_FAST in emit and PACKAGE_SELF_CHECK not in emit
-        assert "during the review" not in emit and "before the focused QA" in emit
-    else:
-        assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
-        assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
+    assert PACKAGE_SELF_CHECK in emit
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
 
 
 def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
@@ -653,9 +633,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 def test_edit_builder_prompt_carries_bounds_rule():
     """The edit builder prompt tells the builder not to touch score(), unscored_reason,
     adversarial_samples.json, __init__.py, or ops imports unless the brief requires it."""
-    from refactory_dsh import fast
-
-    for mode_class in (EditMode, fast.EditFastMode):
+    for mode_class in (EditMode,):
         emit = mode_class().build().nodes["emit"].prompt_template
         assert "do NOT touch: `score()`" in emit, f"{mode_class.name} missing bounds rule"
         assert "adversarial_samples.json" in emit
@@ -665,10 +643,9 @@ def test_edit_builder_prompt_carries_bounds_rule():
 def test_new_package_only_guidance_absent_from_edit_prompts():
     """New-package-only guidance (item_scores declaration, data_parallelism, score() MUST
     be mean) does not appear in edit prompts when rendered for an edit."""
-    from refactory_dsh import fast
     from refactory_dsh.nn.executor.context import _render_conditionals
 
-    for mode_class in (EditMode, fast.EditFastMode):
+    for mode_class in (EditMode,):
         emit = mode_class().build().nodes["emit"].prompt_template
         rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "yes"})
         assert "score()` MUST be the mean" not in rendered
@@ -683,10 +660,9 @@ def test_new_package_only_guidance_absent_from_edit_prompts():
 def test_edit_adversarial_guidance_keeps_not_updates():
     """An edit's builder prompt says to keep existing adversarial cases, not to
     regenerate or update them."""
-    from refactory_dsh import fast
     from refactory_dsh.nn.executor.context import _render_conditionals
 
-    for mode_class in (EditMode, fast.EditFastMode):
+    for mode_class in (EditMode,):
         emit = mode_class().build().nodes["emit"].prompt_template
         rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "no"})
         assert "keeps its package's existing `adversarial_samples.json`" in rendered

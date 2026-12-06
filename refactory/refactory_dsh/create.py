@@ -125,8 +125,8 @@ QA_DIRECTOR_PACKAGE_NOTE = (
     + QA_CODING_TOOL_RULE
 )
 
-#: How a Task-bound or data-fed harness takes its items, stated once (create's and
-#: create_fast's emit prompts). Rendered only when the run's harness has a `data` node:
+#: How a Task-bound or data-fed harness takes its items, stated once (create's
+#: emit prompt). Rendered only when the run's harness has a `data` node:
 #: `prepare` publishes ``data_node`` as "yes" when a Task is named or a data node asked
 #: for (`create_ops._binding_metadata`).
 TASK_BINDING_RULES = (
@@ -239,7 +239,7 @@ def _outcome_fields(cls: type) -> str:
 
 
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
-#: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
+#: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
 BUILT_TOOL_RULES = (
     "## What the built tool must guarantee\n"
@@ -510,21 +510,6 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: ``refactory-self-check --run`` runs one sample in a sandbox before
-#: the builder stops; the focused check (`fast_ops.focused_check`, the whole
-#: `package_check.check`) then runs all samples, the empty input and the adversarial cases
-#: at once, before its focused QA.
-PACKAGE_SELF_CHECK_FAST = (
-    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "With `--run`, it also runs the mode on one sample in a sandbox. "
-    "After you stop, the focused check runs the mode on all samples "
-    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
-    "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
-    + "Never run the mode on the person's input itself.\n"
-)
-
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
 GRAPH_OP_GUIDANCE = (
@@ -583,7 +568,7 @@ CODESPEC_REVIEW = (
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
 #: loop's workspace builder, with create's package rules.
-#: The builder's one line on `reference.md` (create's and create_fast's builder prompts):
+#: The builder's one line on `reference.md` (create's builder prompt):
 #: the worked example of the brief's kind, or the package it extends or revises, is there
 #: (`create_ops.write_reference`).
 REFERENCE_LINE = ("Read `reference.md` in the run directory first and adapt its pattern; "
@@ -1102,10 +1087,6 @@ class CreateConfig:
     #: Verdicts for gates a person answers. `gate_strategy` is one, so a walker
     #: run stops at it; a headless DSH run stops and prints the steer and resume commands.
     verdicts: dict[str, str] = field(default_factory=dict)
-    fast: bool = False
-    repair_attempts: int = 2
-    check: str = ""
-    check_timeout_s: int = 60
     resource_limits: dict[str, Any] | None = None
     #: The run's knobs as its flags gave them (`run_flags.knobs`), applied last, as
     #: `refactory ceo` applies its own: the same flags configure the same run.
@@ -1164,16 +1145,9 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(CREATION_DIRECTIVE)
     if not 1 <= config.smoke_timeout_s <= 86400:
         raise CreateError("smoke_timeout_s must be between 1 and 86400 seconds")
-    from refactory_dsh.fast import CreateFastMode
-
-    mode = CreateFastMode() if config.fast else CreateMode()
+    mode = CreateMode()
     state = mode.state_dict()
-    if config.fast:
-        state["knobs"]["repair_attempts"]["value"] = int(config.repair_attempts)
-        state["knobs"]["check"]["value"] = config.check
-        state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
-    else:
-        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
+    state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["single_shot"]["value"] = bool(config.single_shot)
@@ -1190,7 +1164,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
 
     workdir = Path(config.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    mode_name = "create_fast" if config.fast else "create"
+    mode_name = "create"
     from refactory_dsh.run_ownership import ownership
     from refactory_dsh.nn.executor import GateStop, HaltStop
 
@@ -1211,7 +1185,6 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
                 runtime="walker",
                 command=f"python -m refactory_dsh.create",
                 resume_command=f"python -m refactory_dsh.create --resume {workdir}",
-                fast=config.fast,
                 worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
                 project=project,
                 knobs=list(config.knobs),
@@ -1223,9 +1196,6 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
             ledger = steering.Ledger(workdir)
             for gate, value in config.verdicts.items():
                 ledger.verdict(gate, value, approval=True)
-            if config.fast and "gate_strategy" not in config.verdicts:
-                ledger.verdict("gate_strategy", "proceed", approval=True)
-
             run = mode.run(
                 workdir,
                 model=client,
@@ -1292,7 +1262,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--brief", required=False, default="", help="what the package should do")
     parser.add_argument("--extends", default="", help="a <package>/<mode> to use as a reference")
-    parser.add_argument("--fast", action="store_true", help="use the inspectable create_fast graph with focused QA")
     run_flags.add_arguments(parser)
     # The two creation directives, reachable from the shell. One of them is required:
     # a Task names the class of work, and naming one implies the data node.
@@ -1350,9 +1319,9 @@ def main(argv: list[str] | None = None) -> int:
         problem = check_name(args.name)
         if problem:
             parser.error(problem)
-        mode_id = "default_pack/create_fast" if args.fast else "default_pack/create"
+        mode_id = "default_pack/create"
         problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER,
-                                    label="create --fast" if args.fast else "create")
+                                    label="create")
         if problem:
             parser.error(problem)
 
@@ -1374,8 +1343,7 @@ def main(argv: list[str] | None = None) -> int:
         # learns its graph only from the run, so its node routes are checked as ``worker``.
         roles, pins = None, None
         if not args.resume:
-            from refactory_dsh.fast import CreateFastMode
-            run_mode = (CreateFastMode if args.fast else CreateMode)()
+            run_mode = CreateMode()
             roles, pins = agent_roles(run_mode.state_dict()), run_mode.claude_code_versions()
         claude_code_preflight(client, roles=roles, pins=pins)
     except ValueError as exc:
@@ -1383,14 +1351,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.resume:
         workdir = Path(args.resume)
-        from refactory_dsh.fast import CreateFastMode
         from refactory_dsh.run_preparation import resume_walked
 
         from refactory_dsh import ending, narration
 
         try:
             with narration.follow(workdir):
-                mode_class, run = resume_walked(workdir, "create", (CreateMode, CreateFastMode), model=client,
+                mode_class, run = resume_walked(workdir, "create", CreateMode, model=client,
                                                 max_steps=200, acknowledge_failure=args.acknowledge_failure,
                                                 resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
@@ -1438,7 +1405,6 @@ def main(argv: list[str] | None = None) -> int:
                     model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
                     smoke_timeout_s=int(args.smoke_timeout_s),
                     verdicts=parse_verdicts(args.verdict),
-                    fast=args.fast,
                     resource_limits=run_flags.resource_limits(args),
                     # The attempts, the check and every other knob the flags set travel as
                     # the knobs `refactory ceo` gives the spine.
@@ -1455,8 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, RunResult):
         if result.gate_stop:
             from refactory_dsh.run_preparation import print_gate_stop
-            from refactory_dsh.fast import CreateFastMode
-            print_gate_stop(result.gate_stop, workdir, graph=(CreateFastMode if args.fast else CreateMode)().build())
+            print_gate_stop(result.gate_stop, workdir, graph=CreateMode().build())
             return 2
         if result.halted:
             print(json.dumps({"halted": True, "error": result.error}), file=sys.stderr)

@@ -2,7 +2,7 @@
 
 One mode, `make_pass`, which makes a failing check pass. It exists to show the steps any
 mode that changes a repository attaches (`refactory_dsh.repo_change`), the same ones
-design and design_fast take: a worktree of the target on the run's own branch, an
+design takes: a worktree of the target on the run's own branch, an
 ``emit.txt`` applied as one commit per attempt, the check run in the worktree's own
 environment, and the run's place settled at the end.
 """

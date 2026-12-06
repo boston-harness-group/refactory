@@ -38,9 +38,6 @@ from refactory_dsh.run_flags import DELIVERY_FLAGS, slug  # noqa: F401
 
 #: The authoring modes, by the verb a person names them with.
 AUTHORING: dict[str, str] = {
-    "create_fast": "default_pack/create_fast",
-    "edit_fast": "default_pack/edit_fast",
-    "design_fast": "default_pack/design_fast",
     "create": "default_pack/create",
     "design": "default_pack/design",
     "edit": "default_pack/edit",
@@ -174,14 +171,6 @@ def cmd_ceo(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-    if authoring == "create_fast" and args.target:
-        print(
-            "note: for a tool that changes a repository, full create (--mode create) "
-            "researches more deeply and is more reliable.",
-            file=sys.stderr,
-        )
-        args.target = ""
-
     # A flag a run would ignore is refused, not dropped: the person meant it. The walker's
     # mains refuse the same flags with the same messages (`run_flags`, dm-134).
     problem = run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,

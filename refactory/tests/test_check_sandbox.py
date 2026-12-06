@@ -14,8 +14,6 @@ Each test fails without the corresponding production change.
 | test_review_reloops_independent | repair() uses a single counter | create_ops.py repair() rewrite |
 | test_exhausted_limits_name_which | the stop message is generic | create_ops.py repair() rewrite |
 | test_check_artifact_gate_increments_check_counter | repair() default kind changed | check_artifact repair(kind='check') |
-| test_fast_gate_qa_review_kind_counter | kind='review' removed from fast gate_qa | fast_ops.gate_qa review path |
-| test_fast_gate_qa_check_kind_counter | kind='check' removed from fast gate_qa | fast_ops.gate_qa check path |
 """
 from __future__ import annotations
 
@@ -265,59 +263,6 @@ def test_overall_cap_still_applies(tmp_path):
         repair(ctx, ["c2"], kind="check")
 
 
-# ── Fast-mode kind-specific counters ─────────────────────────────────────────
-
-def test_fast_repair_records_kind(tmp_path):
-    """Fast-mode _repair records which kind spent the repair."""
-    from refactory_dsh.fast_ops import _repair
-
-    class FastCtx:
-        def __init__(self, wd, knobs=None):
-            self.facts = {}
-            self.knobs_dict = knobs or {}
-            self.workdir = wd
-            self.budget = None
-
-        def knob(self, name, default=None):
-            return self.knobs_dict.get(name, default)
-
-        def set_fact(self, name, value):
-            self.facts[name] = value
-
-        def write_text(self, name, content):
-            dest = self.workdir / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content)
-
-        def write_json(self, name, payload):
-            import json
-            dest = self.workdir / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(json.dumps(payload))
-
-        def read_json(self, name, default=None):
-            return default
-
-        def exists(self, name):
-            return (self.workdir / name).exists()
-
-    ctx = FastCtx(tmp_path / "fast", knobs={"repair_attempts": "5"})
-    _repair(ctx, ["check problem"], kind="check")
-    assert ctx.facts.get("check_repairs_used") == 1
-    assert ctx.facts.get("review_repairs_used", 0) == 0
-
-    ctx2 = FastCtx(tmp_path / "fast2", knobs={"repair_attempts": "5"})
-    _repair(ctx2, ["review problem"], kind="review")
-    assert ctx2.facts.get("review_repairs_used") == 1
-    assert ctx2.facts.get("check_repairs_used", 0) == 0
-
-
-# ── Gate-level tests: verify kind-specific counters through real call sites ──
-#
-# These tests call the actual gate functions and verify the kind-specific
-# counters are set correctly.  Each gate-level test fails when the `kind=`
-# argument is removed or changed at that gate's repair() call site.
-
 
 def _gate_context(tmp_path, knobs=None):
     """Create a RunContext with evidence, suitable for testing gate functions.
@@ -368,48 +313,3 @@ def test_check_artifact_gate_increments_check_counter(tmp_path, monkeypatch):
         "check_artifact should increment check_attempts_used"
     assert ctx.facts.get("review_attempts_used", 0) == 0, \
         "check_artifact should NOT increment review_attempts_used"
-
-
-def test_fast_gate_qa_review_kind_counter(tmp_path):
-    """fast_ops.gate_qa with only review findings calls _repair(kind='review').
-
-    Fails if kind='review' is removed from the non-check-failed path in
-    fast_ops.gate_qa.
-    """
-    from refactory_dsh import fast_ops, nn
-
-    ctx = nn.RunContext(tmp_path, facts={},
-                        knobs={"repair_attempts": "5"},
-                        enforce_writes=False)
-    # No focused-qa.json → "focused QA did not deliver a JSON report"
-    # No focused-check.json → check_failed is False → kind='review'
-
-    result = fast_ops.gate_qa(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("review_repairs_used", 0) == 1, \
-        "fast gate_qa (review path) should increment review_repairs_used"
-    assert ctx.facts.get("check_repairs_used", 0) == 0, \
-        "fast gate_qa (review path) should NOT increment check_repairs_used"
-
-
-def test_fast_gate_qa_check_kind_counter(tmp_path):
-    """fast_ops.gate_qa with a failed check calls _repair(kind='check').
-
-    Fails if kind='check' is removed from the check-failed path in
-    fast_ops.gate_qa.
-    """
-    from refactory_dsh import fast_ops, nn
-
-    ctx = nn.RunContext(tmp_path, facts={},
-                        knobs={"repair_attempts": "5"},
-                        enforce_writes=False)
-    ctx.write_json("focused-check.json",
-                   {"status": "fail", "returncode": 1,
-                    "stderr": "test failed"})
-
-    result = fast_ops.gate_qa(ctx)
-    assert result == "reloop"
-    assert ctx.facts.get("check_repairs_used", 0) == 1, \
-        "fast gate_qa (check path) should increment check_repairs_used"
-    assert ctx.facts.get("review_repairs_used", 0) == 0, \
-        "fast gate_qa (check path) should NOT increment review_repairs_used"

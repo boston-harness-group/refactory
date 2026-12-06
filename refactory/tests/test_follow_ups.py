@@ -207,33 +207,6 @@ def test_an_overwatch_pass_naming_non_core_findings_delivers_with_them(tmp_path)
     assert "document the tool's output" in (tmp_path / "run/pull-request.md").read_text()
 
 
-# ── design_fast and create share the rule ─────────────────────────────────
-
-def test_design_fast_non_core_only_review_proceeds_with_follow_ups(tmp_path, monkeypatch):
-    from refactory_dsh.fast import DesignFastMode
-
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    qa = json.dumps({"status": "fail", "checks": [
-        {"name": "requested behavior", "command": "source inspection", "status": "pass",
-         "evidence": "the implementation returns the requested literal"},
-        {"name": "module docstring present [non-core]", "command": "source inspection",
-         "status": "fail", "evidence": "answer.py has no docstring"}],
-        "findings": ["answer.py: add a docstring [non-core]"], "not_run": []})
-    from tests_support import FAST_RESEARCH, FAST_DESIGN
-    client = FakeModel([FAST_RESEARCH, FAST_DESIGN,
-                        "===FILE: answer.py===\nassert 1 + 1 == 2\n", qa])
-    run = DesignFastMode().run(tmp_path / "run", model=client,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "small", "brief": "assert two", "check": f"{sys.executable} answer.py"})
-
-    assert run.exit_ok, run.error
-    report = json.loads((tmp_path / "run/fast-report.json").read_text())
-    assert report["repairs_used"] == 0
-    assert "follow-up: answer.py: add a docstring [non-core]" in report["findings"]
-    recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
-    vals = list(recorded["focused_qa"].values())
-    assert "focused QA check did not pass: module docstring present [non-core]" in vals
-    assert "answer.py: add a docstring [non-core]" in vals
 
 
 CREATE_NAME = "follow_up_pkg"
@@ -284,9 +257,6 @@ def test_create_non_core_only_review_proceeds_with_follow_ups(tmp_path, _clean_c
      ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
      ("code_reviewer", "qa_director")),
-    ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
 ])
 def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_path, reviewers):
     import importlib
@@ -311,9 +281,6 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
      ("code_reviewer", "qa_director")),
     ("refactory_dsh.edit:EditMode",
      ("code_reviewer", "qa_director")),
-    ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
 ])
 def test_every_reviewer_carries_marker_rule(tmp_path, mode_path, reviewers):
     import importlib
@@ -431,9 +398,6 @@ def test_verifier_prompt_carries_marker_rule():
      ("code_reviewer", "qa_director", "overwatch")),
     ("refactory_dsh.edit:EditMode",
      ("code_reviewer", "qa_director", "overwatch")),
-    ("refactory_dsh.fast:DesignFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:CreateFastMode", ("focused_qa",)),
-    ("refactory_dsh.fast:EditFastMode", ("focused_qa",)),
 ])
 def test_no_reviewer_prompt_shows_blocking_in_code_span(mode_path, reviewers):
     import importlib

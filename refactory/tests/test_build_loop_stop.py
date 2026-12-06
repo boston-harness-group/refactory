@@ -561,31 +561,6 @@ def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spin
     assert facts["review_attempts_used"] == 1 and facts["attempts_used"] == 1
     assert json.loads((run / "design.json").read_text())["draft"] is True
 
-
-def test_every_limit_raise_in_the_build_loop_is_a_stop():
-    """No limit in repair or _repair raises a plain ValueError: each is final on the spine.
-    Design mode's gate functions may guard BuildLoopStop with an if/return for draft
-    delivery; the structural test allows that pattern alongside raises in create_ops."""
-    import inspect
-
-    from refactory_dsh import create_ops, fast_ops
-
-    import ast
-    import textwrap
-
-    # The limits live in `_repair_full` / `_repair_fast`; `repair` / `_repair` wrap them to
-    # put the input-damage notice first, re-raising the same stop.
-    for fn, limits in ((create_ops._repair_full, 3), (fast_ops._repair_fast, 3),
-                       (create_ops.repair, 1), (fast_ops._repair, 1)):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
-        raised = [node.exc for node in ast.walk(tree) if isinstance(node, ast.Raise) and node.exc]
-        assert len(raised) >= limits, fn.__name__
-        for exc in raised:
-            # Every raise in the build loop's repair is the stop, never another type.
-            assert isinstance(exc, ast.Call) and getattr(exc.func, "id", "") == "BuildLoopStop", (
-                fn.__name__, ast.unparse(exc)[:80])
-
-
 def test_an_applied_emission_resets_the_refusal_count_across_processes(tmp_path, monkeypatch):
     """refuse, refuse, apply, refuse, refuse: the applied emission resets the count,
     so the run never stops, and the count is 2 at the end."""

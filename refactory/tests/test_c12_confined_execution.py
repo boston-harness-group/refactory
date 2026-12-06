@@ -273,13 +273,11 @@ def test_steering_in_fast_api():
     prepare_create → prepare_package), and (3) the API contains C12 steering.
 
     Mutation: prepare() writes "" instead of API → assertion fails."""
-    from refactory_dsh import fast
     from refactory_dsh import create_ops
     from refactory_dsh.create_ops import API, API_FACT, API_FILE
     source = Path(fast.__file__).read_text()
     assert "{{api}}" in source, "fast.py must template the API text"
     assert f"`{API_FILE}`" in API_FACT
-    assert API_FILE in fast.CreateFastMode().build().nodes["emit"].reads
     prepare_source = inspect.getsource(create_ops.prepare)
     assert "ctx.write_text(API_FILE, API)" in prepare_source and '"api": API_FACT' in prepare_source
     assert "check_claim" in API, "the API value rendered into fast templates must steer to check_claim"

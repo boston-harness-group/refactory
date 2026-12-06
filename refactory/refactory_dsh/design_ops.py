@@ -381,8 +381,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     Where the run works -- a worktree of its target unless its ``worktree`` knob is off,
     or ``in_worktree`` says otherwise -- is `repo_change.locate`'s. With ``deliver``, how
     its work is delivered is planned here (`delivery.plan_run`), for the approval gate to
-    show. design_fast passes ``deliver=False``: it has no approval gate to show one at,
-    so it delivers nothing and refuses ``refine``.
+    show.
 
     ``acceptance`` is how the run's attempts are accepted (`ACCEPTANCES`), published as the
     ``acceptance`` fact when it is not `TESTS`. A package run's check is the package check
@@ -420,7 +419,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     if in_worktree is None:
         in_worktree = repo_change.wants_worktree(ctx)
     if not deliver and str(task.get("refine") or "").strip():
-        raise ValueError("refine follows up a pull request, and design_fast delivers nothing, so it cannot "
+        raise ValueError("refine follows up a pull request, and this mode delivers nothing, so it cannot "
                          "update one; follow it up with design instead")
     if deliver and in_worktree:
         # A refinement starts from its pull request's head, in a clone of its repository.
@@ -475,9 +474,8 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
 
-    # Pitfalls facts and file are written only by full design mode (whose
-    # prepare node declares them); design_fast calls with deliver=False and
-    # filters these keys out before returning to the executor.
+    # Pitfalls facts and file are written only by design mode (whose
+    # prepare node declares them).
     if deliver:
         ctx.write_text("pitfalls-review.txt",
                        "not run: initial pitfalls analysis; no prior review\n")
@@ -546,7 +544,7 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
     is_refactory = bool(source and Path(source, "refactory", "refactory_dsh", "__init__.py").is_file())
     probe_import_extra = (
         " Where the change affects how a mode runs, at least one probe drives "
-        "a real mode graph (design, design_fast or the pack mode it touches) "
+        "a real mode graph (design or the pack mode it touches) "
         "through the real op or node, not a toy graph. "
     ) if is_refactory else ""
     return {
@@ -1723,7 +1721,7 @@ def record_pitfalls(ctx: Any) -> dict[str, str]:
 def apply_cwd_escaped(result: Any, outcome: dict[str, Any]) -> None:
     """Record ``cwd_escaped`` into *outcome* when *result* shows a directory escape.
 
-    Both ``check_artifact`` and ``fast_ops.focused_check`` apply this logic:
+    ``check_artifact`` applies this logic:
     when ``sandbox.run_command`` was called with a ``worktree_root`` and the
     command left that directory, ``result.cwd_outside`` is set.  This helper
     centralises the recording so the logic is not replicated in each call site.
@@ -3611,8 +3609,7 @@ def enforce_guardedness(ctx: Any) -> list[str]:
     Exemptions come from two sources:
 
     1. design.md's ``## Test guardedness exemptions`` section (full mode).
-    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself
-       (works in both full and fast mode, since fast has no design.md).
+    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
 
     ``cannot_run_on_base`` files (collection error on the base, typically
     because they import newly-added code) are excluded: they are not
@@ -3733,9 +3730,8 @@ def enforce_guardedness(ctx: Any) -> list[str]:
 
     if advisory:
         # Into the guardedness record, not a fact: every node that calls this
-        # (design's check and gate_check, design_fast's focused_check) would have to
-        # declare a new fact, and an undeclared one ends the run on both runtimes --
-        # the opposite of advisory.
+        # (design's check and gate_check) would have to declare a new fact, and an
+        # undeclared one ends the run on both runtimes -- the opposite of advisory.
         record = ctx.read_json("test-guardedness.json", {}) or {}
         record["relaxed_advisory"] = sorted(advisory)
         ctx.write_json("test-guardedness.json", record)
@@ -3876,7 +3872,7 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
 # verdict (`refactory_dsh.judges`). The two judge in parallel (C52), and one gate reads
 # both verdicts (`gate_judges`). The check is decided before either judge runs
 # (`gate_check`) and stays binding. create and edit run this same tail
-# (`build_loop`); the fast modes keep `fast_ops.gate_qa`.
+# (`build_loop`).
 
 #: The reviewers that must report on every attempt, with how the QA judge names them.
 DESIGN_QA_REVIEWS = (
@@ -4097,8 +4093,8 @@ def _draft_for_stop(ctx: Any, stop: Exception, *, check_failing: bool | None = N
     recorded is put back first (`authoring_evidence.restore_receipts`); the caller declares
     it among its writes. With no applied commit (none materialised, or a run without a
     worktree), or no current evidence for it, it returns None and the caller raises the
-    stop, which ends the run as before. Design mode only: create, edit and the fast modes
-    keep their stops (`create_ops.repair`).
+    stop, which ends the run as before. Design mode only: create and edit keep their
+    stops (`create_ops.repair`).
     """
     from refactory_dsh import authoring_evidence as evidence
 
@@ -4166,7 +4162,7 @@ def design_materialise(ctx: Any) -> dict[str, Any]:
     Emissions refused ``refusal_attempts`` times running stop the build. With an applied
     commit before them, that commit is delivered as a draft (`_draft_for_stop`; marked
     check failing when its check failed), and `prepare_check` sends the run to the report.
-    Without one the stop ends the run, as it does in create, edit and the fast modes.
+    Without one the stop ends the run, as it does in create and edit.
     """
     from refactory_dsh.run import BuildLoopStop
 
@@ -4757,7 +4753,7 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
 def audit_corrections(ctx: Any) -> dict[str, Any]:
     """Op before both judges: measure each correction the person gave, as evidence (C52).
 
-    It is the audit `fast_ops.gate_qa` runs (`authoring_evidence.
+    It is the audit (`authoring_evidence.
     correction_audit_problems`), on the sites the code reviewer named for each correction
     in its report (`authoring_evidence.correction_sites`, kept in `CORRECTION_SITES`): whether each site is in the diff, and whether
     reverting it makes the named tests fail. A site whose code the change deletes is

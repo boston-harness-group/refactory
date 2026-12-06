@@ -122,8 +122,8 @@ def test_worker_configuration_and_unavailable_mutations_are_truthful(tmp_path):
     recovery = discovery.help_contract(tmp_path, 'graph-control')
     assert 'chat' not in recovery
     assert 'Unavailable' in recovery['interfaces']['chat']
-    mode = discovery.help_contract(tmp_path, 'default_pack/design_fast')['mode']
-    assert mode['action'] == 'design_fast'
+    mode = discovery.help_contract(tmp_path, 'default_pack/design')['mode']
+    assert mode['action'] == 'design'
     assert mode['scored'] is False
     assert any(node['id'] == 'emit' and node['role'] for node in mode['nodes'])
     assert not mode['coverage_warnings']

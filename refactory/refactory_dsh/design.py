@@ -76,8 +76,7 @@ EMIT_CHECKLIST = (
 
 #: How design's builder names the tests it updated (dm-270): the last line of its completion
 #: message, which `design_ops.note_updated_tests` reads from the emit receipt's final
-#: response. Design only: nothing reads it in design_fast, whose final message is its
-#: verifier response.
+#: response.
 UPDATED_TESTS_COMPLETION = (
     "When you updated an existing test because the brief or a correction changes what it "
     "pins, end the message with one line: `Updated tests: <test id> (follows "
@@ -776,7 +775,6 @@ def main(argv: list[str] | None = None) -> int:
         description="Design, emit and check a software artifact from a brief.",
     )
     parser.add_argument("--brief", required=False, default="", help="what to build")
-    parser.add_argument("--fast", action="store_true", help="use the inspectable design_fast graph with focused QA")
     run_flags.add_arguments(parser)
     parser.add_argument("--resume", default="", metavar="RUN_DIR", help=RESUME_HELP)
     parser.add_argument("--acknowledge-failure", action="store_true", help=ACKNOWLEDGE_HELP)
@@ -798,14 +796,13 @@ def main(argv: list[str] | None = None) -> int:
         except ModelChoiceError as exc:  # dm-258
             print(f"refactory: {exc}", file=sys.stderr)
             return 1
-        from refactory_dsh.fast import DesignFastMode
         from refactory_dsh.run_preparation import resume_walked
 
         from refactory_dsh import ending, narration
 
         try:
             with narration.follow(workdir):
-                mode_class, run = resume_walked(workdir, "design", (DesignMode, DesignFastMode), model=client,
+                mode_class, run = resume_walked(workdir, "design", DesignMode, model=client,
                                                 acknowledge_failure=args.acknowledge_failure,
                                                 resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
@@ -837,16 +834,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--name is required when not resuming")
     if not args.brief:
         parser.error("--brief is required when not resuming")
-    mode_id = "default_pack/design_fast" if args.fast else "default_pack/design"
-    problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER, label="--fast" if args.fast else "design")
+    mode_id = "default_pack/design"
+    problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER, label="design")
     if problem:
         parser.error(problem)
 
     from refactory_dsh.create import parse_verdicts
-    from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.interactive import with_knobs
 
-    mode = DesignFastMode() if args.fast else DesignMode()
+    mode = DesignMode()
     # The run's settings travel as the knobs `refactory ceo` gives the spine, not as a task.
     knobs = run_flags.knobs(args, mode_id, brief=args.brief, name=args.name)
     try:
@@ -890,7 +886,6 @@ def main(argv: list[str] | None = None) -> int:
                 runtime="walker",
                 command="python -m refactory_dsh.design",
                 resume_command=f"python -m refactory_dsh.design --resume {workdir}",
-                fast=args.fast,
                 worker_backend=client.route().get("worker_backend", "") if callable(getattr(client, "route", None)) else "",
                 project=project_root(),
                 knobs=knobs,
@@ -902,17 +897,13 @@ def main(argv: list[str] | None = None) -> int:
             ledger = steering.Ledger(workdir)
             for gate, value in verdicts.items():
                 ledger.verdict(gate, value, approval=True)
-            if args.fast and "gate_strategy" not in verdicts:
-                ledger.verdict("gate_strategy", "proceed", approval=True)
+            # A gate answered up front shows nobody delivery.md, so the plan is said here (#350).
+            from refactory_dsh import delivery
 
-            if not args.fast:
-                # A gate answered up front shows nobody delivery.md, so the plan is said here (#350).
-                from refactory_dsh import delivery
-
-                values = mode.values()
-                knob_values = {name: values[name] for name in ("name", "brief", "target", "base", "refine", "worktree",
-                                                               "pr", "repo_owner", "repo_visibility")}
-                (delivery.announce if "gate_strategy" in verdicts else delivery.forget)(knob_values, workdir)
+            values = mode.values()
+            knob_values = {name: values[name] for name in ("name", "brief", "target", "base", "refine", "worktree",
+                                                           "pr", "repo_owner", "repo_visibility")}
+            (delivery.announce if "gate_strategy" in verdicts else delivery.forget)(knob_values, workdir)
 
             from refactory_dsh import narration
 

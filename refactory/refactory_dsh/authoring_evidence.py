@@ -474,8 +474,7 @@ def _requirement_shown(row: Any) -> Any:
     return row
 
 
-#: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`
-#: points at.
+#: The focused check's whole record, which `check_summary` points at.
 CHECK_RECORD = "focused-check.json"
 
 
@@ -1171,8 +1170,7 @@ def correction_audit_problems(ctx: Any, *, removed_sites: bool = False,
                               sites_from: str = AUDIT) -> list[str]:
     """Compute per-correction audit: check sites, reverts and scope.
 
-    Called from ``fast_ops.gate_qa`` and, in design, create and edit, from
-    ``design_ops.audit_corrections``.  Writes ``correction-audit.json`` with the
+    Called from ``design_ops.audit_corrections`` in design, create and edit.  Writes ``correction-audit.json`` with the
     per-clause results.  Returns a list of blocking messages.
 
     ``sites_from`` is the file whose rows name each correction's sites: the evidence map

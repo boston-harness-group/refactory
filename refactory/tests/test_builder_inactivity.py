@@ -22,7 +22,6 @@ import pytest
 
 from refactory_dsh import lowering, quiet_guard, workers
 from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.model import (DEFAULT_BACKSTOP_S, DEFAULT_INACTIVITY_S, NODE_DISPATCH_OVERHEAD_S, CompletionTimeout,
                                  DeclaredTimeout, DshModelClient)
 from refactory_dsh.node_retry import RETRY_EVENT, deliver, node_allowance_s
@@ -133,21 +132,15 @@ def test_a_timeout_retry_runs_on_inactivity(tmp_path):
     assert len(retried) == 1 and "timed out after" in retried[0]["summary"]
 
 
-@pytest.mark.parametrize("mode_class", [DesignMode, DesignFastMode])
-def test_the_builder_declares_the_hard_maximum_and_the_spine_outlasts_it(mode_class, tmp_path):
-    state = mode_class().state_dict()
+def test_the_builder_declares_the_hard_maximum_and_the_spine_outlasts_it(tmp_path):
+    state = DesignMode().state_dict()
     assert state["graph"]["nodes"]["emit"]["timeout_s"] == BUILDER_TIMEOUT_S == 14400
     workflow = lowering.to_workflow(state)
     lowered = workers.lower_workflow(workflow, tmp_path, DshModelClient().context(),
                                      lowering.node_declarations(state))
     emit = lowered.nodes["emit"]
-    # The session ends at the hard maximum (or sooner, on inactivity); the spine's command
-    # allows every attempt that maximum plus the dispatch overhead, so it never kills an
-    # active builder first.
-    attempts = 2 if mode_class is DesignMode else 1
-    assert emit.command_timeout_s >= attempts * BUILDER_TIMEOUT_S + NODE_DISPATCH_OVERHEAD_S
-    if mode_class is DesignMode:
-        assert node_allowance_s(BUILDER_TIMEOUT_S, BUILDER_RETRY) == 2 * BUILDER_TIMEOUT_S
+    assert emit.command_timeout_s >= 2 * BUILDER_TIMEOUT_S + NODE_DISPATCH_OVERHEAD_S
+    assert node_allowance_s(BUILDER_TIMEOUT_S, BUILDER_RETRY) == 2 * BUILDER_TIMEOUT_S
 
 
 

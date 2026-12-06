@@ -29,17 +29,14 @@ SPINE = "spine"
 WALKER = "walker"
 
 #: The authoring modes that work in a worktree of their target (#351).
-DESIGN_MODES = ("default_pack/design", "default_pack/design_fast")
+DESIGN_MODES = ("default_pack/design",)
 #: The one mode that builds a code graph for its research agents (`code_graph`).
 GRAPH_MODE = "default_pack/design"
-#: The flags that say how a design run is delivered (#350). design_fast, which has no
-#: approval gate, takes none of them.
+#: The flags that say how a design run is delivered (#350).
 DELIVERY_FLAGS: tuple[str, ...] = ("--no-pr", "--refine", "--review-comments", "--finish", "--items")
 #: The knob ``--attempts N`` sets on each authoring mode.
 ATTEMPTS = {
     "default_pack/design": "check_attempts", "default_pack/create": "check_attempts", "default_pack/edit": "check_attempts",
-    "default_pack/design_fast": "repair_attempts", "default_pack/create_fast": "repair_attempts",
-    "default_pack/edit_fast": "repair_attempts",
 }
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
@@ -66,36 +63,35 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def add_authoring_arguments(parser: argparse.ArgumentParser) -> None:
-    """What an authoring run (create, edit, design and their _fast variants) is told:
+    """What an authoring run (create, edit, design) is told:
     its name, check, attempts, and where it works and delivers."""
     from refactory_dsh import repo_change
 
     parser.add_argument("--name", default="", help="the package or artifact name (default: from what you said)")
     parser.add_argument("--check", default="",
-                        help="required for design; optional focused check for create_fast/edit_fast")
+                        help="required for design; optional focused check for create/edit")
     parser.add_argument(
         "--attempts", type=int, default=None, metavar="N",
-        help="an alias: --knob check_attempts=N for design, create and edit, "
-             "repair_attempts=N for their _fast variants",
+        help="an alias: --knob check_attempts=N for design, create and edit",
     )
     parser.add_argument("--repair-attempts", type=int, default=None,
-                        help="an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)")
+                        help="an alias: --knob repair_attempts=N, the repair limit (0..3)")
     parser.add_argument("--source-project", default="",
-                        help="design_fast only: copy this directory into the artifact directory and apply "
+                        help="design only: copy this directory into the artifact directory and apply "
                              "the change there, instead of working in a worktree")
     parser.add_argument("--target", default="", metavar="REPO",
-                        help="design and design_fast: the git repository to change; the run works in a "
+                        help="design: the git repository to change; the run works in a "
                              "worktree of it on its own branch (default: a new project in ~/refactory-projects)")
     parser.add_argument("--base", default="",
-                        help="design and design_fast: the commit, branch or tag to start from")
+                        help="design: the commit, branch or tag to start from")
     parser.add_argument("--no-worktree", action="store_true",
-                        help="design and design_fast: write the artifact under .factory/artifacts instead "
+                        help="design: write the artifact under .factory/artifacts instead "
                              "of a worktree")
     parser.add_argument("--setup", default="",
-                        help="design and design_fast: a command run in the worktree before each check, "
+                        help="design: a command run in the worktree before each check, "
                              "such as a build")
     parser.add_argument("--generate", default="",
-                        help="design and design_fast: " + repo_change.knobs()["generate"].description)
+                        help="design: " + repo_change.knobs()["generate"].description)
     parser.add_argument("--no-pr", action="store_true",
                         help="design only: keep the work on the run's local branch instead of opening a pull "
                              "request once the reviews pass")
@@ -273,17 +269,8 @@ def refusal(args: argparse.Namespace, mode_id: str | None, *, runtime: str, labe
             return (f"refactory: {flag} is for running a mode (`refactory ceo <package>/<mode> {flag} ...`); "
                     "an authoring run takes its brief as its intent and reads no items")
     if located and mode_id not in DESIGN_MODES:
-        return (f"refactory: {label} does not take {', '.join(located)}: only --mode design and "
-                "design_fast work in a worktree of their target")
-    if mode_id == "default_pack/design_fast":
-        delivered = [flag for flag in located if flag in DELIVERY_FLAGS]
-        if delivered:
-            return (f"refactory: {label} does not take {', '.join(delivered)}: it has no approval "
-                    "gate, so it opens no pull request, and its work stays on the run's branch")
-        placed = [flag for flag in located if flag in ("--target", "--base", "--setup", "--generate")]
-        if args.source_project and placed:
-            return (f"refactory: --source-project cannot take {', '.join(placed)}: it copies a directory "
-                    "into the artifact, and they place the run in a worktree of a repository instead")
+        return (f"refactory: {label} does not take {', '.join(located)}: only --mode design "
+                "works in a worktree of its target")
     return None
 
 
@@ -327,7 +314,7 @@ def knobs(args: argparse.Namespace, mode_id: str | None, *, brief: str | None = 
     if args.source_project:
         found.append(f"source_project={args.source_project}")
     if mode_id is None or mode_id in DESIGN_MODES:
-        found.extend(worktree_knobs(args, deliver=mode_id != "default_pack/design_fast"))
+        found.extend(worktree_knobs(args))
     # A mode run by its full name (`named`) is resolved later; design's own name still
     # gets design's graph settings.
     found.extend(graph_knobs(args, GRAPH_MODE if mode_id is None and named == GRAPH_MODE else mode_id))
@@ -340,9 +327,9 @@ def knobs(args: argparse.Namespace, mode_id: str | None, *, brief: str | None = 
 def graph_knobs(args: argparse.Namespace, mode_id: str | None) -> list[str]:
     """The code graph's knobs: the persistent settings, then ``--no-graph``.
 
-    Only design declares them (design_fast pops them), so the settings reach a design run
-    alone: a setting kept in the environment never breaks another mode. ``--no-graph`` is
-    also passed to a mode run by name, which refuses it by name if it has no such knob.
+    Only design declares them, so the settings reach a design run alone: a setting kept
+    in the environment never breaks another mode. ``--no-graph`` is also passed to a mode
+    run by name, which refuses it by name if it has no such knob.
     """
     found: list[str] = []
     if mode_id == GRAPH_MODE:

@@ -129,10 +129,9 @@ def test_check():
     # the node runs: an advisory finding must not produce a fact the node does not
     # declare, or the run ends -- the opposite of advisory.
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
 
     callers = [DesignMode().graph().nodes["check"], DesignMode().graph().nodes["gate_check"],
-               DesignFastMode().graph().nodes["focused_check"]]
+]
     record_text = (run_dir / "test-guardedness.json").read_text()
     for node in callers:
         (run_dir / "test-guardedness.json").write_text(record_text)

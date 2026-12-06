@@ -175,10 +175,8 @@ def test_design_and_create_keep_working_in_the_repository():
     """Design's prepare opens its pull request from the person's repository, at their
     request, so it declares no clone knob; built modes do."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
 
     assert repo_change.BRANCH_IN_TARGET not in DesignMode().declare()
-    assert repo_change.BRANCH_IN_TARGET not in DesignFastMode().declare()
     fix = registry.resolve(REPO_ROOT, "fix_pack/make_pass")[1]()
     assert fix.declare()[repo_change.BRANCH_IN_TARGET].default is False
 

@@ -5,8 +5,7 @@ repository they have checked out, the same idea again, a base other than HEAD, a
 attempt that fails its check and is redone, and a run with its worktree turned off.
 Then the edits an attempt makes (#330 I4): a small change to a long file, a retry that
 edits what the last attempt wrote, and an emission materialise cannot apply, which goes
-back to emit rather than ending the run. Last, design_fast, which takes the same steps
-(`repo_change`) and delivers nothing. A fake model answers; the git repositories, the
+back to emit rather than ending the run. A fake model answers; the git repositories, the
 worktrees, the check and the registry are real.
 """
 
@@ -1157,132 +1156,6 @@ def test_a_design_with_left_no_reason_is_advisory(tmp_path):
     assert "[left] without a reason" in ctx.facts["design_review_advisory"]
 
 
-def test_design_fast_changes_a_repository_in_a_worktree_and_delivers_nothing(repo, tmp_path):
-    """It works where design works, and its work stays on the run's branch: it has no gate to approve a PR."""
-    (repo / "app.py").write_text("print('mine, not committed')\n")
-    head = git(repo, "rev-parse", "HEAD")
-    # Passes only where app.py is as committed and the setup command has run: the worktree, prepared.
-    tool = ("import pathlib\nassert pathlib.Path('app.py').read_text() == \"print('app')\\n\"\n"
-            "assert pathlib.Path('built.txt').exists()\n")
-    model = FakeModel([FAST_RESEARCH, FAST_DESIGN, render({"tool.py": tool}), FAST_QA])
-    result = DesignFastMode().run(tmp_path / "run", model=model,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
-        "setup": "python -c \"open('built.txt', 'w').write('built')\""})
-    assert result.exit_ok, result.error
-    assert "a clone of the run's worktree at its last attempt" in model.prompts[2], \
-        "emit is told it works in a clone of the last attempt"
-    assert str(worktree.WRAPPER) in model.prompts[3], "focused QA is told how to run a command in the worktree"
-    assert (git(repo, "rev-parse", "HEAD"), (repo / "app.py").read_text()) == (head, "print('mine, not committed')\n")
-    payload = _report(tmp_path / "run")
-    assert (payload["target"], payload["base"]) == (str(repo.resolve()), head)
-    assert git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines() == ["app.py", "tool.py"]
-    assert "fast" in payload and payload["source_project"] is None
-    assert not (tmp_path / "run" / "delivery.json").exists() and not (tmp_path / "run" / "delivery.md").exists()
-    [entry] = projects.load()["projects"]
-    assert entry["runs"][-1]["status"] == "succeeded"
-
-
-def test_design_fast_with_no_target_starts_a_new_project(tmp_path):
-    result = _fast(tmp_path / "run", render({"tool.py": "print('built')\n"}))
-    assert result.exit_ok, result.error
-    project = (projects_dir() / NAME).resolve()
-    payload = _report(tmp_path / "run")
-    assert payload["target"] == str(project)
-    assert git(project, "ls-tree", "--name-only", payload["branch"]) == "tool.py"
-
-
-def test_design_fast_edits_its_last_attempt_and_reviews_the_whole_branch(tmp_path):
-    """A repair is the next commit, made with an edit, and focused QA is shown every file the branch changes."""
-    failing = render({"tool.py": "raise SystemExit(1)\n", "helper.py": "x = 1\n"})
-    fixed = _edit("tool.py", ("raise SystemExit(1)\n", "print('fixed')\n"))
-    result = _fast(tmp_path / "run", failing, fixed)
-    assert result.exit_ok, result.error
-    payload = _report(tmp_path / "run")
-    project = Path(payload["target"])
-    assert git(project, "rev-list", "--count", f"{payload['base']}..{payload['branch']}") == "2"
-    assert git(project, "show", f"{payload['branch']}:tool.py") == "print('fixed')"
-    assert json.loads(result.facts["review_files"]) == ["helper.py", "tool.py"]
-    assert payload["fast"]["repairs_used"] == 1
-
-
-def test_design_fast_sends_an_emission_it_cannot_apply_back_to_emit(tmp_path):
-    """A refused emission does not spend a repair attempt; the gate's iteration limit bounds retries.
-
-    The builder's file holds text copied from a truncated read: the derived emission
-    carries it, and materialise refuses it as it refused the block.
-    """
-    truncated = "===FILE: tool.py===\nx = 1  # ... (line truncated to 2000 chars)\n"
-    result = _fast(tmp_path / "run", truncated, render({"tool.py": "print('whole')\n"}), refused=1)
-    assert result.exit_ok, result.error
-    # The feedback reaches emit through the repair_feedback fact, not through repair.txt.
-    assert result.facts.get("repair_feedback") and "cut text short" in result.facts["repair_feedback"]
-    # A refused emission does not spend a repair attempt.
-    assert _report(tmp_path / "run")["fast"]["repairs_used"] == 0
-
-
-def test_design_fast_with_its_worktree_off_keeps_its_own_copy_and_makes_no_worktree(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
-    result = _fast(tmp_path / "run", "===FILE: tool.py===\nx = 1\n", knobs={"worktree": False})
-    assert result.exit_ok, result.error
-    assert result.facts["artifact"] == str((tmp_path / "project" / repo_change.ARTIFACTS / NAME).resolve())
-    assert not worktree.root().exists() and projects.load()["projects"] == []
-
-
-def test_design_fast_copies_a_source_project_and_refuses_a_target_with_it(repo, tmp_path, monkeypatch):
-    """`source_project` is the other way to start from existing code, so a run takes one of the two."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
-    truncated = "===FILE: tool.py===\nx = 1  # ... (line truncated to 2000 chars)\n"
-    copied = _fast(tmp_path / "run", truncated, "===FILE: tool.py===\nx = 1\n", refused=1,
-                   source_project=str(repo))
-    assert copied.exit_ok, copied.error
-    assert "cut text short" in str(copied.facts.get("repair_feedback", "")), "a refusal is reported here too"
-    assert sorted(path.name for path in Path(copied.facts["artifact"]).iterdir()) == ["app.py", "tool.py"]
-    assert not worktree.root().exists()
-    refused = _fast(tmp_path / "both", source_project=str(repo), target=str(repo))
-    assert not refused.exit_ok
-    assert "source_project copies a directory into the artifact, and target" in str(refused.error)
-
-
-def test_design_fast_refuses_to_follow_up_a_pull_request(tmp_path):
-    """Following one up updates it, and design_fast delivers nothing, so it is refused, not ignored."""
-    result = _fast(tmp_path / "run", refine="acme/app#3")
-    assert not result.exit_ok and "design_fast delivers nothing" in str(result.error)
-
-
-def test_design_fast_without_verdict_stops_at_gate(tmp_path):
-    """An interactive run (no upfront gate_strategy verdict) stops at the approval gate."""
-    model = FakeModel([FAST_RESEARCH, FAST_DESIGN])
-    result = DesignFastMode().run(
-        tmp_path / "run", model=model,
-        task={"name": NAME, "brief": "a tool", "check": "python tool.py"})
-    assert result.gate_stop == "gate_strategy"
-
-
-def test_the_direct_entry_point_passes_the_worktree_flags_to_design_fast(monkeypatch, tmp_path, capsys):
-    from refactory_dsh import design
-
-    seen: dict = {}
-
-    def run(self, workdir, **kwargs):
-        seen.update(knobs=self.values(), task=kwargs["task"])
-        return nn.RunResult(exit_ok=True, facts={})
-
-    monkeypatch.setattr(DesignFastMode, "run", run)
-    # The walker profile check needs a headless profile; create one under a
-    # fake DSH home so the test does not depend on the real ~/.dsh directory.
-    _fake_dsh = tmp_path / "fake_dsh"
-    (_fake_dsh / "profiles" / "headless").mkdir(parents=True)
-    (_fake_dsh / "profiles" / "headless" / "package.json").write_text("{}")
-    monkeypatch.setattr("refactory_dsh.dsh_profile.model_home", lambda home=None: _fake_dsh)
-    monkeypatch.chdir(tmp_path)
-    assert design.main(["--name", NAME, "--brief", "b", "--check", "true", "--fast", "--no-worktree"]) == 0
-    assert seen["knobs"]["worktree"] is False
-    with pytest.raises(SystemExit) as refused:
-        design.main(["--name", NAME, "--brief", "b", "--check", "true", "--fast", "--no-pr"])
-    assert refused.value.code == 2 and "--fast does not take --no-pr" in capsys.readouterr().err
-
-
 def test_ceo_passes_the_worktree_flags_to_design_and_refuses_them_where_they_cannot_apply(
         monkeypatch, tmp_path, capsys):
     seen: list[list[str]] = []
@@ -1293,20 +1166,13 @@ def test_ceo_passes_the_worktree_flags_to_design_and_refuses_them_where_they_can
     assert {f"target={tmp_path.resolve()}", "base=v1", "setup=make", "generate=make"} <= set(seen[0])
     assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree"]) == 0
     assert "worktree=0" in seen[1]
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--target", ".",
-                     "--setup", "make", "--generate", "make"]) == 0
-    assert {f"target={tmp_path.resolve()}", "setup=make", "generate=make"} <= set(seen[2]), "design_fast takes them too"
-    for refused in (["--mode", "create", "--single", "--target", "."], ["--no-worktree", "--target", "."],
-                    ["--mode", "design_fast", "--source-project", ".", "--target", "."],
-                    ["--mode", "design_fast", "--source-project", ".", "--generate", "make"]):
+    for refused in (["--mode", "create", "--single", "--target", "."], ["--no-worktree", "--target", "."]):
         assert cli.main(["ceo", "a tool", "--check", "true", *refused]) == 2
     err = capsys.readouterr().err
     assert "does not take --target" in err and "--no-worktree cannot take --target" in err
-    assert "--source-project cannot take --target" in err
-    assert "--source-project cannot take --generate" in err
-    assert len(seen) == 3, "a refused flag forwards nothing"
+    assert len(seen) == 2, "a refused flag forwards nothing"
     assert cli.main(["ceo", "default_pack/design", "--target", "."]) == 0
-    assert f"target={tmp_path.resolve()}" in seen[3], "a named mode takes them as knobs"
+    assert f"target={tmp_path.resolve()}" in seen[2], "a named mode takes them as knobs"
 
 
 def test_the_console_design_verb_takes_a_target_too(monkeypatch, tmp_path):

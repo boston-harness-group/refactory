@@ -1458,7 +1458,7 @@ def test_the_spine_launcher_refuses_an_old_claude_code_before_the_run_directory_
     monkeypatch.setattr(dsh_profile, 'require', lambda **kw: None)
     workdir = tmp_path / 'the-run'
     with pytest.raises(ValueError, match=r'Claude Code 2\.1\.263 .*model claude-opus-5-5'):
-        interactive.run('default_pack/design_fast', workdir=workdir, worker_backend='claude_code',
+        interactive.run('default_pack/design', workdir=workdir, worker_backend='claude_code',
                         model='claude-opus-5-5', claude_executable=str(_fake_claude(tmp_path, '2.1.263')))
     assert not workdir.exists()
 
@@ -1525,7 +1525,7 @@ def test_the_console_open_path_refuses_an_old_claude_code_in_prepare(tmp_path):
     from refactory_dsh import interactive
     workdir = tmp_path / 'the-run'
     with pytest.raises(ValueError, match=r'Claude Code 2\.1\.263 .*model claude-opus-5-5'):
-        interactive.prepare('default_pack/design_fast', workdir=workdir, model_context={
+        interactive.prepare('default_pack/design', workdir=workdir, model_context={
             'worker_backend': 'claude_code', 'model': 'claude-opus-5-5',
             'claude_executable': str(_fake_claude(tmp_path, '2.1.263'))})
     assert not workdir.exists()

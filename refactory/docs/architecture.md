@@ -588,8 +588,7 @@ outer-loop evaluations):
   and traceback.
 
 - **Budget readers with None.** Under `enable_recovery`, ops get no
-  `ctx.budget`. Readers: `fast_ops.py:111,226,307,573` (skip budget check);
-  `base_check.py:425,582,721` (skip budget-clamped timeout);
+  `ctx.budget`. Readers: `base_check.py:425,582,721` (skip budget-clamped timeout);
   `repo_change.py:1095,1148` (skip budget check); `delivery.py:1426` (skip
   budget check); `design_ops.py:636` (skip budget check);
   `create_ops.py:1592` (skip budget check).
@@ -800,11 +799,7 @@ gave, or existing behaviour, and with `[non-core]` otherwise: extra tests, docs,
 cases beyond the asks, refactors and style. An untagged finding, or one whose tag is
 anywhere but the end of its first line, is core, so a missing or misplaced tag never
 lets a core defect through; a finding one reviewer calls core is core even if another
-calls it non-core. A fast-mode check of something non-core that fails names itself
-with the tag. In the fast modes (`fast_ops.gate_qa`) only a core defect sends the build
-back; the round's non-core findings ride along in the same feedback, for the builder to
-fix if it is cheap, and a round whose findings are all non-core proceeds without
-spending a review attempt. In design, create and edit the QA judge and Overwatch decide
+calls it non-core. The QA judge and Overwatch decide
 (above), and the findings they let through are recorded the same way. The findings a gate proceeded with are
 the run's **follow-ups**: `reviews/follow-ups.json` and `reviews/follow-ups.md` list
 them, `reviews/finding-sources.json` gives each finding its `class` and the fate
@@ -860,8 +855,8 @@ is a declaration rather than a special case in the library:
   `refactory_dsh`, because a mode that writes a package needs the validator and the
   registry. A package may name any importable ops module. Where a design run works,
   and how its change lands and is checked, is `repo_change`'s, which any mode that
-  changes a repository attaches (`fix_pack` is one); design and design_fast are two
-  such modes, not special cases of the engine.
+  changes a repository attaches (`fix_pack` is one); design is one
+  such mode, not a special case of the engine.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds
@@ -916,8 +911,8 @@ is a declaration rather than a special case in the library:
   The `branch_in_target` knob (off by default) puts the run's branch and worktree in the
   repository instead, as before C40; it then also writes the repository's config once,
   `[extensions] worktreeConfig = true` (`git_hooks._isolate_hooks`), to give the run's
-  worktree hooks of its own, as design's runs do. Design and design_fast's prepare,
-  which deliver a pull request from the person's repository at their request, and
+  worktree hooks of its own, as design's runs do. Design's prepare,
+  which delivers a pull request from the person's repository at their request, and
   create's own scratch repository, keep working in the repository
   (`locate(..., clone_git_target=False)`); they declare no such knob.
 

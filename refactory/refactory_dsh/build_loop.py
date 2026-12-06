@@ -169,7 +169,7 @@ TEST_REVIEW_RULES = (
 )
 
 #: Where design mode's builder works (`workspace.py`): a prepared clone of the last
-#: attempt, whose diff the runtime writes into emit.txt. design_fast's builder too.
+#: attempt, whose diff the runtime writes into emit.txt.
 BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 
 #: The must-do checklist every builder sees first, before the detailed rules. It names the
@@ -208,14 +208,10 @@ _WORKSPACE_OPENING = (
     "since the last attempt; the run's base commit is {{base}}.\n"
     "Change existing files with targeted edits (`edit`), not by rewriting the whole file.\n"
 )
-#: A full mode's builder (design, create, edit) may ask subagents for short analysis.
+#: The builder (design, create, edit) may ask subagents for short analysis.
 WORKSPACE_INTRO = _WORKSPACE_OPENING + (
     "Make the edits in this session; use subagents only for short, read-only analysis in "
     "parallel.\n"
-)
-#: A fast mode's builder (`fast.py`) works alone: one coder, then one focused QA.
-WORKSPACE_INTRO_FAST = _WORKSPACE_OPENING + (
-    "Make the edits in this session yourself; do not delegate to or launch subagents.\n"
 )
 
 #: The briefing's close, every builder's: when to stop, and what its answer is.
@@ -233,8 +229,6 @@ WORKSPACE_BRIEFING = WORKSPACE_INTRO + TEST_SCOPE + (
     "Run the brief's own example or CLI path there too.\n"
     f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is stopped.\n"
 ) + WORKSPACE_STOP
-WORKSPACE_BRIEFING_FAST = WORKSPACE_BRIEFING.replace(WORKSPACE_INTRO, WORKSPACE_INTRO_FAST)
-assert WORKSPACE_BRIEFING_FAST != WORKSPACE_BRIEFING
 
 ACCEPTANCE_BASELINE = (
     "Acceptance baseline: the original brief and explicit user steering, then any "

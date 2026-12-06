@@ -251,14 +251,11 @@ def test_the_readme_outline_states_how_to_run_it_and_where_results_land():
     """The builder's README outline (`create.README_OUTLINE`, in create's and edit's
     builder prompts and their fast variants'): run from the project folder, the run folder
     its results land in, and a run command the CLI parses."""
-    from refactory_dsh.fast import CreateFastMode
 
     outline = create.README_OUTLINE
     assert "From the project folder, or any folder inside it" in outline
     assert "`.factory/interactive/{{name}}-<mode>/`" in outline
-    for prompt in (create.CREATE_EMIT_PROMPT,
-                   CreateFastMode().graph().nodes["emit"].prompt_template):
-        assert outline in prompt
+    assert outline in create.CREATE_EMIT_PROMPT
     assert "where a run's results land" in create.BUILT_TOOL_REVIEW
 
 

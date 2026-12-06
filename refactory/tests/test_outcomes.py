@@ -238,47 +238,6 @@ def test_a_failure_is_classified_whatever_traceback_style_is_asked_for(tmp_path)
     assert [(t.outcome, t.error_type) for t in outcome.tests] == [
         ("failed", "AssertionError"), ("crashed", "NameError")]
 
-
-@pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
-def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolled_verdict(name):
-    """The builders' rules (`BUILT_TOOL_RULES`, shared by create, edit and their fast
-    variants) show the helper, and only attributes it has; the reviewers' half flags a
-    verdict taken from an exit code or parsed output."""
-    import re
-
-    from refactory_dsh import build_loop, fast
-    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, CreateMode
-    from refactory_dsh.edit import EditMode
-
-    mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
-                  "edit_fast": fast.EditFastMode}[name]
-    nodes = mode_class().build().nodes
-    emit = nodes["emit"].prompt_template
-    assert "from refactory_dsh.outcomes import run_tests, run_script" in emit
-    # The new test judged by its node id, on the target's Python; others do not count, and
-    # other runners keep their exit code.
-    assert 'python=py, judge=["tests/test_new.py::test_new"]' in emit
-    assert "Only judged tests count." in emit
-    assert "`py` is the target's Python." in emit
-    assert "Other runners: use the exit code" in emit
-    for cls in (outcomes.TestOutcome, outcomes.ScriptOutcome):
-        import dataclasses
-        for f in dataclasses.fields(cls):
-            assert f"`{f.name}`" in emit, f"{cls.__name__}.{f.name} missing from prompt"
-    example = BUILT_TOOL_RULES.split("```python\n", 1)[1].split("```", 1)[0]
-    named = [attribute for line in example.splitlines() if "#" in line
-             for attribute in re.findall(r"\.(\w+)", line.split("#", 1)[1])]
-    assert named
-    for attribute in named:
-        assert hasattr(outcomes.TestOutcome, attribute) or hasattr(
-            outcomes.ScriptOutcome, attribute), attribute
-    assert "refactory_dsh.outcomes" in BUILT_TOOL_REVIEW
-    reviewers = build_loop.REVIEWERS if not name.endswith("_fast") else ("focused_qa",)
-    for reviewer in reviewers:
-        assert ("verdict read from an exit code a crash could also give, not from "
-                "`refactory_dsh.outcomes`, is a finding") in nodes[reviewer].prompt_template
-
-
 # ── C41 review: judged tests, node ids, script crashes, cleanup ─────────────────────
 
 

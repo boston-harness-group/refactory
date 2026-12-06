@@ -8,7 +8,8 @@ import pytest
 
 from refactory_dsh import interactive, lowering
 from refactory_dsh.budgets import RunBudget
-from refactory_dsh.fast import CreateFastMode, DesignFastMode
+from refactory_dsh.create import CreateMode
+from refactory_dsh.design import DesignMode
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -44,25 +45,22 @@ def test_fresh_invocation_archives_old_budget_and_workers(tmp_path):
 
 
 def test_final_validation_role_survives_lowering_and_worker_bridge(tmp_path):
-    for cls, node in ((CreateFastMode, "focused_check"), (DesignFastMode, "focused_check")):
+    for cls, node in ((CreateMode, "check"), (DesignMode, "check")):
         workflow = lowering.to_workflow(cls().state_dict())
         assert workflow.to_dict()["nodes"][node]["resource_role"] == "final_validation"
         assert lowering.node_declarations(cls().state_dict())[node]["resource_role"] == "final_validation"
-    interactive.prepare("default_pack/design_fast", workdir=tmp_path, project=PROJECT,
+    interactive.prepare("default_pack/design", workdir=tmp_path, project=PROJECT,
                         resource_limits={"max_elapsed_s": 60, "validation_reserve_s": 10})
-    graph = json.loads((tmp_path / "graphs/default_pack-design_fast.graph.json").read_text())
-    assert graph["nodes"]["focused_check"]["resource_role"] == "final_validation"
+    graph = json.loads((tmp_path / "graphs/default_pack-design.graph.json").read_text())
+    assert graph["nodes"]["check"]["resource_role"] == "final_validation"
     assert graph["nodes"]["emit"]["resource_role"] == "work"
-    assert graph["nodes"]["focused_qa"]["resource_role"] == "final_validation"
-    assert graph["nodes"]["focused_qa"]["_type"] == "AgentNode"
-    assert graph["nodes"]["focused_qa"]["dispatch_command"]
 
 
 def test_resource_phase_is_optional_serializable_and_independent_of_routing():
     from refactory_dsh.nn import Graph, Node
     from refactory_dsh.ir import Workflow
 
-    legacy = Node("legacy", "op", call="refactory_dsh.fast_ops:report_artifact")
+    legacy = Node("legacy", "op", call="refactory_dsh.create_ops:report_created")
     assert "resource_role" not in legacy.to_state()
     assert Node.from_state(legacy.to_state()).to_state() == legacy.to_state()
     assert legacy.resource_phase is None

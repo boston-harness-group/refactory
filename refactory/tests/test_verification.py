@@ -12,7 +12,6 @@ import pytest
 
 from refactory_dsh import nn
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.verification import VERIFICATION_METHODS, VERIFIER_PROMPT
 
 
@@ -77,7 +76,6 @@ def test_verifier_not_in_planning_steps():
 def test_the_verifier_never_gets_a_round_of_its_own():
     # No gate counts verifier rounds, because there are none to count.
     assert "verification_advisory_used" not in DesignMode().build().nodes["gate_judges"].produces
-    assert "verification_advisory_used" not in DesignFastMode().build().nodes["gate_qa"].produces
 
 
 def test_gate_judges_max_iterations_raised():
@@ -132,9 +130,6 @@ def test_reviewer_independence():
         assert "reviews/verification.md" not in node.prompt_template, (
             f"{name} prompt mentions verification.md")
 
-    fast_graph = DesignFastMode().build()
-    fqa = fast_graph.nodes["focused_qa"]
-    assert "reviews/verification.md" not in fqa.reads, "focused_qa reads verification.md"
 
 
 # ── scripted run tests ────────────────────────────────────────────────────
@@ -258,50 +253,3 @@ class _CrashingModel:
 
 
 _VERIFIER_MARK = "design.md is in the run directory. Do NOT read it"
-
-
-def test_verification_pass_proceeds_fast_mode(tmp_path, monkeypatch):
-    """A PASS verdict in fast mode proceeds to report."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
-    FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
-                                                         "status": "pass", "evidence": "exit 0"}],
-                          "findings": [], "not_run": []})
-    VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
-    answers = [FAST_RESEARCH, FAST_DESIGN, render({"tool.py": "print('built')\n"}),
-               FAST_QA, VERIFICATION_PASS]
-    result = DesignFastMode().run(
-        tmp_path / "run", model=FakeModel(answers),
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "verify_fast_pass", "brief": "a tool", "check": "python tool.py"},
-    )
-    assert result.exit_ok, result.error
-
-
-def test_fast_mode_failing_check_routes_through_gate_check(tmp_path, monkeypatch):
-    """A failing check routes through gate_check, not through the verifier."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, render
-    FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
-                                                         "status": "pass", "evidence": "exit 0"}],
-                          "findings": [], "not_run": []})
-    VERIFICATION_PASS = "No blocking findings.\n\nVERDICT: PASS"
-    answers = [
-        FAST_RESEARCH, FAST_DESIGN,
-        render({"tool.py": "import sys; sys.exit(1)\n"}),   # check fails
-        # gate_check routes to _repair (no verifier runs yet)
-        render({"tool.py": "print('fixed')\n"}),             # second emit
-        FAST_QA, VERIFICATION_PASS,
-    ]
-    mode = DesignFastMode()
-    state = mode.state_dict()
-    state["knobs"]["repair_attempts"]["value"] = 2
-    mode.load_state_dict(state)
-    model = FakeModel(answers)
-    result = mode.run(
-        tmp_path / "run", model=model,
-        verdicts={"gate_strategy": "proceed"},
-        task={"name": "check_fail_fast", "brief": "a tool", "check": "python tool.py"},
-    )
-    assert result.exit_ok, result.error
-    assert int(result.facts.get("repairs_used", 0)) >= 1, "a repair must have been spent"

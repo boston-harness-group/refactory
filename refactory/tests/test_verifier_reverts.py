@@ -11,7 +11,6 @@ from refactory_dsh import design_ops, judges
 from refactory_dsh.design import (
     DesignMode, TIMEOUT_RETRY, prepare_check_iterations,
 )
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.verification import DESIGN_VERIFIER_TIMEOUT_S
 
 
@@ -50,16 +49,10 @@ def test_a_check_finding_the_judge_keeps_blocks():
 
 
 def test_site_revert_fixups_knob_removed():
-    """DesignMode.declare() has no site_revert_fixups key;
-    DesignFastMode.declare() does not pop it.
-    """
+    """DesignMode.declare() has no site_revert_fixups key."""
     design_knobs = DesignMode.declare()
     assert "site_revert_fixups" not in design_knobs, \
         "site_revert_fixups knob must be removed from DesignMode"
-
-    fast_knobs = DesignFastMode.declare()
-    assert "site_revert_fixups" not in fast_knobs, \
-        "site_revert_fixups must not appear in DesignFastMode either"
 
     # The iteration formula changes from 54 to 45 with defaults
     result = prepare_check_iterations({})

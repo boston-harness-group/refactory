@@ -23,7 +23,6 @@ def prepare_run(
     runtime: str,
     command: str,
     resume_command: str,
-    fast: bool = False,
     worker_backend: str = "",
     resource_limits: dict[str, Any] | None = None,
     project: Path | None = None,
@@ -90,7 +89,7 @@ def prepare_run(
         # The supervisor's fragment (`supervisor._build_owner_argv`), on the spine only: a
         # walked run has no supervisor, and its main's `--resume` takes the run directory.
         **({"owner_argv": list(owner_argv)} if owner_argv is not None else {}),
-        "fast": fast,
+        "fast": False,
         "project": str(Path(project).resolve()) if project else None,
         "knobs": list(knobs or []),
         "model_context": dict(model_context or {}),
@@ -186,26 +185,22 @@ def saved_run_config(workdir: Path) -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
-def resume_walked(workdir: Path, family: str, modes: tuple[type, type], *, model: Any,
+def resume_walked(workdir: Path, family: str, mode_class: type, *, model: Any,
                   acknowledge_failure: bool = False, resource_limits: dict[str, Any] | None = None,
                   **kwargs: Any) -> tuple[type, Any]:
     """Continue a walked run, validated as the spine validates its own (dm-160).
 
-    ``modes`` are the main's full mode and its ``_fast`` variant; the run's
-    ``run-config.json`` says which it was. Under the run's ownership lock: with
-    ``acknowledge_failure``, what the stopped boundary cannot vouch for is set aside
-    first (`recovery.acknowledge_walked`); then `recovery.prepare_walked` refuses what
-    the spine's resume refuses, and the run goes on from its progress record. Returns
-    the mode class that ran it and its result.
+    Under the run's ownership lock: with ``acknowledge_failure``, what the stopped
+    boundary cannot vouch for is set aside first (`recovery.acknowledge_walked`);
+    then `recovery.prepare_walked` refuses what the spine's resume refuses, and the
+    run goes on from its progress record. Returns the mode class that ran it and its
+    result.
     """
     from refactory_dsh import recovery
     from refactory_dsh.run_ownership import ownership
 
     workdir = Path(workdir)
-    fast = bool(saved_run_config(workdir).get("fast"))
-    full, quick = modes
-    mode_class = quick if fast else full
-    mode_id = f"default_pack/{family}{'_fast' if fast else ''}"
+    mode_id = f"default_pack/{family}"
     with ownership(workdir):
         if acknowledge_failure:
             recovery.acknowledge_walked(workdir, mode_id)

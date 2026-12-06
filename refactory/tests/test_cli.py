@@ -349,9 +349,7 @@ def test_check_name_rejects_uppercase_and_spaces():
 
 @pytest.mark.parametrize("mode,extra_flags", [
     ("create", ["--single"]),
-    ("create_fast", ["--single"]),
     ("edit", ["--revise", "pkg/mode", "--check", "true"]),
-    ("edit_fast", ["--revise", "pkg/mode", "--check", "true"]),
 ])
 def test_ceo_refuses_an_invalid_package_name_before_any_work(mode, extra_flags, monkeypatch, capsys):
     """An uppercase or space-carrying name is rejected before any model call."""

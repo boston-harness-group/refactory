@@ -237,9 +237,7 @@ def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
     from refactory_dsh.interactive import _is_package_authoring, _knob_value
 
     assert _is_package_authoring("default_pack/create")
-    assert _is_package_authoring("default_pack/create_fast")
     assert _is_package_authoring("default_pack/edit")
-    assert _is_package_authoring("default_pack/edit_fast")
     assert not _is_package_authoring("default_pack/design")
     assert not _is_package_authoring("circle_packing/adaptive")
 

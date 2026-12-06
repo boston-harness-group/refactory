@@ -300,9 +300,7 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
     from the clone's diff (`workspace.py`). So the block grammar (`emit_scope`), "write
     nothing but emit.txt" and the probe instruction are gone from its prompt, and its
     checklist reverts nothing: the check and the correction audit do (owner, 2026-11-30)."""
-    from refactory_dsh.fast import DesignFastMode
-
-    for mode in (DesignMode(), DesignFastMode()):
+    for mode in (DesignMode(),):
         node = mode.build().nodes["emit"]
         prompt = node.prompt_template
         assert node.workspace == {"kind": "clone", "of": "attempt", "collect": "diff"}

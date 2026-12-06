@@ -306,8 +306,7 @@ def is_workspace_clone(path: Path) -> bool:
 
     A seeded clone (`_prepare_detached`, a run without a worktree) has no target and is
     not one. No package-building run gets one: `create_ops.prepare_create` opens the run's
-    worktree with ``in_worktree=True`` always (for create, edit and their fast variants,
-    whose prepare is `fast_ops.prepare_package` over it), and `package_delivery._kept`
+    worktree with ``in_worktree=True`` always (for create and edit), and `package_delivery._kept`
     refuses an install without a worktree (`worktree.require_current`)."""
     path = Path(path)
     return (path.name == "repo" and (path / ".git").exists()

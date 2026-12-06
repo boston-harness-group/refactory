@@ -769,7 +769,7 @@ def test_an_explicit_knob_wins_over_the_settings(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode_id, mode_class", [
     ("default_pack/design", "refactory_dsh.design:DesignMode"),
-    ("default_pack/design_fast", "refactory_dsh.fast:DesignFastMode")])
+])
 def test_every_graph_knob_a_run_is_given_is_declared(tmp_path, monkeypatch, mode_id, mode_class):
     """A setting kept in the shell or the project file must never break a mode that has no graph."""
     import importlib
@@ -782,8 +782,6 @@ def test_every_graph_knob_a_run_is_given_is_declared(tmp_path, monkeypatch, mode
     declared = set(getattr(importlib.import_module(module), name)().knob_names())
     given = {pair.split("=", 1)[0] for pair in run_flags.knobs(_flags(), mode_id)}
     assert {k for k in given if k.startswith("code_graph")} <= declared
-    if mode_id.endswith("design_fast"):
-        assert not any(k.startswith("code_graph") for k in given)
 
 
 def test_design_run_by_its_full_name_gets_the_settings(tmp_path, monkeypatch):
@@ -794,15 +792,6 @@ def test_design_run_by_its_full_name_gets_the_settings(tmp_path, monkeypatch):
     assert not any(k.startswith("code_graph_timeout") for k in
                    run_flags.knobs(_flags(), None, named="counting_pack/fixed_step"))
     assert "code_graph=0" in run_flags.knobs(_flags("--no-graph"), None, named="counting_pack/fixed_step")
-
-
-def test_design_fast_refuses_no_graph():
-    from refactory_dsh import run_flags
-    problem = run_flags.refusal(_flags("--no-graph"), "default_pack/design_fast",
-                                runtime=run_flags.WALKER, label="--fast")
-    assert problem and "--no-graph" in problem
-    assert run_flags.refusal(_flags("--no-graph"), "default_pack/design", runtime=run_flags.WALKER) is None
-
 
 def test_graph_absent_op_prompts_have_no_graph_paragraph(tmp_path):
     run, model = _design_run_with_knobs(

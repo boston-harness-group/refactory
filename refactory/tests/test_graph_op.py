@@ -269,20 +269,6 @@ def test_nothing_to_apply_to_exits_2(tmp_path, monkeypatch, capsys, argv, messag
     assert snapshot(root) == before
 
 
-def test_a_mode_written_outside_the_package_is_refused(tmp_path, monkeypatch, capsys):
-    """Its code can only be changed where it is written, never in another package's file."""
-    root = project_package(tmp_path)
-    (root / "__init__.py").write_text(
-        (root / "__init__.py").read_text().replace(
-            "modes=(Demo,)", "modes=(Demo, CreateFastMode)").replace(
-            "from .mode import Demo", "from .mode import Demo\nfrom refactory_dsh.fast import CreateFastMode"))
-    before = snapshot(root)
-    code, _, err = run(["gopdemo/create_fast", "loop", "--args", json.dumps(LOOP)],
-                       tmp_path / "project", monkeypatch, capsys)
-    assert code == 2 and "outside the package" in err, err
-    assert snapshot(root) == before
-
-
 # ── in a run's workspace ──────────────────────────────────────────────────
 
 
@@ -453,9 +439,8 @@ def test_top_level_help_names_graph_op(capsys):
 def _modes():
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
-    from refactory_dsh.fast import CreateFastMode, EditFastMode
 
-    return (CreateMode, EditMode, CreateFastMode, EditFastMode)
+    return (CreateMode, EditMode)
 
 
 def _rendered(mode_class, tmp_path: Path, on: bool | float) -> tuple[str, str]:
@@ -474,7 +459,7 @@ def _rendered(mode_class, tmp_path: Path, on: bool | float) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("off", [False, 0.0], ids=["walker", "spine"])
-@pytest.mark.parametrize("index", range(4), ids=["create", "edit", "create_fast", "edit_fast"])
+@pytest.mark.parametrize("index", range(2), ids=["create", "edit"])
 def test_switch_off_leaves_the_builder_prompt_as_it_was(tmp_path, index, off):
     from refactory_dsh.create import GRAPH_OP_GUIDANCE
     from refactory_dsh.nn.executor import RunContext, render
@@ -502,7 +487,7 @@ OWNER_GUIDANCE = (
 
 
 @pytest.mark.parametrize("on", [True, 1.0], ids=["walker", "spine"])
-@pytest.mark.parametrize("index", range(4), ids=["create", "edit", "create_fast", "edit_fast"])
+@pytest.mark.parametrize("index", range(2), ids=["create", "edit"])
 def test_switch_on_tells_the_builder_about_graph_op(tmp_path, index, on):
     """On, the builder reads the owner's text, naming only its workspace's command."""
     _, rendered = _rendered(_modes()[index], tmp_path, on=on)

@@ -8,35 +8,25 @@ from refactory_dsh import authoring_evidence as evidence, create_ops, nn, sandbo
 from refactory_dsh.agent_delivery import begin, finish
 from refactory_dsh.create import CreateMode
 from refactory_dsh.edit import EditMode
-from refactory_dsh.fast import CreateFastMode, EditFastMode
 from refactory_dsh.steering import Ledger
-from tests_support import FAST_RESEARCH, FAST_DESIGN, FakeModel, create_script, good_files, render
-from test_fast_modes import PLAN, QA_PASS
-
-FAST_FRONT = [FAST_RESEARCH, FAST_DESIGN]
+from tests_support import FakeModel, create_script, good_files, render
 
 
 #: A design run plans its delivery by asking gh for its login, so it asks the fake (dm-271).
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-@pytest.mark.parametrize("cls", [CreateMode, EditMode, CreateFastMode, EditFastMode])
+@pytest.mark.parametrize("cls", [CreateMode, EditMode])
 def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cls):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     name = "repair_probe"
     good = good_files(name)
     bad = {**good, "ops.py": good["ops.py"].replace('target = int(ctx.knob("target", 3))',
                                                            'raise ValueError("deliberate runtime defect")')}
-    is_fast = cls in (CreateFastMode, EditFastMode)
-    answers = (FAST_FRONT if cls is CreateFastMode else []) + [render(bad), render(good), QA_PASS]
-    if not is_fast:
-        # On design's build loop the run's self-check runs the package on the brief's
-        # samples before any review (`design_ops._package_self_check`): the failing attempt
-        # goes back to the builder as a fix-up, and only the fixed one is reviewed.
-        from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS
-        reviews = [*REVIEW_ANSWERS[:2]]
-        answers = [*create_script(name, [])[:3], render(bad), render(good), *reviews,
-                   OVERWATCH_PASS]
+    from tests_support import OVERWATCH_PASS, REVIEW_ANSWERS
+    reviews = [*REVIEW_ANSWERS[:2]]
+    answers = [*create_script(name, [])[:3], render(bad), render(good), *reviews,
+               OVERWATCH_PASS]
     client = FakeModel(answers)
     mode = cls()
     state = mode.state_dict()
@@ -45,8 +35,6 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     run = mode.run(tmp_path / "run", task={"name": name, "brief": "Count to the target"},
                    model=client, verdicts={"gate_strategy": "proceed"})
     assert run.exit_ok, run.error
-    # Verify smoke ran at least twice (once for the bad code, once for the good)
-    # by inspecting the validation-history entries' distinct workdirs.
     smoke_workdirs = {row["validation"]["smoke"]["workdir"] for row in
                       (json.loads(p.read_text()) for p in
                        (tmp_path / "run/.refactory/validation-history").glob("*/authoring-evidence.json"))
@@ -64,41 +52,15 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     review_prompt = next(prompt for prompt in client.prompts if "Authoritative validation" in prompt)
     assert '"status": "pass"' in review_prompt
     assert json.loads((tmp_path / "run/smoke.json").read_text())["error"] == ""
-    if not is_fast:
-        # The runtime failure cost a self-check fix-up, not a review round: one round of
-        # reviews, one attempt, and the fix-up names the smoke as what failed.
-        assert sum("check two things" in prompt for prompt in client.prompts) == 1
-        assert int(run.facts.get("attempts_used") or 0) == 0
-        records = [json.loads(line) for line in
-                   (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
-        assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"),
-                                                                     ("pass", "pass")]
-        assert "the mode failed when run on the brief's samples" in builds[1]
+    assert sum("check two things" in prompt for prompt in client.prompts) == 1
+    assert int(run.facts.get("attempts_used") or 0) == 0
+    records = [json.loads(line) for line in
+               (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"),
+                                                                 ("pass", "pass")]
+    assert "the mode failed when run on the brief's samples" in builds[1]
 
 
-@pytest.mark.parametrize("error,timed_out,kind", [
-    ("missing provider credentials", False, "unavailable"),
-    ("worker timed out", True, "uncertain"),
-    ("cancelled by user", False, "cancelled"),
-    ("token budget exhausted", False, "resource_exhausted")])
-def test_unrepairable_validation_does_not_recode(tmp_path, monkeypatch, error, timed_out, kind):
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    mode = CreateFastMode()
-    state = mode.state_dict()
-    state["knobs"]["single_shot"]["value"] = True
-    mode.load_state_dict(state)
-    # Generate ops.py that raises with the error message, so the real sandbox.smoke
-    # detects the unrepairable failure kind through the production error-classification
-    # path (authoring_evidence.failure_kind → stop_unrepairable).
-    error_files = {**good_files("blocked"),
-                   "ops.py": good_files("blocked")["ops.py"].replace(
-                       'target = int(ctx.knob("target", 3))',
-                       f'raise ValueError({error!r})')}
-    client = FakeModel([*FAST_FRONT, render(error_files)])
-    run = mode.run(tmp_path / "run", task={"name": "blocked", "brief": "count"}, model=client,
-                   verdicts={"gate_strategy": "proceed"})
-    assert not run.exit_ok and kind in run.error
-    assert len(client.prompts) == 3
     assert run.facts["repairs_used"] == 0
     assert not (tmp_path / "run/create.json").exists()
 
@@ -567,34 +529,6 @@ def test_person_skip_is_accepted_on_the_draft_path(tmp_path):
     evidence.require_current_evidence(ctx)
 
 
-def test_fast_mode_ceo_skip_refused(tmp_path):
-    """AC-13: fast_ops.report_artifact raises ValueError naming 'ceo' when the
-    check was skipped by the CEO, independently of the current_problems path."""
-    import json
-    from refactory_dsh import fast_ops
-
-    ctx = nn.RunContext(tmp_path, facts={"name": "test_pkg"})
-    # focused-check.json with a non-pass status (the check never ran)
-    ctx.write_json("focused-check.json", {"status": "skipped"})
-    # declarations.json marking focused_check as a runtime_evidence producer
-    decl_dir = tmp_path / ".refactory"
-    decl_dir.mkdir(exist_ok=True)
-    (decl_dir / "declarations.json").write_text(json.dumps({
-        "focused_check": {"produces": ["runtime_evidence"]}
-    }))
-    # spine checkpoint with CEO skip provenance
-    (decl_dir / "spine-checkpoint.json").write_text(json.dumps({
-        "state": {
-            "skipped": ["focused_check"],
-            "skip_provenance": {
-                "focused_check": {"source": "ceo", "at": "2026-10-20T22:25:29+00:00"}
-            }
-        }
-    }))
-    with pytest.raises(ValueError, match="ceo"):
-        fast_ops.report_artifact(ctx)
-
-
 def test_requirements_excludes_ceo_note_naming_gate_verdict(tmp_path):
     """dm-113: A CEO note naming a gate verdict is excluded from requirements."""
     ctx = audit_context(tmp_path)
@@ -852,7 +786,7 @@ def test_audit_instructions_mention_process_notes():
     assert "followed" in evidence.AUDIT_INSTRUCTIONS
 
 
-@pytest.mark.parametrize("cls", [CreateMode, EditMode, CreateFastMode, EditFastMode])
+@pytest.mark.parametrize("cls", [CreateMode, EditMode])
 def test_native_smoke_gate_keeps_the_requested_execution_timeout(cls):
     from refactory_dsh.lowering import to_workflow
     from refactory_dsh.ir import Workflow
@@ -862,31 +796,7 @@ def test_native_smoke_gate_keeps_the_requested_execution_timeout(cls):
     workflow = to_workflow(state)
     encoded = workflow.to_dict()
     restored = Workflow.from_dict(encoded)
-    # The package check runs the smoke: design's check beside the reviews, or the fast
-    # modes' focused check.
-    node = "focused_check" if cls in (CreateFastMode, EditFastMode) else "check"
-    assert restored.nodes[node].command_timeout_s >= 2400
-
-
-def test_fast_mode_allows_all_three_declared_repairs(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    good = good_files("three_repairs")
-    bad = {**good, "ops.py": good["ops.py"].replace('target = int(ctx.knob("target", 3))', 'raise ValueError("broken")')}
-    mode = EditFastMode()
-    state = mode.state_dict()
-    state["knobs"]["single_shot"]["value"] = True
-    state["knobs"]["repair_attempts"]["value"] = 3
-    mode.load_state_dict(state)
-    run = mode.run(tmp_path / "run", task={"name": "three_repairs", "brief": "count"},
-                   # Each repair changes the workspace (an unchanged one is a refusal, not a
-                   # repair).
-                   model=FakeModel([render({**bad, "mode.py": bad["mode.py"] + f"# try {n}\n"})
-                                    for n in range(3)] + [render(good), QA_PASS]))
-    assert run.exit_ok, run.error
-    # prepare_check's self-check catches all 3 bad renders as free fix-ups /
-    # early stops, so no focused-check repairs are spent.
-    assert run.facts["repairs_used"] == 0
-    assert int(run.facts.get("total_self_check_fixups_used") or 0) == 2
+    assert restored.nodes["check"].command_timeout_s >= 2400
 
 
 def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypatch):
@@ -926,27 +836,6 @@ def test_full_qa_repair_cannot_spend_final_validation_reserve(tmp_path, monkeypa
     assert not run.exit_ok and "reserve retained" in run.error, run.error
     assert len([p for p in client.prompts if "Write the package `" in p]) == 1
     assert RunBudget.open(tmp_path / "run").snapshot()["phase"] == "work"
-
-
-def test_unresolved_runtime_defect_stops_at_shared_repair_bound(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    files = good_files("never_passes")
-    files["ops.py"] = files["ops.py"].replace('target = int(ctx.knob("target", 3))', 'raise ValueError("still broken")')
-    mode = CreateFastMode()
-    state = mode.state_dict()
-    state["knobs"]["single_shot"]["value"] = True
-    state["knobs"]["repair_attempts"]["value"] = 1
-    mode.load_state_dict(state)
-    # prepare_check's self-check catches the first failures as free fix-ups;
-    # provide enough bad renders for the fix-up loop to exhaust before the
-    # refusal counter stops the run.
-    bad_renders = [render({**files, "mode.py": files["mode.py"] + f"# try {n}\n"})
-                   for n in range(4)]
-    client = FakeModel([*FAST_FRONT, *bad_renders])
-    run = mode.run(tmp_path / "run", task={"name": "never_passes", "brief": "count"}, model=client,
-                   verdicts={"gate_strategy": "proceed"})
-    assert not run.exit_ok
-    assert not (tmp_path / "run/create.json").exists()
 
 
 def test_ceo_redo_preserves_attempt_facts(tmp_path):

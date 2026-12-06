@@ -98,7 +98,7 @@ A Design run works on the repository its `target` knob names (or a new project w
 
 To start a run from your uncommitted changes, set `--knob include_uncommitted=true`. The run copies your modified, staged and untracked files into its worktree and commits them as its own base. Your checkout is never changed.
 
-**Which modes get a worktree:** Design and design_fast use a git worktree. Create, create_fast, edit and edit_fast stage their package in a per-run directory (not a git worktree, because `.factory/` is gitignored). Loop and optimize write only into their run directory and need no isolation.
+**Which modes get a worktree:** Design uses a git worktree. Create and edit stage their package in a per-run directory (not a git worktree, because `.factory/` is gitignored). Loop and optimize write only into their run directory and need no isolation.
 
 ## 4. Choose the output you want
 
@@ -151,7 +151,7 @@ Create builds a reusable package of modes from a description:
 
 ```bash
 uv run refactory ceo "A harness that solves Game of 24 puzzles" \
-  --mode create_fast --name game24_pack \
+  --mode create --name game24_pack \
   --task refactory_packages.game24.tasks:Game24Task
 ```
 
@@ -159,14 +159,14 @@ Edit revises an existing package in place:
 
 ```bash
 uv run refactory ceo "Also report the average time per puzzle" \
-  --mode edit_fast --revise game24_pack/solve --name game24_pack
+  --mode edit --revise game24_pack/solve --name game24_pack
 ```
 
 Both require a project folder; create writes a new one, edit works in an existing one. See the [authoring tutorial](tutorials/03-author-with-a-model.md).
 
 ## 5. Stay involved
 
-In GUI chat, ask: “Open counting_pack/fixed_step with target=8 and step=2. Walk it one node at a time.” Ask to pause before a node, correct an instruction, or answer a gate. In the Modes panel, choose a mode and set its knobs: **Run once** executes it, including full and fast authoring modes; **Start** optimizes a scored mode. Chat supports stepwise authoring and user gates. Fast authoring uses smaller graphs with focused QA and bounded repair; see its [tested scope and resource choices](budgets-fast-modes.md#acceptance-status).
+In GUI chat, ask: “Open counting_pack/fixed_step with target=8 and step=2. Walk it one node at a time.” Ask to pause before a node, correct an instruction, or answer a gate. In the Modes panel, choose a mode and set its knobs: **Run once** executes it, including authoring modes; **Start** optimizes a scored mode. Chat supports stepwise authoring and user gates.
 
 Attach the run's exact directory with **Existing run directory → Read this run** to follow persisted live activity, worker receipts and pending questions. Reading a run does not execute it. Use **resume** explicitly for a supported saved boundary after its owner stops; completed work and consumed resources are retained. [Interface guide](interfaces.md) explains what is interactive, what updates automatically, and when controls take effect.
 

@@ -178,30 +178,23 @@ def test_design_declares_the_loop_knobs():
 def _graphs() -> dict[str, Graph]:
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
-    from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
 
     return {key: cls().build() for key, cls in (
-        ("design", DesignMode), ("create", CreateMode), ("edit", EditMode),
-        ("design_fast", DesignFastMode), ("create_fast", CreateFastMode),
-        ("edit_fast", EditFastMode))}
+        ("design", DesignMode), ("create", CreateMode), ("edit", EditMode))}
 
 
 FULL = ("design", "create", "edit")
-FAST = ("design_fast", "create_fast", "edit_fast")
 BLOCKING_LINE = "Reviews must mark observed noncompliance as BLOCKING"
 
 
 def test_who_may_change_the_asks_is_said_once_to_each_reviewer_and_judge():
     """The baseline says a README or reviewer note cannot waive an ask; the review contexts
-    said it again. Each reviewer and judge reads it once, and fast's QA, which reads no
-    baseline, still reads it in its review context."""
+    said it again. Each reviewer and judge reads it once."""
     graphs = _graphs()
     for key in FULL:
         for node in ("code_reviewer", "qa_director", "overwatch"):
             prompt = graphs[key].nodes[node].prompt_template
             assert prompt.count("cannot waive") == 1, (key, node)
-    for key in FAST:
-        assert graphs[key].nodes["focused_qa"].prompt_template.count("cannot waive") == 1, key
 
 
 def test_only_reviewers_are_told_to_mark_noncompliance_blocking():
@@ -231,26 +224,11 @@ def test_a_finding_about_the_design_has_one_rule_for_where_it_goes():
 
 
 def test_a_builder_is_told_one_thing_about_subagents_per_mode():
-    """A full mode's builder may use subagents for short read-only analysis; a fast mode's
-    builder works alone, and is no longer told both."""
+    """A full mode's builder may use subagents for short read-only analysis."""
     graphs = _graphs()
     for key in FULL:
         prompt = graphs[key].nodes["emit"].prompt_template
         assert prompt.count("subagent") == 1 and "use subagents only for short, read-only" in prompt, key
-    for key in FAST:
-        prompt = graphs[key].nodes["emit"].prompt_template
-        assert prompt.count("subagent") == 1, key
-        assert "do not delegate to or launch subagents" in prompt, key
-        assert "Do not delegate or launch research" not in prompt, key
-
-
-def test_fast_package_modes_declare_package_check_writes_on_focused_check():
-    """create_fast and edit_fast run the package check as their focused_check; the node
-    must declare PACKAGE_CHECK_WRITES so the runtime allows the receipts."""
-    graphs = _graphs()
-    for key in ("create_fast", "edit_fast"):
-        node = graphs[key].nodes["focused_check"]
-        assert set(build_loop.PACKAGE_CHECK_WRITES) <= set(node.writes), key
 
 
 def test_package_check_writes_covers_every_receipt_the_check_can_write():
@@ -295,5 +273,4 @@ def test_no_one_is_asked_for_a_net_test_count_nothing_reads():
     assert "retire tests the change supersedes" in build_loop.TEST_RULES
     assert "net test count" not in build_loop.TEST_REVIEW_RULES
     graphs = _graphs()
-    for key in ("design", "design_fast"):
-        assert build_loop.TEST_RULES in graphs[key].nodes["emit"].prompt_template, key
+    assert build_loop.TEST_RULES in graphs["design"].nodes["emit"].prompt_template

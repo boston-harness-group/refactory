@@ -58,7 +58,7 @@ The target must be a git repository with at least one commit. On a machine where
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
 uv run refactory ceo \
   "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
-  --mode design_fast --name wordcount --target ~/wordcount \
+  --mode design --name wordcount --target ~/wordcount \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
@@ -69,7 +69,7 @@ cd <the artifact path from the summary>
 python wordcount.py sample.txt
 ```
 
-`design_fast` keeps its work on the run's branch. An interactive run (a tty) pauses at the design card for approval; a headless or no-tty run proceeds on its own. The full `design` mode opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
+An interactive run (a tty) pauses at the design card for approval; a headless or no-tty run proceeds on its own. `design` opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
 **2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
 
@@ -104,12 +104,12 @@ uv run refactory optimize circle_packing/adaptive \
 
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 
-**4. Build a harness from a description** (about 35 minutes on DeepSeek), then **revise it** (about 30 minutes). Create writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
+**4. Build a harness from a description** (TIME_TBD on DeepSeek), then **revise it** (TIME_TBD). Create writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
 
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
 uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" \
-  --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
+  --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
 The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
@@ -117,7 +117,7 @@ The run's summary reports `the check passed` and a smoke score, and the package 
 ```bash
 cd ~/refactory-projects/game24_pack
 uv run --project ~/refactory refactory ceo "Also report how many puzzles were solved and the average time per puzzle" \
-  --mode edit_fast --revise game24_pack/solve --name game24_pack
+  --mode edit --revise game24_pack/solve --name game24_pack
 uv run --project ~/refactory refactory list    # still one game24_pack
 ```
 

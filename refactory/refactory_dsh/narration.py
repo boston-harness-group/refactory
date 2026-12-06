@@ -187,7 +187,7 @@ def self_check_finding(workdir: Path) -> str:
 
 #: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
 AUTHORING = frozenset(f"default_pack/{name}" for name in (
-    "create", "create_fast", "design", "design_fast", "edit", "edit_fast"))
+    "create", "design", "edit"))
 
 #: The graph control's resume, which `steer --resume` is; a run another command continues
 #: (the walker's mains) is answered first and then continued with its own command.

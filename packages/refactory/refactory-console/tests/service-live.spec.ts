@@ -79,8 +79,7 @@ describe('the picker service against the real loop', () => {
     expect(scored?.action).toBe('start')
     expect(scored?.enabled).toBe(true)
     // The authoring modes are offered too, and each names its own verb rather
-    // than the one the loop would refuse. The fast variants are authoring modes as
-    // well: `run` for `create_fast` selects nothing, which is the bug this catches.
+    // than the one the loop would refuse.
     const authoring = modes.filter(mode => mode.id.startsWith('default_pack/'))
     expect(authoring.length).toBeGreaterThan(0)
     expect(authoring.every(mode => mode.action === mode.id.split('/')[1])).toBe(true)

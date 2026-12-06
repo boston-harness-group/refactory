@@ -1,8 +1,7 @@
 """Tests for feedback re-fill: declared feedback keys are re-derived from persisted files.
 
 Integration tests drive the redo through worker_node with a cleared fact, and
-the design_fast route through focused_check → gate_check → worker_node's
-prompt.
+the route through check → gate → worker_node's prompt.
 """
 
 from __future__ import annotations
@@ -511,75 +510,3 @@ def test_worker_refill_without_spec_keys(tmp_path, monkeypatch):
     prompt_text = captured_prompt[0]
     assert "{{validation}}" not in prompt_text, \
         "validation must be re-filled even when spec has no feedback_keys"
-
-
-# ── design_fast full route ────────────────────────────────────────────────────
-
-def test_digest_design_fast_full_route(tmp_path, monkeypatch):
-    """The digest reaches the builder through the full design_fast route:
-    focused_check → gate_check → worker_node's prompt.
-    """
-    from refactory_dsh import fast_ops, nn
-    from refactory_dsh.sandbox import SandboxResult
-    from refactory_dsh import repo_change
-
-    run = tmp_path / "run"
-    run.mkdir(parents=True)
-    (run / ".refactory").mkdir()
-
-    # Write the required files
-    (run / "brief.json").write_text(json.dumps({"name": "test", "brief": "test", "check": "echo fail"}))
-    (run / "emit.txt").write_text("===FILE: answer.py===\nassert False\n")
-    (run / "focused-check.json").write_text("{}")
-    (run / "focused-source.json").write_text("{}")
-    (run / "authoring-evidence.json").write_text("{}")
-    (run / "source-manifest.json").write_text(json.dumps({"source_project": "", "files": {}}))
-
-    # Step 1: focused_check with a failing check
-    fake_result = SandboxResult(ok=False, returncode=1, elapsed_s=1.0,
-                                 stdout="FAILED tests/test_foo.py::test_bar - AssertionError: 1 != 2\n1 failed\n",
-                                 stderr="")
-    monkeypatch.setattr(repo_change, "run_check", lambda ctx, cmd, timeout: fake_result)
-    from refactory_dsh import base_check, authoring_evidence
-    monkeypatch.setattr(base_check, "compute_test_guardedness", lambda *a, **k: None)
-    monkeypatch.setattr(authoring_evidence, "record", lambda *a, **k: None)
-    monkeypatch.setattr(authoring_evidence, "stop_unrepairable", lambda *a, **k: None)
-
-    ctx = nn.RunContext(run, facts={"check": "echo fail", "name": "test", "brief": "test",
-                                    "artifact": str(run)},
-                        knobs={"check_timeout_s": 60, "repair_attempts": 1})
-    ctx._declared = ("focused-check.json", "focused-source.json", "authoring-evidence.json",
-                     "check-record.json", "check.txt")
-    ctx._declared_facts = ("focused_check", "output_path", "review_files", "runtime_evidence",
-                          "inherited_failures")
-    ctx.enforce_writes = False
-
-    fast_ops.focused_check(ctx)
-
-    # Step 2: Check that check-record.json has the digest
-    cr = json.loads((run / "check-record.json").read_text())
-    assert cr["status"] == "fail"
-    assert cr.get("digest"), "check-record.json must have a digest"
-    assert "test_bar" in cr.get("digest", ""), "digest must contain the failing test ID"
-
-    # Step 3: gate_check reads the digest and routes to the builder
-    (run / "fast-report.json").write_text("{}")
-    (run / "repair.txt").write_text("(initial)\n")
-
-    gc_ctx = nn.RunContext(run, facts={**ctx.facts, "focused_check": json.dumps({"status": "fail"}),
-                                       "repair_feedback": "(initial)", "repairs_used": 0},
-                           knobs={"repair_attempts": 1})
-    gc_ctx._declared = ("fast-report.json", "repair.txt")
-    gc_ctx._declared_facts = ("repair_feedback", "repairs_used",
-                             "check_repairs_used")
-    gc_ctx.enforce_writes = False
-
-    result = fast_ops.gate_check(gc_ctx)
-    # The result should be a reloop with the digest in the detail
-    if hasattr(result, 'reason'):
-        assert "test_bar" in result.reason, \
-            "gate_check must pass the digest (not raw output) to the builder"
-    else:
-        repair_text = (run / "repair.txt").read_text()
-        assert "test_bar" in repair_text, \
-            "the repair feedback must contain the digest with the failing test ID"

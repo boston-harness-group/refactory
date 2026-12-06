@@ -6,7 +6,7 @@ runnable counterexample or a cited file:line. For a change to an existing reposi
 the code reviewers already apply M2, M3, M11 and M12 to every changed function
 (`REPO_CHANGE_REVIEW_INSTRUCTIONS`), so there the verifier applies only the ones no
 reviewer does (M1, M2, M13, M15) within its bound (`DESIGN_VERIFIER_TIMEOUT_S` in
-design mode, `VERIFIER_TIMEOUT_S` in design_fast); for a new artifact, and in fix_pack,
+design mode, `VERIFIER_TIMEOUT_S` otherwise); for a new artifact, and in fix_pack,
 which has no reviewers, it applies all of them. In the review fork it is an optional
 branch: a verifier that fails, or in design mode runs out of time twice (its declared
 retry, `design.TIMEOUT_RETRY`), is missing, and its findings never get a builder round
@@ -40,7 +40,6 @@ VERIFIER_TIMEOUT_S = 600
 #: of 73 on changes of 100 lines or more; 7 of 8 such sessions on 2026-10-27). A session
 #: that still runs out is retried once with twice the limit (`design.TIMEOUT_RETRY`), so
 #: the verifier is missing only after 3,600 s in all.
-#: design_fast keeps `VERIFIER_TIMEOUT_S`, and no retry.
 DESIGN_VERIFIER_TIMEOUT_S = 1200
 
 _METHODS_HEADER = """
@@ -292,8 +291,7 @@ def _design_verifier_prompt(methods: str) -> str:
     )
 
 
-#: The review fork's verifier without hunk-revert (for design_fast, which has no
-#: workspace clone, no retry, and a shorter timeout).
+#: The review fork's verifier without hunk-revert.
 VERIFIER_PROMPT = _verifier_prompt("{{verification_methods}}")
 #: Design mode's verifier with the hunk-revert method.  Requires a workspace clone,
 #: ``DESIGN_VERIFIER_TIMEOUT_S`` and a retry; ``design.py`` uses this one.

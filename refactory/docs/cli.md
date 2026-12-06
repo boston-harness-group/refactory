@@ -5,8 +5,7 @@ Start with [Get started](getting-started.md) or [Terminal and GUI](interfaces.md
 
 Every command is `uv run refactory <verb>`. `uv run refactory <verb> --help` is the current truth for one verb.
 
-For `create_fast`, `edit_fast`, `design_fast`, focused QA, repair bounds and shared
-elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md). Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
+Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
 
 ## Create and build
 
@@ -28,22 +27,20 @@ its legacy `task_ref` field is populated when there is exactly one distinct Task
 
 An empty or whitespace-only brief is refused before anything is provisioned.
 The positional `what` argument must contain at least one non-whitespace
-character for every authoring mode (design, create, edit and their fast
-variants). The refusal names which argument was empty.
+character for every authoring mode (design, create, edit). The refusal
+names which argument was empty.
 
 | option | what it does |
 |---|---|
-| `--mode <mode>` | `design` (the default), `create`, `edit`, `design_fast`, `create_fast`, `edit_fast`, or `<package>/<mode>`. |
+| `--mode <mode>` | `design` (the default), `create`, `edit`, or `<package>/<mode>`. |
 | `--name <name>` | the package or artifact name; without it your words become the name. |
-| `--check "<command>"` | run in the Design run's worktree, or its artifact directory; fast Create/Edit also accept a focused package check. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
-| `--repair-attempts <n>` | fast authoring repairs after the first implementation, from 0 to 3 (default 2); `--knob repair_attempts=<n>`, which the other modes refuse by name. |
-| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit, `repair_attempts` for their `_fast` variants. A named mode, which may declare none, refuses it. |
-| `--source-project <dir>` | fast Design: copy an existing directory into the artifact directory and apply the change there, instead of working in a worktree; it takes no `--target`, `--base`, `--setup` or `--generate`. |
-| `--target <repo>` | Design and fast Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
-| `--base <rev>` | Design and fast Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
-| `--setup "<command>"` | Design and fast Design: run in the worktree before each check, for example a build. |
-| `--generate "<command>"` | Design and fast Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
-| `--no-worktree` | Design and fast Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
+| `--check "<command>"` | run in the Design run's worktree, or its artifact directory. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
+| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit. A named mode, which may declare none, refuses it. |
+| `--target <repo>` | Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
+| `--base <rev>` | Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
+| `--setup "<command>"` | Design: run in the worktree before each check, for example a build. |
+| `--generate "<command>"` | Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
+| `--no-worktree` | Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
 | `--no-graph` | Design: skip the code knowledge graph build. Also `REFACTORY_CODE_GRAPH=0` or `"code_graph": {"enabled": false}` in `refactory.workers.json`. The graph is on by default. Other modes refuse it. |
 | `--no-pr` | Design: keep the work on the run's local branch; the run still writes `pull-request.md` with the title and body, and `delivery.json` records the complete commands to finish opening a pull request by hand. Without it, a run whose reviews pass opens a pull request: into the target's branch its base came from on GitHub (`--base <branch>`, or the checkout's upstream; otherwise the default branch), or, for a new project, in a GitHub repository created for it then, private and under your gh account (`--knob repo_owner=<account>` and `--knob repo_visibility=public` change that). The approval gate shows which, in its question and in `delivery.md`; a run whose gate you answer up front with `--approve` says it when it starts, as `refactory: delivery — …`, and keeps to it. |
 | `--refine <PR>` | Design: follow up an open pull request, given by its URL or `owner/repo#number`, with what you want changed as the brief. A refine skips research and strategy and goes straight to the design, because the pull request already has a design and the refine's request is usually an exact list of fixes. The run starts from the pull request's branch in a worktree of its own, goes through the full review, and pushes onto that branch, after merging the base branch in when it has moved. It pushes nothing if the PR's own branch moved meanwhile, and never changes the pull request's title or description. Without `--target`, the clone to work in is found among `refactory projects`. |
@@ -152,8 +149,7 @@ stays on the run's branch, which its report names. Fast
 Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
 The CLI passes `--check` through the same declared `check` knob exposed in the
 native form; use `--knob check_timeout_s=45` to bound that command separately.
-These small graphs omit research and reviewer fan-out; [acceptance status](budgets-fast-modes.md#acceptance-status)
-remains separate from selecting and launching them.
+Required checks and repair limits still apply.
 
 The full create and design QA gate uses current `BLOCKING: <finding>` statements from
 all three review reports. `BLOCKING: none` and scoped empty verdicts such as

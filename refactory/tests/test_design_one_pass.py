@@ -393,49 +393,41 @@ def test_only_design_modes_builder_checks_each_correction_fails_without_its_chan
     assert "revert that change in the workspace" not in emit
     assert "restore the change" not in emit
     others = {key: cls().build().nodes.get("emit") for key, cls in _mode_classes() if cls is not DesignMode}
-    assert "default_pack-design_fast" in others
     assert [key for key, node in others.items()
             if node is not None and "## Before you stop" in node.prompt_template] == []
 
 
 def test_both_design_modes_builders_and_reviewers_get_the_test_writing_rules():
     """The five test-writing rules (no per-case runtime runs, no real sleeps, extend the
-    existing file, no machine state, the CI time budget) reach design's and design_fast's
-    builders and code reviewers; design_fast's builder gets the rules, not the revert check."""
+    existing file, no machine state, the CI time budget) reach design's builders and
+    code reviewers."""
     from refactory_dsh.design import CI_TIME_BUDGET_S, TEST_REVIEW_RULES, TEST_RULES
-    from refactory_dsh.fast import DesignFastMode
 
-    design, fast = DesignMode().build().nodes, DesignFastMode().build().nodes
+    nodes = DesignMode().build().nodes
     assert f"({CI_TIME_BUDGET_S} s)" in TEST_RULES and f"({CI_TIME_BUDGET_S} s)" in TEST_REVIEW_RULES
-    assert TEST_RULES in design["emit"].prompt_template
-    assert TEST_RULES in fast["emit"].prompt_template
-    assert TEST_REVIEW_RULES in design["code_reviewer"].prompt_template
-    assert TEST_REVIEW_RULES in fast["focused_qa"].prompt_template
+    assert TEST_RULES in nodes["emit"].prompt_template
+    assert TEST_REVIEW_RULES in nodes["code_reviewer"].prompt_template
 
 
 def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     """In the live trial (dm-149) the workspace builder's full-suite runs took 11.6 of its 27
     minutes; in measure11-structural it edited for 14 minutes and tested for 60, sweeping
     some 20 files with `refactory-targeted-tests` and reverting to prove its tests. Design's,
-    design_fast's and create's builders are told to run only the test files of the modules
+    create's builders are told to run only the test files of the modules
     they changed and their new tests: no sweeps, no revert-and-rerun proofs (owner,
-    2026-11-30). A silent command is stopped instead of bounded by a wall. design_fast's
-    builder has the briefing with the fast modes' rule on subagents (it works alone)."""
-    from refactory_dsh.build_loop import TEST_SCOPE, WORKSPACE_BRIEFING_FAST
+    2026-11-30). A silent command is stopped instead of bounded by a wall."""
+    from refactory_dsh.build_loop import TEST_SCOPE
     from refactory_dsh.design import WORKSPACE_BRIEFING
     from refactory_dsh.model import DEFAULT_INACTIVITY_S
     from test_lowering_smoke import _mode_classes
 
     modes = dict(_mode_classes())
     told = {key: cls().build().nodes.get("emit") for key, cls in modes.items()}
-    briefed = {key: briefing for key, node in told.items() for briefing in
-               (WORKSPACE_BRIEFING, WORKSPACE_BRIEFING_FAST)
-               if node is not None and briefing in node.prompt_template}
-    assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
-                       "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
+    briefed = {key for key, node in told.items()
+               if node is not None and WORKSPACE_BRIEFING in node.prompt_template}
+    assert briefed == {"default_pack-design"}
     scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
-    assert scoped == {"default_pack-design", "default_pack-design_fast", "default_pack-create",
-                      "default_pack-edit", "default_pack-create_fast", "default_pack-edit_fast"}
+    assert scoped == {"default_pack-design", "default_pack-create", "default_pack-edit"}
     for line in ("Run only the tests of the code you touched (its modules' test files) and your "
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line
@@ -471,10 +463,9 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
             assert gone not in non_fix, (key, gone)
     for key in has_fix_branch:
         assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
-    for key in ("default_pack-design", "default_pack-design_fast"):
-        emit = told[key].prompt_template
-        assert "Run the brief's own example or CLI path there too" in emit, key
-        assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
-                "stopped.") in emit, key
-        assert "targeted edits" in emit, (key, "targeted edits")
-        assert ("subagents only for short" in emit) == (key == "default_pack-design"), key
+    emit = told["default_pack-design"].prompt_template
+    assert "Run the brief's own example or CLI path there too" in emit
+    assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
+            "stopped.") in emit
+    assert "targeted edits" in emit
+    assert "subagents only for short" in emit

@@ -1,6 +1,6 @@
 """The steps a mode uses to change a repository: where it works, what lands, how it is checked.
 
-A mode that writes code into a repository -- design and design_fast, or one you write --
+A mode that writes code into a repository -- design, or one you write --
 attaches these rather than wiring its own (#351):
 
 - `knobs`, `knob_names` and `produces` are what the mode's prepare node declares, so a run
@@ -135,7 +135,7 @@ def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
 
     All frozen: they say what is being built, so no search may move them. ``clone_option``
     off leaves out `BRANCH_IN_TARGET`, for the modes whose prepare always works in the
-    target repository (design, design_fast: `locate`'s ``clone_git_target``).
+    target repository (design: `locate`'s ``clone_git_target``).
     """
     option = {BRANCH_IN_TARGET: Knob(
         False, "bool", frozen=True,
@@ -863,7 +863,7 @@ def materialise(ctx: Any, *, source: Path | None = None, files: tuple[str, ...] 
     deletions. ``changes.diff`` holds the branch's diff from its base, which is what the
     reviewers judge. A run without a worktree writes the artifact directory, as it always
     has: from the emitted files alone, or, given ``source``, from its ``files`` with the
-    emitted files over them (design_fast's `source_project`). An emission that cannot be
+    emitted files over them (`source_project`). An emission that cannot be
     applied -- a malformed block, an edit whose text is not in its file, text copied from a
     truncated read, or an emission that changes nothing because every file and edit is
     already in the last attempt -- does not end the run: it is recorded as
@@ -1719,7 +1719,7 @@ def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True)
                   + target_snapshot.left_out_text(payload["skipped"]), file=sys.stderr)
         record = False
     ctx.write_json(name, payload)
-    # Record outcome only for runs that will NOT deliver (design_fast).
+    # Record outcome only for runs that will NOT deliver.
     # For runs with a delivery plan, delivery._delivered records "succeeded"
     # after a successful push, and _kept guards against recording it when
     # the merge check fails, the merge is abandoned, or there are conflicts.

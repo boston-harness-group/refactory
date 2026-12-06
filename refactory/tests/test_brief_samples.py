@@ -328,24 +328,6 @@ def test_required_input_sample_adopted_even_when_not_named_in_brief(tmp_path):
     adopted = ctx.read_json("brief.json")
     assert adopted["samples"] == {"target": "./fixtures/sample"}
 
-
-def test_required_input_fallback_on_spine_path(tmp_path):
-    """Same regression on the fast/spine path: adopt_design_inputs must keep the
-    strategy's sample for a --input-declared required input whose value is not
-    literally in the brief."""
-    from refactory_dsh import fast_ops
-
-    brief = "Bug B1 (from accounts)\nWhen we split a $100 dinner bill three ways."
-    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
-                                   "requires_input": ["target"],
-                                   "requires_input_source": "--input"})
-    ctx.write_text("strategy.json", _strategy(
-        ["target"], {"target": "./fixtures/sample"}))
-    fast_ops.adopt_design_inputs(ctx)
-    adopted = ctx.read_json("brief.json")
-    assert adopted["samples"] == {"target": "./fixtures/sample"}
-
-
 def test_named_in_sample_still_preferred_over_fallback(tmp_path):
     """When a --input-declared required input's sample IS named in the brief,
     the named-in value wins (not duplicated or overwritten by the fallback loop)."""
@@ -447,60 +429,3 @@ def test_smoke_does_not_use_facts_for_empty_knobs(tmp_path, monkeypatch):
     assert knobs_seen, "the smoke should have run"
     assert "target" not in knobs_seen[0], \
         "the target knob must not be filled from ctx.facts (the package-repo scaffold)"
-
-
-def test_adopt_design_inputs_populates_brief_samples(tmp_path):
-    """create_fast's adopt_design_inputs op reads the strategy's inputs and
-    samples from strategy.json (the short design's output) and writes them into
-    brief.json, so the smoke and model-run check see the brief's sample target."""
-    from refactory_dsh import fast_ops
-
-    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
-    ctx.write_text("strategy.json", _strategy(
-        ["target", "bug_report"],
-        {"target": "/data/fixtures/c1/repo",
-         "bug_report": "/data/fixtures/c1/reports/B1.txt"}))
-    fast_ops.adopt_design_inputs(ctx)
-    brief = ctx.read_json("brief.json")
-    assert brief["requires_input"] == ["target", "bug_report"]
-    assert brief["samples"] == {"target": "/data/fixtures/c1/repo",
-                                "bug_report": "/data/fixtures/c1/reports/B1.txt"}
-
-
-def test_adopt_design_inputs_is_a_noop_without_a_strategy(tmp_path):
-    """When strategy.json does not exist, adopt_design_inputs leaves
-    brief.json untouched."""
-    from refactory_dsh import fast_ops
-
-    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
-    result = fast_ops.adopt_design_inputs(ctx)
-    brief = ctx.read_json("brief.json")
-    assert "requires_input" not in brief
-    assert "samples" not in brief
-    assert result == {"requires_input": ""}
-
-
-def test_adopt_design_inputs_does_not_auto_answer_gate(tmp_path):
-    """The op must not write a gate_strategy verdict to the ledger.
-
-    The approval gate is handled by the upfront verdicts mechanism
-    (--approve / verdicts={}), not by this op.  An interactive run should
-    wait at the gate for the person; a headless run supplies the verdict
-    via --approve.  If the op writes a verdict, interactive users never
-    get asked.
-    """
-    from refactory_dsh import fast_ops
-    from refactory_dsh.steering import Ledger
-    from refactory_dsh.front_end import APPROVAL
-
-    run = tmp_path / "run"
-    ctx = _Ctx(run, {"name": "n", "brief": BRIEF})
-    graph = {"nodes": {APPROVAL: {"evaluator_type": "user",
-                                   "reads": ["design.md", "brief.json"]}}}
-    graphs_dir = run / "graphs"
-    graphs_dir.mkdir(parents=True)
-    (graphs_dir / "fast.graph.json").write_text(json.dumps(graph))
-    fast_ops.adopt_design_inputs(ctx)
-    ledger = Ledger(run)
-    assert ledger.verdicts().get(APPROVAL) is None, \
-        "adopt_design_inputs should not write a gate verdict"

@@ -6,10 +6,6 @@ differing only in the prompts and the routing between the shared steps.
 the mode adds its own routing nodes and wires them to the hooks this
 function leaves.
 
-``wire_front_end_short`` is the lean variant for fast modes: one research
-step (no subagents, no perspectives, no research gate), one merged
-strategy-and-design step, then the same approval gate.
-
 Modelled after ``build_loop.wire_build_loop``: one function, parameterised
 at the seams, called by each mode's ``build()``.
 """
@@ -33,17 +29,6 @@ DESIGN_STEP = "design"
 
 #: The approval gate. The mode wires APPROVAL "proceed" → build_loop.ENTRY.
 APPROVAL = "gate_strategy"
-
-# ── short front end's node ids ──
-#: The short research step, used by fast modes.
-SHORT_RESEARCH = "short_research"
-
-#: The short design step (strategy + design.md in one), used by fast modes.
-SHORT_DESIGN = "short_design"
-
-#: The op that adopts the short design's strategy inputs into brief.json.
-ADOPT_INPUTS = "adopt_design_inputs"
-
 
 def wire_front_end(
     graph: Graph,
@@ -212,108 +197,3 @@ def wire_front_end(
     graph.connect("scope_reloop", RESEARCH, condition="research")
     # scope_reloop "document" and "approach": wired by the mode.
     # APPROVAL "proceed": wired by the mode (→ build_loop.ENTRY).
-
-
-def wire_front_end_short(
-    graph: Graph,
-    *,
-    # ── short research ──
-    research_prompt: str,
-    research_reads: tuple[str, ...],
-    research_writes: tuple[str, ...] = ("research-plan.json",),
-    # ── short design (strategy + design.md in one) ──
-    design_prompt: str,
-    design_reads: tuple[str, ...],
-    design_writes: tuple[str, ...] = ("strategy.json", "design.md"),
-    # ── design review ──
-    check_claims_call: str,
-    check_claims_reads: tuple[str, ...] = ("design.md",),
-    check_claims_produces: tuple[str, ...] = ("claims_check", "claims_check_feedback"),
-    design_review_evaluator: str,
-    design_review_reads: tuple[str, ...],
-    design_review_writes: tuple[str, ...] = ("reviews/design-review-feedback.txt",),
-    design_review_produces: tuple[str, ...],
-    # ── approval gate ──
-    gate_notes: str,
-    gate_reads: tuple[str, ...],
-) -> None:
-    """Add the short front-end nodes for fast modes: short research, a merged
-    strategy-and-design step, the design review, and the approval gate.
-
-    No subagents, no perspectives step, no research gate, no reloop routing.
-    The approval gate's reloop goes straight back to ``SHORT_DESIGN``.
-
-    The caller wires:
-
-    - its prepare chain to `SHORT_RESEARCH`;
-    - `APPROVAL` "proceed" to the fast build (emit).
-    """
-
-    # ── short research ──
-    graph.add(Node(
-        SHORT_RESEARCH, "agent",
-        prompt_template=research_prompt,
-        reads=research_reads,
-        writes=(*research_writes, "research/"),
-        produces=("research",),
-        notes="one focused research step: target structure, pitfalls and success "
-              "check; no subagents, no perspectives",
-    ))
-
-    # ── short design (strategy + design.md) ──
-    graph.add(Node(
-        SHORT_DESIGN, "agent",
-        prompt_template=design_prompt,
-        reads=design_reads,
-        writes=design_writes,
-        produces=("strategy", "design"),
-        notes="write the strategy and design.md from the research, in one step",
-    ))
-
-    # ── design review ──
-    graph.add(Node(
-        "check_design_claims", "op",
-        call=check_claims_call,
-        reads=check_claims_reads,
-        produces=check_claims_produces,
-        notes="check cited paths, quoted lines and identifiers",
-    ))
-    graph.add(Node(
-        "gate_design_review", "gate",
-        evaluator=design_review_evaluator,
-        reads=design_review_reads,
-        writes=design_review_writes,
-        produces=design_review_produces,
-        knobs=("design_review_attempts",),
-        max_iterations=6,
-        notes="reloop to design only for a missing or empty ## Changes; list "
-              "everything else on the approval card; never fail the run",
-    ))
-
-    # ── adopt inputs from the short design's strategy.json ──
-    graph.add(Node(
-        ADOPT_INPUTS, "op",
-        call="refactory_dsh.fast_ops:adopt_design_inputs",
-        reads=("strategy.json", "brief.json"),
-        writes=("brief.json",),
-        produces=("requires_input",),
-        notes="adopt the strategy's declared inputs and samples into brief.json",
-    ))
-
-    # ── approval gate ──
-    graph.add(Node(
-        APPROVAL, "gate", gate_kind="user",
-        reads=gate_reads,
-        max_iterations=4,
-        notes=gate_notes,
-    ))
-
-    # ── edges ──
-    graph.connect(SHORT_RESEARCH, SHORT_DESIGN)
-    graph.connect(SHORT_DESIGN, "check_design_claims")
-    graph.connect("check_design_claims", "gate_design_review")
-    graph.connect("gate_design_review", SHORT_DESIGN, condition="reloop")
-    graph.connect("gate_design_review", ADOPT_INPUTS, condition="proceed")
-    graph.connect(ADOPT_INPUTS, APPROVAL)
-    graph.connect(APPROVAL, SHORT_DESIGN, condition="reloop")
-    # APPROVAL "proceed": wired by the mode (→ emit).

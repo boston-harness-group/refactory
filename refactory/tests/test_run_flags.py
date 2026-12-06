@@ -25,8 +25,7 @@ pytestmark = pytest.mark.usefixtures("fake_gh")
 BRIEF = "Change tool.py to VERSION 2."
 BASE = ["--name", "tool", "--check", "true"]
 
-#: Each flag, as one case: what both commands are given (the walker's `--fast` is the
-#: spine's `--mode design_fast`).
+#: Each flag, as one case: what both commands are given.
 CASES: dict[str, tuple[bool, list[str]]] = {
     "name and check": (False, []),
     "--knob": (False, ["--knob", "check_timeout_s=60", "--knob", "self_check_fixups=1"]),
@@ -39,9 +38,6 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--no-graph": (False, ["--no-graph"]),
     "--refine": (False, ["--refine", "octo/app#3", "--review-comments"]),
     "--finish, --items": (False, ["--refine", "octo/app#3", "--finish", "--items", "qa-1,qa-2"]),
-    "the fast modes' --attempts": (True, ["--attempts", "2"]),
-    "--repair-attempts": (True, ["--repair-attempts", "2"]),
-    "--source-project": (True, ["--source-project", "src"]),
     "--worker-backend, --effort, --permission-mode": (False, ["--worker-backend", "codex", "--effort", "high",
                                                               "--permission-mode", "default"]),
     "--setting-sources": (False, ["--worker-backend", "claude_code", "--setting-sources", "user,project"]),
@@ -79,8 +75,7 @@ def _spine(monkeypatch, fast: bool, flags: list[str]) -> dict[str, Any]:
         return 0
 
     monkeypatch.setattr(interactive, "run", run)
-    mode = ["--mode", "design_fast"] if fast else []
-    assert cli.main(["ceo", BRIEF, *mode, *BASE, *flags]) == 0
+    assert cli.main(["ceo", BRIEF, *BASE, *flags]) == 0
     return seen
 
 
@@ -116,11 +111,9 @@ def _walker(monkeypatch, tmp_path: Path, fast: bool, flags: list[str]) -> dict[s
     monkeypatch.setattr("refactory_dsh.model.DshModelClient", Client)
     monkeypatch.setattr("refactory_dsh.run_preparation.prepare_run", prepare_run)
     monkeypatch.setattr("refactory_dsh.create.parse_verdicts", parse_verdicts)
-    from refactory_dsh.fast import DesignFastMode
     monkeypatch.setattr(design.DesignMode, "run", walk)
-    monkeypatch.setattr(DesignFastMode, "run", walk)
     monkeypatch.chdir(tmp_path)
-    assert design.main(["--brief", BRIEF, *(["--fast"] if fast else []), *BASE, *flags]) == 0
+    assert design.main(["--brief", BRIEF, *BASE, *flags]) == 0
     return seen
 
 
@@ -166,7 +159,6 @@ def test_the_aliases_say_what_they_map_to(monkeypatch, tmp_path):
     help_text = {action.dest: action.help for action in _parser()._actions}  # noqa: SLF001
     assert "--verdict is an alias of --approve" in help_text["verdict"]
     assert "check_attempts=N for design, create and edit" in help_text["attempts"]
-    assert "repair_attempts=N for their _fast variants" in help_text["attempts"]
     assert run_flags.ATTEMPTS["default_pack/design"] == "check_attempts"
     # create and edit run design's build loop, and take its attempts knob.
     assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "check_attempts"
@@ -210,8 +202,8 @@ def test_a_mode_runs_flags_are_refused_by_both_authoring_commands(flag, value, m
 
 
 def test_a_knob_a_mode_does_not_declare_is_refused_on_both(monkeypatch, tmp_path, capsys):
-    """`--repair-attempts` is the _fast modes' knob: design refuses it by name on both
-    runtimes, which apply the same knobs the same way, where the walker used to drop it."""
+    """`--repair-attempts` names a knob that design does not declare: design refuses it
+    by name on both runtimes, which apply the same knobs the same way."""
     spine = _spine(monkeypatch, False, ["--repair-attempts", "2"])
     with pytest.raises(ValueError, match="repair_attempts") as on_the_spine:
         interactive.with_knobs(design.DesignMode().state_dict(), spine["knobs"])
@@ -233,7 +225,7 @@ def test_a_named_mode_takes_the_authoring_flags_as_knobs(monkeypatch):
 
 
 def test_the_located_flags_are_refused_the_same_on_create(monkeypatch, tmp_path, capsys):
-    """Only design and design_fast work in a worktree of their target, on either command."""
+    """Only design works in a worktree of their target, on either command."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     assert cli.main(["ceo", BRIEF, "--mode", "create", "--single", "--target", "."]) == 2
@@ -242,8 +234,8 @@ def test_the_located_flags_are_refused_the_same_on_create(monkeypatch, tmp_path,
     with pytest.raises(SystemExit):
         create.main(["--name", "tool", "--brief", BRIEF, "--single", "--target", "."])
     walker = capsys.readouterr().err
-    tail = "does not take --target: only --mode design and design_fast work in a worktree of their target"
-    assert f"refactory: --mode create {tail}" in spine and f"refactory: create {tail}" in walker
+    tail = "does not take --target: only --mode design work"
+    assert tail in spine and tail in walker
 
 
 @pytest.mark.parametrize("main", [design.main, create.main, edit.main], ids=["design", "create", "edit"])

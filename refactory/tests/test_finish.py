@@ -951,9 +951,6 @@ def test_both_runtimes_refuse_a_finish_they_cannot_honour(flags, refused):
 
     for runtime in (run_flags.SPINE, run_flags.WALKER):
         assert refused in (run_flags.refusal(_args(*flags), "default_pack/design", runtime=runtime) or "")
-    fast = run_flags.refusal(_args("--refine", "acme/app#1", "--finish"), "default_pack/design_fast",
-                             runtime=run_flags.SPINE)
-    assert "does not take --refine, --finish" in (fast or "")
 
 
 def test_a_finish_is_the_finish_knobs_with_its_round_bounds():
