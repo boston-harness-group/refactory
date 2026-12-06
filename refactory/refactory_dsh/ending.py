@@ -123,8 +123,9 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         if draft_path:
             lines.append(f"  Draft kept at: {draft_path}")
         if draft_path and project and name:
-            dest = project / ".factory" / "packages" / name
-            lines.append(f"  Install as-is: cp -r {shlex.quote(draft_path + '/')}. {shlex.quote(str(dest))}")
+            lines.append(f"  Install as-is: {launcher()} package add"
+                         f" {shlex.quote(draft_path)}"
+                         f" --project {shlex.quote(str(project))}")
         safety = facts.get("has_safety_findings") or created.get("has_safety_findings")
         if safety:
             lines.append("  WARNING: this draft has safety findings (the mode ran on the "

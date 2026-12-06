@@ -168,6 +168,10 @@ def stage_says(ctx: Any, stage: str) -> str:
     if reason:
         return str(reason)
 
+    error = receipt.get("error")
+    if error:
+        return f"{fallback}: {error}"
+
     return fallback
 
 

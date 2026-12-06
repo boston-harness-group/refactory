@@ -467,6 +467,7 @@ def test_draft_ending_shows_choices():
         assert "delivered as draft" in text
         assert "delivered/my_pkg" in text
         assert "Install as-is" in text or "install as-is" in text.lower()
+        assert "package add" in text
         assert "Choose" in text or "choose" in text.lower()
 
 

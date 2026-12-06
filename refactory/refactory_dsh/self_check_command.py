@@ -234,8 +234,13 @@ def _run_sample(context: dict[str, Any]) -> int:
         detail = package_check.stage_says(ctx, stage)
         print(f"\n{COMMAND} --run: FAILED ({elapsed}s):")
         print(f"  {detail}")
+        receipt = ctx.read_json(
+            package_check._RECEIPTS.get(stage, ""), {}) or {}
+        stderr_tail = str(receipt.get("stderr") or "")[-2000:]
+        if stderr_tail.strip():
+            print(f"\nStderr:\n{stderr_tail}")
         tail = str(result.stdout or "")[-2000:]
-        if tail.strip():
+        if tail.strip() and tail.strip() != detail.strip():
             print(f"\nOutput tail:\n{tail}")
         print(f"\n{COMMAND} --run: fix the above and run `{COMMAND} --run` again.")
         return 1
