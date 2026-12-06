@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -494,16 +495,27 @@ def test_a_confined_command_imports_the_library_and_cannot_write_the_environment
         if runner is None:
             pytest.skip(why)
         shell = package_env.agent_environment(dict(os.environ), env)
-
-        def confined(script: str) -> subprocess.CompletedProcess:
-            return subprocess.run([*runner, "--bind", str(run), str(run), "--", "bash", "-c", script],
-                                  cwd=run, capture_output=True, text=True, timeout=120, env=shell)
-
-        imported = confined(f"python -c 'import {DEP}; print({DEP}.VALUE)'")
-        assert imported.stdout.strip() == "from-the-package-env", imported.stderr[-2000:]
-        written = confined(f"touch {env}/written-by-the-agent")
-        assert written.returncode != 0 and not (env / "written-by-the-agent").exists()
-        assert confined("touch ok.txt").returncode == 0 and (run / "ok.txt").is_file()
+        node = shutil.which("node")
+        harness = Path(__file__).with_name("run_fence_test.mjs")
+        if node is None or not (SOURCE_ROOT.parent / "node_modules" / ".pnpm").is_dir():
+            pytest.skip("DSH's sandbox provider needs Node and the installed workspace")
+        commands = [f"python -c 'import {DEP}; print({DEP}.VALUE)'",
+                    f"touch {env}/written-by-the-agent",
+                    "touch ok.txt"]
+        # Through DSH's own provider with the shield as its runner, as a worker's commands
+        # run (`run_confine`'s own test does the same), whichever runner this machine has.
+        request = tmp_path / "request.json"
+        request.write_text(json.dumps({
+            "run": str(run), "commands": commands, "runner": list(runner),
+            "env": {**run_confine.find(run).environment(), "PATH": shell["PATH"],
+                    "VIRTUAL_ENV": shell["VIRTUAL_ENV"]}}))
+        done = subprocess.run([node, str(harness), str(SOURCE_ROOT.parent), str(request), "provider"],
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr[-3000:]
+        imported, written, ok = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+        assert imported["stdout"].strip() == "from-the-package-env", imported["stderr"][-2000:]
+        assert written["status"] != 0 and not (env / "written-by-the-agent").exists()
+        assert ok["status"] == 0 and (run / "ok.txt").is_file(), ok["stderr"][-1000:]
     finally:
         package_env.shutil.rmtree(cache, ignore_errors=True)
 
