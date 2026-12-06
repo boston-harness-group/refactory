@@ -2102,7 +2102,9 @@ def _verified(url: str, head: str) -> str:
 def _public(text: str) -> str:
     """``text`` with the value of every credential-like `NAME=value` in it hidden (`sandbox.is_secret`)."""
     from refactory_dsh.sandbox import is_secret
+    from refactory_dsh.secrets import mask as _mask_secrets
 
+    text = _mask_secrets(text)
     return _ASSIGNMENT.sub(lambda found: f"{found[1]}=***" if is_secret(found[1]) else found[0], text)
 
 

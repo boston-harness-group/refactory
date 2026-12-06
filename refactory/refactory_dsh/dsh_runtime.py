@@ -595,22 +595,31 @@ def evaluate_on_dsh(
         state, notes = upgrade(state)
         record_state_upgrades(Path(workdir), notes)
     # A mode create built runs its agents confined to the run folder (`run_confine`).
-    from refactory_dsh.run_confine import mark_run
+    from refactory_dsh.run_confine import mark_run, package_root
+    from refactory_dsh import secrets as _secrets
+    import os as _os
     Path(workdir).mkdir(parents=True, exist_ok=True)
-    if mark_run(Path(workdir), mode):
+    _pkg_name, _pkg_root = package_root(mode)
+    _secret_names, _granted = _secrets.grant_at_start(_pkg_root, _pkg_name, dict(_os.environ))
+    if _secret_names:
+        _secrets.record_names(Path(workdir), _secret_names)
+    if mark_run(Path(workdir), mode, granted_secrets=_secret_names):
         # Its inputs are copied into the run first, and its knobs name the copies.
         from refactory_dsh.run_confine import copy_inputs_state
         state = copy_inputs_state(Path(workdir), mode, state)
-    run = run_on_dsh(state, workdir, name=name, timeout_s=timeout_s, on_output=on_output,
-                     **({"model": model} if model is not None else {}),
-                     **({"item_slots_dir": item_slots_dir, "item_slots": item_slots}
-                        if item_slots_dir is not None else {}),
-                     **({"stop_event": stop_event} if stop_event is not None else {}),
-                     inactivity=inactivity, activity_file=activity_file)
-    # The DSH evaluator's run end (a spine run it launched and waited for): the
-    # same cleanups the walker runs when its own run ends.
-    from refactory_dsh.nn.executor import _run_end_cleanup
-    _run_end_cleanup(Path(run.workdir))
+    try:
+        run = run_on_dsh(state, workdir, name=name, timeout_s=timeout_s, on_output=on_output,
+                         **({"model": model} if model is not None else {}),
+                         **({"item_slots_dir": item_slots_dir, "item_slots": item_slots}
+                            if item_slots_dir is not None else {}),
+                         **({"stop_event": stop_event} if stop_event is not None else {}),
+                         inactivity=inactivity, activity_file=activity_file)
+        # The DSH evaluator's run end (a spine run it launched and waited for): the
+        # same cleanups the walker runs when its own run ends.
+        from refactory_dsh.nn.executor import _run_end_cleanup
+        _run_end_cleanup(Path(run.workdir))
+    finally:
+        _secrets.cleanup()
     if run.returncode != 0 or not run.facts:
         detail = run.stderr.strip().splitlines()[-1] if run.stderr.strip() else "no output"
         if run.returncode == 0 and not run.facts:

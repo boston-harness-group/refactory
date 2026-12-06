@@ -197,6 +197,19 @@ class TestOutcome:
         return f"{counts or 'no tests'}; {verdict}{other}"
 
 
+class Unreachable(RuntimeError):
+    """A step that declares a secret could not reach the service (network off).
+
+    Raised by an op under dummy secrets when the external call fails because
+    the network is unavailable.  The platform treats this as "not reachable,
+    expected" rather than a failure, so create's self-check accepts it.
+    """
+
+    def __init__(self, name: str, message: str = "") -> None:
+        self.secret_name = name
+        super().__init__(message or f"{name}: service not reachable (network off)")
+
+
 @dataclass
 class ScriptOutcome:
     """What a script run found (`run_script`)."""

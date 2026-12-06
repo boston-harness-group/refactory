@@ -625,8 +625,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if module.split(".")[0] == ROOT_PACKAGE:
         from refactory_dsh.sandbox import drop_credentials
+        from refactory_dsh.secrets import GRANTED_ENV
 
+        granted_raw = os.environ.get(GRANTED_ENV, "")
+        saved_granted = {}
+        if granted_raw:
+            for name in granted_raw.split(":"):
+                value = os.environ.get(name, "")
+                if value:
+                    saved_granted[name] = value
         clean = drop_credentials(dict(os.environ))
+        clean.update(saved_granted)
         os.environ.clear()
         os.environ.update(clean)
     # A watched run (`activity.WATCH_ENV`) sees this node's output as it is written and
