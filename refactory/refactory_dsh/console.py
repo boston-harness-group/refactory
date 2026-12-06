@@ -754,6 +754,31 @@ def _running(run_root: Path, console: dict[str, Any]) -> bool:
 from refactory_dsh.run_state import is_alive as _alive
 
 
+def _started_owner(payload: Any) -> bool:
+    """Whether the payload says a new owner process was started."""
+    if not isinstance(payload, dict):
+        return False
+    owner = payload.get('owner') if isinstance(payload.get('owner'), dict) else payload
+    return isinstance(owner.get('pid'), int)
+
+
+def _follow_resumed_run(root: Path) -> None:
+    """Follow a resumed spine run on stderr until it finishes; Ctrl-C detaches."""
+    from refactory_dsh import narration
+    from refactory_dsh.run_state import spine_status, TERMINAL
+    from refactory_dsh.graph_control import OWNER_STOPPED
+
+    terminal = TERMINAL | OWNER_STOPPED
+    try:
+        with narration.follow(root):
+            while True:
+                if spine_status(root) in terminal:
+                    break
+                time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
 def _checkpoint_owner_pid(run_root: Path) -> int | None:
     """The checkpoint's owner PID when it is alive, or None."""
     checkpoint = _read_json(run_root / '.refactory/spine-checkpoint.json')
@@ -2100,6 +2125,7 @@ def main(argv: list[str] | None = None) -> int:
             payload['text'] = readable.format_status(payload)
         elif args.verb == "graph-control":
             from refactory_dsh.graph_control import request
+            root = _root_for(args, project)
             try:
                 if args.action == 'amend-command':
                     fields = [(f, getattr(args, f)) for f in ('check', 'setup', 'generate') if getattr(args, f)]
@@ -2107,14 +2133,14 @@ def main(argv: list[str] | None = None) -> int:
                         raise ConsoleError('exactly one of --check, --setup, --generate is required')
                     field_name, field_value = fields[0]
                     payload = request(
-                        _root_for(args, project), 'amend-command',
+                        root, 'amend-command',
                         field=field_name, value=field_value, note=getattr(args, 'note', ''),
                         node=args.node,
                         acknowledge_failure=getattr(args, 'acknowledge_failure', False),
                     )
                 else:
                     payload = request(
-                        _root_for(args, project), args.action,
+                        root, args.action,
                         node=args.node, text=args.text, revision=args.revision,
                         acknowledge_failure=getattr(args, 'acknowledge_failure', False),
                     )
@@ -2122,6 +2148,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConsoleError(str(error)) from error
             from refactory_dsh import readable
             payload['text'] = readable.format_graph_control(payload)
+            if args.action == 'resume' and _started_owner(payload):
+                print(json.dumps(payload, indent=2, default=str))
+                _follow_resumed_run(root)
+                return 0
         elif args.verb == "artifacts":
             payload = artifacts(_root_for(args, project), contents=args.contents)
         elif args.verb == "leaderboard":
@@ -2155,6 +2185,10 @@ def main(argv: list[str] | None = None) -> int:
             payload['recorded_control'] = asked
             from refactory_dsh import readable
             payload['text'] = readable.format_steer(payload)
+            if asked == 'resume' and _started_owner(payload.get('control')):
+                print(json.dumps(payload, indent=2, default=str))
+                _follow_resumed_run(_root_for(args, project))
+                return 0
         elif args.verb == "best":
             payload = _best_payload(_root_for(args, project), keep_state=args.state)
         elif args.verb == "adopt":
