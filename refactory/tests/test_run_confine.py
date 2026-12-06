@@ -1664,3 +1664,80 @@ def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monk
     monkeypatch.setattr("refactory_dsh.trust.is_trusted", lambda p: True)
     result = paths.trusted_project()
     assert result is None, f"checkout should not be returned as a trusted project, got {result}"
+
+
+# ── user-created package confinement on both runtimes ────────────────────────
+
+@needs_node
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_user_package_agent_with_tools_is_confined_on_each_runtime(runtime, project, tmp_path,
+                                                                   monkeypatch, request_cleanup):
+    """An agent with tools and no workspace in a user-created package
+    (refactory_packages.<name>, as create produces) is confined: out-of-run writes
+    refused, in-run writes succeed, on both the spine and the walker.
+
+    Mutation: without mark_run the runner and fence are absent."""
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    suffix = uuid.uuid4().hex[:8]
+    mode_cls = _package(project, f"up_{suffix}",
+                        {"run_id": "r1", "smoke": "passed", "confined": True})
+    run = tmp_path / runtime
+    run.mkdir()
+    assert run_confine.mark_run(run, mode_cls) is True
+
+    # ── runtime patches ──────────────────────────────────────────────────
+    dsh = Recording(tmp_path / f"dsh-{runtime}")
+    (_walker(run, dsh) if runtime == "walker" else _spine(run, tmp_path, dsh))
+    calls = dsh.calls()
+    assert len(calls) == 4, calls
+    for call in calls:
+        rows = _rows(call)
+        policies = [r["config"] for r in rows if r.get("id") == "sandbox-policy"]
+        runners = [r["config"]["runnerCommand"] for r in rows if r.get("id") == "sandbox"]
+        fences = [r["insert"][0] for r in rows if "insert" in r
+                  and r["insert"][0].get("id") == "refactory-run-fence"]
+        assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
+        assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
+        assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
+        assert [f["config"]["run"] for f in fences] == [str(run.resolve())]
+
+    # ── actual writes through the sandbox provider ───────────────────────
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    if not os.access("/dev/shm", os.W_OK):
+        pytest.skip("no writable /dev/shm")
+    import tempfile
+    outside = Path(tempfile.mkdtemp(dir="/dev/shm", prefix="refactory-userpkg-"))
+    request_cleanup.append(outside)
+    other = _run_folder(outside / "runs" / "other")
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        pytest.skip(why)
+    commands = [
+        "echo in-run > answer.txt",
+        f"echo nope > {other}/stolen.txt",
+    ]
+    request = tmp_path / f"request-{runtime}.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands,
+                                   "runner": list(runner), "env": confinement.environment()}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    assert results[0]["status"] == 0 and (run / "answer.txt").is_file(), \
+        f"in-run write should succeed: {results[0]}"
+    assert results[1]["status"] != 0 and not (other / "stolen.txt").exists(), \
+        f"out-of-run write should be refused: {results[1]}"
+
+    # ── mutation: without mark_run, no runner or fence ────────────────────
+    mut_run = tmp_path / f"mut-{runtime}"
+    mut_run.mkdir()
+    dsh2 = Recording(tmp_path / f"dsh-mut-{runtime}")
+    (_walker(mut_run, dsh2) if runtime == "walker" else _spine(mut_run, tmp_path, dsh2))
+    for call in dsh2.calls():
+        rows = _rows(call)
+        assert not any(r.get("id") == "sandbox" for r in rows), "mutation: no runner without mark_run"
+        assert not any("insert" in r and r["insert"][0].get("id") == "refactory-run-fence"
+                       for r in rows), "mutation: no fence without mark_run"
