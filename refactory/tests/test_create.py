@@ -406,7 +406,7 @@ def test_the_strategy_prompt_carries_the_survey_and_the_schema():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    strategy_prompt = model.prompts[1]
+    strategy_prompt = model.prompts[2]
     assert "What already exists" in strategy_prompt
     assert "circle_packing/adaptive" in strategy_prompt
     assert '"considered"' in strategy_prompt, "the schema must be in the prompt"
@@ -418,9 +418,9 @@ def test_the_design_prompt_carries_the_chosen_approach():
     create_module.create(
         _config(name=NAME, brief="count", workdir=_tmpdir()), client=model
     )
-    design_prompt = model.prompts[2]
-    assert "The approach that was chosen" in design_prompt
-    assert "count up one at a time" in design_prompt
+    design_prompt = model.prompts[3]
+    assert "## The approach" in design_prompt
+    assert "strategy.json" in design_prompt
 
 
 def _coherent() -> dict:

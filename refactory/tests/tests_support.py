@@ -929,10 +929,7 @@ class FakeModel:
             from pathlib import Path
 
             root = Path(workdir)
-            _slugs = [("api-surface", "the API surface"),
-                      ("existing-modes", "how existing modes work"),
-                      ("acceptance", "what the acceptance check tests"),
-                      ("simplest", "the simplest thing that could pass"),
+            _slugs = [("simplest", "the simplest thing that could pass"),
                       ("criteria", "what the check will not catch")]
             for slug, text in _slugs:
                 sfile = root / "strategy" / f"{slug}.md"
