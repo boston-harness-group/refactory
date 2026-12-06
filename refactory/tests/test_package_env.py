@@ -224,3 +224,26 @@ def test_an_ops_module_that_imports_its_library_at_the_top_runs_on_the_walker(pr
     result = mode().run(tmp_path / "run")
     assert result.exit_ok, result.error
     assert result.facts.get("dep_value") == "from-the-package-env"
+
+
+def test_a_process_that_cannot_write_the_cache_never_builds_and_says_where_to(project, tmp_path):
+    """Inside a confined command the cache is read-only: an unbuilt environment is refused
+    with where to build it, and a built one is still found without writing anything."""
+    import os
+    import stat
+
+    root = _package(project, tmp_path, "env_confined", requirements=_requires_dep(tmp_path))
+    cache = Path(os.environ[package_env.ROOT_ENV])
+    cache.mkdir(parents=True, exist_ok=True)
+    cache.chmod(stat.S_IRUSR | stat.S_IXUSR)  # read and enter, never write
+    try:
+        with pytest.raises(package_env.PackageEnvError, match="build it outside the sandbox"):
+            package_env.ensure(root)
+    finally:
+        cache.chmod(stat.S_IRWXU)
+    built = package_env.ensure(root)  # built where it may write
+    cache.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert package_env.ensure(root) == built  # found again, writing nothing
+    finally:
+        cache.chmod(stat.S_IRWXU)

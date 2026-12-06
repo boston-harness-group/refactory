@@ -167,6 +167,22 @@ def _run(command: list[str], what: str) -> None:
         raise PackageEnvError(f"{what} failed:\n{tail}")
 
 
+def _can_build(root: Path, package: str) -> None:
+    """Raise `PackageEnvError` unless this process can write the cache: a confined process
+    (an agent's shielded command, a sealed step) never builds, and says where to instead,
+    rather than failing half way through a compile or an install."""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / f".write-probe-{os.getpid()}"
+        probe.write_text("")
+        probe.unlink()
+    except OSError as exc:
+        raise PackageEnvError(
+            f"package {package}'s environment is not built, and this process cannot build it "
+            f"(it cannot write {root}: {exc.strerror or exc}); build it outside the sandbox, "
+            f"with `refactory package verify {package}` or by starting a run") from exc
+
+
 def ensure(package_dir: Path, *, say: Callable[[str], None] | None = None) -> Path | None:
     """Build ``package_dir``'s environment if it declares libraries and none is built yet;
     return it (None for a package with no ``requirements.txt``). Call it outside any
@@ -178,9 +194,11 @@ def ensure(package_dir: Path, *, say: Callable[[str], None] | None = None) -> Pa
         return None
     say = say or (lambda line: print(line, file=sys.stderr, flush=True))
     root = envs_root()
-    root.mkdir(parents=True, exist_ok=True)
     os.environ[ROOT_ENV] = str(root)
     lock = lock_text(package_dir)
+    if lock is not None and (env_dir(lock) / MARKER).is_file():
+        return env_dir(lock)  # built: nothing to write, so this works in a sandbox too
+    _can_build(root, package_dir.name)
     if lock is None:
         cached = _lock_cache(requirements)
         with _locked("compile"):
