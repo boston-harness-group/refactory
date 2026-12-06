@@ -461,7 +461,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     problems = structural(ctx, view)
     if problems:
         return result(False, problems_text(problems), stage="structure", problems=problems)
-    from refactory_dsh import package_env
+    from refactory_dsh import package_env, registry
     name = str(ctx.facts["name"])
     package_env.ensure(registry.workspace_root(view) / name)
     literal = literal_advice(ctx, view)
