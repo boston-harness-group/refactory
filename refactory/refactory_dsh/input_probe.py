@@ -106,14 +106,14 @@ class ProbeFinding(ValueError):
             + (f" (and {len(self.findings) - 4} more)" if len(self.findings) > 4 else "")
             + ".\n\n"
             "How the input layout works:\n"
-            "  - The input knob points at a PROTECTED COPY of the person's folder "
-            "(inside input-copies/). The platform maps the person's original path there, "
-            "so your code sees the same path but it is read-only.\n"
-            "  - A script that may write must run on the run's OWN snapshot or worktree"
-            + (f" (under {run_path})" if run_path else "")
-            + ", not on the protected copy and not on a path the person named.\n"
-            "  - To fix: change the argument your op passes to the script from the "
-            "input knob's value to the run's own working copy of the checkout")
+            "  - ctx.knob('<input>') already points at a WRITABLE COPY of the person's "
+            "folder inside the run (under inputs/). Use it directly.\n"
+            "  - input-copies/ is an internal PROTECTED COPY the platform uses for "
+            "verification — never access it from your code.\n"
+            "  - To fix: use Path(ctx.knob('<input>')) as the argument to the script"
+            + (f" (the run's working copy is under {run_path}/inputs/)" if run_path else "")
+            + ". Do not construct a path to input-copies/ or use "
+            "a path the person named.")
 
 
 def scripts(samples: dict[str, str], declared: tuple[str, ...], project: Path) -> dict[str, Path]:
@@ -163,18 +163,19 @@ def findings(case: Path, *, scripts_by_knob: dict[str, Path]) -> list[str]:
     case = Path(case).resolve()
     copies = case / "input-copies"
     names = ", ".join(sorted(scripts_by_knob))
+    working = case / "inputs"
     found: list[str] = []
     for folder in seen(case):
         if folder == copies or copies in folder.parents:
             found.append(
-                f"it ran the script ({names}) on {folder}, which is the PROTECTED COPY "
-                f"of the person's input (inside input-copies/). The platform maps the "
-                f"person's original path there — your code sees the same path but it is "
-                f"read-only. Use the run's own worktree under {case} instead")
+                f"it ran the script ({names}) on {folder}, which is the internal "
+                f"PROTECTED COPY (input-copies/). Use ctx.knob('<input>') which "
+                f"already points at the run's writable copy under {working}")
         elif folder != case and case not in folder.parents:
             found.append(
                 f"it ran the script ({names}) on {folder}, outside its run folder {case}. "
-                f"Use the run's own worktree under {case} instead")
+                f"Use ctx.knob('<input>') which points at the run's writable copy "
+                f"under {working}")
     return found
 
 
@@ -229,6 +230,7 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     knob_overrides, source_overrides = input_guard.copy(inputs, copies, run_dir=case)
     for node_id, override in source_overrides.items():
         write_source(case, node_id=node_id, **override)
+    working_knobs = create_ops._smoke_working_copies(knob_overrides, case)
     before = input_guard.snapshot_copies(copies)
     context = create_ops._model_context(ctx)
     budget = getattr(ctx, "budget", None)
@@ -240,7 +242,7 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     model = bool(agent_nodes if agent_nodes is not None else create_ops._agent_nodes(name, project))
     result = sandbox.smoke(
         identifier, case, project=project, model=model,
-        knobs={**probe_samples, **knob_overrides}, model_context=context, timeout_s=timeout_s,
+        knobs={**probe_samples, **working_knobs}, model_context=context, timeout_s=timeout_s,
         smoke_items=int(ctx.knob("smoke_items", 3)), **split)
     receipt: dict[str, Any] = {
         "mode": identifier, "workdir": str(case),

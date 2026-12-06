@@ -572,7 +572,9 @@ PACKAGE_WORDING = {
               "third-party libraries and why (→ `requirements.txt`); "
               "external programs it runs (node, ffmpeg, …); "
               "outside services and the keys they need (→ `SECRETS`, `NETWORK`); "
-              "its inputs — which knob takes which sample or folder (→ `INPUTS`). "
+              "its inputs — which knob takes which sample or folder (→ `INPUTS`; "
+              "the knob already points at a writable copy inside the run, so ops use "
+              "ctx.knob() directly — never construct a path to input-copies/). "
               "Say `none` for any category that does not apply."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "

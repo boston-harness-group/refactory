@@ -127,9 +127,10 @@ must inspect the actual delivered output. Invariants are code outside the optimi
 notes and optimization intent alone are not enforceable constraints.
 
 Declare INPUTS beside PACKAGE: the knobs whose values are the person's own files or
-folders. A run copies each into its run folder and points the knob at the copy, so an op
+folders. A run points the knob at a writable copy inside the run, so an op
 never sees the person's original; a repo_change mode's `target` points at the run's
-snapshot or clone. Never read a path the person named by any other route.
+snapshot or clone. Never construct a path to input-copies/ or read a path the person named
+by any other route.
 
 An agent's shell commands have no network: declare NETWORK = True beside PACKAGE when an
 agent must install packages or fetch something (outbound only; the host's own services
@@ -3040,6 +3041,46 @@ def smoke_failure_kind(ctx: Any, detail: str, *, workdir: Path | None = None,
         return "code_failure"
 
 
+def _smoke_working_copies(
+    knob_overrides: dict[str, str],
+    workdir: Path,
+) -> dict[str, str]:
+    """Writable copies of the protected inputs for the smoke's mode to work in.
+
+    The protected copies in ``input-copies/`` stay for the input guard's check;
+    the working copies in ``inputs/`` are what the mode's knobs point at, so
+    ``ctx.knob('target')`` returns a path the mode may write into.
+
+    A `run_inputs.RECORD` is written so that `run_inputs.rewrite()`, which runs
+    inside the smoke when the package declares ``INPUTS``, skips re-copying these
+    inputs (it would copy from ``inputs/`` to ``inputs/``, destroying them).
+    """
+    import json as _json
+
+    from refactory_dsh import input_guard, run_inputs
+
+    working_dir = Path(workdir) / run_inputs.FOLDER
+    working_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, str] = {}
+    record: dict[str, Any] = {}
+    for name, copy_path in knob_overrides.items():
+        source = Path(copy_path)
+        dest = working_dir / name
+        if source.is_dir():
+            input_guard.copy_folder(source, dest, run_dir=workdir)
+            result[name] = str(dest)
+        elif source.is_file():
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest / source.name)
+            input_guard._make_writable(dest / source.name)
+            result[name] = str(dest / source.name)
+        record[name] = {"copy": result[name], "how": "copied"}
+    record_path = Path(workdir) / run_inputs.RECORD
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(_json.dumps(record, indent=2) + "\n")
+    return result
+
+
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
           described: Any = None, check_input: bool = True,
           agent_nodes: list[str] | None = None,
@@ -3112,7 +3153,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     # The copies are checked too (C33): a write into them is a write the mode would make
     # into the person's folder in real use.
     copies_before = input_guard.snapshot_copies(copies_dir)
-    smoke_knobs = {**(samples or {}), **knob_overrides}
+    working_knobs = _smoke_working_copies(knob_overrides, workdir)
+    smoke_knobs = {**(samples or {}), **working_knobs}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
@@ -3721,8 +3763,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                                                                 run_dir=workdir)
             for node_id, override in source_overrides.items():
                 write_source(workdir, node_id=node_id, **override)
+            working_knobs = _smoke_working_copies(knob_overrides, workdir)
             if prepare is not None:
-                prepare(entry, knob_overrides)
+                prepare(entry, working_knobs)
         except (input_guard.InputChanged, input_guard.InputCopyChanged, BudgetExhausted):
             raise
         except Exception as exc:
@@ -3733,7 +3776,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         before = input_guard.snapshot_copies(copies)
         result = sandbox.smoke(
             entry["mode"], workdir, project=project, model=model,
-            knobs={**entry["samples"], **knob_overrides}, model_context=context,
+            knobs={**entry["samples"], **working_knobs}, model_context=context,
             timeout_s=timeout_s, smoke_items=1, **split)
         from refactory_dsh import run_inputs
         return {"result": result,

@@ -356,9 +356,9 @@ def test_plain_command_runs_sample_mutation(tmp_path, monkeypatch):
     assert sample_called, "_run_sample must be called without any flag"
 
 
-def test_probe_finding_explains_input_layout():
-    """ProbeFinding's message explains the knob→input-copies mapping, the protected
-    copy, and names the run's own worktree path (both runtimes).
+def test_probe_finding_explains_working_copy():
+    """ProbeFinding's message explains that ctx.knob() points at the writable copy,
+    names input-copies/ as internal, and names the run's working copy path.
     Mutation: removing the layout explanation would break this test."""
     from refactory_dsh.input_probe import ProbeFinding
 
@@ -367,11 +367,10 @@ def test_probe_finding_explains_input_layout():
         run_path="/case/run-abc",
     )
     msg = str(finding)
-    assert "PROTECTED COPY" in msg, "must explain the protected copy"
+    assert "WRITABLE COPY" in msg, "must explain the writable copy"
     assert "input-copies" in msg, "must name input-copies"
-    assert "platform maps" in msg, "must explain the platform mapping"
-    assert "/case/run-abc" in msg, "must name the run's own worktree path"
-    assert "snapshot or worktree" in msg, "must tell the builder what to use instead"
+    assert "ctx.knob" in msg, "must tell the builder to use ctx.knob()"
+    assert "/case/run-abc" in msg, "must name the run's working copy path"
 
 
 def test_probe_finding_mutation_no_layout():
@@ -386,9 +385,9 @@ def test_probe_finding_mutation_no_layout():
     assert "How the input layout works" in msg
 
 
-def test_probe_findings_names_worktree_path(tmp_path):
-    """findings() tells the builder to use the run's own worktree under the case
-    path, naming the exact path (both runtimes).
+def test_probe_findings_names_working_copy_path(tmp_path):
+    """findings() tells the builder to use ctx.knob() which points at the writable copy
+    under the case path, naming the exact path (both runtimes).
     Mutation: removing the case path from the message breaks this."""
     from refactory_dsh import input_probe
 
@@ -402,9 +401,9 @@ def test_probe_findings_names_worktree_path(tmp_path):
 
     found = input_probe.findings(case, scripts_by_knob={"target": tmp_path / "script.py"})
     assert len(found) == 1
-    assert str(case) in found[0], "must name the case path as the worktree root"
+    assert "ctx.knob" in found[0], "must tell the builder to use ctx.knob()"
+    assert str(case / "inputs") in found[0], "must name the working copy path"
     assert "PROTECTED COPY" in found[0], "must explain the protected copy"
-    assert "platform maps" in found[0], "must explain the mapping"
 
 
 def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
@@ -427,23 +426,22 @@ def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
     assert context["smoke_timeout_s"] == 600
 
 
-def test_probe_finding_explains_input_layout():
-    """ProbeFinding's message explains the input layout: protected copy, read-only,
-    use the run's own worktree (both runtimes)."""
+def test_probe_finding_explains_writable_copy():
+    """ProbeFinding's message explains that ctx.knob() points at a writable copy
+    and input-copies/ is internal (both runtimes)."""
     from refactory_dsh.input_probe import ProbeFinding
 
     pf = ProbeFinding(["ran on /case/input-copies/repo"], run_path="/case/run")
     msg = str(pf)
-    assert "PROTECTED COPY" in msg
-    assert "read-only" in msg
+    assert "WRITABLE COPY" in msg
+    assert "ctx.knob" in msg
     assert "/case/run" in msg
-    assert "run's OWN snapshot or worktree" in msg
 
 
 
 def test_probe_findings_explains_protected_copy():
     """The findings() function's messages explain the protected-copy layout
-    (both runtimes)."""
+    and point to ctx.knob() (both runtimes)."""
     import tempfile
     from refactory_dsh import input_probe
 
@@ -460,8 +458,8 @@ def test_probe_findings_explains_protected_copy():
         found = input_probe.findings(case, scripts_by_knob={"script": Path("x.py")})
         assert len(found) == 1
         assert "PROTECTED COPY" in found[0]
-        assert "read-only" in found[0]
-        assert str(case) in found[0]
+        assert "ctx.knob" in found[0]
+        assert str(case / "inputs") in found[0]
 
 
 def test_stage_says_surfaces_probe_findings():
