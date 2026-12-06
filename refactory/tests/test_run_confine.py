@@ -1146,7 +1146,7 @@ def test_a_route_around_inputs_to_the_persons_folder_goes_back(tmp_path, project
     ctx = _check_run(tmp_path, monkeypatch, _AROUND_INPUTS, script=script, folder=folder)
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == "probe", result.stdout
-    assert "protected copy of the person's input" in result.stdout
+    assert "PROTECTED COPY" in result.stdout
     probe = ctx.read_json(input_probe.RECEIPT)
     assert probe["status"] == "finding" and probe["scripts"] == {"script": str(script.resolve())}
     # The person's folder and script are as they were; the probe ran the real script after.
@@ -1216,7 +1216,7 @@ def test_the_probe_writes_only_inside_its_run_and_records_the_rest(tmp_path, mon
         assert done.returncode == 0 and done.stdout.strip() == f"ran {folder}"
     assert (copy / input_probe.MARKER).exists() and not (outside / input_probe.MARKER).exists()
     found = input_probe.findings(case, scripts_by_knob={"script": original})
-    assert len(found) == 2 and "protected copy" in found[0] and "outside its run" in found[1]
+    assert len(found) == 2 and "PROTECTED COPY" in found[0] and "outside its run" in found[1]
     assert f"worktree under {case}" in found[0], "finding should name the run's worktree path"
     assert f"run folder {case}" in found[1], "finding should name the run folder"
     from refactory_dsh import authoring_evidence
