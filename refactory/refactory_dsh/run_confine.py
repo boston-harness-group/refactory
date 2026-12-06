@@ -214,8 +214,14 @@ def mark_run(workdir: Path, mode: Any) -> bool:
     folder that once held a built mode's run does not confine the next. A record create's
     smoke wrote (`SMOKE`) is kept: the package it builds has no ``.origin.json`` yet.
     Returns whether the run is confined.
+
+    It also records the environment of the package's own libraries for the run's agents
+    (`package_env.mark_run`), on every run, confined or not.
     """
     package, root = package_root(mode)
+    from refactory_dsh import package_env
+
+    package_env.mark_run(Path(workdir), root)
     path = Path(workdir) / RECORD
     if is_built(root):
         found = _read(path) if path.is_file() else {}

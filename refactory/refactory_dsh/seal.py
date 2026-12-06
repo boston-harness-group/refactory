@@ -23,7 +23,10 @@ front of the command (its ``runnerCommand``). What the command can then see:
   them, and the interpreter's and those commands' directories read only (:func:`tool_path`):
   never one that holds the run, the home directory or refactory's own; and, where it asks
   for one (Linux only), a ``/tmp`` of the step's own, writable and kept across its commands
-  (a folder beside the workspace; LibreOffice puts its pipe there).
+  (a folder beside the workspace; LibreOffice puts its pipe there);
+- where the Task declares none and the run's package declares libraries, that package's
+  own environment (`package_env`) in the same way (:func:`step_environment`), its folder
+  read only: the one folder of refactory's own directory a sealed command may read.
 
 It is the code step's sandbox (`snippet`) with a writable workspace and a shell:
 
@@ -70,6 +73,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from refactory_dsh import seal_cgroup, seal_reaper, snippet
 
@@ -336,7 +340,8 @@ def refused_binding(bound, *, held=(), within=()) -> str | None:
 
 
 def tool_path(python: str, bin_dir: Path, *, workspace: Path, runs=(), hidden=(),
-              commands=None, reads=(), tmp: Path | None = None) -> ToolPath:
+              commands=None, reads=(), tmp: Path | None = None,
+              own_env: str = "") -> ToolPath:
     """The Task interpreter ``python`` for a sealed command: ``bin_dir`` (made afresh, beside
     the workspace and never inside it) holds ``python3`` and ``python``, each a two-line
     script that runs ``python`` by its own path (a link would lose a virtual environment),
@@ -353,7 +358,11 @@ def tool_path(python: str, bin_dir: Path, *, workspace: Path, runs=(), hidden=()
     ``bin_dir`` beside them, and ``reads`` (the folders they run from) are bound read only,
     held to the same refusals. ``tmp`` (`task.ToolEnvironment.private_tmp`), made afresh
     beside the workspace, is bound writable at ``/tmp``: the step's own, kept across its
-    commands; refused on macOS, whose seal cannot give a command a /tmp of its own."""
+    commands; refused on macOS, whose seal cannot give a command a /tmp of its own.
+
+    ``own_env``: the package's own environment (`package_env`) the interpreter is from, a
+    built one under the environments' cache, which may lie inside refactory's directory
+    (the cache's default place): its own folder alone is exempt from that one refusal."""
     from refactory_dsh.paths import refactory_home
 
     python = os.path.abspath(python)
@@ -363,8 +372,17 @@ def tool_path(python: str, bin_dir: Path, *, workspace: Path, runs=(), hidden=()
     if not dirs:
         raise SealError(f"the Task's interpreter {python} does not report where it runs from")
     secret = [*map(str, runs), str(refactory_home()), *map(str, hidden)]
-    why = refused_binding(dirs, held=[*secret, str(Path.home())],
-                          within=secret)
+    if own_env:
+        from refactory_dsh import package_env
+
+        if not ((Path(own_env) / package_env.MARKER).is_file()
+                and Path(own_env).resolve().parent == Path(package_env.envs_root()).resolve()):
+            raise SealError(f"{own_env} is not a built package environment under "
+                            f"{package_env.envs_root()}")
+    why = next((found for folder in dirs if (found := refused_binding(
+        (folder,), held=[*secret, str(Path.home())],
+        within=[root for root in secret if not (own_env and root == str(refactory_home())
+                                                and _inside(folder, own_env))]))), None)
     if why:
         raise SealError(f"the Task's interpreter {python} runs from a folder a sealed step may "
                         f"not read ({why})")
@@ -416,19 +434,41 @@ def tool_path(python: str, bin_dir: Path, *, workspace: Path, runs=(), hidden=()
                     tmp=str(tmp) if tmp is not None else "")
 
 
+def step_environment(workdir: Path) -> tuple[str, Any, str] | None:
+    """What a sealed step working for ``workdir`` (an item's pass, or the run) runs its
+    commands with: the tool environment its Task declares (`task.pass_tool_environment`),
+    which wins; else, where the run's package declares libraries, that package's own
+    environment (`package_env.for_run`), its interpreter as ``python3`` and ``python``.
+    ``(who, the task.ToolEnvironment, the package environment's folder or "")``, or None
+    when there is neither. The shared choice of sealed agent steps (`workspace._tool_path`)
+    and sealed script steps (`snippet.sealed_execute`). Raises `task.TaskError`,
+    ``ImportError`` or `package_env.PackageEnvError` when the one that applies cannot be read."""
+    from refactory_dsh import package_env
+    from refactory_dsh.task import pass_tool_environment
+
+    found = pass_tool_environment(workdir)
+    if found is not None:
+        return found[0], found[1], ""
+    env = package_env.for_run(workdir)
+    if env is None:
+        return None
+    return f"the package environment {env.name}", package_env.tool_environment(env), str(env)
+
+
 def tool_path_from_environment(environment, bin_dir: Path, *,
                                workspace: Path, runs=(),
                                tmp_dir: Path | None = None,
-                               workdir: Path | None = None) -> ToolPath:
+                               workdir: Path | None = None, own_env: str = "") -> ToolPath:
     """Unpack a `task.ToolEnvironment` and call `tool_path`: the shared path for sealed
-    agent steps (`workspace._tool_path`) and sealed script steps (`snippet.sealed_execute`)."""
+    agent steps (`workspace._tool_path`) and sealed script steps (`snippet.sealed_execute`).
+    ``own_env``: the package environment it is (`step_environment`), or ""."""
     python = environment.python()
     hidden = list(environment.hidden(workdir)) if environment.hidden is not None else []
     commands = dict(environment.commands()) if environment.commands is not None else {}
     reads = list(environment.reads()) if environment.reads is not None else []
     return tool_path(python, bin_dir, workspace=workspace, runs=runs, hidden=hidden,
                      commands=commands, reads=reads,
-                     tmp=(tmp_dir if environment.private_tmp else None))
+                     tmp=(tmp_dir if environment.private_tmp else None), own_env=own_env)
 
 
 def runner_command(workspace: Path, cap: StepCap | None = None,
