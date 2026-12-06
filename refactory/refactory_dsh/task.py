@@ -35,6 +35,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+import sys
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -865,6 +866,23 @@ def part_seed_kwargs(
     }
 
 
+#: (part, absent ids) already warned about in this process: the selection runs per pass.
+_WARNED_ABSENT: set[tuple[str, frozenset[str]]] = set()
+
+
+def _warn_absent(part: str, absent: set[str]) -> None:
+    """Say, once, that a parts manifest names items the task does not have (a task that
+    leaves some out, such as LiveMath's shortcut items), so a part never shrinks silently."""
+    key = (part, frozenset(absent))
+    if not absent or key in _WARNED_ABSENT:
+        return
+    _WARNED_ABSENT.add(key)
+    shown = ", ".join(sorted(absent)[:5])
+    print(f"refactory: run warning: the parts manifest names {len(absent)} {part} item(s) the "
+          f"task does not have ({shown}{', ...' if len(absent) > 5 else ''}); the {part} part "
+          "runs without them", file=sys.stderr, flush=True)
+
+
 def select_subset(
     items: Sequence[dict[str, Any]], workdir: Path
 ) -> list[dict[str, Any]]:
@@ -892,6 +910,7 @@ def select_subset(
                     item for i, item in enumerate(items)
                     if _item_key(item, i) in allowed_ids
                 ]
+                _warn_absent(part, allowed_ids - {_item_key(item, i) for i, item in enumerate(items)})
                 seed = record.get("seed")
                 if seed is not None:
                     selected = list(selected)

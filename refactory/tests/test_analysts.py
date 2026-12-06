@@ -1323,6 +1323,9 @@ def test_only_paid_calls_count_their_retries_and_clipping():
     ("Input is too long for requested model.", True),
     ("context_length_exceeded", True),
     ("This model's maximum context length is 200000 tokens", True),
+    # DSH, a proposal request that left DeepSeek V4.1-Flash's window no room to answer.
+    ("CompletionFailed: model completion failed (exit 1): dsh: max-tokens: the model reached "
+     "its output token limit before it finished (32000 tokens)", True),
     ("503 overloaded", False), ("rate_limit_error", False), ("", False)])
 def test_what_counts_as_a_context_overflow(error, overflow):
     assert analysts.context_overflow(error) is overflow
@@ -1447,3 +1450,20 @@ def test_an_analysts_item_does_not_repeat_a_steps_own_settings():
     assert "BOUND-VALUE" in failure.split("### Item t1", 1)[0], "in the settings"
     assert "BOUND-VALUE" not in item
     assert "Also in its prompt (not in its settings):\n```\nDRAFT-IN t1\n```" in item
+
+
+def test_an_analysts_round_keeps_what_its_renderings_read_again(monkeypatch):
+    """The round runs inside `evidence.keeping`: every analyst batch it renders (and
+    renders again to fit) shares the round's kept texts, so items are read once."""
+    from refactory_dsh.optim import evidence
+
+    depths: list[int] = []
+    real = analysts.analyst_batch
+
+    def recording(*args, **kwargs):
+        depths.append(evidence._KEEP["depth"])  # noqa: SLF001
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(analysts, "analyst_batch", recording)
+    AutoresearchOptimizer(Client()).propose(_ctx([_rec("t1", False), _rec("t2", True)]), 1, [])
+    assert depths and all(depth > 0 for depth in depths), depths

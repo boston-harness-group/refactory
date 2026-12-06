@@ -1098,6 +1098,19 @@ class DshModelClient:
                 known.append(number)
         return min(known) if known else None
 
+    def context_window(self) -> int | None:
+        """The model's context window in tokens, when its route's provider declares one
+        (the model entry's ``contextWindow``, as DSH reads it)."""
+        provider = (getattr(self, "_provider_config", None) or {}).get(self._provider) or {}
+        for entry in provider.get("models") or ():
+            if isinstance(entry, dict) and entry.get("id") == self._model:
+                try:
+                    window = int(entry.get("contextWindow") or 0)
+                except (TypeError, ValueError):
+                    return None
+                return window if window > 0 else None
+        return None
+
     def with_resume(self, receipt: Path) -> DshModelClient:
         """This client, set to continue the DSH session the worker receipt ``receipt``
         recorded (`fix_tier.resumable`): its next completion copies that session's store

@@ -843,6 +843,33 @@ class _TooLongOnce(_ReaderClient):
         return super().complete(prompt, system=system)
 
 
+class _NoRoomOnce(_TooLongOnce):
+    """The first proposal call leaves the model no room to answer (DSH's output limit)."""
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        from refactory_dsh.optim.random_optimizer import READER_SYSTEM
+
+        if system != READER_SYSTEM and not self.refused:
+            self.systems.append(system)
+            self.refused = True
+            self.proposals.append(prompt)
+            raise RuntimeError("model completion failed (exit 1): dsh: max-tokens: the model "
+                               "reached its output token limit before it finished (32000 tokens)")
+        return super().complete(prompt, system=system)
+
+
+def test_a_proposal_that_left_no_room_to_answer_is_asked_once_more_at_half_its_length(tmp_path):
+    """DeepSeek V4.1-Flash stopped after 2 characters on every 250k-character request: an
+    output-limit failure is asked again shorter, as a too-long one is, never at the same
+    length."""
+    client = _NoRoomOnce()
+    optimizer = AutoresearchOptimizer(client)
+    optimizer.trace_path = tmp_path / "optimizer_trace.jsonl"
+    optimizer.propose(ProposalContext(nodes=NODES, item_records=_sized_records()), 1, [])
+    first, second = client.proposals[-2:]
+    assert len(second) <= len(first) // 2 < len(first)
+
+
 def test_the_proposer_fits_the_whole_call_in_the_room_system_prompt_included():
     client = _ReaderClient()
     records = _sized_records()
@@ -1051,3 +1078,76 @@ def test_a_repeated_harness_timeout_is_one_item():
     records = [_record("w1"), _timed_out("t1"), {**_timed_out("t1"), "repeat": 2}]
     results = _render(records).split("## Item results", 1)[1].split("\n## ", 1)[0]
     assert "1 more (t1), each a" in results and "2 more" not in results
+
+
+class _SmallWindow(_ReaderClient):
+    """DeepSeek V4.1-Flash's numbers: a 65,536-token window with 32,000 tokens kept for the
+    answer. A call whose request (system prompt included) leaves less than that room, at a
+    real 3.5 characters per token, stops at the output limit with nothing written, as the
+    model did on LiveMath."""
+
+    WINDOW, OUTPUT, CHARS_PER_TOKEN = 65536, 32000, 3.5
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[int] = []
+
+    def context_window(self) -> int:
+        return self.WINDOW
+
+    def output_limit(self) -> int:
+        return self.OUTPUT
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        size = len(prompt) + len(system)
+        self.calls.append(size)
+        if size > (self.WINDOW - self.OUTPUT) * self.CHARS_PER_TOKEN:
+            raise RuntimeError("model completion failed (exit 1): dsh: max-tokens: the model "
+                               "reached its output token limit before it finished (32000 tokens)")
+        return super().complete(prompt, system=system)
+
+
+def test_a_small_window_models_proposal_is_sized_to_fit_on_the_first_call():
+    """The request's room comes from the model's window (`analysts.window_room`): with
+    Flash's window the first proposal call fits, with room left to answer, though the
+    unbounded request (LiveMath-sized items) is far larger."""
+    from refactory_dsh.optim import analysts
+
+    records = _sized_records()
+    unbounded = _ReaderClient()
+    AutoresearchOptimizer(unbounded).propose(
+        ProposalContext(nodes=NODES, item_records=records), 1, [])
+    client = _SmallWindow()
+    optimizer = AutoresearchOptimizer(client)
+    optimizer.propose(ProposalContext(nodes=NODES, item_records=records), 1, [])
+    assert len(client.proposals) == 1, client.calls  # fitted on the first call
+    assert len(client.proposals[0]) + len(optimizer._system) <= analysts.window_room(client)  # noqa: SLF001
+    assert len(unbounded.proposals[-1]) > analysts.window_room(client)  # it had to give way
+    assert all(len(p) <= (client.WINDOW - client.OUTPUT) * client.CHARS_PER_TOKEN
+               for p in client.readers)  # the readers' calls fit too
+
+
+def test_a_models_window_sets_the_room_and_an_unknown_one_leaves_the_fixed_rooms():
+    from refactory_dsh.optim import analysts
+
+    class Known:
+        def context_window(self): return 65536
+        def output_limit(self): return 32000
+
+    class Unknown:
+        def context_window(self): return None
+
+    assert analysts.window_room(Known()) == (65536 - 32000 - analysts.FRAMING_TOKENS) * 3
+    assert analysts.window_room(Unknown()) is None and analysts.window_room(object()) is None
+
+
+def test_a_dsh_client_reads_its_models_window_from_the_provider_config():
+    from refactory_dsh.model import DshModelClient
+
+    client = DshModelClient.__new__(DshModelClient)
+    client._provider, client._model = "enmaas", "flash"  # noqa: SLF001
+    client._provider_config = {"enmaas": {"models": [  # noqa: SLF001
+        {"id": "other", "contextWindow": 1000}, {"id": "flash", "contextWindow": 65536}]}}
+    assert client.context_window() == 65536
+    client._model = "unlisted"  # noqa: SLF001
+    assert client.context_window() is None

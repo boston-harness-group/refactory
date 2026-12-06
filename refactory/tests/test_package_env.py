@@ -640,3 +640,28 @@ def test_an_outer_loop_scores_a_step_that_imports_its_packages_library(
     seed = loop.population[0]
     assert seed.parent is None and seed.score == 1.0, (seed.score, loop.population)
     assert importlib.util.find_spec(DEP) is None
+
+
+@pytest.mark.skipif(hasattr(__import__("os"), "geteuid") and __import__("os").geteuid() == 0,
+                    reason="root ignores mode bits, so a read-only cache cannot be made here")
+def test_a_process_that_cannot_write_the_cache_never_builds_and_says_where_to(project, tmp_path):
+    """Inside a confined command the cache is read-only: an unbuilt environment is refused
+    with where to build it, and a built one is still found without writing anything."""
+    import os
+    import stat
+
+    root = _package(project, tmp_path, "env_confined", requirements=_requires_dep(tmp_path))
+    cache = Path(os.environ[package_env.ROOT_ENV])
+    cache.mkdir(parents=True, exist_ok=True)
+    cache.chmod(stat.S_IRUSR | stat.S_IXUSR)  # read and enter, never write
+    try:
+        with pytest.raises(package_env.PackageEnvError, match="build it outside the sandbox"):
+            package_env.ensure(root)
+    finally:
+        cache.chmod(stat.S_IRWXU)
+    built = package_env.ensure(root)  # built where it may write
+    cache.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert package_env.ensure(root) == built  # found again, writing nothing
+    finally:
+        cache.chmod(stat.S_IRWXU)
