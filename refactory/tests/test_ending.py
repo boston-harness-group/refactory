@@ -196,6 +196,18 @@ def test_a_built_mode_on_a_branch_names_the_branch(tmp_path):
         "  Results: the branch refactory/run-7 in /src/repo (head 0123456789ab)"
 
 
+def test_a_built_mode_with_a_worktree_names_the_worktree_path(tmp_path):
+    run = _built_run(tmp_path)
+    wt = tmp_path / "worktree"
+    wt.mkdir()
+    _write(run / "fix.json", {"branch": "refactory/run-7", "target": "/src/repo", "head": "0123456789abcdef"})
+    from refactory_dsh.invocations import WORKTREE_RECORD
+    _write(run / WORKTREE_RECORD, {"path": str(wt), "branch": "refactory/run-7",
+                                    "base": "abc", "head": "def", "target": "/src/repo", "run": str(run)})
+    lines = ending.ending(run).splitlines()
+    assert any(f"The files are in {wt}" in line for line in lines)
+
+
 def test_a_built_mode_lists_the_files_it_made(tmp_path):
     run = _built_run(tmp_path)
     for name in ("summary.md", "scores.json"):
@@ -366,3 +378,56 @@ def test_run_warnings_no_node_id_or_advisory(tmp_path):
     assert "advisory:" not in text
     assert "run warning:" not in text
     assert "A problem happened" in text
+
+
+# ── provider error mapping ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("error,expect", [
+    ("dsh: QUOTA: Insufficient Balance (request id: req-abc123)",
+     "your model provider account is out of credit"),
+    ("model completion failed (exit 1): dsh: worker failed: API Error: 402 Payment Required "
+     "(anthropic, request_id: req-456)",
+     "your Anthropic account is out of credit"),
+    ("exceeded your current quota (openai)",
+     "your OpenAI account is out of credit"),
+    ("model completion failed (exit 1): dsh: worker failed: API Error: 401 Unauthorized "
+     "(deepseek, request_id: req-789)",
+     "the DeepSeek key was refused"),
+    ("authentication_error: invalid x-api-key (anthropic)",
+     "the Anthropic key was refused"),
+    ("permission_error: Your API key does not have permission",
+     "key was refused"),
+    ("API Error: 429 rate_limit_error (anthropic, request_id: req-012)",
+     "rate-limiting"),
+    ("model completion failed: dsh: worker failed: 429 Too Many Requests",
+     "rate-limiting"),
+    ("API Error: 529 overloaded_error (anthropic)",
+     "overloaded"),
+    ("Error: fetch failed (econnrefused)",
+     "network error stopped the run"),
+    ("getaddrinfo ENOTFOUND api.deepseek.com",
+     "network error stopped the run"),
+    ("invalid_grant: google oauth token refresh failed",
+     "the Google key was refused"),
+])
+def test_provider_error_is_plain_language(tmp_path, error, expect):
+    """Each provider failure class reaches the person as a plain-language line
+    with the provider named and the action to take, never the raw error text."""
+    _p, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "failed", "last_failure": {"node": "emit", "error": error}})
+    said = ending.ending(run)
+    assert expect in said
+    assert "Continue:" in said
+
+
+def test_provider_error_does_not_show_request_id(tmp_path):
+    """The request id stays in the run log, not the ending's first line."""
+    _p, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "failed", "last_failure": {
+               "node": "emit",
+               "error": "dsh: QUOTA: Insufficient Balance (request id: req-abc123)"}})
+    said = ending.ending(run)
+    assert "req-abc123" not in said

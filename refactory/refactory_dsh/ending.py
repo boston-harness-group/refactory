@@ -331,6 +331,18 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
     return [f"refactory: Done. {mode} finished.", *[f"  {line}" for line in results(workdir, facts)]]
 
 
+def _worktree_path(workdir: Path) -> Path | None:
+    """The run's worktree, when it has one and it still exists on disk."""
+    from refactory_dsh import worktree
+
+    found = worktree.recorded(workdir)
+    if found is not None:
+        path = Path(found.path)
+        if path.is_dir():
+            return path
+    return None
+
+
 def results(workdir: Path, facts: dict[str, Any]) -> list[str]:
     """Where a finished run's results are, most specific first: the patch and files a run
     on a copy hands back (`target_snapshot.write_result`), a pull request, a branch, or the
@@ -356,6 +368,9 @@ def results(workdir: Path, facts: dict[str, Any]) -> list[str]:
     if report.get("branch") and report.get("target"):
         lines.append(f"Results: the branch {report['branch']} in {report['target']}"
                      + (f" (head {str(report.get('head'))[:12]})" if report.get("head") else ""))
+    wt = _worktree_path(workdir)
+    if wt is not None:
+        lines.append(f"  The files are in {wt}")
     if lines:
         return lines
     made = produced_files(workdir)
@@ -402,8 +417,73 @@ def _stop_reason(status_record: dict[str, Any]) -> str:
     return " ".join(error.split())
 
 
+def _provider_error(error: str) -> str | None:
+    """Map a provider failure to a plain-language line, or None when it is not one.
+
+    Covers every provider refactory routes to: quota / out of credit, bad or
+    missing key, rate limit, overload and network.  The raw message and request
+    id stay in the run folder's log; this is the first thing a person reads.
+    """
+    import re
+
+    lowered = error.lower()
+
+    # ── provider name, when the error names one ──
+    provider = "model provider"
+    for name, markers in (
+        ("DeepSeek", ("deepseek",)),
+        ("Anthropic", ("anthropic", "claude")),
+        ("OpenAI", ("openai",)),
+        ("Google", ("google", "vertex", "gemini")),
+        ("OpenRouter", ("openrouter",)),
+        ("Fireworks", ("fireworks",)),
+        ("Together", ("together",)),
+    ):
+        if any(m in lowered for m in markers):
+            provider = name
+            break
+
+    # ── quota / out of credit ──
+    if any(phrase in lowered for phrase in (
+        "insufficient balance", "quota", "exceeded your current quota",
+        "out of credit", "billing", "payment required",
+        "insufficient_quota", "budget",
+    )):
+        return (f"your {provider} account is out of credit or over its quota. "
+                "Top it up, then continue the run")
+    # ── bad or missing key ──
+    if any(phrase in lowered for phrase in (
+        "invalid api key", "invalid x-api-key", "invalid_api_key",
+        "authentication", "unauthorized", "permission denied",
+        "permission_error", "invalid_grant", "invalid_client",
+        "forbidden", "not logged in",
+    )):
+        return (f"the {provider} key was refused. "
+                "Check that the key is valid and has the right permissions")
+    # ── rate limit ──
+    if "rate limit" in lowered or "rate_limit" in lowered or re.search(r'(?<!\d)429(?!\d)', lowered):
+        return (f"the {provider} API is rate-limiting this account. "
+                "Wait a few minutes, then continue the run")
+    # ── overloaded ──
+    if "overloaded" in lowered or re.search(r'(?<!\d)529(?!\d)', lowered):
+        return (f"the {provider} API is overloaded. "
+                "Wait a few minutes, then continue the run")
+    # ── network ──
+    if any(phrase in lowered for phrase in (
+        "econnrefused", "econnreset", "etimedout", "enotfound",
+        "enetunreach", "ehostunreach", "socket hang up",
+        "fetch failed", "network error", "connection error",
+        "could not resolve host",
+    )):
+        return "a network error stopped the run. Check the connection, then continue the run"
+    return None
+
+
 def _plain_error(error: str) -> str:
     """Translate internal error phrasing to plain language."""
+    provider = _provider_error(error)
+    if provider is not None:
+        return provider
     if "the driver moved" in error:
         error = error.replace(
             "the driver moved",

@@ -50,7 +50,7 @@ That stored choice is the model every run uses. CLI runs choose their model with
 
 ## Quickstart
 
-**1. Build something that passes a check.** Design plans the change, builds it on its own branch in a git worktree, and checks it:
+**1. Build something that passes a check** (about half an hour, depending on the model and the size of the change). Design researches the problem, plans the approach, builds it on its own branch in a git worktree, and reviews its own work:
 
 The target must be a git repository with at least one commit. On a machine where git has never been used, set your name first: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`.
 
@@ -62,10 +62,10 @@ uv run refactory run \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. The run ends with a summary whose `artifact` field names the worktree with the result. To try what it built:
+Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. Watch progress in another terminal with `refactory status --follow` (when one run is going, `--run` is not needed). The run ends with a `Results:` line naming the branch and where the files are. To try what it built:
 
 ```bash
-cd <the artifact path from the summary>
+cd <the worktree path from the Results line>
 python wordcount.py sample.txt
 ```
 
@@ -93,7 +93,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-**3. Let a model drive it:** a similar search, with the model reading each round's results and proposing the next changes instead of random settings.
+**3. Let a model drive it** (about 20 minutes): a similar search, with the model reading each round's results and proposing the next changes instead of random settings.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -104,7 +104,7 @@ uv run refactory optimize circle_packing/adaptive \
 
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 
-**4. Build a harness from a description**, then **revise it**. Create writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
+**4. Build a harness from a description** (about an hour), then **revise it**. Create researches the task, plans the approach, writes the code, then runs and reviews its own work. It writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
 
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
@@ -112,7 +112,7 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
   --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
-Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+Watch progress with `refactory status --follow`. Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
 
 ```bash
 cd ~/refactory-projects/game24_pack
