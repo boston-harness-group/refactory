@@ -50,6 +50,15 @@ _forkserver_modules: set[str] = set()
 _main_file_lock = threading.Lock()
 
 
+def _has_own_libraries(target: str) -> bool:
+    """Whether ``target``'s package declares libraries of its own (`package_env`): its
+    modules are imported only in the step's process, with them first on the path."""
+    from refactory_dsh import package_env
+
+    package_dir = package_env.package_dir_for(target)
+    return package_dir is not None and package_env.requirements_file(package_dir) is not None
+
+
 def _ensure_forkserver_preload(graph: Graph) -> None:
     """Collect modules from the graph's ops and fn gates and preload them.
 
@@ -70,7 +79,7 @@ def _ensure_forkserver_preload(graph: Graph) -> None:
                 mod_name = target.partition(":")[0]
             else:
                 mod_name = target.rpartition(".")[0]
-            if mod_name:
+            if mod_name and not _has_own_libraries(target):
                 modules.add(mod_name)
     if not modules.issubset(_forkserver_modules):
         _forkserver_modules = _forkserver_modules | modules
@@ -169,6 +178,9 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
 
             from ..resolve import resolve
 
+            from refactory_dsh import package_env
+
+            package_env.activate_for(args_dict["callable_target"])
             fn = resolve(args_dict["callable_target"])
             # Gap 20 / correction C: capture stderr so run_warning lines can
             # be emitted by the parent, matching the spine (execute.ts:177-178).

@@ -146,6 +146,9 @@ _ALLOWED_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
     "REFACTORY_WORKDIR", "REFACTORY_KNOBS", "DSH_WORKFLOW_NODE", "SYSTEMROOT",
     "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS", "REFACTORY_HOME",
+    # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
+    # HOME is its folder, so it is told the parent's cache rather than looking under it.
+    "REFACTORY_PACKAGE_ENVS",
 )
 
 
@@ -638,6 +641,10 @@ def run_sandboxed(
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     child_env = scrub(env)
+    if "REFACTORY_PACKAGE_ENVS" not in child_env:
+        from refactory_dsh.package_env import envs_root
+
+        child_env["REFACTORY_PACKAGE_ENVS"] = str(envs_root())  # resolved with the real HOME
     child_env["HOME"] = str(workdir)
     child_env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
     _apply_forwarded(child_env, forwarded)
