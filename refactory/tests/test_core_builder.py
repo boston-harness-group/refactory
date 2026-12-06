@@ -727,7 +727,7 @@ def test_deliver_draft_calls_ensure():
 def test_builder_checklist_mentions_libraries():
     """The builder's checklist tells the builder about requirements.txt (both runtimes)."""
     assert "requirements.txt" in BUILDER_CHECKLIST
-    assert "Libraries" in BUILDER_CHECKLIST or "libraries" in BUILDER_CHECKLIST
+    assert "What the tool needs" in BUILDER_CHECKLIST
 
 
 def test_builder_checklist_mentions_machine_programs():

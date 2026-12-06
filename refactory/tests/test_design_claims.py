@@ -29,6 +29,7 @@ _CONTRACT_DESIGN = (
     "- `file.py:1` — **[changed]**\n\n"
     "## Docs\n\n"
     "- docs/models.md\n\n"
+    "## What the tool needs\n\nnone.\n\n"
     "## Changes\n\n"
     "- file.py\n\n"
     "## Tests\n\n"
