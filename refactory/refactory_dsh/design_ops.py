@@ -2136,6 +2136,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             guardedness = {"unavailable": f"the new tests could not be run on the base: {exc}"}
         if guardedness is not None:
             ctx.write_json("test-guardedness.json", guardedness)
+        _write_relaxed_advisory(ctx)
     evidence.record(ctx, outcome)
 
     # Clear base_unavailable at the start of each check attempt (R2).
@@ -3596,70 +3597,8 @@ def _assertion_relaxed(base_body: str, head_body: str) -> bool:
     return False
 
 
-def enforce_guardedness(ctx: Any) -> list[str]:
-    """Return the names of non-guarding **added** tests that are not exempted.
-
-    Added test files are enforced for the whole file: a new test that passes
-    without the change pins nothing, and that blocks.
-
-    Modified test files are checked at function granularity for relaxed
-    assertions, but the result is **advisory only** -- written to
-    ``relaxed_advisory`` in ``test-guardedness.json``, never returned here. The detector cannot
-    distinguish a loosened assertion from an expected value updated to match a
-    behaviour the brief asked for, which is the required edit for a
-    behaviour-change brief, so blocking on it sent legitimate builds back. It
-    also misses every decorator-level weakening. See the detector-redesign
-    follow-up.
-
-    Exemptions come from two sources:
-
-    1. design.md's ``## Test guardedness exemptions`` section (full mode).
-    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
-
-    ``cannot_run_on_base`` files (collection error on the base, typically
-    because they import newly-added code) are excluded: they are not
-    "passing without the change".
-
-    When no guardedness record exists, the caller should note it in the
-    check record.
-    """
-    if not ctx.exists("test-guardedness.json"):
-        return []
-    guardedness = ctx.read_json("test-guardedness.json", {})
-    if "unavailable" in guardedness:
-        return []
-    summary = guardedness.get("summary", {})
-
-    # Determine which test files were ADDED vs MODIFIED.
-    added_files: set[str] | None = None
-    modified_files: set[str] | None = None
-    try:
-        from refactory_dsh import worktree
-        found = worktree.recorded(ctx.workdir)
-        if found is not None:
-            added_raw = worktree.git(
-                Path(found.path), "diff", "--name-only", "--diff-filter=A",
-                found.base, "HEAD",
-            )
-            added_files = set(f.strip() for f in added_raw.splitlines() if f.strip())
-            modified_raw = worktree.git(
-                Path(found.path), "diff", "--name-only", "--diff-filter=M",
-                found.base, "HEAD",
-            )
-            modified_files = set(f.strip() for f in modified_raw.splitlines() if f.strip())
-    except (ValueError, OSError, AttributeError):
-        pass  # If we can't determine, enforce on all (conservative)
-
-    # Collect non-guarding test file paths — only ADDED files (existing rule unchanged).
-    non_guarding = []
-    for result in guardedness.get("results", []):
-        if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
-            tf = result.get("file", "unknown")
-            if added_files is not None and tf not in added_files:
-                continue  # Modified file, not a new test — skip for whole-file reporting
-            non_guarding.append(tf)
-
-    # Read exemptions from design.md (full mode).
+def _guardedness_exemptions(ctx: Any) -> set[str]:
+    """Guardedness exemptions from design.md and test-file markers."""
     design_text = ctx.read_text("design.md") if ctx.exists("design.md") else ""
     exempted: set[str] = set()
     in_section = False
@@ -3679,69 +3618,136 @@ def enforce_guardedness(ctx: Any) -> list[str]:
                 idx = bullet_text.find(' — ')
                 exempted.add(bullet_text[:idx].strip() if idx >= 0 else bullet_text.split()[0] if bullet_text else "")
 
-    # Read marker exemptions from the test files themselves.
     try:
-        from refactory_dsh import worktree as _wt
-        found = _wt.recorded(ctx.workdir)
+        found = worktree.recorded(ctx.workdir)
         if found is not None:
-            for tf in list(non_guarding):
-                tf_path = Path(found.path) / tf
-                if tf_path.is_file():
-                    try:
-                        content = tf_path.read_text(errors="replace")
-                        if _re.search(r'#\s*guardedness-exempt:', content):
-                            exempted.add(tf)
-                    except OSError:
-                        pass
+            guardedness = ctx.read_json("test-guardedness.json", {}) if ctx.exists("test-guardedness.json") else {}
+            for result in guardedness.get("results", []):
+                if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
+                    tf = result.get("file", "")
+                    tf_path = Path(found.path) / tf
+                    if tf_path.is_file():
+                        try:
+                            content = tf_path.read_text(errors="replace")
+                            if _re.search(r'#\s*guardedness-exempt:', content):
+                                exempted.add(tf)
+                        except OSError:
+                            pass
     except (ValueError, AttributeError):
         pass
 
-    result_files = [t for t in non_guarding if t not in exempted]
-    #: Modified tests whose assertions look relaxed. Reported, never blocking.
-    advisory: list[str] = []
+    return exempted
 
-    # Modified test files: check at function granularity for relaxed assertions.
-    # Only check files whose guardedness result says "not guarding" (the file's tests
-    # pass on the base), so files the check didn't analyse are not false-positived,
-    # and files that ARE guarding (fail on base revert) keep their exemption.
+
+def _write_relaxed_advisory(ctx: Any) -> None:
+    """Detect modified tests with relaxed assertions; write to test-guardedness.json.
+
+    Called before ``evidence.record`` so the receipt hashes the final file.
+    """
+    if not ctx.exists("test-guardedness.json"):
+        return
+    guardedness = ctx.read_json("test-guardedness.json", {})
+    if "unavailable" in guardedness:
+        return
+
+    try:
+        found = worktree.recorded(ctx.workdir)
+    except (ValueError, AttributeError):
+        return
+    if found is None:
+        return
+
+    modified_files: set[str] | None = None
+    try:
+        modified_raw = worktree.git(
+            Path(found.path), "diff", "--name-only", "--diff-filter=M",
+            found.base, "HEAD",
+        )
+        modified_files = set(f.strip() for f in modified_raw.splitlines() if f.strip())
+    except (ValueError, OSError):
+        return
+
     not_guarding_files = {r.get("file", "") for r in guardedness.get("results", [])
                           if r.get("guarding") is False
                           and r.get("file_level") != "cannot_run_on_base"}
-    if modified_files is not None and found is not None:
-        root = Path(found.path)
-        for tf in modified_files:
-            if tf not in not_guarding_files:
-                continue  # Not flagged by the guardedness check
-            if tf in exempted:
-                continue
-            if not tf.endswith(".py"):
-                continue
-            # Check if this is a test file
-            tf_basename = Path(tf).name
-            if not (tf_basename.startswith("test_") or tf_basename.endswith("_test.py")):
-                continue
-            relaxed_fns = _changed_test_fns(root, found.base, tf)
-            if relaxed_fns:
-                # Check exemptions at function level
-                non_exempt = [fn for fn in relaxed_fns
-                              if fn not in exempted and f"{tf}::{fn}" not in exempted]
-                if non_exempt:
-                    # Advisory, never blocking: the detector cannot tell a loosened
-                    # assertion from an expected value updated to match a behaviour
-                    # the brief asked for, and the second is the required edit. It is
-                    # recorded for the reviewers and the person; it does not send the
-                    # build back. See the detector-redesign follow-up.
-                    advisory.extend(f"{tf}::{fn}" for fn in non_exempt)
+
+    exempted = _guardedness_exemptions(ctx)
+    advisory: list[str] = []
+    root = Path(found.path)
+    for tf in sorted(modified_files or ()):
+        if tf not in not_guarding_files:
+            continue
+        if tf in exempted:
+            continue
+        if not tf.endswith(".py"):
+            continue
+        tf_basename = Path(tf).name
+        if not (tf_basename.startswith("test_") or tf_basename.endswith("_test.py")):
+            continue
+        relaxed_fns = _changed_test_fns(root, found.base, tf)
+        if relaxed_fns:
+            non_exempt = [fn for fn in relaxed_fns
+                          if fn not in exempted and f"{tf}::{fn}" not in exempted]
+            if non_exempt:
+                advisory.extend(f"{tf}::{fn}" for fn in non_exempt)
 
     if advisory:
-        # Into the guardedness record, not a fact: every node that calls this
-        # (design's check and gate_check) would have to declare a new fact, and an
-        # undeclared one ends the run on both runtimes -- the opposite of advisory.
         record = ctx.read_json("test-guardedness.json", {}) or {}
         record["relaxed_advisory"] = sorted(advisory)
         ctx.write_json("test-guardedness.json", record)
 
-    return result_files
+
+def enforce_guardedness(ctx: Any) -> list[str]:
+    """Return the names of non-guarding **added** tests that are not exempted.
+
+    Added test files are enforced for the whole file: a new test that passes
+    without the change pins nothing, and that blocks.
+
+    Modified test files are checked at function granularity for relaxed
+    assertions, but the result is **advisory only** -- written to
+    ``relaxed_advisory`` in ``test-guardedness.json`` by ``_write_relaxed_advisory``
+    (called before the evidence receipt is taken), never returned here.
+
+    Exemptions come from two sources:
+
+    1. design.md's ``## Test guardedness exemptions`` section (full mode).
+    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
+
+    ``cannot_run_on_base`` files (collection error on the base, typically
+    because they import newly-added code) are excluded: they are not
+    "passing without the change".
+
+    When no guardedness record exists, the caller should note it in the
+    check record.
+    """
+    if not ctx.exists("test-guardedness.json"):
+        return []
+    guardedness = ctx.read_json("test-guardedness.json", {})
+    if "unavailable" in guardedness:
+        return []
+
+    added_files: set[str] | None = None
+    try:
+        found = worktree.recorded(ctx.workdir)
+        if found is not None:
+            added_raw = worktree.git(
+                Path(found.path), "diff", "--name-only", "--diff-filter=A",
+                found.base, "HEAD",
+            )
+            added_files = set(f.strip() for f in added_raw.splitlines() if f.strip())
+    except (ValueError, OSError, AttributeError):
+        pass
+
+    non_guarding = []
+    for result in guardedness.get("results", []):
+        if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
+            tf = result.get("file", "unknown")
+            if added_files is not None and tf not in added_files:
+                continue
+            non_guarding.append(tf)
+
+    exempted = _guardedness_exemptions(ctx)
+    return [t for t in non_guarding if t not in exempted]
 
 
 def report_artifact(ctx: Any) -> dict[str, Any]:
