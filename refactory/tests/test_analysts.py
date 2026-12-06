@@ -1323,6 +1323,9 @@ def test_only_paid_calls_count_their_retries_and_clipping():
     ("Input is too long for requested model.", True),
     ("context_length_exceeded", True),
     ("This model's maximum context length is 200000 tokens", True),
+    # DSH, a proposal request that left DeepSeek V4.1-Flash's window no room to answer.
+    ("CompletionFailed: model completion failed (exit 1): dsh: max-tokens: the model reached "
+     "its output token limit before it finished (32000 tokens)", True),
     ("503 overloaded", False), ("rate_limit_error", False), ("", False)])
 def test_what_counts_as_a_context_overflow(error, overflow):
     assert analysts.context_overflow(error) is overflow

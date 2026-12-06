@@ -843,6 +843,33 @@ class _TooLongOnce(_ReaderClient):
         return super().complete(prompt, system=system)
 
 
+class _NoRoomOnce(_TooLongOnce):
+    """The first proposal call leaves the model no room to answer (DSH's output limit)."""
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        from refactory_dsh.optim.random_optimizer import READER_SYSTEM
+
+        if system != READER_SYSTEM and not self.refused:
+            self.systems.append(system)
+            self.refused = True
+            self.proposals.append(prompt)
+            raise RuntimeError("model completion failed (exit 1): dsh: max-tokens: the model "
+                               "reached its output token limit before it finished (32000 tokens)")
+        return super().complete(prompt, system=system)
+
+
+def test_a_proposal_that_left_no_room_to_answer_is_asked_once_more_at_half_its_length(tmp_path):
+    """DeepSeek V4.1-Flash stopped after 2 characters on every 250k-character request: an
+    output-limit failure is asked again shorter, as a too-long one is, never at the same
+    length."""
+    client = _NoRoomOnce()
+    optimizer = AutoresearchOptimizer(client)
+    optimizer.trace_path = tmp_path / "optimizer_trace.jsonl"
+    optimizer.propose(ProposalContext(nodes=NODES, item_records=_sized_records()), 1, [])
+    first, second = client.proposals[-2:]
+    assert len(second) <= len(first) // 2 < len(first)
+
+
 def test_the_proposer_fits_the_whole_call_in_the_room_system_prompt_included():
     client = _ReaderClient()
     records = _sized_records()

@@ -81,12 +81,20 @@ PIPELINE_TEXT_CHARS = 20000
 #: and the providers' own.
 CONTEXT_MARKERS = ("prompt is too long", "input is too long", "context_length_exceeded",
                    "context length", "context window", "maximum context", "too many tokens")
+#: What a failed call says when its answer ran out of room (DSH: "max-tokens: the model
+#: reached its output token limit"). For the optimizer's own calls this is the same
+#: failure: a request that leaves the model's window no room to answer. DeepSeek
+#: V4.1-Flash, 65,536 tokens, was asked a 250,000-character proposal request and stopped
+#: after 2 characters, three times, every round; a shorter request is what it needed.
+OUTPUT_ROOM_MARKERS = ("output token limit", "max-tokens:")
 
 
 def context_overflow(error: str) -> bool:
-    """Whether a failed call's error says its prompt did not fit the model's context."""
+    """Whether a failed call's error says its prompt did not fit the model's context, or
+    left its answer no room (`OUTPUT_ROOM_MARKERS`): either way it is asked again shorter,
+    never again at the same length."""
     lowered = (error or "").lower()
-    return any(marker in lowered for marker in CONTEXT_MARKERS)
+    return any(marker in lowered for marker in (*CONTEXT_MARKERS, *OUTPUT_ROOM_MARKERS))
 #: The most calls of one analyst stage in flight at once, analysts and merges together
 #: (the two sides' merges run side by side): 8 runs SkillOpt's 35 train items (about 5
 #: or 6 batches of 8) in one wave.
