@@ -289,7 +289,7 @@ describe('shared resource boundaries', () => {
       const nodes = JSON.parse(prepared.stdout) as Record<string, NodeView>
       const bounded = { ...config, workdir: root, env: { PATH: `${resolve('.venv/bin')}:${process.env.PATH}`, REFACTORY_BUDGET_LEDGER: join(root, '.refactory/resource-usage.json') } }
       const phaseNode = (id: string, command: string): NodeView => ({ ...fn(id, command), ...(nodes[id]?.resource_role === undefined ? {} : { resource_role: nodes[id].resource_role }) })
-      for (const id of ['focused_check', 'focused_qa', 'gate_qa', 'report']) {
+      for (const id of ['check', 'qa_director', 'gate_check', 'report']) {
         expect(completed(await runDeterministic(localShell, phaseNode(id, `echo ${id}`), bounded)).stdout).toBe(id)
       }
       await expect(runDeterministic(localShell, phaseNode('emit', 'touch repair-dispatched'), bounded)).rejects.toThrow(/reserve retained/)

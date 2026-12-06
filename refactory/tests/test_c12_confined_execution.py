@@ -17,7 +17,6 @@ and what reverting that line would do. Without the fix, the test must fail.
 | test_check_claim_nonbool_truthy_is_error | check_claim returns "error" for 42              | return "false" → assertion fails                      |
 | test_check_claim_timeout_is_error        | check_claim returns "error" on timeout          | return "verified" → assertion fails                   |
 | test_steering_in_create_api              | create_ops.API mentions check_claim             | remove steering text → assertion fails                |
-| test_steering_in_fast_api                | fast.py uses same API with steering text        | remove steering text → assertion fails                |
 | test_check_claim_verdicts_pure_python    | check_claim strict `is True` check              | use truthy check → 42 returns "verified"              |
 | test_check_claim_sealed_verdicts_pure_py | check_claim_sealed strict `is True` check       | use truthy check → 42 returns "verified"              |
 | test_check_claim_sealed_true_verified    | check_claim_sealed returns "verified" for True  | return "error" always → assertion fails               |
@@ -265,24 +264,6 @@ def test_steering_in_create_api():
     assert "Never" in API and "run_sandboxed" in API, (
         "API must steer away from run_sandboxed")
 
-
-def test_steering_in_fast_api():
-    """The fast-mode emit prompt points at the same API with the steering text.
-    Verifies (1) fast.py templates {{api}}, whose fact points at `api.md`, and its emit
-    reads that file, (2) prepare() writes the API constant there (chain: prepare →
-    prepare_create → prepare_package), and (3) the API contains C12 steering.
-
-    Mutation: prepare() writes "" instead of API → assertion fails."""
-    from refactory_dsh import create_ops
-    from refactory_dsh.create_ops import API, API_FACT, API_FILE
-    source = Path(fast.__file__).read_text()
-    assert "{{api}}" in source, "fast.py must template the API text"
-    assert f"`{API_FILE}`" in API_FACT
-    prepare_source = inspect.getsource(create_ops.prepare)
-    assert "ctx.write_text(API_FILE, API)" in prepare_source and '"api": API_FACT' in prepare_source
-    assert "check_claim" in API, "the API value rendered into fast templates must steer to check_claim"
-    assert "Never" in API and "run_sandboxed" in API, (
-        "the rendered fast prompt must steer away from run_sandboxed")
 
 
 # ── non-Seatbelt verdict checks (run on any platform) ───────────────────

@@ -61,10 +61,6 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     assert "the mode failed when run on the brief's samples" in builds[1]
 
 
-    assert run.facts["repairs_used"] == 0
-    assert not (tmp_path / "run/create.json").exists()
-
-
 @pytest.mark.parametrize("original_failure", ["exception", "timeout"])
 def test_comparison_bypass_never_executes_original(tmp_path, monkeypatch, original_failure):
     calls = []

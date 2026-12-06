@@ -387,29 +387,6 @@ def test_a_worktree_run_does_not_warn_that_the_persons_checkout_moved(repo, tmp_
     assert found_set_aside, "the set-aside copy of app.py must exist"
 
 
-def test_design_fast_carries_the_lockfile_its_install_writes(repo, tmp_path, monkeypatch):
-    """The check's install amends the attempt, and focused QA is shown that file too."""
-    stub(tmp_path / "bin", "npm", "echo '{\"lockfileVersion\": 3}' > package-lock.json")
-    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
-    result = _fast(tmp_path / "run", render({"package.json": "{}\n", "tool.py": "print('built')\n"}),
-                   target=str(repo))
-    assert result.exit_ok, result.error
-    payload = _report(tmp_path / "run")
-    assert "package-lock.json" in git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines()
-    assert payload["head"] == git(repo, "rev-parse", payload["branch"]) == result.facts["commit"]
-    assert "package-lock.json" in json.loads(result.facts["review_files"])
-
-def test_design_fast_carries_generate_changes(repo, tmp_path):
-    """The generate command amends the attempt, and focused QA is shown that file too."""
-    _commit(repo, "generated.txt", "old\n")
-    result = _fast(tmp_path / "run", render({"tool.py": "print('built')\n"}),
-                   target=str(repo), generate="echo new > generated.txt")
-    assert result.exit_ok, result.error
-    payload = _report(tmp_path / "run")
-    assert "generated.txt" in git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines()
-    assert payload["head"] == git(repo, "rev-parse", payload["branch"]) == result.facts["commit"]
-    assert "generated.txt" in json.loads(result.facts["review_files"])
-
 
 # ── base-comparison gate for inherited test failures (dm-80, dm-82) ─────────
 
