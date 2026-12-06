@@ -36,6 +36,7 @@ names which argument was empty.
 | `--name <name>` | the package or artifact name; without it your words become the name. |
 | `--check "<command>"` | run in the Design run's worktree, or its artifact directory. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
 | `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit. A named mode, which may declare none, refuses it. |
+| `--source-project <dir>` | Design: copy this directory into the artifact directory and apply the change there, instead of working in a worktree. |
 | `--target <repo>` | Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
 | `--base <rev>` | Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
 | `--setup "<command>"` | Design: run in the worktree before each check, for example a build. |
