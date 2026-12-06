@@ -175,14 +175,17 @@ BUILDER_WORKSPACE = {"kind": "clone", "of": "attempt", "collect": "diff"}
 #: The must-do checklist every builder sees first, before the detailed rules. It names the
 #: critical rules that repeated failures show builders miss when they are buried in a long
 #: prompt. The self-check command (`refactory-self-check`) runs the static check and import
-#: probe; the run then runs the full check (smoke, adversarial, claim) with the real ctx
-#: and model route (`_package_self_check`), and a failure comes back as a fix-up.
+#: probe; ``--run`` also runs the mode on one sample in a sandbox, the same code path as
+#: the post-stop check (`package_check.check` / `sandbox.smoke`), so a crash, a missing
+#: attribute or a confinement violation shows up before the builder stops. The post-stop
+#: check still runs all samples, the empty input, the adversarial cases and the probes.
 BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
-    "1. Before you stop, run `refactory-self-check` and fix what it reports. "
-    "Repeat until it passes. It checks the structure and your imports. "
-    "The run then runs your package on the samples and its adversarial cases "
-    "right after you finish; a failure comes back to you in this same session.\n"
+    "1. Before you stop, run `refactory-self-check --run` and fix what it reports. "
+    "Repeat until it passes. It checks structure, imports, and runs "
+    "your mode on one sample in a sandbox. "
+    "After you finish, the run still runs all samples and adversarial cases; "
+    "a failure comes back to you.\n"
     "2. Use `$TMPDIR` for temporary files, never `/tmp`. Stay inside the run folder.\n"
     "3. A crash, an import error, or a non-reproducing input is a failure — "
     "raise an error or report it as failing; never report success.\n\n"

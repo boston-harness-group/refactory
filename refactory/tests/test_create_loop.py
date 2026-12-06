@@ -533,8 +533,8 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    # The builder is told the run runs its mode on the samples as soon as it stops.
-    assert "the run itself runs the mode on the brief's samples" in builds[0]
+    # The builder is told to run its mode on a sample and that the run checks all of them.
+    assert "runs all samples" in builds[0]
     told = _told(builds[1])
     assert "the mode failed when run on the brief's samples" in told
     assert "is not a git repository" in told

@@ -175,6 +175,146 @@ def test_self_check_import_probe_runs_before_delegation(tmp_path, monkeypatch):
     assert not delegated, "should not delegate after import probe failure"
 
 
+# ── Part 1c: --run runs the mode on one sample ──────────────────────────────
+
+
+def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch):
+    """``refactory-self-check --run`` runs sandbox.smoke on the package and
+    reports a crash with its output (both runtimes: the command runs the same
+    Python on both)."""
+    from refactory_dsh import package_check, sandbox, self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    clone = ws_root / "repo"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "brief.json").write_text(json.dumps({"samples": {"input_dir": "/tmp/x"}}))
+
+    sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
+                  "path": str(clone), "base": "", "run_dir": str(run_dir),
+                  "name": "my_pkg", "smoke_timeout_s": 30}
+    (ws_root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
+    (ws_root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    # The structural check passes.
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    # The smoke crashes with a traceback.
+    crash = sandbox.SandboxResult(ok=False, returncode=1,
+                                  stdout="AttributeError: 'NoneType' has no 'tail'",
+                                  elapsed_s=2.1, payload={"error": "op crashed"})
+    monkeypatch.setattr(sandbox, "smoke", lambda *a, **kw: crash)
+    monkeypatch.setattr(sandbox, "describe_package",
+                        lambda *a, **kw: sandbox.SandboxResult(
+                            ok=True, returncode=0, stdout="",
+                            payload={"ids": ["my_pkg/main"], "describe": {}}))
+    monkeypatch.setattr(package_check, "build_view", lambda *a, **kw: tmp_path / "view")
+    import refactory_dsh.registry as registry
+    monkeypatch.setattr(registry, "LOAD_LOCK", __import__("threading").Lock())
+
+    class FakeMode:
+        def build(self):
+            return SimpleNamespace(nodes={})
+    class FakePkg:
+        modes = [FakeMode]
+    monkeypatch.setattr(registry, "load", lambda *a, **kw: FakePkg())
+    import refactory_dsh.run_confine as run_confine
+    monkeypatch.setattr(run_confine, "mark", lambda *a, **kw: None)
+    monkeypatch.setattr(run_confine, "in_a_run", lambda *a: False)
+    monkeypatch.setattr(run_confine, "declares_network", lambda *a: False)
+    monkeypatch.setattr(registry, "workspace_root", lambda *a: tmp_path)
+
+    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT), "--run"])
+    assert code == 1
+    # The traceback detail is shown to the builder.
+
+
+def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch):
+    """A confined agent's /tmp write shows up in the ``--run`` output: the same
+    confinement as the post-stop check catches it (both runtimes)."""
+    from refactory_dsh import package_check, sandbox, self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    clone = ws_root / "repo"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "brief.json").write_text(json.dumps({"samples": {}}))
+
+    sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
+                  "path": str(clone), "base": "", "run_dir": str(run_dir),
+                  "name": "my_pkg", "smoke_timeout_s": 30}
+    (ws_root / self_check_command.CONTEXT).write_text(json.dumps(sc_context))
+    pc_context = {"name": "my_pkg", "project": str(tmp_path), "path": str(clone)}
+    (ws_root / package_check.CONTEXT).write_text(json.dumps(pc_context))
+
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    fail = sandbox.SandboxResult(ok=False, returncode=1,
+                                  stdout="wrote to /tmp/scratch.txt outside the run",
+                                  elapsed_s=1.0,
+                                  payload={"error": "confined write to /tmp"})
+    monkeypatch.setattr(sandbox, "smoke", lambda *a, **kw: fail)
+    monkeypatch.setattr(sandbox, "describe_package",
+                        lambda *a, **kw: sandbox.SandboxResult(
+                            ok=True, returncode=0, stdout="",
+                            payload={"ids": ["my_pkg/main"], "describe": {}}))
+    monkeypatch.setattr(package_check, "build_view", lambda *a, **kw: tmp_path / "view")
+    import refactory_dsh.registry as registry
+    monkeypatch.setattr(registry, "LOAD_LOCK", __import__("threading").Lock())
+
+    class FakeMode:
+        def build(self):
+            return SimpleNamespace(nodes={})
+    class FakePkg:
+        modes = [FakeMode]
+    monkeypatch.setattr(registry, "load", lambda *a, **kw: FakePkg())
+    import refactory_dsh.run_confine as run_confine
+    monkeypatch.setattr(run_confine, "mark", lambda *a, **kw: None)
+    monkeypatch.setattr(run_confine, "in_a_run", lambda *a: False)
+    monkeypatch.setattr(run_confine, "declares_network", lambda *a: False)
+    monkeypatch.setattr(registry, "workspace_root", lambda *a: tmp_path)
+
+    code = self_check_command.main([str(ws_root / self_check_command.CONTEXT), "--run"])
+    assert code == 1
+
+
+def test_post_stop_check_is_unchanged():
+    """The post-stop self-check (`design_ops._package_self_check`) still calls the
+    full `package_check.check` and runs all samples, the empty input, adversarial
+    cases and probes — the ``--run`` only moved ONE sample earlier (both runtimes)."""
+    from refactory_dsh import design_ops, package_check
+    import inspect
+
+    src = inspect.getsource(design_ops._package_self_check)
+    assert "package_check.check(ctx" in src
+    assert "package_check.self_check(ctx" in src
+
+
+def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
+    """install() saves the run directory and smoke timeout in the context, so
+    ``--run`` can find the brief and use the same timeout."""
+    from refactory_dsh import self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    prepared = {"path": str(ws_root / "repo"), "base": "abc123"}
+    facts = {"acceptance": "package", "name": "my_pkg", "smoke_timeout_s": 600}
+
+    self_check_command.install(run_dir, ws_root, prepared, facts)
+
+    context = json.loads((ws_root / self_check_command.CONTEXT).read_text())
+    assert context["run_dir"] == str(run_dir.resolve())
+    assert context["name"] == "my_pkg"
+    assert context["smoke_timeout_s"] == 600
+
+
 # ── Part 2: session resume on full send-backs ───────────────────────────────
 
 

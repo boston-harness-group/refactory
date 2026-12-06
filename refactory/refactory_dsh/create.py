@@ -494,12 +494,15 @@ _SAMPLES_AS_GIVEN = (
 )
 
 #: How create's builder checks its package before it stops, and what the run checks next:
-#: the whole package check as its self-check, before any review
-#: (`design_ops._package_self_check`). That check, not the builder, proves the mode
-#: catches what it should: it runs the adversarial cases and the empty input.
+#: ``refactory-self-check --run`` runs the mode on ONE sample in a sandbox, the same code
+#: path as the post-stop check (`package_check.check` / `sandbox.smoke`), so a crash, a
+#: missing attribute or a confinement violation shows up before the builder stops. The
+#: post-stop check still runs all samples, the empty input, the adversarial cases and the
+#: probes (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
+    + "With `--run`, it also runs the mode on one sample in a sandbox. "
+    "After you stop, the run runs the mode on all samples (on "
     "copies, with a model), with its input empty, on its adversarial cases and with its "
     "input scripts swapped for a probe, all at once, before any review: a mode that fails "
     "there, reports success on one of its cases, runs a script on the person's folder or "
@@ -507,12 +510,14 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: its focused check (`fast_ops.focused_check`, the whole
-#: `package_check.check`) runs the samples, the empty input and the adversarial cases at
-#: once, before its focused QA.
+#: The fast builder's: ``refactory-self-check --run`` runs one sample in a sandbox before
+#: the builder stops; the focused check (`fast_ops.focused_check`, the whole
+#: `package_check.check`) then runs all samples, the empty input and the adversarial cases
+#: at once, before its focused QA.
 PACKAGE_SELF_CHECK_FAST = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run's focused check runs the mode on the brief's samples "
+    + "With `--run`, it also runs the mode on one sample in a sandbox. "
+    "After you stop, the focused check runs the mode on all samples "
     "(on copies, with a model), with its input empty, on its adversarial cases and with its "
     "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
     "reports success on one of its cases, runs a script on the person's folder or whose "
