@@ -568,6 +568,11 @@ def run(
         # A killed Python parent must not free the directory while its DSH child
         # continues. POSIX inherits this one descriptor, not ambient open files.
         inherited = {"pass_fds": (owner,)} if os.name != "nt" else {}
+        from refactory_dsh.workers import RUN_SUMMARY
+        summary_path = workdir / RUN_SUMMARY
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_file = open(summary_path, 'w')
+        inherited["stdout"] = summary_file
         env = dict(os.environ)
         from refactory_dsh.workers import environment
         env.update(environment(model_context))
@@ -618,6 +623,7 @@ def run(
                     code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
                                      stop_condition=stop_condition, **inherited).returncode
         finally:
+            summary_file.close()
             if budget is not None:
                 budget.pause()
     # ── dm-94: ownership released; inline supervision runs outside ──
@@ -777,12 +783,10 @@ def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = Fals
 
 
 def run_summary(workdir: Path) -> str:
-    """One line of what a finished run recorded, read from the run's own facts.
+    """One plain-language line of what a finished run produced.
 
-    DSH's own report is the agent's final word. The facts — where a package went, what
-    it scored, whether a revision regressed — are in `facts.json`, and a person should
-    not have to open it to find out what they just ran. Only keys that are present are
-    shown, so a mode that records none of them prints nothing extra.
+    The full facts stay in ``facts.json`` in the run folder; this line names the
+    package, how many files it has, and whether the checks passed.
     """
     import json
 
@@ -793,13 +797,39 @@ def run_summary(workdir: Path) -> str:
         recorded = json.loads(facts.read_text())
     except (OSError, json.JSONDecodeError):
         return ""
-    shown = {
-        key: recorded[key] for key in SUMMARY_KEYS
-        if recorded.get(key) not in (None, "", [])
-    }
-    if not shown:
-        return ""
-    return "refactory: what the run recorded — " + json.dumps(shown, default=str)
+    name = recorded.get("name") or ""
+    files = recorded.get("files") or []
+    file_count = len(files) if isinstance(files, list) else 0
+    smoke = recorded.get("smoke_score")
+    pr = recorded.get("pull_request") or ""
+    revision = recorded.get("revision_of") or ""
+
+    parts: list[str] = []
+    if file_count:
+        parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
+    if smoke is not None:
+        if smoke == 1.0:
+            parts.append("all checks passed")
+        else:
+            parts.append(f"checks scored {smoke}")
+    detail = f" ({', '.join(parts)})" if parts else ""
+
+    if revision and name:
+        line = f"refactory: revised {revision} as {name}{detail}"
+    elif name:
+        line = f"refactory: package {name} installed{detail}"
+    else:
+        shown = {key: recorded[key] for key in SUMMARY_KEYS
+                 if recorded.get(key) not in (None, "", [])}
+        if not shown:
+            return ""
+        line = "refactory: run finished"
+        if shown.get("delivery_result"):
+            line += f" — {shown['delivery_result']}"
+
+    if pr:
+        line += f" — PR: {pr}"
+    return line
 
 
 def run_warnings(workdir: Path) -> str:
@@ -813,14 +843,21 @@ def run_warnings(workdir: Path) -> str:
     from refactory_dsh import live
 
     records, _ = live.events(Path(workdir))
-    # Once each: a step that reloops repeats the warnings it printed the first time.
     lines = list(dict.fromkeys(
-        f"  {record.get('node_id')}: {record['summary']}" for record in records
+        f"  Warning: {_clean_warning(record['summary'])}" for record in records
         if record.get("kind") == "run_warning" and record.get("summary")
     ))
     if not lines:
         return ""
-    return "\n".join(["refactory: what the run warned about —", *lines])
+    return "\n".join(lines)
+
+
+def _clean_warning(text: str) -> str:
+    """Strip stacked prefixes from a run warning summary."""
+    import re
+    text = re.sub(r'^(?:[\w.-]+:\s*)?(?:refactory:\s*)?(?:run warning:\s*)?(?:advisory:\s*)?',
+                  '', text, count=1, flags=re.IGNORECASE).strip()
+    return text[0].upper() + text[1:] if text else text
 
 
 def main(argv: list[str] | None = None) -> int:

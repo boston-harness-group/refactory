@@ -149,13 +149,14 @@
         </tbody>
       </table>
       <figure class="example"><figcaption>the same step on the runtime that ships: a real DSH run, its artifacts on disk</figcaption><div class="cmd"><pre><code>.venv/bin/python -m refactory_dsh.interactive counting_pack/fixed_step \
-  --intent &quot;count up to five&quot;</code></pre><button class="copy" type="button" data-copy>copy</button></div><pre class="out"><code>{
+  --intent &quot;count up to five&quot;</code></pre><button class="copy" type="button" data-copy>copy</button></div><pre class="out"><code>refactory: Done. counting_pack/fixed_step finished.
+
+// .refactory/run-summary.json (machine-readable; not printed to the terminal)
+{
   &quot;mode&quot;: &quot;counting_pack-fixed_step&quot;,
   &quot;session_id&quot;: &quot;session-a48dee17-…&quot;,
   &quot;workdir&quot;: &quot;&lt;checkout&gt;/.factory/interactive/counting_pack-fixed_step&quot;,
-  &quot;final&quot;: &quot;The workflow graph is already at **done** — all four nodes
-            (`start`, `step`, `check`, `finish`) completed, with the
-            `check` gate retrying twice and then proceeding.&quot;
+  &quot;final&quot;: &quot;…&quot;
 }
 
 // .factory/interactive/counting_pack-fixed_step/result.json

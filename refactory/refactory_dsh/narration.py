@@ -64,6 +64,8 @@ PHASES: dict[str, str] = {
         "synthesize_strategy", "review", "route_strategy",
         "design", "check_design_claims",
         "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
+        # Router and repair nodes fold into the phase they route for.
+        "route_perspectives", "route_plan", "route_design", "repair_strategy",
     ), "design"),
     "gate_strategy": "approval",
     **dict.fromkeys((
@@ -363,32 +365,12 @@ class Narrator:
             return found
         return self._routers_cache
 
-    def _worker_calls(self) -> dict[str, int]:
-        """Model calls per running node, counted from worker receipts on disk."""
-        workers_dir = self.workdir / ".refactory" / "workers"
-        counts: dict[str, int] = {}
-        try:
-            paths = list(workers_dir.glob("*.json"))
-        except OSError:
-            return counts
-        for path in paths:
-            try:
-                record = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if not isinstance(record, dict):
-                continue
-            node = record.get("node_id")
-            if node:
-                counts[node] = counts.get(node, 0) + 1
-        return counts
-
     def heartbeat(self, now: float) -> list[str]:
         """Heartbeat lines for active nodes running longer than ``HEARTBEAT_S``."""
         if not self.active or self.waiting:
             return []
-        calls = None
         lines: list[str] = []
+        seen_phases: set[str] = set()
         routers = self.routers
         for node in self.active:
             if node in routers or node in _STRUCTURAL:
@@ -402,12 +384,12 @@ class Narrator:
             last = self._last_heartbeat.get(node, started)
             if now - last < HEARTBEAT_S:
                 continue
-            if calls is None:
-                calls = self._worker_calls()
+            label = phase_of(node) if self.authoring else node
+            if label in seen_phases:
+                continue
+            seen_phases.add(label)
             self._last_heartbeat[node] = now
-            n = calls.get(node, 0)
-            call_part = f"{n} model call{'s' if n != 1 else ''}, " if n else ""
-            lines.append(f"  {node}: working — {call_part}{elapsed(running_s)}")
+            lines.append(f"  {label}: working — {elapsed(running_s)}")
         return lines
 
     def _running_reviews(self, nodes: list[str]) -> int:

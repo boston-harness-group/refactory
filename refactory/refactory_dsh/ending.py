@@ -119,7 +119,7 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
     if status == "done" and result == "delivered-draft":
         reason = str(created.get("draft_reason") or facts.get("draft_reason") or "")
         draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
-        lines = [f"refactory: delivered as draft -- {reason}" if reason else "refactory: delivered as draft"]
+        lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
             lines.append(f"  Draft kept at: {draft_path}")
         if draft_path and project and name:
@@ -136,7 +136,8 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         return lines
     why = (str(facts.get("install_note") or created.get("install_note") or "")
            or _stop_reason(status_record) or f"the run ended {status or 'early'}")
-    lines = [f"refactory: {'draft' if result == 'draft' else 'halted'} -- {why}"]
+    label = "Draft" if result == "draft" else "Halted"
+    lines = [f"refactory: {label} — {why}."]
     repo = workdir / "package-repo"
     commit = str(created.get("commit") or facts.get("commit") or "")
     if result in ("draft", "conflict") and (repo / ".git").exists() and commit and name and project:
@@ -150,9 +151,9 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
                      + (", over the package another run installed" if result == "conflict" else "")
                      + f"): {take}")
         return lines
+    lines.append(f"  Continue: {continue_command(workdir, status, config)}")
     lines.append(f"  Work kept: the run folder {workdir}"
                  + (f"; the attempts are commits in {repo}" if (repo / ".git").exists() else ""))
-    lines.append(f"  Continue: {continue_command(workdir, status, config)}")
     return lines
 
 
@@ -172,17 +173,21 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
     installed = Path(str(facts.get("package_path") or created.get("package_path") or ""))
     modes = _modes(facts, created, name)
     revised = str(facts.get("revision_of") or created.get("revision_of") or "")
-    made = f"revised {revised} as the package {name}" if revised else f"built the package {name}"
-    lines = [f"refactory: finished -- {made}" + (f" ({', '.join(modes)})" if modes else "")
-             + (f", installed at {installed}" if str(installed) not in ("", ".") else "")]
+    checks = checks_line(workdir, facts, created)
+    if revised:
+        outcome = f"Done. Revised {revised} as {name} ({checks})."
+    else:
+        outcome = f"Done. Package {name} installed ({checks})."
+    lines = [f"refactory: {outcome}"]
     command = run_command(installed, name, modes)
     if command and project is not None:
         lines.append(f"  Run it: cd {shlex.quote(str(project))} && {command}")
     elif command:
         lines.append(f"  Run it from the project folder: {command}")
+    if str(installed) not in ("", "."):
+        lines.append(f"  Installed at: {installed}")
     if modes and project is not None:
         lines.append(f"  Results: {results_line(installed, project, modes[0])}")
-    lines.append(f"  Checks: {checks_line(workdir, facts, created)}")
     compared = comparison_line(facts, created)
     if compared:
         lines.append(f"  Compared: {compared}")
@@ -287,7 +292,12 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
     smoke = facts.get("smoke_score", created.get("smoke_score"))
     if smoke is not None:
-        parts.append(f"smoke score {smoke}" + ("" if facts.get("smoke_ok", True) else " (failed)"))
+        if smoke == 1.0 and facts.get("smoke_ok", True):
+            parts.append("all checks passed")
+        elif facts.get("smoke_ok", True):
+            parts.append(f"checks scored {smoke}")
+        else:
+            parts.append(f"checks scored {smoke} (failed)")
     return " · ".join(parts) if parts else "no check recorded"
 
 
@@ -298,18 +308,18 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
                facts: dict[str, Any], config: dict[str, Any]) -> list[str]:
     """The ending of a run of any other mode: where its results are, or why it stopped."""
     if status in _STOPPED:
-        lines = [f"refactory: halted -- {_stop_reason(status_record) or f'the run ended {status}'}",
-                 f"  Work kept: the run folder {workdir}",
-                 f"  Continue: {continue_command(workdir, status, config)}"]
+        why = _stop_reason(status_record) or f"the run ended {status}"
+        lines = [f"refactory: Halted — {why}.",
+                 f"  Continue: {continue_command(workdir, status, config)}",
+                 f"  Work kept: the run folder {workdir}"]
         return lines
     if status and status != "done":
         return []
     mode = str(config.get("mode") or "the mode")
     draft = facts.get("draft_delivery")
     if isinstance(draft, dict) and draft:
-        # Delivered, but as a draft: the reviews or the check did not pass in its limits.
         why = str(draft.get("reason") or "the run reached its limits")
-        lines = [f"refactory: draft -- {mode} delivered a draft: {why}"]
+        lines = [f"refactory: Draft — {mode} delivered a draft: {why}."]
         if draft.get("check_failing"):
             lines.append(f"  The check failed: {draft.get('check_failure') or 'on the draft head'}")
         unresolved = [str(item.get("text") if isinstance(item, dict) else item)
@@ -318,7 +328,7 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
             lines.append(f"  Unresolved: {'; '.join(unresolved[:5])}"
                          + (f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""))
         return [*lines, *[f"  {line}" for line in results(workdir, facts)]]
-    return [f"refactory: finished -- {mode}", *[f"  {line}" for line in results(workdir, facts)]]
+    return [f"refactory: Done. {mode} finished.", *[f"  {line}" for line in results(workdir, facts)]]
 
 
 def results(workdir: Path, facts: dict[str, Any]) -> list[str]:
@@ -385,8 +395,23 @@ def _stop_reason(status_record: dict[str, Any]) -> str:
     error = str(status_record.get("error") or "")
     failure = status_record.get("last_failure")
     if not error and isinstance(failure, dict):
-        error = f"{failure.get('node')}: {failure.get('error')}"
+        node_error = str(failure.get("error") or "")
+        error = _plain_error(node_error)
+    else:
+        error = _plain_error(error)
     return " ".join(error.split())
+
+
+def _plain_error(error: str) -> str:
+    """Translate internal error phrasing to plain language."""
+    if "the driver moved" in error:
+        error = error.replace(
+            "the driver moved",
+            "refactory's own code changed while the run was in progress",
+        )
+    import re
+    error = re.sub(r'^[\w_]+:\s*', '', error)
+    return error
 
 
 def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:

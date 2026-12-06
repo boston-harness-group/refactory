@@ -1101,6 +1101,9 @@ class GraphTelemetry:
         finish(self.path, state, error=error)
 
 
+RUN_SUMMARY = '.refactory/run-summary.json'
+
+
 def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any],
                       timeout: float | None = None, env: dict[str, str] | None = None,
                       stop_condition: Any | None = None,
@@ -1140,29 +1143,23 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
                 telemetry.checkpoint()
                 if deadline is not None and time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
-                # dm-93: poll stop_condition; when terminal, wait the grace
-                # period and re-check before acting.  A transient failed ->
-                # executing transition (a node retry) must not end the owner.
                 if stop_condition is not None:
                     try:
                         should_stop = stop_condition()
                     except Exception:
                         should_stop = False
                     if should_stop:
-                        # Wait grace period; the process may exit on its own
                         try:
                             code = process.wait(timeout=STOP_CONDITION_GRACE_S)
                             break
                         except subprocess.TimeoutExpired:
                             pass
-                        # Re-check: only stop if condition still holds after grace
                         try:
                             still_stopped = stop_condition()
                         except Exception:
                             still_stopped = False
                         if not still_stopped:
-                            continue  # no longer terminal; keep polling
-                        # Still terminal — close stdin and terminate
+                            continue
                         if process.stdin is not None:
                             try:
                                 process.stdin.close()

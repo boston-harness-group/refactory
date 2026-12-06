@@ -266,14 +266,14 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
     assert not any("attempt 2" in line for line in narrated), narrated  # one build
 
     said = (world.done.stderr if runtime == "walker" else world.done.stdout).splitlines()
-    start = next(i for i, line in enumerate(said) if line.startswith("refactory: finished -- "))
-    ending = said[start:start + 4]
+    start = next(i for i, line in enumerate(said) if line.startswith("refactory: Done. "))
+    ending_lines = said[start:start + 5]
     installed = world.project / ".factory" / "packages" / NAME
-    assert ending[0] == f"refactory: finished -- built the package {NAME} ({NAME}/counter), installed at {installed}"
-    assert ending[1].startswith(f"  Run it: cd {world.project} && ")
-    assert f" ceo {NAME}/counter" in ending[1]
-    assert ending[2].startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
-    assert ending[3].startswith("  Checks: self-check passed on attempt 1 · the check passed"), ending
+    assert f"Package {NAME} installed" in ending_lines[0]
+    assert any(line.startswith(f"  Run it: cd {world.project} && ") for line in ending_lines)
+    assert any(f" ceo {NAME}/counter" in line for line in ending_lines)
+    assert any(line.startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
+               for line in ending_lines)
     # refactory's own create installed the package, so the project is trusted, in
     # refactory's own folder and never in the project (`trust`).
     from refactory_dsh import trust

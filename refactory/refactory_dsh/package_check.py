@@ -812,7 +812,7 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
     hits = adversarial.literal_matches(root, cases=[root / adversarial.FILE, root / "fixtures"],
                                        allowed="\n".join(allowed))
     if hits:
-        target_guard.warn("advisory: the package's code holds text of its own adversarial "
+        target_guard.warn("the package's code holds text of its own adversarial "
                           "cases word for word, which a tool that answers its cases by "
                           "their words would: " + "; ".join(hits[:5]))
     return hits

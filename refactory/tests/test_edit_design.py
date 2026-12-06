@@ -1340,9 +1340,7 @@ def test_the_run_summary_reports_what_a_revision_recorded(tmp_path):
         "package_path": "/tmp/nowhere",
     }))
     line = run_summary(workdir)
-    assert line.startswith("refactory: what the run recorded")
-    for wanted in ("revision_of", "before_score", "after_score", "regressed"):
-        assert wanted in line
+    assert "revised counting_pack/fixed_step as counting_revised" in line
 
 
 def test_the_run_summary_says_nothing_when_there_is_nothing_to_say(tmp_path):

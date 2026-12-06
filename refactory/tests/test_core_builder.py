@@ -651,7 +651,7 @@ def test_draft_ending_shows_choices():
         }))
         (workdir / "create.json").write_text("{}")
         text = ending.ending(workdir)
-        assert "delivered as draft" in text
+        assert "Draft" in text
         assert "delivered/my_pkg" in text
         assert "Install as-is" in text or "install as-is" in text.lower()
         assert "package add" in text

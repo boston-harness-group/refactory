@@ -469,7 +469,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
         rows.append({**_row(entry), "status": "leaked",
                      "reason": "the package's code holds this case's own text word for word"})
         _retire(ctx, entry)
-        target_guard.warn(f"advisory: the package's code holds the text of the sealed case "
+        target_guard.warn(f"the package's code holds the text of the sealed case "
                           f"{entry['id']} word for word; it is retired and a new one asked for")
     ready = [entry for entry in ready if entry not in leaked]
     if ready:
@@ -504,7 +504,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
                 found.append(listed)
         for entry in found:
             _retire(ctx, entry)
-            target_guard.warn(f"advisory: the tool failed the authored case {entry['id']} "
+            target_guard.warn(f"the tool failed the authored case {entry['id']} "
                               f"({entry.get('family')}, {entry.get('form')}); see {RETIRED}/"
                               f"{entry['id']} in the run directory")
         leaked += found
