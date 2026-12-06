@@ -128,6 +128,13 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
         # (e.g. via monkeypatch.setenv in tests) that the child needs to see.
         env_snapshot = args_dict.get("env_snapshot")
         if env_snapshot:
+            from refactory_dsh.package_env import ROOT_PACKAGE
+            from refactory_dsh.sandbox import drop_credentials
+
+            target = args_dict.get("callable_target", "")
+            module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
+            if module.split(".")[0] == ROOT_PACKAGE:
+                env_snapshot = drop_credentials(env_snapshot)
             os.environ.clear()
             os.environ.update(env_snapshot)
         # In a watched run (`activity.WATCH_ENV`) this child, which leads a session of
