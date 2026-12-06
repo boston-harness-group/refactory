@@ -110,6 +110,7 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
 def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
     """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
     import json
+    import os
 
     from refactory_dsh import sandbox
 
@@ -117,8 +118,12 @@ def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
             f"run = outcomes.rerun({invocation!r}, inactivity_s=120)\n"
             "print(json.dumps(run.to_json() if run else None))\n")
     workdir.mkdir(parents=True, exist_ok=True)
-    result = sandbox.run_sandboxed(code, workdir=workdir, env=dict(__import__("os").environ),
-                                   timeout_s=300)
+    env = dict(os.environ)
+    inv_cwd = str(invocation.get("cwd") or "")
+    if inv_cwd:
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{inv_cwd}:{existing}" if existing else inv_cwd
+    result = sandbox.run_sandboxed(code, workdir=workdir, env=env, timeout_s=300)
     try:
         return json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):

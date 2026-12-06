@@ -727,7 +727,9 @@ def run_sandboxed(
         import site
         child_env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or site.USER_BASE
     child_env["HOME"] = str(workdir)
-    child_env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    refactory_root = str(Path(__file__).resolve().parent.parent)
+    existing_pp = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = f"{refactory_root}:{existing_pp}" if existing_pp else refactory_root
     _apply_forwarded(child_env, forwarded)
     kwargs: dict[str, Any] = {}
     if sys.platform != "win32":

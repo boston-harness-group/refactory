@@ -448,3 +448,49 @@ def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     assert result["cmd"][2] == str(baseline), (
         f"cmd arg must redirect to baseline, got {result['cmd'][2]}"
     )
+
+
+def test_rerun_adds_invocation_cwd_to_pythonpath(tmp_path):
+    """D1 w11 shape: _rerun must put the invocation's cwd into PYTHONPATH so the target
+    repo's own packages are importable in the sandbox subprocess.
+
+    Mutation: remove inv_cwd PYTHONPATH addition in _rerun → target cwd missing."""
+    from unittest import mock
+
+    from refactory_dsh import sandbox
+
+    target_cwd = str(tmp_path / "repo")
+    invocation = {"kind": "script", "cmd": ["python", "check.py"],
+                  "cwd": target_cwd, "holds_when_exit": "zero"}
+    captured_env = {}
+
+    def fake_sandboxed(code, *, workdir, env=None, **kw):
+        captured_env.update(env or {})
+        return sandbox.SandboxResult(ok=True, returncode=0, stdout="null\n",
+                                     stderr="", timed_out=False, elapsed_s=0.1,
+                                     timeout_s=300, progress="")
+
+    with mock.patch.object(sandbox, "run_sandboxed", side_effect=fake_sandboxed):
+        claim_check._rerun(invocation, tmp_path / "scratch")
+
+    pp = captured_env.get("PYTHONPATH", "")
+    assert target_cwd in pp.split(":"), (
+        f"invocation cwd must be in PYTHONPATH passed to run_sandboxed, got: {pp}"
+    )
+
+
+def test_run_sandboxed_prepends_pythonpath(tmp_path):
+    """sandbox.run_sandboxed must prepend refactory's root to PYTHONPATH, not replace it,
+    so callers' paths (like a target repo) survive into the subprocess.
+
+    Mutation: revert prepend to replace → existing PYTHONPATH entries lost."""
+    from refactory_dsh import sandbox
+
+    code = "import os, json; print(json.dumps(os.environ.get('PYTHONPATH', '')))"
+    existing = "/fake/target/repo:/other/path"
+    result = sandbox.run_sandboxed(code, workdir=tmp_path / "sb",
+                                   env={"PYTHONPATH": existing}, timeout_s=10)
+    pp = json.loads(result.stdout.strip())
+    parts = pp.split(":")
+    assert "/fake/target/repo" in parts, f"existing PYTHONPATH entry lost: {pp}"
+    assert "/other/path" in parts, f"existing PYTHONPATH entry lost: {pp}"
