@@ -165,3 +165,86 @@ def test_no_test_ids_falls_back_to_full_base_run(tmp_path):
         filtered = filter_check(fx.ctx, FakeResult(), fx.check, 120, named_text="")
     assert full_calls, "run_base_check should have been called for no-test-id failures"
     assert not targeted_calls, "targeted_base_failures should not have been called"
+
+
+# ── chain-command per-step targeting ─────────────────────────────────────
+
+
+CHAIN_OLD = "tests/test_old.py::test_old"
+CHAIN_PASS = "def test_pass():\n    pass\n"
+STEP1 = f"{PYTEST} -q tests/test_pass.py"
+STEP2 = f"{PYTEST} -q tests/test_old.py"
+
+
+def test_chain_step2_fails_targets_only_that_step(tmp_path):
+    """2-step chain: step 1 passes, step 2 fails with one test.
+    Per-step targeting probes only step 2's failing ID on the base through
+    step 2's own command.  Step 1 never reruns on the base."""
+    fx = Fixture(tmp_path, {"tests/test_old.py": TEST_OLD, "tests/test_pass.py": CHAIN_PASS},
+                 {"change.txt": "x\n"}, check=f"{STEP1} && {STEP2}")
+    result = repo_change.run_check(fx.ctx, fx.check, 120, per_step=True)
+    assert not result.ok
+    targeted_cmds: list[str] = []
+    real_targeted = base_check.targeted_base_failures
+    def tracking_targeted(ctx, cmd, ids, **kw):
+        targeted_cmds.append(cmd)
+        return real_targeted(ctx, cmd, ids, **kw)
+    full_calls: list[int] = []
+    real_run_base = base_check.run_base_check
+    def tracking_run_base(*a, **kw):
+        full_calls.append(1)
+        return real_run_base(*a, **kw)
+    with patch.object(base_check, "targeted_base_failures", side_effect=tracking_targeted), \
+         patch.object(base_check, "run_base_check", side_effect=tracking_run_base):
+        filtered = filter_check(fx.ctx, result, fx.check, 120, named_text="")
+    assert filtered.all_excused and CHAIN_OLD in filtered.inherited
+    assert not full_calls, "run_base_check should not have been called"
+    chain_targeted = [c for c in targeted_cmds if STEP2 in c and "&&" not in c]
+    assert chain_targeted, f"step 2's command should have been targeted, got {targeted_cmds}"
+    step1_sessions = [s for s in fx.sessions("base") if "test_pass" in s]
+    assert not step1_sessions, "step 1 should not have run on the base"
+
+
+def test_chain_step1_fails_targets_step1(tmp_path):
+    """2-step chain: step 1 fails with IDs.  Per-step targeting probes
+    step 1's failing ID on the base, not the full chain."""
+    fx = Fixture(tmp_path, {"tests/test_old.py": TEST_OLD, "tests/test_pass.py": CHAIN_PASS},
+                 {"change.txt": "x\n"}, check=f"{STEP2} && {STEP1}")
+    result = repo_change.run_check(fx.ctx, fx.check, 120, per_step=True)
+    assert not result.ok
+    targeted_cmds: list[str] = []
+    real_targeted = base_check.targeted_base_failures
+    def tracking_targeted(ctx, cmd, ids, **kw):
+        targeted_cmds.append(cmd)
+        return real_targeted(ctx, cmd, ids, **kw)
+    full_calls: list[int] = []
+    real_run_base = base_check.run_base_check
+    def tracking_run_base(*a, **kw):
+        full_calls.append(1)
+        return real_run_base(*a, **kw)
+    with patch.object(base_check, "targeted_base_failures", side_effect=tracking_targeted), \
+         patch.object(base_check, "run_base_check", side_effect=tracking_run_base):
+        filtered = filter_check(fx.ctx, result, fx.check, 120, named_text="")
+    assert filtered.all_excused and CHAIN_OLD in filtered.inherited
+    assert not full_calls, "run_base_check should not have been called"
+    chain_targeted = [c for c in targeted_cmds if STEP2 in c and "&&" not in c]
+    assert chain_targeted, f"step 1's command should have been targeted, got {targeted_cmds}"
+
+
+def test_chain_untargetable_step_falls_back_to_full_run(tmp_path):
+    """A chain step that fails without naming test IDs (a crash or non-test
+    runner) cannot be targeted: the full run_base_check runs instead."""
+    fx = Fixture(tmp_path, {"tests/test_old.py": TEST_OLD, "tests/test_pass.py": CHAIN_PASS},
+                 {"change.txt": "x\n"}, check=f"{STEP1} && {STEP2}")
+    result = repo_change.run_check(fx.ctx, fx.check, 120, per_step=True)
+    assert not result.ok
+    for sr in result.step_results:
+        sr["failures"] = []
+    full_calls: list[int] = []
+    real_run_base = base_check.run_base_check
+    def tracking_run_base(*a, **kw):
+        full_calls.append(1)
+        return real_run_base(*a, **kw)
+    with patch.object(base_check, "run_base_check", side_effect=tracking_run_base):
+        filtered = filter_check(fx.ctx, result, fx.check, 120, named_text="")
+    assert full_calls, "run_base_check should have been called for untargetable step"

@@ -3930,6 +3930,66 @@ def _build_positive_detail(attempt_output: str, charged_ids: set[str],
     return "\n".join(parts) if parts else "no charged failure detail found"
 
 
+def _targeted_chain_base(
+    ctx: Any, command: str, chain: list[tuple[str, str]],
+    attempt_steps: list[dict], timeout: float,
+) -> "BaseCheckResult":
+    """Base result for a chain by targeting only the failing steps' IDs.
+
+    Each failing step is targeted through its own command so that
+    ``build_probe_command`` narrows only that step's runner.  Steps that
+    passed on the attempt get a synthetic passing record — no base run
+    needed.  Falls back to ``run_base_check`` when any failing step
+    cannot be targeted.
+    """
+    found = worktree.recorded(ctx.workdir)
+    setup = str(ctx.facts.get("setup") or "").strip()
+    generate = str(ctx.facts.get("generate") or "").strip()
+    key = cache_key(found.base, setup, generate, command)
+    cached = _read_cache(ctx.workdir, key)
+    if cached is not None and not cached.environment_failure:
+        return cached
+
+    all_failures: set[str] = set()
+    step_results: list[dict] = []
+    for i, (step_cmd, op) in enumerate(chain):
+        sr = attempt_steps[i]
+        if not sr.get("ran") or sr["exit_code"] == 0:
+            step_results.append(_step_record(
+                {"step": step_cmd, "operator": op, "ran": True,
+                 "exit_code": 0, "output": ""}))
+            continue
+        step_ids = set(sr.get("failures", ()))
+        if not step_ids:
+            return run_base_check(ctx, command, timeout)
+        t_result, _ = targeted_base_failures(
+            ctx, step_cmd, sorted(step_ids),
+            prepare_timeout=timeout, timeout=timeout)
+        if t_result.environment_failure:
+            return run_base_check(ctx, command, timeout)
+        all_failures |= t_result.failures
+        runner = _runner(step_cmd)
+        step_results.append({
+            "step": step_cmd, "operator": op, "ran": True,
+            "exit_code": 1 if t_result.failures else 0,
+            "output": t_result.output,
+            "failures": sorted(t_result.failures),
+            "runner": runner,
+            "accounted": runner is not None,
+            "signature": _signature(t_result.output, []),
+            "quiet": not t_result.output.strip(),
+        })
+
+    result = BaseCheckResult(
+        ok=not all_failures, failures=all_failures,
+        output="", exit_code=1 if all_failures else 0)
+    result._step_results = step_results  # type: ignore[attr-defined]
+    result._base_complete = all(  # type: ignore[attr-defined]
+        sr["accounted"] for sr in step_results
+        if sr["ran"] and sr["runner"] is not None)
+    return result
+
+
 def filter_check(
     ctx: Any, result: Any, command: str, timeout: float,
     guardedness: dict | None = None, *, named_text: str | None = None,
@@ -3964,19 +4024,26 @@ def filter_check(
     # (no test ids, a crash, a collection error, a non-pytest check) or the
     # targeted run itself is inconclusive.
     #
-    # Chain commands (cmd1 && cmd2) always need the full run: the per-step
-    # comparison requires base step results that only run_base_check provides,
-    # and build_probe_command duplicates all IDs into every step of the chain
-    # which does not match the original per-step test selection.
-    chain_pre = _chain_steps(command)
-    is_chain = chain_pre is not None and len(chain_pre) > 1
-    if attempt_failures and not is_chain:
-        targeted_result, _src = targeted_base_failures(
-            ctx, command, sorted(attempt_failures),
-            prepare_timeout=timeout, timeout=timeout,
-        )
-        if not targeted_result.environment_failure:
-            base_result = targeted_result
+    # For chain commands (cmd1 && cmd2), each failing step is targeted through
+    # its own command so IDs are not duplicated across steps.  Steps that
+    # passed on the attempt need no base observation.  A step that cannot be
+    # targeted (no ids, unrecognised runner, inconclusive) falls back to the
+    # full run_base_check for the whole chain.
+    if attempt_failures:
+        chain_pre = _chain_steps(command)
+        is_chain = chain_pre is not None and len(chain_pre) > 1
+        if is_chain and attempt_steps is not None and len(attempt_steps) == len(chain_pre):
+            base_result = _targeted_chain_base(
+                ctx, command, chain_pre, attempt_steps, timeout)
+        elif not is_chain:
+            targeted_result, _src = targeted_base_failures(
+                ctx, command, sorted(attempt_failures),
+                prepare_timeout=timeout, timeout=timeout,
+            )
+            if not targeted_result.environment_failure:
+                base_result = targeted_result
+            else:
+                base_result = run_base_check(ctx, command, timeout)
         else:
             base_result = run_base_check(ctx, command, timeout)
     else:
@@ -4084,7 +4151,12 @@ def filter_check(
     # A chain whose base failed is compared step by step unless a failure is already
     # the attempt's: the attempt's check may have stopped at a step that fails on the
     # base too (naming no test, or only inherited ones) before reaching what it broke.
-    if not base_result.ok and not comparison.new_failures:
+    # Also fires when the attempt's per-step re-run found failures that the whole-run
+    # output did not contain (per-step-only failures).
+    _step_only = (attempt_steps is not None
+                  and any(set(sr.get("failures", ())) - attempt_failures
+                          for sr in attempt_steps))
+    if (not base_result.ok and not comparison.new_failures) or _step_only:
         unsplit_reason: list[str] = []
         chain = _chain_steps(command, reason=unsplit_reason)
         if chain is None and unsplit_reason:
