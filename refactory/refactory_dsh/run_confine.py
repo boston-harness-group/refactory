@@ -104,6 +104,8 @@ class Confinement:
     allow: tuple[str, ...] = ()
     #: Whether its package declares NETWORK (`declares_network`).
     network: bool = False
+    #: Granted secret names for this run's package (`secrets.declared`).
+    granted_secrets: tuple[str, ...] = ()
 
     def tmp(self) -> Path:
         return self.run / AGENT / "tmp"
@@ -191,7 +193,7 @@ def _forget(run: Path) -> None:
 
 
 def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = (),
-         network: bool = False) -> Path:
+         network: bool = False, granted_secrets: tuple[str, ...] = ()) -> Path:
     """Record that ``workdir``'s agents are confined to it; ``allow`` are folders inside other
     runs they may still read; ``network`` that its package declares NETWORK."""
     run = Path(workdir).resolve()
@@ -199,15 +201,17 @@ def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = (),
     path.parent.mkdir(parents=True, exist_ok=True)
     (run / FOLDER).mkdir(parents=True, exist_ok=True)
     (run / FOLDER / TOOL_LOG).touch()
-    path.write_text(json.dumps({"schema_version": 1, "package": package, "by": by,
-                                "run": str(run), "allow": [str(Path(a).resolve()) for a in allow],
-                                "network": bool(network)},
-                               indent=2) + "\n")
+    record: dict[str, Any] = {"schema_version": 1, "package": package, "by": by,
+                               "run": str(run), "allow": [str(Path(a).resolve()) for a in allow],
+                               "network": bool(network)}
+    if granted_secrets:
+        record["granted_secrets"] = list(granted_secrets)
+    path.write_text(json.dumps(record, indent=2) + "\n")
     _remember(run)
     return path
 
 
-def mark_run(workdir: Path, mode: Any) -> bool:
+def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = ()) -> bool:
     """At a run's start, on either runtime: record whether its agents are confined.
 
     The record is written for a built package's mode and removed for any other, so a
@@ -226,7 +230,7 @@ def mark_run(workdir: Path, mode: Any) -> bool:
     if is_built(root):
         found = _read(path) if path.is_file() else {}
         mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()),
-             network=declares_network(root))
+             network=declares_network(root), granted_secrets=granted_secrets)
         if (_origin(root) or {}).get("trust") == IMPORTED:
             from refactory_dsh import target_guard
             target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
@@ -262,7 +266,8 @@ def find(workdir: Path | str | None) -> Confinement | None:
             return Confinement(run=folder, package=str(found.get("package") or ""),
                                by=str(found.get("by") or ""),
                                allow=tuple(str(a) for a in found.get("allow") or ()),
-                               network=found.get("network") is True)
+                               network=found.get("network") is True,
+                               granted_secrets=tuple(str(s) for s in found.get("granted_secrets") or ()))
         if str(folder) in remembered:
             # The record went missing while the run went on: it stays confined.
             return Confinement(run=folder, package="", by="remembered")
@@ -394,7 +399,7 @@ def declares_network(root: Path | None) -> bool:
 
 
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
-           root: Path) -> tuple[tuple[str, ...] | None, str]:
+           root: Path, *, granted: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -439,7 +444,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
             str(os.getgid()), ":".join(cover), ":".join(kept),
-            "outbound" if network else "none"), ""
+            "outbound" if network else "none",
+            ":".join(granted)), ""
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
@@ -466,7 +472,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         why = "its workspace could not be confined"
     shielded: tuple[str, ...] | None = None
     if confine and not sealed:
-        shielded, why = shield(kind, runtime_root, confinement, where)
+        shielded, why = shield(kind, runtime_root, confinement, where,
+                               granted=confinement.granted_secrets)
         confine = shielded is not None
     if not confine:
         if not _opted_out():

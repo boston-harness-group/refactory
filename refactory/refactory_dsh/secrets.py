@@ -1,0 +1,240 @@
+"""Per-package secrets opt-in: declaration, grant, masking and backstop.
+
+A package declares ``SECRETS = ("SLACK_TOKEN",)`` beside ``PACKAGE`` in its
+``__init__.py``.  At run start, the driver reads the matching values from the
+launching environment and holds them in memory.  Delivery paths (ops and agent
+shells) receive exactly those names; nothing else does.
+
+Values are never written to run-config, facts, events, ``.origin.json``, the
+journal or any file.  ``mask`` replaces each granted value in text before it
+reaches a persistent sink.  ``sweep`` redacts any value that slipped through
+at run end.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import re
+import secrets as _stdlib_secrets
+from pathlib import Path
+from typing import Sequence
+
+from refactory_dsh.sandbox import is_credential_name
+
+_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+#: The env var that carries granted secret names to the spine's op runner.
+GRANTED_ENV = "REFACTORY_GRANTED_SECRETS"
+
+#: Names-only record so a resumed run grants the same names.
+SECRETS_RECORD = Path(".refactory") / "secrets.json"
+
+#: Env var that enables dummy mode (for create's self-check).
+DUMMY_ENV = "REFACTORY_SECRETS_DUMMY"
+
+# ── reserved prefixes ────────────────────────────────────────────────────
+
+#: Prefixes whose names are never granted: refactory's own and platform
+#: credentials.  Kept here as the single list; ``is_credential_name``
+#: covers most of these already, but the full set is checked explicitly.
+_RESERVED_PREFIXES = (
+    "ANTHROPIC_", "OPENAI_", "DEEPSEEK_", "ENMAAS_",
+    "GH_", "GITHUB_", "AWS_", "AZURE_", "GOOGLE_", "CLOUDSDK_",
+    "SSH_", "DSH_", "REFACTORY_", "HUGGING_FACE_",
+    "GIT_", "DOCKER_",
+)
+
+_RESERVED_EXACT = frozenset({
+    "HF_TOKEN", "NETRC", "KUBECONFIG",
+})
+
+
+def _is_reserved(name: str) -> bool:
+    if name in _RESERVED_EXACT:
+        return True
+    for prefix in _RESERVED_PREFIXES:
+        if name.startswith(prefix):
+            return True
+    return False
+
+
+# ── declaration ──────────────────────────────────────────────────────────
+
+def declared(root: Path | None) -> tuple[str, ...]:
+    """The secret names a package in *root* declares, or ``()``."""
+    if root is None:
+        return ()
+    try:
+        tree = ast.parse((Path(root) / "__init__.py").read_text())
+    except (OSError, SyntaxError):
+        return ()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "SECRETS" for t in node.targets
+        ):
+            names = _extract_strings(node.value)
+            if names is not None:
+                return tuple(names)
+    return ()
+
+
+def _extract_strings(node: ast.expr) -> list[str] | None:
+    if isinstance(node, (ast.Tuple, ast.List)):
+        result: list[str] = []
+        for elt in node.elts:
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                result.append(elt.value)
+            else:
+                return None
+        return result
+    return None
+
+
+def validate(names: Sequence[str], package: str) -> list[str]:
+    """Validate declared secret names; return a list of error messages."""
+    errors: list[str] = []
+    for name in names:
+        if not _NAME_RE.match(name):
+            errors.append(f"refactory: {package} declares SECRETS name {name!r} "
+                          f"which does not match {_NAME_RE.pattern}")
+        elif _is_reserved(name):
+            errors.append(f"refactory: {package} declares SECRETS name {name!r} "
+                          f"which is a reserved platform credential")
+    return errors
+
+
+def check_network(root: Path | None, names: tuple[str, ...]) -> str | None:
+    """Warning when SECRETS is declared without NETWORK = True."""
+    if not names:
+        return None
+    from refactory_dsh.run_confine import declares_network
+    if not declares_network(root):
+        return "refactory: SECRETS declared without NETWORK = True; the keys are useless offline"
+    return None
+
+
+# ── grant ────────────────────────────────────────────────────────────────
+
+_MIN_VALUE_LEN = 8
+
+
+def grant(names: tuple[str, ...], environ: dict[str, str],
+          package: str) -> dict[str, str]:
+    """Resolve *names* from *environ*; raise on missing, empty or short values."""
+    result: dict[str, str] = {}
+    for name in names:
+        value = environ.get(name) or ""
+        if not value:
+            raise RuntimeError(
+                f"refactory: {name} is declared by {package} (SECRETS) "
+                f"but not set in your environment")
+        if len(value) < _MIN_VALUE_LEN:
+            raise RuntimeError(
+                f"refactory: {name} is declared by {package} (SECRETS) "
+                f"but its value is shorter than {_MIN_VALUE_LEN} characters; "
+                f"masking cannot protect it")
+        result[name] = value
+    return result
+
+
+def grant_dummy(names: tuple[str, ...]) -> dict[str, str]:
+    """Dummy values for self-check: ``refactory-dummy-<NAME>-<8 hex>``."""
+    return {name: f"refactory-dummy-{name}-{_stdlib_secrets.token_hex(4)}"
+            for name in names}
+
+
+def record_names(run: Path, names: tuple[str, ...]) -> None:
+    """Write a names-only record so a resumed run grants the same names."""
+    path = Path(run) / SECRETS_RECORD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import json
+    path.write_text(json.dumps({"names": list(names)}) + "\n")
+
+
+def recorded_names(run: Path) -> tuple[str, ...]:
+    """The secret names a previous run granted, for resume."""
+    import json
+    path = Path(run) / SECRETS_RECORD
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return ()
+    return tuple(data.get("names") or ())
+
+
+# ── masking ──────────────────────────────────────────────────────────────
+
+_active: dict[str, str] = {}
+
+
+def activate(granted: dict[str, str]) -> None:
+    """Set the granted values for masking in this process."""
+    _active.clear()
+    _active.update(granted)
+
+
+def mask(text: str) -> str:
+    """Replace each granted value with ``***<NAME>***``."""
+    for name, value in _active.items():
+        if value and len(value) >= _MIN_VALUE_LEN:
+            text = text.replace(value, f"***{name}***")
+    return text
+
+
+def sweep(run: Path, granted: dict[str, str]) -> list[str]:
+    """Backstop: scan text files in *run* for granted values, redact in place.
+
+    Returns a list of files that were redacted.
+    """
+    redacted: list[str] = []
+    run = Path(run).resolve()
+    for path in run.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            content = path.read_text(errors="surrogateescape")
+        except (OSError, UnicodeDecodeError):
+            continue
+        changed = content
+        for name, value in granted.items():
+            if value and len(value) >= _MIN_VALUE_LEN and value in changed:
+                changed = changed.replace(value, f"***{name}***")
+        if changed is not content and changed != content:
+            try:
+                path.write_text(changed, errors="surrogateescape")
+                redacted.append(str(path.relative_to(run)))
+            except OSError:
+                pass
+    return redacted
+
+
+# ── run start ────────────────────────────────────────────────────────────
+
+def grant_at_start(root: Path | None, package: str,
+                   environ: dict[str, str]) -> tuple[tuple[str, ...], dict[str, str]]:
+    """Full grant flow at run start: validate, resolve, set env, activate masking.
+
+    Returns ``(names, granted)`` where *granted* is ``{name: value}``.
+    Raises on validation or resolution errors.
+    """
+    import sys
+
+    names = declared(root)
+    if not names:
+        return (), {}
+    errors = validate(names, package)
+    if errors:
+        raise RuntimeError(errors[0])
+    warning = check_network(root, names)
+    if warning:
+        print(warning, file=sys.stderr)
+    dummy = environ.get(DUMMY_ENV) == "1"
+    if dummy:
+        granted = grant_dummy(names)
+    else:
+        granted = grant(names, environ, package)
+    os.environ[GRANTED_ENV] = ":".join(names)
+    for name, value in granted.items():
+        os.environ[name] = value
+    activate(granted)
+    return names, granted

@@ -243,8 +243,14 @@ def prepare(
         name = f"{package}-{mode_name}"
         # A mode create built runs its agents confined to the run folder (`run_confine`),
         # on copies of its inputs made here, before anything is lowered (`run_inputs`).
-        from refactory_dsh.run_confine import mark_run
-        if mark_run(workdir, mode):
+        from refactory_dsh.run_confine import mark_run, package_root
+        from refactory_dsh import secrets as _secrets
+        import os as _os
+        _pkg_name, _pkg_root = package_root(mode)
+        _secret_names, _granted = _secrets.grant_at_start(_pkg_root, _pkg_name, dict(_os.environ))
+        if _secret_names:
+            _secrets.record_names(workdir, _secret_names)
+        if mark_run(workdir, mode, granted_secrets=_secret_names):
             from refactory_dsh.run_confine import copy_inputs_state
             state = copy_inputs_state(workdir, mode, state, project=project)
         from refactory_dsh.run_preparation import prepare_run

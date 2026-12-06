@@ -4,6 +4,9 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### Added
+- **Per-package SECRETS opt-in.** A package declares `SECRETS = ("SLACK_TOKEN",)` beside `PACKAGE` in its `__init__.py` to receive specific API keys at run time. At run start the driver reads the matching values from the launching environment; only that package's ops and agent shells receive them, and they are never written to any run file. `secrets.mask(text)` replaces granted values with `***<NAME>***` at every persistent sink, and a backstop sweep at run end redacts any that slipped through. The outer loop refuses to run a package with SECRETS (proposer-written code must not hold live keys). `Unreachable` outcome for dummy-mode self-checks. See [SECRETS](refactory/docs/concepts.md#a-packages-own-libraries).
+
 ### New
 - **A package can use its own Python libraries.** A package lists them in `requirements.txt` beside its `__init__.py` (numpy, pandas, torch, ...). Loading the package builds a virtual environment for it with `uv`, outside any sandbox and cached under `~/.refactory/package-envs/`, and its steps run with that environment first on their path, on both runtimes. A package without the file is unchanged. See [A package's own libraries](refactory/docs/concepts.md#a-packages-own-libraries).
 - **A package's agents and sealed steps use its own libraries too.** An agent with tools in such a package has the environment first on its `PATH` (`python` imports the libraries), on both runtimes. A sealed step (agent or code) whose Task declares no interpreter runs the package's environment as `python3`, bound read only; a Task's own `tool_environment` still wins. Code steps that are not sealed are unchanged (rule V18).

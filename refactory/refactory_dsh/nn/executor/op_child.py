@@ -134,7 +134,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             target = args_dict.get("callable_target", "")
             module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
             if module.split(".")[0] == ROOT_PACKAGE:
+                from refactory_dsh.secrets import GRANTED_ENV
+                granted_raw = env_snapshot.get(GRANTED_ENV, "")
+                saved_granted = {}
+                if granted_raw:
+                    for name in granted_raw.split(":"):
+                        if name in env_snapshot:
+                            saved_granted[name] = env_snapshot[name]
                 env_snapshot = drop_credentials(env_snapshot)
+                env_snapshot.update(saved_granted)
             os.environ.clear()
             os.environ.update(env_snapshot)
         # In a watched run (`activity.WATCH_ENV`) this child, which leads a session of

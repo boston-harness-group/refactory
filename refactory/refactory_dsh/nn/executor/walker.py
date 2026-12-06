@@ -1791,6 +1791,14 @@ def _run_end_cleanup(workdir: Path) -> None:
     """
     import importlib.metadata
 
+    from refactory_dsh.secrets import _active as _secrets_active, sweep as _secrets_sweep
+    if _secrets_active:
+        redacted = _secrets_sweep(Path(workdir), dict(_secrets_active))
+        if redacted:
+            import sys
+            print(f"refactory: run warning: backstop redacted granted secret values "
+                  f"from {', '.join(redacted)}", file=sys.stderr)
+
     for entry in importlib.metadata.entry_points(group="refactory.run_end"):
         try:
             entry.load()(Path(workdir))

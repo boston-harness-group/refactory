@@ -462,10 +462,18 @@ class Mode:
         record_state_upgrades(Path(workdir), self.state_upgrades)
         # A mode create built runs its agents confined to the run folder, on the walker as
         # on the spine (`refactory_dsh.run_confine`).
-        from refactory_dsh.run_confine import mark_run
+        from refactory_dsh.run_confine import mark_run, package_root
+        from refactory_dsh import secrets as _secrets
+
+        import os as _os
+        _pkg_name, _pkg_root = package_root(self)
+        _secret_names, _granted = _secrets.grant_at_start(_pkg_root, _pkg_name, dict(_os.environ))
+        if _secret_names:
+            Path(workdir).mkdir(parents=True, exist_ok=True)
+            _secrets.record_names(Path(workdir), _secret_names)
 
         knobs = self.values()
-        if mark_run(Path(workdir), self):
+        if mark_run(Path(workdir), self, granted_secrets=_secret_names):
             # Its inputs are copied into the run first, and its knobs name the copies.
             from refactory_dsh.run_confine import copy_inputs
 
@@ -531,6 +539,16 @@ class Mode:
             # missing. A record with no error means the run finished or was stopped
             # between nodes, and the recorded node is the one still due.
             pass
+        import os as _os
+        from refactory_dsh import secrets as _secrets
+        _resume_names = _secrets.recorded_names(Path(workdir))
+        if _resume_names:
+            _granted_resume = _secrets.grant(_resume_names, dict(_os.environ),
+                                             cls.__name__)
+            _os.environ[_secrets.GRANTED_ENV] = ":".join(_resume_names)
+            for _rn, _rv in _granted_resume.items():
+                _os.environ[_rn] = _rv
+            _secrets.activate(_granted_resume)
         mode = cls()
         state = mode.state_dict()
         for name, value in (record.get("knobs") or {}).items():
