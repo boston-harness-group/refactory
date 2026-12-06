@@ -248,33 +248,37 @@ def prepare(
         import os as _os
         _pkg_name, _pkg_root = package_root(mode)
         _secret_names, _granted = _secrets.grant_at_start(_pkg_root, _pkg_name, dict(_os.environ))
-        if _secret_names:
-            _secrets.record_names(workdir, _secret_names)
-        if mark_run(workdir, mode, granted_secrets=_secret_names):
-            from refactory_dsh.run_confine import copy_inputs_state
-            state = copy_inputs_state(workdir, mode, state, project=project)
-        from refactory_dsh.run_preparation import prepare_run
-        graphs = prepare_run(
-            state, workdir,
-            invocation_name=name,
-            mode_id=identifier,
-            intent=intent.strip() or f"Run {identifier}.",
-            transform=lambda workflow, stage_dir=None: workers.lower_workflow(
-                steering.for_run(workflow, stage_dir or workdir, omit_steering=omit_steering),
-                workdir, model_context, lowering.node_declarations(state)),
-            runtime="spine",
-            command="refactory ceo",
-            resume_command=f"refactory graph-control resume --run {workdir}",
-            fast=identifier.endswith("_fast"),
-            worker_backend=model_context.get("worker_backend", "dsh"),
-            resource_limits=resource_limits,
-            project=project,
-            knobs=list(knobs or []),
-            model_context=model_context,
-            owner_argv=['-m', 'refactory_dsh.interactive', identifier],
-            omit_steering=omit_steering,
-        )
-        return name, graphs
+        try:
+            if _secret_names:
+                _secrets.record_names(workdir, _secret_names)
+            if mark_run(workdir, mode, granted_secrets=_secret_names):
+                from refactory_dsh.run_confine import copy_inputs_state
+                state = copy_inputs_state(workdir, mode, state, project=project)
+            from refactory_dsh.run_preparation import prepare_run
+            graphs = prepare_run(
+                state, workdir,
+                invocation_name=name,
+                mode_id=identifier,
+                intent=intent.strip() or f"Run {identifier}.",
+                transform=lambda workflow, stage_dir=None: workers.lower_workflow(
+                    steering.for_run(workflow, stage_dir or workdir, omit_steering=omit_steering),
+                    workdir, model_context, lowering.node_declarations(state)),
+                runtime="spine",
+                command="refactory ceo",
+                resume_command=f"refactory graph-control resume --run {workdir}",
+                fast=identifier.endswith("_fast"),
+                worker_backend=model_context.get("worker_backend", "dsh"),
+                resource_limits=resource_limits,
+                project=project,
+                knobs=list(knobs or []),
+                model_context=model_context,
+                owner_argv=['-m', 'refactory_dsh.interactive', identifier],
+                omit_steering=omit_steering,
+            )
+            return name, graphs
+        except BaseException:
+            _secrets.cleanup()
+            raise
 
 
 def command(

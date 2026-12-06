@@ -181,15 +181,32 @@ def mask(text: str) -> str:
     return text
 
 
+_SWEEP_MAX_BYTES = 10 * 1024 * 1024
+_BINARY_PROBE = 8 * 1024
+
+
 def sweep(run: Path, granted: dict[str, str]) -> list[str]:
     """Backstop: scan text files in *run* for granted values, redact in place.
 
+    Skips files over 10 MB and binary files (a NUL byte in the first 8 KB).
     Returns a list of files that were redacted.
     """
     redacted: list[str] = []
     run = Path(run).resolve()
     for path in run.rglob("*"):
         if not path.is_file():
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size > _SWEEP_MAX_BYTES:
+            continue
+        try:
+            head = path.read_bytes()[:_BINARY_PROBE]
+        except OSError:
+            continue
+        if b"\x00" in head:
             continue
         try:
             content = path.read_text(errors="surrogateescape")
@@ -209,6 +226,9 @@ def sweep(run: Path, granted: dict[str, str]) -> list[str]:
 
 
 # ── run start ────────────────────────────────────────────────────────────
+
+_saved_environ: dict[str, str | None] = {}
+
 
 def grant_at_start(root: Path | None, package: str,
                    environ: dict[str, str]) -> tuple[tuple[str, ...], dict[str, str]]:
@@ -233,8 +253,39 @@ def grant_at_start(root: Path | None, package: str,
         granted = grant_dummy(names)
     else:
         granted = grant(names, environ, package)
+    _saved_environ.clear()
+    _saved_environ[GRANTED_ENV] = os.environ.get(GRANTED_ENV)
+    for name in granted:
+        _saved_environ[name] = os.environ.get(name)
     os.environ[GRANTED_ENV] = ":".join(names)
     for name, value in granted.items():
         os.environ[name] = value
     activate(granted)
     return names, granted
+
+
+def cleanup() -> None:
+    """Undo what ``grant_at_start`` did: restore os.environ and clear masking state."""
+    for name, old in _saved_environ.items():
+        if old is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = old
+    _saved_environ.clear()
+    _active.clear()
+
+
+def expected_unreachable(exc: BaseException, package_root: Path | None) -> bool:
+    """Whether *exc* is an expected ``Unreachable`` for a secret this package declares.
+
+    Returns True only when dummy mode is on, *exc* is an ``Unreachable``, and the
+    secret it names is declared by the package.  Create's self-check uses this to
+    accept a network failure as "not reachable, expected" rather than a bug.
+    """
+    from refactory_dsh.outcomes import Unreachable
+    if os.environ.get(DUMMY_ENV) != "1":
+        return False
+    if not isinstance(exc, Unreachable):
+        return False
+    names = declared(package_root)
+    return exc.secret_name in names

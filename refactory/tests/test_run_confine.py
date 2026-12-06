@@ -726,6 +726,44 @@ def test_a_credential_shaped_setenv_name_is_never_forwarded():
     assert "HF_TOKEN" not in forwarded, f"HF_TOKEN should not be forwarded: {forwarded}"
 
 
+# ── granted secrets through the shield (finding #7) ─────────────────────────
+
+@needs_node
+def test_granted_secret_reaches_agent_shell_and_undeclared_does_not(
+        tmp_path, request_cleanup, monkeypatch):
+    """An agent shell command receives a granted name end to end through DSH's real
+    sandbox provider with the shield as runner.  An undeclared OTHER_TOKEN is absent.
+
+    Mutation: remove granted threading in shield() → SLACK_TOKEN is dropped."""
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    run = _run_folder(tmp_path / "runs" / "granted")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False,
+                     granted_secrets=("SLACK_TOKEN",))
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run,
+                                     granted=confinement.granted_secrets)
+    if runner is None:
+        pytest.skip(why)
+    commands = [
+        'echo "SLACK=$SLACK_TOKEN OTHER=$OTHER_TOKEN"',
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "commands": commands, "runner": list(runner),
+        "env": {**confinement.environment(),
+                "SLACK_TOKEN": "xoxb-test-granted-value",
+                "OTHER_TOKEN": "other-should-be-dropped"}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    output = results[0]["stdout"]
+    assert "xoxb-test-granted-value" in output, f"granted secret not delivered: {output}"
+    assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:
@@ -1179,6 +1217,49 @@ def test_network_flag_and_env_allow_network(tmp_path, monkeypatch):
     if runner is None:
         pytest.skip(why)
     assert runner[-2] == "outbound"
+
+
+def test_dummy_mode_forces_network_off(tmp_path, monkeypatch, request_cleanup):
+    """Dummy mode forces the network off even for a NETWORK package.
+
+    Mutation: remove ``and not dummy`` from shield() → the shield passes 'outbound'
+    and the connect succeeds."""
+    import socket as _socket
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    if NODE is None:
+        pytest.skip("no node to drive DSH's sandbox provider")
+    listener = _socket.socket()
+    listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port = listener.getsockname()[1]
+    run = _run_folder(tmp_path / "runs" / "dummy")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=True)
+    monkeypatch.setenv("REFACTORY_SECRETS_DUMMY", "1")
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        listener.close()
+        pytest.skip(why)
+    assert runner[-2] == "none", "dummy mode should force network=none"
+    commands = [
+        f"{sys.executable} -c \"import socket; s = socket.socket(); s.settimeout(3); "
+        f"s.connect(('127.0.0.1', {port})); print('CONNECTED')\" || echo BLOCKED",
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
+                                   "env": confinement.environment()}))
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                               "provider"], capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr[-3000:]
+        results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+        assert "CONNECTED" not in results[0]["stdout"], \
+            "dummy mode should block network even for a NETWORK package"
+    finally:
+        listener.close()
 
 
 def test_network_hint_in_fence_config(tmp_path):

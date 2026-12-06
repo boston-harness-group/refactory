@@ -541,14 +541,18 @@ class Mode:
             pass
         import os as _os
         from refactory_dsh import secrets as _secrets
-        _resume_names = _secrets.recorded_names(Path(workdir))
-        if _resume_names:
-            _granted_resume = _secrets.grant(_resume_names, dict(_os.environ),
-                                             cls.__name__)
-            _os.environ[_secrets.GRANTED_ENV] = ":".join(_resume_names)
-            for _rn, _rv in _granted_resume.items():
-                _os.environ[_rn] = _rv
-            _secrets.activate(_granted_resume)
+        from refactory_dsh.run_confine import package_root as _package_root
+        _pkg_name, _pkg_root = _package_root(cls)
+        _secret_names, _granted_resume = _secrets.grant_at_start(
+            _pkg_root, _pkg_name, dict(_os.environ))
+        _recorded = _secrets.recorded_names(Path(workdir))
+        if set(_recorded) != set(_secret_names):
+            _secrets.cleanup()
+            raise RuntimeError(
+                f"refactory: the run's secrets record names {sorted(_recorded)} "
+                f"but the package declares {sorted(_secret_names)}; "
+                f"refusing to resume with a mismatched secrets record"
+            )
         mode = cls()
         state = mode.state_dict()
         for name, value in (record.get("knobs") or {}).items():

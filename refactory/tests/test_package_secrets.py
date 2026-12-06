@@ -455,10 +455,7 @@ def test_grant_at_start_dummy(tmp_path, monkeypatch):
     names, granted = secrets.grant_at_start(pkg, "pkg", dict(os.environ))
     assert names == ("SLACK_TOKEN",)
     assert granted["SLACK_TOKEN"].startswith("refactory-dummy-")
-    secrets._active.clear()
-    monkeypatch.delenv(secrets.GRANTED_ENV, raising=False)
-    for n in names:
-        monkeypatch.delenv(n, raising=False)
+    secrets.cleanup()
 
 
 # ── resume grants the same names ────────────────────────────────────────
@@ -472,8 +469,194 @@ def test_resume_grants_same_names(secrets_project, tmp_path, monkeypatch):
     result = mode_cls().run(run_dir)
     assert result.exit_ok, result.error
     assert secrets.recorded_names(run_dir) == ("SLACK_TOKEN",)
-    secrets._active.clear()
-    monkeypatch.delenv(secrets.GRANTED_ENV, raising=False)
+
+
+# ── resume derives names from the declaration, not the record ────────────
+
+def test_resume_validates_through_grant_at_start(secrets_project, tmp_path, monkeypatch):
+    """Resume must derive names from the package's SECRETS declaration through
+    grant_at_start (including validate), not from the record.  A tampered record
+    with a reserved name must be refused.
+
+    Mutation: revert to reading names from the record via grant() → this test passes
+    with ANTHROPIC_API_KEY granted."""
+    monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-12345678")
+    monkeypatch.setenv("MY_SETTING", "hello")
+    mode_cls = registry.resolve(secrets_project, "secret_pkg/secret_probe")[1]
+    run_dir = tmp_path / "run"
+    result = mode_cls().run(run_dir)
+    assert result.exit_ok, result.error
+    secrets.cleanup()
+    from refactory_dsh.nn.executor import PROGRESS
+    progress = json.loads((run_dir / PROGRESS).read_text())
+    progress["outcome"] = "failed"
+    progress["error"] = "simulated failure"
+    progress["node"] = "probe"
+    (run_dir / PROGRESS).write_text(json.dumps(progress))
+    record_path = run_dir / secrets.SECRETS_RECORD
+    tampered = json.loads(record_path.read_text())
+    tampered["names"] = ["ANTHROPIC_API_KEY"]
+    record_path.write_text(json.dumps(tampered))
+    with pytest.raises(RuntimeError, match="mismatched secrets record"):
+        mode_cls.resume(run_dir)
+
+
+def test_resume_matching_record_works(secrets_project, tmp_path, monkeypatch):
+    """When the record matches the declaration, resume proceeds through grant_at_start."""
+    monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
+    monkeypatch.setenv("MY_SETTING", "hello")
+    mode_cls = registry.resolve(secrets_project, "secret_pkg/secret_probe")[1]
+    run_dir = tmp_path / "run"
+    result = mode_cls().run(run_dir)
+    assert result.exit_ok, result.error
+    secrets.cleanup()
+    assert secrets.recorded_names(run_dir) == ("SLACK_TOKEN",)
+
+
+# ── cleanup restores env after a run ────────────────────────────────────
+
+def test_cleanup_restores_env_after_run(tmp_path, monkeypatch):
+    """After a secrets run, a no-secrets run in the same process must see no granted
+    names in os.environ and masking must be inactive.
+
+    Mutation: remove cleanup() call in _run_end_cleanup → the second run sees
+    SLACK_TOKEN and GRANTED_ENV in os.environ."""
+    monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake-12345678")
+    monkeypatch.setenv("MY_SETTING", "hello")
+    secrets_proj = tmp_path / "secrets_proj"
+    secrets_proj.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(secrets_proj))
+    monkeypatch.chdir(secrets_proj)
+    ws = registry.workspace_root(secrets_proj)
+    pkg = ws / "secret_pkg2"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        _SECRETS_INIT.format(name="secret_pkg2", secret_name="SLACK_TOKEN"))
+    (pkg / "mode.py").write_text(_SECRETS_MODE.format(name="secret_pkg2"))
+    (pkg / "ops.py").write_text(_SECRETS_OPS.format(secret_name="SLACK_TOKEN"))
+    (pkg / ".origin.json").write_text('{"confined": true}')
+    registry.install_workspace(secrets_proj)
+    mode_cls = registry.resolve(secrets_proj, "secret_pkg2/secret_probe")[1]
+    run1 = tmp_path / "run1"
+    result = mode_cls().run(run1)
+    assert result.exit_ok, result.error
+    assert secrets.GRANTED_ENV not in os.environ, "GRANTED_ENV should be cleaned up"
+    assert secrets._active == {}, "masking state should be cleared"
+    plain_proj = tmp_path / "plain_proj"
+    plain_proj.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(plain_proj))
+    monkeypatch.chdir(plain_proj)
+    ws2 = registry.workspace_root(plain_proj)
+    pkg2 = ws2 / "plain_pkg2"
+    pkg2.mkdir(parents=True)
+    (pkg2 / "__init__.py").write_text(_NO_SECRETS_INIT.format(name="plain_pkg2"))
+    (pkg2 / "mode.py").write_text(_NO_SECRETS_MODE.format(name="plain_pkg2"))
+    (pkg2 / "ops.py").write_text(_NO_SECRETS_OPS)
+    registry.install_workspace(plain_proj)
+    plain_cls = registry.resolve(plain_proj, "plain_pkg2/env_probe")[1]
+    run2 = tmp_path / "run2"
+    result2 = plain_cls().run(run2)
+    assert result2.exit_ok, result2.error
+    seen = result2.facts["env_seen"]
+    assert seen.get("PROBE_API_KEY") is None
+    assert seen.get("ANTHROPIC_API_KEY") is None
+
+
+def test_cleanup_function():
+    """secrets.cleanup() undoes grant_at_start: removes added names, restores changed ones."""
+    old_granted = os.environ.get(secrets.GRANTED_ENV)
+    old_token = os.environ.get("TEST_FAKE_TOKEN_ABCD")
+    try:
+        secrets._saved_environ.clear()
+        secrets._saved_environ[secrets.GRANTED_ENV] = old_granted
+        secrets._saved_environ["TEST_FAKE_TOKEN_ABCD"] = old_token
+        os.environ[secrets.GRANTED_ENV] = "TEST_FAKE_TOKEN_ABCD"
+        os.environ["TEST_FAKE_TOKEN_ABCD"] = "fake-value-12345678"
+        secrets._active["TEST_FAKE_TOKEN_ABCD"] = "fake-value-12345678"
+        secrets.cleanup()
+        assert secrets.GRANTED_ENV not in os.environ or os.environ.get(secrets.GRANTED_ENV) == old_granted
+        assert "TEST_FAKE_TOKEN_ABCD" not in os.environ
+        assert secrets._active == {}
+    finally:
+        os.environ.pop("TEST_FAKE_TOKEN_ABCD", None)
+        os.environ.pop(secrets.GRANTED_ENV, None)
+        secrets._active.clear()
+        secrets._saved_environ.clear()
+
+
+# ── expected_unreachable ────────────────────────────────────────────────
+
+def test_expected_unreachable_accepts_declared(tmp_path, monkeypatch):
+    """expected_unreachable returns True when dummy mode is on, the exception is
+    Unreachable, and the secret is declared."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.setenv(secrets.DUMMY_ENV, "1")
+    exc = Unreachable("SLACK_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is True
+
+
+def test_expected_unreachable_rejects_undeclared(tmp_path, monkeypatch):
+    """expected_unreachable rejects a secret name the package does not declare."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.setenv(secrets.DUMMY_ENV, "1")
+    exc = Unreachable("OTHER_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is False
+
+
+def test_expected_unreachable_rejects_non_unreachable(tmp_path, monkeypatch):
+    """expected_unreachable rejects exceptions that are not Unreachable."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.setenv(secrets.DUMMY_ENV, "1")
+    exc = RuntimeError("connection refused")
+    assert secrets.expected_unreachable(exc, pkg) is False
+
+
+def test_expected_unreachable_rejects_when_dummy_off(tmp_path, monkeypatch):
+    """expected_unreachable rejects when dummy mode is off."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.delenv(secrets.DUMMY_ENV, raising=False)
+    exc = Unreachable("SLACK_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is False
+
+
+# ── sweep size and binary bounds ────────────────────────────────────────
+
+def test_sweep_skips_large_files(tmp_path):
+    """sweep() skips files over 10 MB."""
+    run = tmp_path / "run"
+    run.mkdir()
+    big = run / "big.txt"
+    big.write_text("xoxb-fake-12345678" + " " * (11 * 1024 * 1024))
+    redacted = secrets.sweep(run, {"SLACK_TOKEN": "xoxb-fake-12345678"})
+    assert redacted == [], "large file should be skipped"
+    assert "xoxb-fake-12345678" in big.read_text()
+
+
+def test_sweep_skips_binary_files(tmp_path):
+    """sweep() skips files with a NUL byte in the first 8 KB."""
+    run = tmp_path / "run"
+    run.mkdir()
+    binary = run / "data.bin"
+    binary.write_bytes(b"xoxb-fake-12345678\x00rest")
+    redacted = secrets.sweep(run, {"SLACK_TOKEN": "xoxb-fake-12345678"})
+    assert redacted == [], "binary file should be skipped"
 
 
 # ── SECRETS without NETWORK warning ─────────────────────────────────────

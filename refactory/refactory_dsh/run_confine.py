@@ -430,7 +430,9 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         return None, f"no socket shield for the {kind} runner"
     import shutil
 
-    network = confinement.network or os.environ.get(NETWORK_ENV) == "1"
+    from refactory_dsh.secrets import DUMMY_ENV
+    dummy = os.environ.get(DUMMY_ENV) == "1"
+    network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
     if network and shutil.which("pasta") is None:
         return None, ("this mode declares NETWORK, and nothing here can give its commands the "
                       "network without the host's own services: pasta is not installed")
