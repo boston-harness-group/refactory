@@ -863,8 +863,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## What already exists\n{{survey}}\n\n"
                 "## Source context\n{{source_context}}\n\n"
                 + RESEARCH_DIRECTOR_ROLE
-                + "between three and five questions, each one answerable from the "
-                "source context above (the survey, the reference package and the API). "
+                + "between three and five questions, each one answerable from this "
+                "checkout, from the reference package or from the API (the survey, "
+                "the reference package and the API are provided in the source context above). "
                 + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"
