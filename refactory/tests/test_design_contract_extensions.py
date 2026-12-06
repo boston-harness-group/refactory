@@ -40,10 +40,10 @@ def test_prompt_contract_section_order():
     assert ft_pos < am_pos < rs_pos
 
 
-def test_prompt_contract_requires_only_summary_changes_and_tests():
+def test_prompt_contract_requires_summary_dependencies_changes_and_tests():
     text = prompt_contract()
     required, optional = text.split("Add any of these optional sections")
-    for section in ("## Summary", "## Changes", "## Tests"):
+    for section in ("## Summary", "## Dependencies", "## Changes", "## Tests"):
         assert section in required, section
     for section in ("## Failure trace", "## Ask mapping", "## Rule and sites",
                     "## Test guardedness exemptions", "## Site revert exemptions",
@@ -91,6 +91,7 @@ class FakeCtx:
 def _make_design(*, failure_trace=True, ask_mapping=True, empty_trace=False):
     """Build a design.md with or without the new sections."""
     parts = ["# Fix the thing\n", "## Summary\n\nFix it.\n"]
+    parts.append("## Dependencies\n\nnone — string processing only.\n")
     if failure_trace:
         if empty_trace:
             parts.append("## Failure trace\n\n")
@@ -149,3 +150,52 @@ def test_gate_accepts_both_sections_present():
     assert "missing the required ## Ask mapping" not in feedback
     assert "Failure trace" not in ctx.facts["design_review_advisory"]
     assert "Ask mapping" not in ctx.facts["design_review_advisory"]
+
+
+# ── Dependencies in template and builder ────────────────────────────────
+
+
+def test_design_template_includes_dependencies_section():
+    """The design template (both default and package wording) requires Dependencies."""
+    from refactory_dsh.design_contract import PACKAGE_WORDING
+    default = prompt_contract()
+    package = prompt_contract(PACKAGE_WORDING)
+    for label, text in [("default", default), ("package", package)]:
+        assert "## Dependencies" in text, f"{label} template missing ## Dependencies"
+
+
+def test_dependencies_is_required_not_optional():
+    """Dependencies appears in the required items, not in the optional block."""
+    text = prompt_contract()
+    required, optional = text.split("Add any of these optional sections")
+    assert "## Dependencies" in required
+    assert "## Dependencies" not in optional
+
+
+def test_builder_brief_carries_dependencies_line():
+    """The builder checklist tells the builder to match the design's dependencies."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT
+    assert "requirements.txt" in CREATE_EMIT_PROMPT
+    assert "approved design" in CREATE_EMIT_PROMPT
+
+
+def test_strategy_schema_includes_dependencies_field():
+    """The strategy JSON schema has a dependencies field."""
+    from refactory_dsh.create_ops import STRATEGY_SCHEMA
+    assert '"dependencies"' in STRATEGY_SCHEMA
+
+
+def test_removing_dependencies_from_template_is_caught():
+    """Mutation check: if Dependencies is dropped from REQUIRED_SECTIONS,
+    missing_sections stops flagging it."""
+    from refactory_dsh import design_contract
+    assert "Dependencies" in design_contract.REQUIRED_SECTIONS
+    design_no_deps = "# Title\n\n## Summary\n\nStuff.\n\n## Changes\n\n- f.py\n\n## Tests\n\n- t\n"
+    missing = design_contract.missing_sections(design_no_deps, design_contract.REQUIRED_SECTIONS)
+    assert "Dependencies" in missing
+
+
+def test_removing_dependencies_from_builder_is_caught():
+    """Mutation check: builder checklist item 4 must mention requirements.txt."""
+    from refactory_dsh.build_loop import BUILDER_CHECKLIST
+    assert "requirements.txt" in BUILDER_CHECKLIST

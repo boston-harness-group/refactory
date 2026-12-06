@@ -61,6 +61,7 @@ def test_only_a_missing_or_empty_changes_section_sends_the_design_back():
 
 def test_a_light_design_passes_with_nothing_to_list():
     light = ("# Make the tool print what it built\n\n## Summary\n\nIt prints nothing now.\n\n"
+             "## Dependencies\n\nnone.\n\n"
              "## Changes\n\n- `tool.py` \u2014 print the built name\n\n"
              "## Tests\n\n- `tests/test_tool.py::test_build` \u2014 the name is printed\n")
     ctx, verdict = _gate(light, pitfalls=[
@@ -75,6 +76,7 @@ def test_a_light_design_passes_with_nothing_to_list():
 def test_a_light_design_names_the_high_risk_pitfalls_it_never_mentions():
     """The card says which high-risk pitfalls the design never cites, in one line."""
     light = ("# Make the tool print what it built\n\n## Summary\n\nIt prints nothing now.\n\n"
+             "## Dependencies\n\nnone.\n\n"
              "## Changes\n\n- `tool.py` \u2014 print the built name\n\n"
              "## Tests\n\n- `tests/test_tool.py::test_build` \u2014 the name is printed\n")
     ctx, verdict = _gate(light, pitfalls=[
@@ -902,6 +904,7 @@ def test_research_director_footprint_instruction_clauses():
 _CARD_DESIGN = (
     "# Make the tool print what it built\n\n## Summary\n\nThe tool prints the name it built. "
     "Nothing else changes. A third sentence the card leaves out.\n\n"
+    "## Dependencies\n\nnone — no numerical work.\n\n"
     "## Changes\n\n- `tool.py` — print the built name\n\n"
     "## Tests\n\n- `tests/test_tool.py::test_build` — the name is printed\n\n"
     "## Anti-patterns to avoid\n\n- PIT-002: see § Changes\n")
@@ -935,6 +938,8 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     assert ctx.facts["design_card"] == (
         "What it will build: The tool prints the name it built. Nothing else changes. "
         "A third sentence the card leaves out.\n\n"
+        "Dependencies:\n"
+        "- none \u2014 no numerical work.\n\n"
         "How it works:\n"
         "- `tool.py` \u2014 print the built name\n\n"
         "Design review: PASS, nothing blocks the build\n\n"
@@ -962,7 +967,9 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     card_parts = failed.facts["design_card"].split("\n\n")
     assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
                              "A third sentence the card leaves out.")
-    assert card_parts[1] == ("Design review: FAIL, 1 unresolved\n"
+    assert card_parts[1] == ("Dependencies:\n"
+                             "- none — no numerical work.")
+    assert card_parts[2] == ("Design review: FAIL, 1 unresolved\n"
                              "- the design is missing the section the build needs, or it is empty: ## Changes")
 
     # A design with no Anti-patterns section: its pitfalls are listed all the same.

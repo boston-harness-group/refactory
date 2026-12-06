@@ -644,6 +644,7 @@ Write one JSON object and nothing else:
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
  "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
+ "dependencies": "<third-party libraries and why, e.g. 'numpy + scipy for vectorised processing'; or 'none' with the reason>",
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
             "success": "<when the mode's output counts as correct, in the brief's terms>"},
