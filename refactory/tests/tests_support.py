@@ -431,6 +431,7 @@ def strategy_answer(name: str) -> str:
         ],
         "start": "start",
         "score": "the fact 'best', produced by finish",
+        "needs": {"libraries": "none", "programs": "none", "services": "none"},
         "findings": {
             "FND-api-surface-1": "start node handles the API surface",
             "FND-existing-modes-1": "step node handles existing modes",
@@ -516,6 +517,7 @@ DESIGN_ANSWER = (
     "# Count to a target\n\n"
     "## Summary\n\nA package with one mode that counts up to a target and scores how "
     "close it lands.\n\n"
+    "## What the tool needs\n\nnone — pure arithmetic, no external libraries.\n\n"
     "## Changes\n\n- `ops.py`: the start, step, check and finish ops.\n"
     "- `modes/counter.py`: the counting mode and its knobs.\n\n"
     "## Tests\n\n- The package check runs the mode on its sample and reads its score.\n"
@@ -544,6 +546,7 @@ DESIGN_DOC_ANSWER = (
     "- `tool.py:1` — **[changed]**\n\n"
     "## Docs\n\n"
     "- docs/models.md\n\n"
+    "## What the tool needs\n\nnone.\n\n"
     "## Changes\n\n"
     "- tool.py\n\n"
     "## Tests\n\n"
