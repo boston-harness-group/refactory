@@ -86,7 +86,9 @@ def _ensure_forkserver_preload(graph: Graph) -> None:
         _forkserver_ctx.set_forkserver_preload(sorted(_forkserver_modules))
 
 
-def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
+def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path,
+               confine: bool = False, cwd: Path | None = None,
+               env: dict[str, str | None] | None = None) -> str:
     """One completion, telling the client where the node's artifacts belong.
 
     ``workdir`` is not part of the vendored ``ModelClient`` protocol — the optimizer
@@ -95,6 +97,9 @@ def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
     relative paths, and a completion run from the checkout writes a node's artifacts
     into the repository. The reviewing nodes did exactly that, leaving the run's own
     `reviews/` empty while the QA synthesis read nothing.
+
+    ``confine``, ``cwd`` and ``env`` confine a non-workspace agent to the run directory
+    (`workers.permission_patch`).
     """
     import inspect
 
@@ -105,6 +110,12 @@ def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
         parameters = {}
     if "workdir" in parameters:
         kwargs["workdir"] = workdir
+    if confine and "confine" in parameters:
+        kwargs["confine"] = True
+    if cwd is not None and "cwd" in parameters:
+        kwargs["cwd"] = cwd
+    if env is not None and "env" in parameters:
+        kwargs["env"] = env
     return str(model.complete(prompt, **kwargs))
 
 

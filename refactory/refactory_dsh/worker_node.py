@@ -175,8 +175,22 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
                 "route does not support a system-prompt channel"
             )
 
+    # A non-workspace agent with tools is confined to the run directory, so its
+    # shell and file tools cannot write outside it (`workers.permission_patch`).
+    _confine_to_run = not tool_policies.no_effect(tool_policy) and not spec.get('workspace')
+    if _confine_to_run:
+        _run_tmp = Path(workdir) / ".refactory" / "agent" / "tmp"
+        _run_tmp.mkdir(parents=True, exist_ok=True)
+        _run_env: dict[str, str | None] | None = {
+            "TMPDIR": str(_run_tmp), "TMP": str(_run_tmp), "TEMP": str(_run_tmp)}
+    else:
+        _run_env = None
+
     def ask(attempt, sent, place):
         if place is None:
+            if _confine_to_run:
+                return attempt.complete(sent, workdir=workdir, cwd=workdir,
+                                        confine=True, env=_run_env, system=system)
             return attempt.complete(sent, workdir=workdir, system=system)
         return workspaces.ask(place, attempt, sent, workdir=workdir, system=system)
 

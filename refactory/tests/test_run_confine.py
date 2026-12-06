@@ -405,9 +405,11 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
         else:
-            # A hand-written mode's agents keep the access they had (design's included).
-            assert policies == [{"mode": "danger-full-access"}] and fences == [] and runners == []
-            assert not tmp.is_relative_to(run.resolve())
+            # A hand-written mode's non-workspace agents with tools are confined to the
+            # run directory (workspace-write), without a run fence or runner.
+            assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
+            assert fences == [] and runners == []
+            assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
