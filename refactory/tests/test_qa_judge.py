@@ -1173,7 +1173,7 @@ def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
     verdict = (overwatch_judgment("pass") if mode is DesignMode
                else "Every ask has evidence.\n\nVERDICT: PASS")
 
-    def complete(self, prompt, *, system="", workdir=None):
+    def complete(self, prompt, *, system="", workdir=None, **_kw):
         if other:
             (Path(workdir) / other).write_text(json.dumps({"requirements": []}))
         return verdict
