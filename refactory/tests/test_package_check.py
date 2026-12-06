@@ -1830,3 +1830,50 @@ def test_declared_library_env_is_built_before_the_import_probe(tmp_path, project
 
     ensure_calls = [c for c in calls if c[0] == "ensure" and name in c[1]]
     assert ensure_calls, "package_env.ensure was not called for the package before verify"
+
+
+def test_uv_failure_shows_full_tail_not_last_line(tmp_path, project, monkeypatch):
+    """When package_env.ensure raises (e.g. uv panics), the builder sees the full
+    error tail, not just the last line like 'RUST_BACKTRACE=1'."""
+    from unittest.mock import patch
+    from refactory_dsh import package_env
+
+    name = "uv_fail"
+    pkg_dir = registry.workspace_root(project) / name
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text(
+        f'"""Probe."""\nfrom refactory_dsh.nn import Package\n'
+        f'from .mode import Plate\n'
+        f'PACKAGE = Package(name="{name}", description="probe",'
+        f' modes=(Plate,), ops=("refactory_packages.{name}.ops",))\n')
+    (pkg_dir / "mode.py").write_text(_MODE.format(name=name))
+    (pkg_dir / "ops.py").write_text(REFUSES)
+    (pkg_dir / "README.md").write_text(_PLATE_README.format(name=name))
+    (pkg_dir / "adversarial_samples.json").write_text(PLATE_ADVERSARIAL)
+    (pkg_dir / "fixtures" / "no-plates").mkdir(parents=True)
+    (pkg_dir / "fixtures" / "no-plates" / "notes.txt").write_text("none\n")
+    (pkg_dir / "requirements.txt").write_text("numpy>=1.26\n")
+
+    fake_panic = (
+        "thread 'main' panicked at crates/uv/src/main.rs:42:\n"
+        "memory allocation of 1520 bytes failed\n"
+        "stack backtrace:\n"
+        "   0: std::panicking::begin_panic\n"
+        "   1: alloc::alloc::handle_alloc_error\n"
+        "   2: alloc::raw_vec::RawVec::allocate\n"
+        "   3: uv::main\n"
+        "note: run with `RUST_BACKTRACE=1` for a full backtrace"
+    )
+
+    def failing_ensure(d, **kw):
+        raise package_env.PackageEnvError(
+            f"installing {name}'s libraries failed:\n{fake_panic}")
+
+    with patch.object(package_env, "ensure", side_effect=failing_ensure):
+        problems = create_ops.check_package(name, is_new=True)
+
+    full = "\n".join(problems)
+    assert "memory allocation of 1520 bytes failed" in full, (
+        f"expected full uv panic tail in problems, got: {problems}")
+    assert "RUST_BACKTRACE=1" in full, "expected last line too"
+    assert "thread 'main' panicked" in full, "expected first line of tail"

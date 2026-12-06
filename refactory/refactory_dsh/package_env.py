@@ -66,6 +66,9 @@ MARKER = "refactory-env.json"
 ROOT_PACKAGE = "refactory_packages"
 #: A run's record of the environment its agents use (`mark_run`), in the run's folder.
 RUN_RECORD = Path(".refactory") / "package-env.json"
+#: Set to False in a resource-limited subprocess so `ensure` returns a pre-built
+#: environment but never starts uv (it panics under RLIMIT_AS).
+BUILD_ALLOWED = True
 
 
 class PackageEnvError(RuntimeError):
@@ -209,6 +212,8 @@ def ensure(package_dir: Path, *, say: Callable[[str], None] | None = None) -> Pa
     lock = lock_text(package_dir)
     if lock is not None and (env_dir(lock) / MARKER).is_file():
         return env_dir(lock)  # built: nothing to write, so this works in a sandbox too
+    if not BUILD_ALLOWED:
+        return None
     _can_build(root, package_dir.name)
     if lock is None:
         cached = _lock_cache(requirements)

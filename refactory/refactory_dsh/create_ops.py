@@ -137,6 +137,11 @@ stay out of reach). The model calls themselves never need it.
 
 A package that calls an outside service declares the keys it needs as `SECRETS = ("NAME",)` beside PACKAGE. In the self-check the keys are dummies and the network is off, so a live call raises `outcomes.Unreachable`, which is expected there. The person's first real run is the live check.
 
+A package that needs libraries (numpy, scipy, torch, …) lists them in `requirements.txt`
+beside its `__init__.py`, in pip format. Refactory builds and manages the environment
+automatically; only ops and agents use the libraries (never import them in `mode.py` or
+`__init__.py`).
+
 An operation is a plain function of the run context:
 
     def first(ctx):
@@ -256,7 +261,8 @@ API_FACT = (
     "`invariants()` (which protect required deliverables score() does not measure) and "
     "`insertable()`; operations as plain functions of the run context, and what the "
     "context offers; missing input as an error, never a reason to invent one; parsing an "
-    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; "
+    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
+    "libraries in `requirements.txt` (refactory builds and manages the environment); "
     "`repo_change`'s steps for a mode that changes a repository; the generated-package "
     "namespace; confined execution of model-written code; and the rules the validator "
     "enforces."
@@ -1355,9 +1361,12 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     invent or truncate one; the smoke then runs the mode on the person's sample (on protected
     copies) rather than on a default the builder hardcoded to it (c1_1129_2130).
 
-    When a ``--input``-declared required input has no sample named in the brief text,
-    the plan's proposed value is kept as a fallback so the smoke has a value for
-    ``_check_empty_required_inputs`` instead of refusing before it starts."""
+    When a required input has no sample named in the brief text, the plan's proposed
+    value is kept as a fallback so the smoke has a value for
+    ``_check_empty_required_inputs`` instead of refusing before it starts.  For
+    plan-sourced inputs the fallback applies only when a parent path of the proposed
+    value IS named in the brief (the plan extended a known path with a subfolder the
+    brief mentions separately, e.g. ``sample: inputs/`` → ``sample/inputs/``)."""
     text = str(brief.get("brief") or "")
     raw = payload.get("samples")
     samples: dict[str, str] = {}
@@ -1366,13 +1375,20 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
             value = str(value).strip() if isinstance(value, (str, int, float)) else ""
             if name in inputs and value and _named_in(value, text):
                 samples[str(name)] = value
-    if source == "--input":
-        required = set(brief.get("requires_input") or ())
-        if isinstance(raw, dict):
-            for name, value in raw.items():
-                value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-                if name in inputs and name in required and value and name not in samples:
+    required = set(brief.get("requires_input") or ())
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
+            if name in inputs and name in required and value and name not in samples:
+                if source == "--input":
                     samples[str(name)] = value
+                else:
+                    parent = str(Path(value).parent)
+                    while len(parent) > 1:
+                        if _named_in(parent, text):
+                            samples[str(name)] = value
+                            break
+                        parent = str(Path(parent).parent)
     if samples:
         brief["samples"] = samples
     else:
@@ -2235,7 +2251,10 @@ def check_package(
 
     from refactory_dsh import package_env
     env_site: str | None = None
-    env_path = package_env.ensure(root)
+    try:
+        env_path = package_env.ensure(root)
+    except package_env.PackageEnvError as exc:
+        return [str(exc)]
     if env_path is not None:
         env_site = str(package_env.site_packages(env_path))
 
@@ -2271,7 +2290,8 @@ def check_package(
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
     if not checked.ok and not problems:
-        return [checked.problem() or "the structural check could not be run"]
+        tail = "\n".join(checked.stderr.strip().splitlines()[-15:]) if checked.stderr.strip() else ""
+        return [tail or checked.problem() or "the structural check could not be run"]
     return problems
 
 

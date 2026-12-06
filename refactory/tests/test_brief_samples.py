@@ -341,6 +341,28 @@ def test_named_in_sample_still_preferred_over_fallback(tmp_path):
     assert adopted["samples"] == {"target": "/data/fixtures/c1/repo"}
 
 
+def test_plan_sourced_subpath_of_brief_named_path_is_kept(tmp_path):
+    """When a plan declares a required input whose sample extends a brief-named
+    path with a subfolder (e.g. the brief says '...in /x/sample: inputs/ has
+    files' and the plan proposes '/x/sample/inputs/'), the sample is kept."""
+    brief = "the data is in /data/sample: inputs/ has 12 runs and labels.csv."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["input_dir"], {"input_dir": "/data/sample/inputs/"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted.get("samples") == {"input_dir": "/data/sample/inputs/"}
+
+
+def test_plan_sourced_invented_path_is_still_rejected(tmp_path):
+    """A plan cannot invent a path whose parent is not in the brief."""
+    brief = "the data is in /data/sample: inputs/ has 12 runs."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["input_dir"], {"input_dir": "/data/invented/stuff/"}))
+    adopted = ctx.read_json("brief.json")
+    assert "samples" not in adopted or "input_dir" not in adopted.get("samples", {})
+
+
 def test_a_small_folder_linking_to_a_big_one_is_not_taken_for_small(tmp_path, monkeypatch):
     from refactory_dsh import target_guard
 
