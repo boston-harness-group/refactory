@@ -179,7 +179,7 @@ def test_the_attempts_chain_runs_once_and_its_steps_come_from_that_run(tmp_path)
     assert "___REFACTORY_STEP_" not in result.stdout
     filtered = base_check.filter_check(fx.ctx, result, CHAIN, 120, named_text="")
     assert filtered.all_excused and filtered.inherited == {OLD}
-    assert len(fx.suites("copy")) == 2 and not fx.suites("base")
+    assert len(fx.suites("copy")) == 2 and len(fx.suites("base")) == 2
 
 
 def test_a_failing_step_still_gives_correct_per_step_results_and_decisions(tmp_path):
@@ -480,8 +480,9 @@ def _emissions() -> tuple[str, str]:
 
 
 def _assert_counts(log: Path) -> None:
-    """The base's suite ran once; the attempt's full check once per QA pass, in the check
-    copy; test_pin, which the self-check passed on attempt 1's commit, not again in that
+    """The base's failures are resolved by targeted runs (no full suite);
+    the attempt's full check once per QA pass, in the check copy;
+    test_pin, which the self-check passed on attempt 1's commit, not again in that
     commit's full check."""
     lines = log.read_text().splitlines()
 
@@ -493,7 +494,7 @@ def _assert_counts(log: Path) -> None:
     suites = [(side(line.split()[1]), line.split(" ", 2)[2]) for line in lines
               if line.startswith("S ")]
     full = [(where, args) for where, args in suites if "tests" in args.split()]
-    assert sum(where == "base" for where, _ in full) == 1, suites
+    assert sum(where == "base" for where, _ in full) == 0, suites
     assert sum(where == "copy" for where, _ in full) == 2, suites
     pin_runs = [side(line.split()[1]) for line in lines
                 if line.startswith("T ") and line.split()[2] == PIN]

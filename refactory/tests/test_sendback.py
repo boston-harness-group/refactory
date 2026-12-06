@@ -246,13 +246,19 @@ def test_filter_check_verdict_has_reasons(tmp_path):
     attempt = sandbox.SandboxResult(ok=False, stdout=attempt_out, stderr="", returncode=1)
     found = SimpleNamespace(path=str(tmp_path / "run-x"), base="abc", head="def",
                             target=str(tmp_path / "target"))
+    base_failures = {excused_id}
+
+    def _mock_targeted(ctx, cmd, ids, **kw):
+        failures = set(ids) & base_failures
+        return BaseCheckResult(ok=not failures, failures=failures, output="", exit_code=0), "cache"
+
     with patch.object(base_check, "run_base_check", return_value=base), \
          patch.object(base_check.worktree, "recorded", return_value=found), \
          patch.object(base_check, "_all_changed_files", return_value=[]), \
          patch.object(base_check, "targeted_attempt_failures",
                       return_value={charged_id}), \
          patch.object(base_check, "targeted_base_failures",
-                      return_value=(BaseCheckResult(ok=True, failures=set(), output="", exit_code=0), "cache")):
+                      side_effect=_mock_targeted):
         filtered = filter_check(ctx, attempt, "pytest tests/", 60.0)
 
     assert filtered.reasons is not None

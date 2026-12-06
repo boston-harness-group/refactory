@@ -2163,12 +2163,8 @@ def targeted_base_failures(ctx: Any, command: str, test_ids: list[str], *,
         output = "\n".join((result.stdout or "", result.stderr or "")).strip()
         failed = self_check_failures(output)
         if not result.ok and not failed:
-            if result.returncode in (4, 5):
-                learned.update({test_id: False for test_id in missing})
-                _write_targeted(known_path, key, learned, prepared=True, signatures=signatures)
-            else:
-                return unavailable(f"the base run failed (exit {result.returncode}) without "
-                                   "naming a failing test")
+            return unavailable(f"the base run failed (exit {result.returncode}) without "
+                               "naming a failing test")
         learned.update({test_id: test_id in failed for test_id in missing})
         signatures.update(extract_failure_signatures(
             output, {test_id for test_id in missing if test_id in failed}))
@@ -3967,7 +3963,14 @@ def filter_check(
     # wasted.  The full suite runs only when the failures cannot be targeted
     # (no test ids, a crash, a collection error, a non-pytest check) or the
     # targeted run itself is inconclusive.
-    if attempt_failures:
+    #
+    # Chain commands (cmd1 && cmd2) always need the full run: the per-step
+    # comparison requires base step results that only run_base_check provides,
+    # and build_probe_command duplicates all IDs into every step of the chain
+    # which does not match the original per-step test selection.
+    chain_pre = _chain_steps(command)
+    is_chain = chain_pre is not None and len(chain_pre) > 1
+    if attempt_failures and not is_chain:
         targeted_result, _src = targeted_base_failures(
             ctx, command, sorted(attempt_failures),
             prepare_timeout=timeout, timeout=timeout,

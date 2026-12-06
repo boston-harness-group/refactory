@@ -116,9 +116,11 @@ def test_one_failing_id_skips_the_full_base_run(tmp_path):
 
 def test_new_failure_still_charged_via_targeted(tmp_path):
     """A test that passes on the base but fails on the attempt is still
-    charged as the attempt's failure, even when the base check is targeted."""
+    charged as the attempt's failure.  When the test id exists on the base
+    under the same name, targeted resolves it without the full run."""
+    base_test = "def test_new():\n    pass\n"
     new_test = "def test_new():\n    assert False, 'NEW-DETAIL'\n"
-    fx = Fixture(tmp_path, {"tests/test_new.py": TEST_PASS}, {"tests/test_new.py": new_test},
+    fx = Fixture(tmp_path, {"tests/test_new.py": base_test}, {"tests/test_new.py": new_test},
                  check=f"{PYTEST} tests")
     result = repo_change.run_check(fx.ctx, fx.check, 120)
     assert not result.ok

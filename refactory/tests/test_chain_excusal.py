@@ -298,16 +298,20 @@ def _scenario(tmp_path: Path, command: str, base_steps: list[dict], attempt_step
     attempt.step_results = attempt_steps  # type: ignore[attr-defined]
     found = SimpleNamespace(path=str(tmp_path / "run-x"), base="abc", head="def",
                             target=str(tmp_path / "target"))
+    base_failures = base.failures
     with contextlib.ExitStack() as stack:
         if not isinstance(base_check.targeted_attempt_failures, Mock):
             # No targeted run here: a failure the base never had reproduces on the
             # attempt and passes on the base, unless the test says otherwise.
             stack.enter_context(patch.object(base_check, "targeted_attempt_failures",
                                              side_effect=lambda ctx, cmd, ids, **kw: set(ids)))
+
+            def _mock_targeted(ctx, cmd, ids, **kw):
+                failures = set(ids) & base_failures
+                return BaseCheckResult(ok=not failures, failures=failures, output="", exit_code=0), "test"
+
             stack.enter_context(patch.object(
-                base_check, "targeted_base_failures",
-                return_value=(BaseCheckResult(ok=True, failures=set(), output="", exit_code=0),
-                              "test")))
+                base_check, "targeted_base_failures", side_effect=_mock_targeted))
         stack.enter_context(patch.object(base_check, "run_base_check", return_value=base))
         stack.enter_context(patch.object(base_check.worktree, "recorded", return_value=found))
         stack.enter_context(patch.object(base_check, "_all_changed_files", return_value=[]))
@@ -411,7 +415,9 @@ def test_passing_base_needs_no_step_run(tmp_path):
     ctx = SimpleNamespace(workdir=tmp_path, facts={}, exists=lambda name: False,
                           read_text=lambda name: "", budget=None)
     attempt = sandbox.SandboxResult(ok=False, stdout=_pytest_out([S]), stderr="", returncode=1)
+    targeted_ok = (BaseCheckResult(ok=True, failures=set(), output="", exit_code=0), "test")
     with patch.object(base_check, "run_base_check", return_value=base), \
+         patch.object(base_check, "targeted_base_failures", return_value=targeted_ok), \
          patch.object(base_check, "_run_chain_markers") as markers, \
          patch.object(base_check.worktree, "recorded",
                       return_value=SimpleNamespace(path=str(tmp_path), base="a", head="b")), \
@@ -472,7 +478,13 @@ def test_base_with_unreadable_steps_charges(tmp_path):
     ctx = SimpleNamespace(workdir=tmp_path, facts={}, exists=lambda name: False,
                           read_text=lambda name: "", budget=None)
     attempt = sandbox.SandboxResult(ok=False, stdout=out, stderr="", returncode=1)
+
+    def _mock_targeted(ctx, cmd, ids, **kw):
+        failures = set(ids) & {S}
+        return BaseCheckResult(ok=not failures, failures=failures, output="", exit_code=0), "test"
+
     with patch.object(base_check, "run_base_check", return_value=base), \
+         patch.object(base_check, "targeted_base_failures", side_effect=_mock_targeted), \
          patch.object(base_check, "_run_chain_markers") as markers, \
          patch.object(base_check.worktree, "recorded",
                       return_value=SimpleNamespace(path=str(tmp_path), base="a", head="b")), \
