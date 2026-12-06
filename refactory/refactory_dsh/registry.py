@@ -185,7 +185,12 @@ def _load(name: str, project: Path | None = None) -> Package:
     try:
         module = importlib.import_module(f"{ROOT_PACKAGE}.{name}")
     except ImportError as exc:
-        raise PackageError(f"cannot import package {name!r}: {exc}") from exc
+        raise PackageError(f"cannot import package {name!r}: {exc}"
+                           f"{_declared_import_hint(name, project, exc)}") from exc
+    from refactory_dsh import package_env
+
+    # Its own libraries, built here, outside any sandbox, before a step needs them.
+    package_env.ensure(Path(module.__file__).parent)
     package = getattr(module, "PACKAGE", None)
     if not isinstance(package, Package):
         raise PackageError(
@@ -196,6 +201,24 @@ def _load(name: str, project: Path | None = None) -> Package:
             f"package {name!r} declares the name {package.name!r}; they must agree"
         )
     return _with_provenance(package, project)
+
+
+def _declared_import_hint(name: str, project: Path | None, exc: ImportError) -> str:
+    """Why a package whose ``mode.py`` imports one of its declared libraries fails to load:
+    refactory reads the package in its own process; only steps use those libraries."""
+    from refactory_dsh import package_env
+
+    missing = getattr(exc, "name", None) or ""
+    if not isinstance(exc, ModuleNotFoundError) or not missing:
+        return ""
+    for root in ([workspace_root(project)] if project is not None else []) + [packages_root()]:
+        if package_env.requirements_file(root / name) is not None:
+            # A module's name need not be its distribution's (sklearn, scikit-learn): say
+            # it of any missing module of a package that declares libraries.
+            return (f" (if {missing!r} is one of the package's own libraries, from its "
+                    f"{package_env.REQUIREMENTS}: import it in the steps that use it, "
+                    "never in mode.py or __init__.py, which refactory reads itself)")
+    return ""
 
 
 def _evict_workspace(name: str, project: Path) -> None:

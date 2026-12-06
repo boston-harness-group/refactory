@@ -1111,6 +1111,19 @@ class DshModelClient:
                 known.append(number)
         return min(known) if known else None
 
+    def context_window(self) -> int | None:
+        """The model's context window in tokens, when its route's provider declares one
+        (the model entry's ``contextWindow``, as DSH reads it)."""
+        provider = (getattr(self, "_provider_config", None) or {}).get(self._provider) or {}
+        for entry in provider.get("models") or ():
+            if isinstance(entry, dict) and entry.get("id") == self._model:
+                try:
+                    window = int(entry.get("contextWindow") or 0)
+                except (TypeError, ValueError):
+                    return None
+                return window if window > 0 else None
+        return None
+
     def with_resume(self, receipt: Path) -> DshModelClient:
         """This client, set to continue the DSH session the worker receipt ``receipt``
         recorded (`fix_tier.resumable`): its next completion copies that session's store
@@ -1414,6 +1427,13 @@ class DshModelClient:
                 result.pop(name, None)
             else:
                 result[name] = value
+        # After every PATH above (the worktree's, a workspace's): the agent's package's own
+        # libraries, when the run's mode declares any (`package_env.for_run`), so its
+        # shell's python is that environment's.
+        from refactory_dsh import package_env
+        own = package_env.for_run(_workdir or None)
+        if own is not None:
+            result.update(package_env.agent_environment(result, own))
         # Owned policy must win over arbitrary caller/workspace environment.
         if tool_policies.no_effect(policy := getattr(self, '_tool_policy', '')):
             result['REFACTORY_TOOL_POLICY'] = policy

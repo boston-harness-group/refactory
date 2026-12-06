@@ -501,6 +501,9 @@ def run_node(
     def _write_facts() -> None:
         _write_changes(directory, started, ctx.facts)
 
+    from refactory_dsh import package_env
+
+    package_env.activate_for(target)  # the package's own libraries, if it declares any
     try:
         produced = resolve(target)(ctx)
     except Exception:

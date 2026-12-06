@@ -671,6 +671,15 @@ def session_patch(workdir: Path) -> Path | None:
     return path
 
 
+#: The persona a step without tools is given in place of DSH's headless one ("You are a
+#: coding agent ..."): it answers from what it is given and has no tools to reach for.
+TASK_PERSONA = {
+    "personaPrefix": "You are an AI assistant powered by the {{model}} model. You have no "
+                     "tools in this step: answer from what the request gives you.",
+    "personaSuffix": "",
+}
+
+
 def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 provider_config: dict[str, Any] | None = None, *,
                 workspace_root: Path | None = None, tool_home: Path | None = None,
@@ -760,6 +769,17 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-no-tools', 'name': str(plugin)}]})
+        # A step without tools is not a coding agent: DSH's headless persona says it is.
+        rows.append({'id': 'system-prompt', 'config': dict(TASK_PERSONA)})
+    # ── a task step sees its task, not a repository's agent guidance ────────
+    # DSH loads AGENTS.md/CLAUDE.md from the working directory up to the project root and
+    # $DSH_HOME/AGENTS.md into every session. A step that has no tools, or is sealed to its
+    # own workspace, is a task step: whatever repository its run folder sits in, that
+    # guidance is not its task (a run inside the refactory checkout handed a maths step
+    # refactory's developer guide). Builders keep it: they work in the person's repository.
+    if (tool_policy == "none" or seal is not None) and \
+            route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
+        rows.append({'id': 'agent-instructions', 'disabled': True})
     rows.extend(provider_rows(route, provider_config))
     inner_backend = route['worker_backend']
     if inner_backend == 'openshell':
