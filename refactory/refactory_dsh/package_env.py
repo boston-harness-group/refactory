@@ -19,7 +19,13 @@ has none.
   reads: inside a confined run (`run_confine`) nothing is built, and the cache's place is
   handed down from the process that built it (`ROOT_ENV`), never derived from
   ``XDG_CACHE_HOME`` or ``UV_CACHE_DIR``, which a confined run points into its own folder.
-  An agent with tools in the package gets the environment's ``bin`` first on its ``PATH``.
+- **And by the run's agents** (`mark_run`, `for_run`): the run's start records the
+  environment of its mode's package in the run (``.refactory/package-env.json``), on both
+  runtimes, and each agent's model call reads it from the folder it is given. An agent
+  with tools gets the environment's ``bin`` first on its ``PATH`` and ``VIRTUAL_ENV``
+  naming it (`agent_environment`), so its shell's ``python`` has the libraries; a sealed
+  step whose Task declares no interpreter of its own runs with this one, bound read only
+  (`tool_environment`, `seal.step_environment`).
 
 Two rules follow from steps sharing refactory's interpreter, and the docs say them:
 ``mode.py`` and ``__init__.py`` import no declared library (refactory imports them to
@@ -41,7 +47,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
+
+if TYPE_CHECKING:
+    from refactory_dsh.task import ToolEnvironment
 
 #: The file a package declares its libraries in, beside its ``__init__.py``.
 REQUIREMENTS = "requirements.txt"
@@ -55,6 +64,8 @@ ROOT_ENV = "REFACTORY_PACKAGE_ENVS"
 MARKER = "refactory-env.json"
 #: The prefix of a top-level package refactory loads (`registry.ROOT_PACKAGE`).
 ROOT_PACKAGE = "refactory_packages"
+#: A run's record of the environment its agents use (`mark_run`), in the run's folder.
+RUN_RECORD = Path(".refactory") / "package-env.json"
 
 
 class PackageEnvError(RuntimeError):
@@ -278,3 +289,81 @@ def activate_for(target: str) -> Path | None:
         sys.path.insert(0, path)
         importlib.invalidate_caches()
     return env
+
+
+# ── a run's agents (read only) ───────────────────────────────────────────
+
+
+def mark_run(workdir: Path, package_dir: Path | None) -> Path | None:
+    """At a run's start, on either runtime (`run_confine.mark_run`): record in the run the
+    environment of the package its mode comes from (``package_dir``), for its agents
+    (`for_run`); remove the record when that package declares no libraries, so a folder
+    that once held such a run does not hand the next one its environment. Builds nothing:
+    raises `PackageEnvError` when the package declares libraries and none is built."""
+    path = Path(workdir) / RUN_RECORD
+    env = environment_for(package_dir) if package_dir is not None else None
+    if env is None:
+        path.unlink(missing_ok=True)
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"package": Path(package_dir).name, "env": str(env)},
+                               indent=1) + "\n")
+    return env
+
+
+def for_run(workdir: Path | str | None) -> Path | None:
+    """The environment recorded for the run ``workdir`` is (or lies in: an item's pass, a
+    workspace), from the nearest record above it; None when there is none. Raises
+    `PackageEnvError` when the recorded environment is no longer built."""
+    if not workdir:
+        return None
+    here = Path(workdir).expanduser().resolve()
+    for folder in (here, *here.parents):
+        path = folder / RUN_RECORD
+        if not path.is_file():
+            continue
+        try:
+            env = Path(json.loads(path.read_text())["env"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise PackageEnvError(f"the run's record of its package's environment {path} "
+                                  f"cannot be read: {exc}") from exc
+        if not (env / MARKER).is_file():
+            raise PackageEnvError(
+                f"the run's package environment {env} (recorded in {path}) is not built; it "
+                "is built when the package is loaded outside a sandbox (`refactory package "
+                "verify`, or the start of a run)")
+        return env
+    return None
+
+
+def agent_environment(environ: dict[str, str], env: Path) -> dict[str, str]:
+    """``environ`` with ``env``'s ``bin`` first on ``PATH`` (its ``python`` and ``python3``,
+    with the package's libraries) and ``VIRTUAL_ENV`` naming it: an agent's shell."""
+    bindir = str(Path(env) / "bin")
+    rest = [entry for entry in environ.get("PATH", "").split(os.pathsep)
+            if entry and entry != bindir]
+    return {**environ, "PATH": os.pathsep.join([bindir, *rest]), "VIRTUAL_ENV": str(env)}
+
+
+def tool_environment(env: Path) -> ToolEnvironment:
+    """``env`` as a sealed step's tool environment (`task.ToolEnvironment`): its interpreter
+    as ``python3`` and ``python``, with what it has installed named."""
+    from refactory_dsh.task import ToolEnvironment
+
+    env = Path(env)
+    python = env / "bin" / "python"
+    found = sorted({(str(dist.metadata.get("Name") or ""), dist.version)
+                    for dist in importlib.metadata.distributions(path=[str(site_packages(env))])
+                    if dist.metadata.get("Name")})
+    named = ", ".join(f"{name} {version}" for name, version in found) or "no libraries"
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+
+    def interpreter() -> str:
+        if not python.exists():
+            raise PackageEnvError(f"the package environment {env} has no bin/python")
+        return str(python)
+
+    return ToolEnvironment(
+        summary=f"python3 (and python) = Python {version} with {named} (the package's own "
+                "libraries)",
+        python=interpreter, packages=tuple(found))

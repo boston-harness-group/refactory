@@ -658,34 +658,38 @@ SEAL_TMP = "seal-tmp"
 
 
 def _tool_path(workspace: Workspace, workdir: Path) -> Any:
-    """The tool environment the Task of the item's pass ``workdir`` declares for its sealed
-    steps (`task.pass_tool_environment`), made ready for ``workspace`` (`seal.tool_path`)
-    and recorded on it; ``None`` outside a pass or for a Task that declares none. One that
-    cannot be given (its interpreter is missing, fails the Task's check, or runs from a
-    folder the seal must not show) is refused: never run with less than declared."""
+    """The tool environment of ``workspace``'s sealed step (`seal.step_environment`): the one
+    the Task of the item's pass ``workdir`` declares, else the run's package's own
+    libraries; made ready for ``workspace`` (`seal.tool_path`) and recorded on it; ``None``
+    when there is neither. One that cannot be given (its interpreter is missing, fails the
+    Task's check, or runs from a folder the seal must not show) is refused: never run with
+    less than declared."""
     from refactory_dsh import seal
-    from refactory_dsh.task import TaskError, pass_tool_environment
+    from refactory_dsh.package_env import PackageEnvError
+    from refactory_dsh.task import TaskError
 
     try:
-        found = pass_tool_environment(workdir)
-    except (TaskError, ImportError) as exc:
+        found = seal.step_environment(workdir)
+    except (TaskError, ImportError, PackageEnvError) as exc:
         raise WorkspaceError(f"agent node {workspace.node!r}: the Task's tool environment "
                              f"cannot be read: {exc}") from exc
     if found is None:
         return None
-    ref, environment = found
+    ref, environment, own_env = found
     from refactory_dsh.items import run_roots
 
     try:
         tool_path = seal.tool_path_from_environment(
             environment, workspace.root / TOOL_BIN, workspace=workspace.path,
-            runs=run_roots(workdir), tmp_dir=workspace.root / SEAL_TMP, workdir=workdir)
+            runs=run_roots(workdir), tmp_dir=workspace.root / SEAL_TMP, workdir=workdir,
+            own_env=own_env)
     except Exception as exc:  # noqa: BLE001 - the Task's own check, said with its reason
-        raise WorkspaceError(f"agent node {workspace.node!r} runs its tools sealed with Task "
-                             f"{ref!r}'s tool environment, which cannot be given: "
+        whose = ref if own_env else f"Task {ref!r}'s"
+        raise WorkspaceError(f"agent node {workspace.node!r} runs its tools sealed with "
+                             f"{whose} tool environment, which cannot be given: "
                              f"{type(exc).__name__}: {exc}") from exc
-    workspace.tool_environment = {"task": ref, "summary": environment.summary,
-                                  "python": tool_path.python}
+    workspace.tool_environment = {("package_env" if own_env else "task"): own_env or ref,
+                                  "summary": environment.summary, "python": tool_path.python}
     return tool_path
 
 

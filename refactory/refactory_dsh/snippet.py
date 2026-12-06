@@ -961,7 +961,9 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
 
     ``workdir`` is the item's run directory. A temporary workspace is created under it,
     populated with the declared reads, and the Task's tool environment (`task.
-    pass_tool_environment`) provides the interpreter and commands.
+    pass_tool_environment`) provides the interpreter and commands; for a Task that declares
+    none, the run's package's own libraries do, where it declares some
+    (`seal.step_environment`): ``import numpy`` works when the package lists numpy.
 
     ``writes`` names the node's declared output files. After a successful run, each
     declared write the code left in the workspace is copied back to ``workdir``, so a
@@ -976,7 +978,8 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
 
     from refactory_dsh import seal
     from refactory_dsh.items import run_roots
-    from refactory_dsh.task import TaskError, pass_tool_environment
+    from refactory_dsh.package_env import PackageEnvError
+    from refactory_dsh.task import TaskError
 
     ok, why = seal.available()
     if not ok:
@@ -994,14 +997,15 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
     except (TypeError, ValueError) as exc:
         raise SnippetError(f"the code node's input is not JSON: {exc}") from exc
     try:
-        found = pass_tool_environment(workdir)
-    except (TaskError, ImportError) as exc:
+        found = seal.step_environment(workdir)
+    except (TaskError, ImportError, PackageEnvError) as exc:
         raise SnippetError(f"sealed script {node_id!r}: the Task's tool environment "
                            f"cannot be read: {exc}") from exc
     if found is None:
-        raise SnippetError(f"sealed script {node_id!r}: the Task declares no tool environment; "
-                           "a sealed script step needs one (its interpreter)")
-    _ref, environment = found
+        raise SnippetError(f"sealed script {node_id!r}: the Task declares no tool environment "
+                           "and the package declares no libraries; a sealed script step needs "
+                           "one (its interpreter)")
+    _ref, environment, own_env = found
     runs = run_roots(workdir)
     ws_parent = workdir / ".refactory" / "workspaces"
     ws_parent.mkdir(parents=True, exist_ok=True)
@@ -1030,7 +1034,7 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
         (ws / SEALED_PAYLOAD).write_text(payload)
         tools = seal.tool_path_from_environment(
             environment, bin_dir, workspace=ws, runs=runs,
-            tmp_dir=root / "seal-tmp", workdir=workdir)
+            tmp_dir=root / "seal-tmp", workdir=workdir, own_env=own_env)
         cap = seal.step_cap(ws)
         runner = seal.runner_command(ws, cap=cap, tools=tools)
         argv = [*runner, "--", "python3", "-I", "-c", _SEALED_DRIVER]

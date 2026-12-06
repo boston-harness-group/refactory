@@ -1401,6 +1401,13 @@ class DshModelClient:
                 result.pop(name, None)
             else:
                 result[name] = value
+        # After every PATH above (the worktree's, a workspace's): the agent's package's own
+        # libraries, when the run's mode declares any (`package_env.for_run`), so its
+        # shell's python is that environment's.
+        from refactory_dsh import package_env
+        own = package_env.for_run(_workdir or None)
+        if own is not None:
+            result.update(package_env.agent_environment(result, own))
         # Owned policy must win over arbitrary caller/workspace environment.
         if tool_policies.no_effect(policy := getattr(self, '_tool_policy', '')):
             result['REFACTORY_TOOL_POLICY'] = policy
