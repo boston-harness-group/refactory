@@ -453,7 +453,8 @@ def test_prompt_sizes_are_bounded():
     from refactory_dsh.create import CREATE_EMIT_PROMPT
     from refactory_dsh.design import DESIGN_EMIT_PROMPT
 
-    assert len(CREATE_EMIT_PROMPT) < 16000, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
+    # 16400: raised from 16000 for the rendered outcome field list (_outcome_fields)
+    assert len(CREATE_EMIT_PROMPT) < 16400, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
     assert len(DESIGN_EMIT_PROMPT) < 5000, f"DESIGN_EMIT_PROMPT is {len(DESIGN_EMIT_PROMPT)} chars"
 
 
