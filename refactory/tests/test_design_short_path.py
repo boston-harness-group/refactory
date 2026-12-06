@@ -44,7 +44,8 @@ def test_the_design_graph_routes_on_the_scale():
     assert ("gate_pitfalls", "research_director", "reloop") in edges
     assert ("classify_scale", "widen_research", None) in edges
     assert ("widen_research", "route_strategy", "proceed") in edges
-    assert ("route_strategy", "synthesize_strategy", "proceed") in edges
+    assert ("route_strategy", "write_perspectives", "proceed") in edges
+    assert ("record_perspectives", "synthesize_strategy", None) in edges
     assert ("route_strategy", "synthesize_strategy", "scoped") in edges
     # The same design path at every scale: no reviewer between the design and the person.
     assert ("check_design_claims", "gate_design_review", None) in edges
@@ -202,7 +203,7 @@ def test_a_full_design_keeps_both_steps(tmp_path):
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "full"
-    assert len([p for p in model.prompts if STRATEGY_DIRECTOR in p]) == 1
+    assert len([p for p in model.prompts if PLAN_STEP in p]) == 1
     assert run.facts["design_review_status"].startswith(
         "Design review: PASS\nScale: full \u2014 ")
 
@@ -241,7 +242,7 @@ def test_the_sizing_chain_sits_before_research():
             ("gate_research", "research_director", "reloop"),
             ("gate_research", "record_pitfalls", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
-            ("route_strategy", "synthesize_strategy", "proceed"),
+            ("route_strategy", "write_perspectives", "proceed"),
             ("route_strategy", "synthesize_strategy", "scoped")}
         # The sizer is reached through its fork, not an edge.
         assert not {e for e in edges if "size_change" in e[:2] or "explore_code" in e[:2]}

@@ -85,7 +85,7 @@ def test_today_is_the_proceed_path_through_every_router(tmp_path):
     taken = {(edge.source, edge.condition): edge.target for edge in graph.edges
              if edge.source in plan_step.ROUTERS}
     assert taken == {
-        ("route_perspectives", "proceed"): "route_plan",
+        ("route_perspectives", "proceed"): "write_perspectives",
         ("route_perspectives", "skip"): "route_plan",
         ("route_plan", "proceed"): "synthesize_strategy",
         ("route_plan", "merged"): "plan",

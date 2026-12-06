@@ -725,7 +725,7 @@ def test_structural_brief_naming_files_is_full(tmp_path):
     assert run.facts["research_scope"] == "full"
     assert "no usable footprint" in run.facts["research_scope_reason"]
     # perspectives ran
-    assert any("strategy director" in p.lower() for p in model.prompts)
+    assert any("Write each perspective directly" in p for p in model.prompts)
 
 
 def test_one_line_doc_fix_stays_scoped(tmp_path):
@@ -743,7 +743,7 @@ def test_one_line_doc_fix_stays_scoped(tmp_path):
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "scoped"
     assert "adds nothing new" in run.facts["research_scope_reason"]
-    assert not any("strategy director" in p.lower() for p in model.prompts)
+    assert not any("Write each perspective directly" in p for p in model.prompts)
 
 
 def test_brief_calling_itself_scoped_is_still_full(tmp_path):
@@ -1113,6 +1113,7 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, 
 
 RESEARCH_DIRECTOR = "You are the research director."
 STRATEGY_DIRECTOR = "You are the strategy director."
+PERSPECTIVES_WRITER = "Write each perspective directly"
 SIZED_SCOPED = "Sized before research by reading the code: scoped"
 FULL_RESEARCH_GUIDANCE = "usually three to five questions for a full design"
 #: What a scoped change's one question covers, and how its subagent answers it.
@@ -1540,13 +1541,13 @@ def test_strategy_director_gets_both_scales(tmp_path):
     run, model = _design_run(tmp_path / "full", "Fix main in app.py.",
                              [NEW_ITEMS_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
-    assert "After research: full — adds new items: helper in app.py:2\n" in strategy
-    assert "A small, contained change usually needs few perspectives, and short ones" in strategy
-    assert "Research was widened" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
-    addition = strategy.split("A small, contained change", 1)[1].split("You are the strategy director")[0]
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert f"Before research: scoped — {ONE_FUNCTION}\n" in perspectives
+    assert "After research: full — adds new items: helper in app.py:2\n" in perspectives
+    assert "A small, contained change usually needs few perspectives, and short ones" in perspectives
+    assert "Research was widened" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
+    addition = perspectives.split("A small, contained change", 1)[1].split("Write each perspective directly")[0]
     assert not re.search(r"\d", addition)
 
     # Sized scoped, but research found a shared engine and was widened: research
@@ -1555,28 +1556,28 @@ def test_strategy_director_gets_both_scales(tmp_path):
                              [ENGINE_PLAN, RESEARCH_ANSWER,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Research was widened after a lean pass" in strategy
-    assert "A small, contained change" not in strategy and "short file" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Research was widened after a lean pass" in perspectives
+    assert "A small, contained change" not in perspectives and "short file" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
 
-    # Sized full before research: the strategy director is told both scales, and keeps
+    # Sized full before research: the perspectives writer is told both scales, and keeps
     # today's depth, with no word about a small change.
     run, model = _design_run(tmp_path / "sized-full", "Fix main in app.py.",
                              [RESEARCH_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER],
                              sizer=[_sizing(engine=("app.py:1",))], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Before research: full — changes a shared engine: app.py:1\n" in strategy
-    assert "After research: full — " in strategy
-    assert "A small, contained change" not in strategy and "short file" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Before research: full — changes a shared engine: app.py:1\n" in perspectives
+    assert "After research: full — " in perspectives
+    assert "A small, contained change" not in perspectives and "short file" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
 
     # Scoped before and after research: the perspectives step is skipped, as today.
     run, model = _design_run(tmp_path / "scoped", "Fix main in app.py.",
                              [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    assert _asked(model, STRATEGY_DIRECTOR) == []
+    assert _asked(model, PERSPECTIVES_WRITER) == []
     from refactory_dsh.design_ops import SCOPED_STRATEGY_PLAN
 
     assert run.facts["strategy_plan"] == SCOPED_STRATEGY_PLAN
@@ -1647,9 +1648,9 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
     assert _asked(model, SIZER_MARK) == []
     [research] = _asked(model, RESEARCH_DIRECTOR)
     assert "## Research scope\nfull\n" in research and "Sized before research" not in research
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Before research:" not in strategy and "A small, contained change" not in strategy
-    assert "After research: full — no usable footprint in the research\n" in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Before research:" not in perspectives and "A small, contained change" not in perspectives
+    assert "After research: full — no usable footprint in the research\n" in perspectives
     assert "presize_scope" not in run.facts
 
 

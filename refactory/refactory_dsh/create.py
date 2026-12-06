@@ -40,12 +40,13 @@ from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
                                       SURVEY_FILE)
-from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
+from refactory_dsh.design import (COVER_EVERY_ASK, PERSPECTIVES_WRITER_ROLE,
+                                  RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
                                   RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
 from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, BUILDER_CHECKLIST, TEST_SCOPE,
                                       WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
-from refactory_dsh.front_end import wire_front_end, RESEARCH, STRATEGY, DESIGN_STEP, APPROVAL
+from refactory_dsh.front_end import wire_front_end, RESEARCH, PERSPECTIVES, STRATEGY, DESIGN_STEP, APPROVAL
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.design_ops import DESIGN_RELOOP_SCOPES, reloop_classifier_prompt
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
@@ -870,21 +871,23 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             research_reads=("brief.json", "survey.json", "research-review.txt", SURVEY_FILE,
                             API_FILE, REFERENCE_FILE),
+            perspectives_prompt=(
+                "{{intent}}\n\n"
+                "Package name: {{name}}\nBrief: {{brief}}\n\n"
+                "## What already exists\n{{survey}}\n\n"
+                "## What the research found\n{{research}}\n\n"
+                + PERSPECTIVES_WRITER_ROLE
+                + " For a package, one perspective says what its acceptance criteria must "
+                "be, and an ask no perspective covers is named rather than left out.\n"
+            ),
+            perspectives_reads=("brief.json", "survey.json", "research-plan.json",
+                                "research/", SURVEY_FILE, REFERENCE_FILE),
             strategy_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
                 "## What the research found\n{{research}}\n\n"
-                "{% if strategy_plan %}"
                 "## The perspectives\n{{strategy_plan}}\n\n"
-                "{% else %}"
-                + STRATEGY_DIRECTOR_ROLE
-                + " For a package, one perspective says what its acceptance criteria must "
-                "be, and an ask no perspective covers is named rather than left out.\n\n"
-                "## Reference package\n{{reference}}\n\n"
-                "Once you have written the perspectives and `strategy-plan.json`, compile "
-                "them into the strategy.\n\n"
-                "{% endif %}"
                 "## What went wrong last time\n{{design_review}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n\n"
@@ -893,16 +896,17 @@ class CreateMode(build_loop.LoopLimits, Mode):
             ),
             strategy_reads=("brief.json", "survey.json", "research-plan.json",
                             "strategy-review.txt",
-                            "research/", SURVEY_FILE, REFERENCE_FILE),
+                            "research/", "strategy/", SURVEY_FILE, REFERENCE_FILE),
             design_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## The class of work this harness is for\n{{class_of_work}}\n\n"
                 + DESIGN_TASK
-                + "## The approach that was chosen\n{{strategy}}\n\n"
+                + "## The approach\nRead the approved strategy from `strategy.json` "
+                "in the run directory.\n\n"
                 "## What this mode must take as input\n{{requires_input}}\n"
-                "## API\n{{api}}\n\n"
-                "## Reference package\n{{reference}}\n\n"
+                "## API and reference\nRead `api.md` and `reference.md` in the run "
+                "directory.\n\n"
                 "## What the design checks found\n{{design_review_feedback}}\n\n"
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "{{gate_revision_instruction}}\n\n"
@@ -1045,7 +1049,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
         # gate_design_review → gate_strategy (proceed), gate_strategy → classify_reloop
         # → scope_reloop, scope_reloop → research (research).
         graph.connect("gate_research", "route_perspectives", condition="proceed")
-        graph.connect("route_perspectives", "route_plan", condition="proceed")
+        graph.connect("route_perspectives", PERSPECTIVES, condition="proceed")
+        graph.connect("record_perspectives", "route_plan")
         graph.connect("route_perspectives", "route_plan", condition="skip")
         graph.connect("route_plan", STRATEGY, condition="proceed")
         graph.connect("route_plan", "plan", condition="merged")

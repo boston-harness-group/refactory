@@ -921,6 +921,25 @@ class FakeModel:
             if isinstance(answer, Exception):
                 raise answer
             return answer
+        if "Write each perspective directly" in prompt and workdir is not None:
+            import json as _json
+            from pathlib import Path
+
+            root = Path(workdir)
+            _slugs = [("api-surface", "the API surface"),
+                      ("existing-modes", "how existing modes work"),
+                      ("acceptance", "what the acceptance check tests"),
+                      ("simplest", "the simplest thing that could pass"),
+                      ("criteria", "what the check will not catch")]
+            for slug, text in _slugs:
+                sfile = root / "strategy" / f"{slug}.md"
+                sfile.parent.mkdir(parents=True, exist_ok=True)
+                sfile.write_text(f"### FND-{slug}-1 — {text}\n\n# {slug}\n\nDetails.\n")
+            plan = [{"perspective": text, "slug": slug,
+                     "intent_items": ["a tool"], "ids": [f"FND-{slug}-1"]}
+                    for slug, text in _slugs]
+            (root / "strategy-plan.json").write_text(_json.dumps(plan))
+            return PERSPECTIVES_ANSWER
         beside = (next((text for marker, text in BESIDE_CHECK_REVIEWS if marker in prompt), None)
                   if BESIDE_CHECK in prompt else None)
         if beside is not None and self.answers and _is_emission(self.answers[0]):

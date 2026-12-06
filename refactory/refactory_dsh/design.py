@@ -26,7 +26,7 @@ from typing import Any
 from refactory_dsh import build_loop, delivery, design_contract, repo_change
 from refactory_dsh.code_graph import EXPLORER_MARK, EXPLORER_MISSING, GRAPH_CONTEXT
 from refactory_dsh.create_ops import API, RESEARCH_SCHEMA
-from refactory_dsh.front_end import wire_front_end, RESEARCH, STRATEGY, DESIGN_STEP, APPROVAL
+from refactory_dsh.front_end import wire_front_end, RESEARCH, PERSPECTIVES, STRATEGY, DESIGN_STEP, APPROVAL
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
 from refactory_dsh.design_ops import (DESIGN_RELOOP_SCOPES, SIZER_MARK, SIZER_MISSING, SIZING,
@@ -224,15 +224,15 @@ RESEARCH_DIRECTOR_ROLE = (
     "You are the research director. Decide what has to be learned before "
     "this artifact can be designed: "
 )
-#: How the research director fans out, then (`RESEARCH_DIRECTOR_WRITE`) where the
-#: answers go; design adds what each subagent is told of the code context between them.
-RESEARCH_DIRECTOR_SPAWN = "Spawn one subagent per question"
+#: How the research director answers its questions and where the answers go.
+RESEARCH_DIRECTOR_SPAWN = ". Answer each question yourself by reading the code"
 RESEARCH_DIRECTOR_WRITE = (
-    " and have each write its findings to "
+    "{% if graph_context %}, starting from the code context lines each "
+    "question needs{% endif %}. Write each direction's findings to "
     "`research/<slug>.md` under the run directory, then write "
-    "`research-plan.json` yourself.\n\n"
+    "`research-plan.json`.\n\n"
 )
-#: The strategy director's role: the perspectives, their files and the plan of them.
+#: The strategy director's role: kept for the merged plan prompt.
 STRATEGY_DIRECTOR_ROLE = (
     "You are the strategy director. From the research, choose between two "
     "and five perspectives on how this artifact could be built — including "
@@ -246,6 +246,22 @@ STRATEGY_DIRECTOR_ROLE = (
     "asks from the brief that perspective covers and `ids` lists the "
     "`FND-<slug>-<n>` ids from that perspective's file. Every ask must "
     "be covered."
+)
+#: The perspectives writer’s role: write each perspective file directly
+#: (no subagent spawning), keeping each short.
+PERSPECTIVES_WRITER_ROLE = (
+    "From the research, choose between two and five perspectives on how "
+    "this artifact could be built — including the simplest thing that "
+    "could pass the check, and one that says what the check will not "
+    "catch. Write each perspective directly to `strategy/<slug>.md` "
+    "under the run directory, with each finding as a heading "
+    "`### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the "
+    "file. Keep each perspective short: state only the findings that "
+    "change what gets built. Then write `strategy-plan.json` as an array "
+    "of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, "
+    "where `intent_items` lists the asks from the brief that perspective "
+    "covers and `ids` lists the `FND-<slug>-<n>` ids from that "
+    "perspective’s file. Every ask must be covered."
 )
 #: What the strategy synthesis must keep of the brief, beside the acceptance baseline.
 COVER_EVERY_ASK = (
@@ -530,13 +546,11 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "and libraries the change depends on, not only the files it changes \u2014 "
                 "or by running something there. For a scoped change, the question covers "
                 "the changed function, every caller of it and the tests that pin its "
-                "current behaviour, all read in {{source}}. In its subagent\u2019s task, say to "
+                "current behaviour, all read in {{source}}. For each question, "
                 "answer by reading that code (running it if useful), not to survey the "
                 "repository or search the web, to write a short note citing file:line, and "
                 "to report any further reach in the footprint: the run widens the research "
-                "when it finds some. Keep subagents to a few minutes each; stop when the build has what it needs. " + RESEARCH_DIRECTOR_SPAWN
-                + "{% if graph_context %}, telling each the code "
-                "context lines its question needs,{% endif %}" + RESEARCH_DIRECTOR_WRITE
+                "when it finds some. " + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## Footprint\n"
                 + FOOTPRINT_DEFINITIONS
                 + "{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}"
@@ -546,16 +560,13 @@ class DesignMode(build_loop.LoopLimits, Mode):
             ),
             research_reads=("brief.json", "research-review.txt", GRAPH_CONTEXT),
             research_writes=("research-plan.json", "pitfalls.json", "pitfalls.md"),
-            strategy_prompt=(
+            perspectives_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
                 "It is built in {{source}}; read what is there before choosing.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
-                "{% if strategy_plan %}"
-                "## The perspectives\n{{strategy_plan}}\n\n"
-                "{% else %}"
                 "## Research scope\n{{research_scope}}\n\n"
                 "{% if presize_scope %}{% if presize_scope_reason %}Before research: "
                 "{{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}"
@@ -565,14 +576,21 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if presize_scope == 'scoped' %}{% if research_widened == '' %}"
                 "A small, contained change usually needs "
                 "few perspectives, and short ones; the simplest-thing and "
-                "what-the-check-misses angles may be one perspective. Tell each subagent the "
-                "scale and its reason, and ask for a short file that states only findings "
-                "that change what gets built. You decide how many perspectives and how "
+                "what-the-check-misses angles may be one perspective. "
+                "You decide how many perspectives and how "
                 "long.\n\n{% endif %}{% endif %}"
-                + STRATEGY_DIRECTOR_ROLE + "\n\n"
-                "Once you have written the perspectives and `strategy-plan.json`, compile "
-                "them into the strategy.\n\n"
-                "{% endif %}"
+                + PERSPECTIVES_WRITER_ROLE + "\n"
+            ),
+            perspectives_reads=("brief.json", "research-plan.json", "pitfalls.json",
+                                "research/", GRAPH_CONTEXT),
+            strategy_prompt=(
+                "Artifact name: {{name}}\nBrief: {{brief}}\n"
+                "It is built in {{source}}; read what is there before choosing.\n"
+                "The check, run from {{check_root}}:\n    {{check}}\n\n"
+                "## Pitfalls\n{{pitfalls}}\n\n"
+                + CODE_CONTEXT +
+                "## What the research found\n{{research}}\n\n"
+                "## The perspectives\n{{strategy_plan}}\n\n"
                 + _ACCEPTANCE_BASELINE
                 + "Compile the perspectives into one plan: what will be built, which files "
                 "it needs, how the check will pass, and what is deliberately out of "
@@ -588,11 +606,11 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "files (`strategy/*.md`) are available as reads. Each carries finding "
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
                 "citing their ids; the rest stay in those files for the design to read.\n\n"
-                "Write `strategy.json`: `{\"chosen\": \"…\", \"why\": \"…\", \"will_not\": \"…\", "
-                "\"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-…\"]}`."
+                "Write `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", "
+                "\"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`."
             ),
             strategy_reads=("brief.json", "research-plan.json", "pitfalls.json",
-                            "research/", GRAPH_CONTEXT),
+                            "research/", "strategy/", GRAPH_CONTEXT),
             design_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"
@@ -744,7 +762,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
         graph.connect("classify_scale", "widen_research")
         graph.connect("widen_research", RESEARCH, condition="reloop")
         graph.connect("widen_research", "route_strategy", condition="proceed")
-        graph.connect("route_strategy", STRATEGY, condition="proceed")
+        graph.connect("route_strategy", PERSPECTIVES, condition="proceed")
+        graph.connect("record_perspectives", STRATEGY)
         graph.connect("route_strategy", STRATEGY, condition="scoped")
         graph.connect(STRATEGY, DESIGN_STEP)
         graph.connect("gate_design_review", DESIGN_STEP, condition="reloop")

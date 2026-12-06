@@ -254,13 +254,14 @@ def test_design_graph_has_pitfalls_nodes():
     assert cs_edges[0].target == "widen_research"
     assert [e.target for e in graph.out_edges("widen_research", condition="proceed")] == [
         "route_strategy"]
-    assert graph.out_edges("route_strategy", condition="proceed")[0].target == "synthesize_strategy"
+    assert graph.out_edges("route_strategy", condition="proceed")[0].target == "write_perspectives"
+    assert graph.out_edges("record_perspectives")[0].target == "synthesize_strategy"
 
 
 def test_design_prompts_contain_pitfalls():
     """The strategy and design prompts contain {{pitfalls}}."""
     graph = DesignMode().build()
-    for node_id in ("synthesize_strategy", "design",
+    for node_id in ("write_perspectives", "synthesize_strategy", "design",
                     "code_reviewer"):
         assert "{{pitfalls}}" in graph.nodes[node_id].prompt_template, (
             f"{node_id} prompt must contain {{{{pitfalls}}}}"

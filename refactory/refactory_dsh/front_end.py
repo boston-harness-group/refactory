@@ -19,8 +19,12 @@ from refactory_dsh.nn import Graph, Node
 #: chain here.
 RESEARCH = "research_director"
 
-#: The strategy step. The mode wires gate_research "proceed" → (its
-#: routing) → STRATEGY.
+#: The perspectives step. When perspectives are on, the mode wires its
+#: routing here; when off, it goes directly to STRATEGY.
+PERSPECTIVES = "write_perspectives"
+
+#: The strategy compilation. Always single-shot: strategy_plan is set by
+#: either record_perspectives (perspectives on) or skip_perspectives (off).
 STRATEGY = "synthesize_strategy"
 
 #: The design step (create's short design node). The mode wires STRATEGY →
@@ -37,6 +41,10 @@ def wire_front_end(
     research_prompt: str,
     research_reads: tuple[str, ...],
     research_writes: tuple[str, ...] = ("research-plan.json",),
+    # ── perspectives (fan-out before strategy) ──
+    perspectives_prompt: str = "",
+    perspectives_reads: tuple[str, ...] = (),
+    perspectives_writes: tuple[str, ...] = ("strategy/", "strategy-plan.json"),
     # ── strategy ──
     strategy_prompt: str,
     strategy_reads: tuple[str, ...],
@@ -68,8 +76,11 @@ def wire_front_end(
 
     The seams, where a mode that researches and designs differs:
 
+    - *perspectives_prompt*: ``write_perspectives``'s prompt template (empty
+      skips the node entirely).
     - *research_prompt*: the ``research_director``'s prompt template.
-    - *strategy_prompt*: ``synthesize_strategy``'s prompt template.
+    - *strategy_prompt*: ``synthesize_strategy``'s prompt template (always
+      single-shot: strategy_plan is set before it runs).
     - *design_prompt*: the ``design`` step's prompt template.
     - *check_claims_call*: the ``check_design_claims`` op's call.
     - *design_review_evaluator*: ``gate_design_review``'s evaluator.
@@ -80,7 +91,10 @@ def wire_front_end(
     The caller wires:
 
     - its prepare chain to `RESEARCH`;
-    - ``gate_research`` "proceed" to its routing → `STRATEGY`;
+    - ``gate_research`` "proceed" to its routing → `PERSPECTIVES` or
+      `STRATEGY` (perspectives on or off);
+    - ``record_perspectives`` to its next target (the mode's plan router
+      or directly to `STRATEGY`);
     - `STRATEGY` to `DESIGN_STEP` (possibly through a strategy review);
     - ``gate_design_review`` "reloop" to its target;
     - ``scope_reloop`` "document" and "approach" to their targets;
@@ -115,14 +129,31 @@ def wire_front_end(
               "with what is off listed on the approval card",
     ))
 
-    # ── strategy ──
+    # ── perspectives (fan-out: each file written directly, no subagents) ──
+    if perspectives_prompt:
+        graph.add(Node(
+            PERSPECTIVES, "agent",
+            prompt_template=perspectives_prompt,
+            reads=perspectives_reads,
+            writes=perspectives_writes,
+            notes="write each perspective file directly, then the perspective plan",
+        ))
+        graph.add(Node(
+            "record_perspectives", "op",
+            call="refactory_dsh.create_ops:record_perspectives",
+            reads=("strategy-plan.json",),
+            produces=("strategy_plan",),
+            notes="set the strategy_plan fact from the written perspective plan",
+        ))
+
+    # ── strategy (always single-shot: strategy_plan is set before entry) ──
     graph.add(Node(
         STRATEGY, "agent",
         prompt_template=strategy_prompt,
         reads=strategy_reads,
         writes=strategy_writes,
         produces=("strategy",),
-        notes="spawn perspectives if needed, then compile them into one strategy",
+        notes="compile the perspectives into one strategy (single-shot)",
     ))
 
     # ── design ──
@@ -186,6 +217,11 @@ def wire_front_end(
     graph.connect("record_findings", "gate_research")
     graph.connect("gate_research", RESEARCH, condition="reloop")
     # gate_research "proceed": wired by the mode.
+
+    # perspectives → record_perspectives (the mode wires record_perspectives
+    # to its own target: route_plan in create, STRATEGY in design).
+    if perspectives_prompt:
+        graph.connect(PERSPECTIVES, "record_perspectives")
 
     graph.connect(DESIGN_STEP, "check_design_claims")
     graph.connect("check_design_claims", "gate_design_review")

@@ -184,6 +184,7 @@ def test_create_mode_is_itself_a_mode():
     mode = CreateMode()
     graph = mode.graph()
     front = {"prepare", "survey", "research_director", "record_findings", "gate_research",
+             "write_perspectives", "record_perspectives",
              "synthesize_strategy", "review", "repair_strategy", "design",
              "check_design_claims", "gate_design_review", "gate_strategy",
              "classify_reloop", "scope_reloop",
@@ -4225,7 +4226,7 @@ def test_create_uses_designs_front_wording_with_its_own_addendum():
     for graph in (created, designed):
         assert design.RESEARCH_DIRECTOR_ROLE in graph.nodes["research_director"].prompt_template
         assert design.RESEARCH_DIRECTOR_WRITE in graph.nodes["research_director"].prompt_template
-        assert design.STRATEGY_DIRECTOR_ROLE in graph.nodes["synthesize_strategy"].prompt_template
+        assert design.PERSPECTIVES_WRITER_ROLE in graph.nodes["write_perspectives"].prompt_template
         assert design.COVER_EVERY_ASK in graph.nodes["synthesize_strategy"].prompt_template
     synth = created.nodes["synthesize_strategy"].prompt_template
     assert synth.count(ACCEPTANCE_BASELINE) == 1

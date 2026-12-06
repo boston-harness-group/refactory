@@ -468,10 +468,31 @@ def _excerpt(text: str, limit: int = 200) -> str:
     return f"{flat[:limit]}{'…' if len(flat) > limit else ''}" if flat else "(empty)"
 
 
+def record_perspectives(ctx: Any) -> dict[str, Any]:
+    """Set the ``strategy_plan`` fact from the perspective plan the writer wrote.
+
+    The perspectives step writes ``strategy-plan.json`` and the perspective
+    files (``strategy/<slug>.md``).  This op reads the plan and formats it
+    into the fact that tells ``synthesize_strategy`` what to compile,
+    the same shape ``skip_perspectives`` sets when perspectives are off.
+    """
+    raw = ctx.read_text("strategy-plan.json")
+    entries = _plan(raw)
+    if not entries:
+        return {"strategy_plan": "(perspectives were written but their plan did not parse)"}
+    lines = []
+    for entry in entries:
+        slug = entry.get("slug") or entry.get("perspective") or ""
+        perspective = entry.get("perspective") or slug
+        ids = entry.get("ids") or []
+        lines.append(f"- **{perspective}** (`strategy/{slug}.md`): {', '.join(ids)}")
+    return {"strategy_plan": "\n".join(lines)}
+
+
 def record_findings(ctx: Any) -> dict[str, Any]:
     """Put every direction's answer on disk, so the evidence exists before it is used.
 
-    The research director's subagents write `research/<slug>.md` themselves; this fills
+    The research director writes `research/<slug>.md` itself; this fills
     in a direction that has no note from the finding the plan carries. It is what makes
     the plan's `finding` field load-bearing rather than decorative, and it is why a
     walker run — where the agent's answer *is* the plan, and no subagent exists — leaves
