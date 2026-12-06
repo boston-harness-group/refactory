@@ -30,6 +30,7 @@ pre-push:
     # whole suite; these take seconds.
     - name: boundary, registry, command reference
       run: >-
+        PYTHONPATH=refactory:$PYTHONPATH
         .venv/bin/python -m pytest -q -x -p no:cacheprovider
         refactory/tests/test_boundary.py refactory/tests/test_registry.py
         refactory/tests/test_cli.py::test_the_command_reference_matches_the_command_line
