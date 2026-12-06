@@ -109,7 +109,8 @@ def check_network(root: Path | None, names: tuple[str, ...]) -> str | None:
         return None
     from refactory_dsh.run_confine import declares_network
     if not declares_network(root):
-        return "refactory: SECRETS declared without NETWORK = True; the keys are useless offline"
+        return ("refactory: SECRETS declared without NETWORK = True; the keys are useless "
+                "offline (check the design's '## What the tool needs')")
     return None
 
 
