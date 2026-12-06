@@ -138,6 +138,7 @@
     "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
     "refactory_dsh.package_env",
+    "refactory_dsh.secrets",
     "refactory_dsh.registry",
     "refactory_dsh.render_mode",
     "refactory_dsh.run",
