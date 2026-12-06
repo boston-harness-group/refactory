@@ -47,6 +47,8 @@ UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN)
 
 #: The ``install_result`` fact's states.
 INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
+#: A draft that was installed with its known issues in the README.
+DELIVERED_DRAFT = "delivered-draft"
 
 
 def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list[str]]:
@@ -255,12 +257,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     _validate_design_after_corrections(Path(ctx.workdir))
     draft = delivery.draft_fact(ctx)
     if draft:
-        reason = (f"the reviews did not pass within the run's limits ({draft.get('reason', '')}), "
-                  f"so nothing was installed; the work is kept at {kept}")
-        report = _update_report(ctx, installed=False, install_result=DRAFT, install_note=reason)
-        release_worktree(found)
-        return {"install_result": DRAFT, "install_note": reason,
-                "created": json.dumps(report, default=str)}
+        return _install_draft(ctx, draft, name, project, found, commit, kept, shared)
     try:
         install_conflict(ctx, project, kept)
     except ValueError as conflict:
@@ -328,11 +325,129 @@ def smoke_facts(ctx: Any) -> dict[str, Any]:
     return facts
 
 
+def _install_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
+                   found: worktree.Worktree, commit: str, kept: str,
+                   shared: Path) -> dict[str, Any]:
+    """Install a draft package: the best attempt, with known issues in the README.
+
+    The package is installed as-is (same swap-in as a passing attempt), but its origin
+    is marked ``draft: True``, the smoke is not recorded as passed, and a "Known Issues"
+    section is added to the README with the unresolved review findings. The gate
+    (`gate_install`) decides whether to auto-proceed or halt for person approval based
+    on whether the unresolved items include safety findings.
+    """
+    from refactory_dsh import graph_op, sandbox
+    from refactory_dsh.create_ops import install_conflict, swap_in
+    from refactory_dsh.package_check import _archive
+
+    unresolved = draft.get("unresolved", [])
+    try:
+        install_conflict(ctx, project, kept)
+    except ValueError as conflict:
+        reason = (f"draft: the reviews did not pass ({draft.get('reason', '')}), "
+                  f"and {conflict}; the work is kept at {kept}")
+        report = _update_report(ctx, installed=False, install_result=CONFLICT,
+                                install_note=reason)
+        release_worktree(found)
+        return {"install_result": CONFLICT, "install_note": reason,
+                "created": json.dumps(report, default=str)}
+    built = Path(ctx.workdir) / "install" / uuid.uuid4().hex
+    package = built / name
+    try:
+        package.mkdir(parents=True)
+        _archive(Path(found.path), commit, package)
+        _add_known_issues(package, draft.get("reason", ""), unresolved)
+        origin = _origin(ctx, shared)
+        origin["draft"] = True
+        origin.pop(registry.SMOKE, None)
+        ops, dropped = graph_op.run_records(Path(ctx.workdir), package, name,
+                                            origin.pop(graph_op.ORIGIN_KEY, None))
+        if ops:
+            origin[graph_op.ORIGIN_KEY] = ops
+        (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
+        swap_in(package, shared)
+    finally:
+        shutil.rmtree(built, ignore_errors=True)
+    from refactory_dsh.trust import trust
+    trust(project)
+    registry.install_workspace(project)
+    importlib.invalidate_caches()
+    described = sandbox.describe_package(name, project=project)
+    registered = ", ".join(described.payload["ids"]) if described.ok else name
+    release_worktree(found)
+    note = (f"installed as draft at {shared} ({draft.get('reason', '')})"
+            + (f"; {dropped}" if dropped else ""))
+    report = _update_report(ctx, installed=True, install_result=DELIVERED_DRAFT,
+                            package_path=str(shared), registered=registered,
+                            draft=True, draft_reason=draft.get("reason", ""),
+                            draft_unresolved=[e.get("text", "") for e in unresolved],
+                            has_safety_findings=has_safety_findings(unresolved))
+    return {"install_result": DELIVERED_DRAFT, "install_note": note,
+            "package_path": str(shared), "registered": registered,
+            "created": json.dumps(report, default=str)}
+
+
+#: The marker in a README's known-issues section, so a later edit can replace it.
+_KNOWN_ISSUES_START = "<!-- known-issues -->"
+_KNOWN_ISSUES_END = "<!-- /known-issues -->"
+
+
+def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]]) -> None:
+    """Add a "Known Issues" section to the package's README with unresolved findings."""
+    readme = package / "README.md"
+    items = [str(e.get("text", "")).strip() for e in unresolved if e.get("text")]
+    if not items and not reason:
+        return
+    section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", "",
+                     f"This package was delivered as a draft: {reason}.", ""]
+    if items:
+        section_lines.append("Unresolved findings:")
+        section_lines.append("")
+        for item in items:
+            section_lines.append(f"- {item}")
+        section_lines.append("")
+    section_lines.append(_KNOWN_ISSUES_END)
+    section = "\n".join(section_lines) + "\n"
+    if readme.exists():
+        text = readme.read_text()
+        if _KNOWN_ISSUES_START in text:
+            start = text.index(_KNOWN_ISSUES_START)
+            end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
+            text = text[:start] + section.rstrip("\n") + text[end:]
+        else:
+            text = section + "\n" + text
+        readme.write_text(text)
+    else:
+        readme.write_text(section)
+
+
+#: Unresolved items from the overwatch reviewer are safety findings.
+_SAFETY_SOURCES = frozenset({"judge"})
+
+
+def has_safety_findings(unresolved: list[dict[str, Any]]) -> bool:
+    """Whether any unresolved items are safety findings (from the overwatch reviewer)."""
+    return any(e.get("source") in _SAFETY_SOURCES for e in unresolved)
+
+
 def gate_install(ctx: Any) -> Any:
     """``proceed`` to done once the package is installed; otherwise ``halt``, saying why
-    and where the work is kept. Never a send-back: a conflict is another run's work, not
-    the builder's to fix."""
+    and where the work is kept.
+
+    A draft with safety findings (overwatch) never auto-proceeds: the person must
+    explicitly choose to keep it, give guidance, or discard. A draft without safety
+    findings proceeds (the person sees the known issues in the README). A conflict
+    or a non-installed package halts as before.
+    """
     result = str(ctx.facts.get("install_result") or "")
     if result == INSTALLED:
+        return "proceed"
+    if result == DELIVERED_DRAFT:
+        if ctx.facts.get("has_safety_findings"):
+            return Verdict("halt",
+                           f"draft installed with safety findings; "
+                           f"{ctx.facts.get('install_note', '')} — "
+                           f"choose: install as-is (proceed), give guidance (reloop), "
+                           f"or discard (halt)")
         return "proceed"
     return Verdict("halt", str(ctx.facts.get("install_note") or "the package was not installed"))

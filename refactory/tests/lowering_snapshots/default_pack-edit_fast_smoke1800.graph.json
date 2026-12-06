@@ -178,7 +178,7 @@
       "resource_role": "final_validation",
       "command": "python -m refactory_dsh.run refactory_dsh.package_delivery:install_package",
       "callable_name": "refactory_dsh.package_delivery:install_package",
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is installed with known issues in the README, unless a conflict blocks it",
       "command_timeout_s": 3600,
       "_type": "FnNode"
     },
@@ -191,7 +191,7 @@
       "evaluator_role": null,
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.package_delivery:gate_install",
       "command_timeout_s": 3600,
-      "gate_prompt": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "gate_prompt": "done once installed; a draft with safety findings halts for person approval; a conflict halts the run, the work kept on its branch",
       "max_iterations": 2,
       "_type": "GateNode"
     },

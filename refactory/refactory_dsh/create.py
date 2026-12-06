@@ -626,7 +626,8 @@ CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
 def create_delivery_nodes() -> tuple[Node, Node]:
     """create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
     ``delivery_gate``): install the reviewed package in the person's project, then end the
-    run; a conflict or a draft halts it with the work kept (`package_delivery`)."""
+    run; a conflict or a draft halts it with the work kept, or installs a draft with known
+    issues in the README (`package_delivery`)."""
     return (
         Node(
             "install", "op", call="refactory_dsh.package_delivery:install_package",
@@ -635,15 +636,16 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             writes=("create.json", "registered.json"),
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
-                      "after_score", "regressed", "revision_note"),
-            notes="install the reviewed commit's package in the person's project, unless "
-                  "another run changed it since this run's prepare",
+                      "after_score", "regressed", "revision_note",
+                      "has_safety_findings"),
+            notes="install the reviewed commit's package in the person's project; a draft "
+                  "is installed with known issues in the README, unless a conflict blocks it",
         ),
         Node(
             "install_gate", "gate", evaluator="refactory_dsh.package_delivery:gate_install",
             max_iterations=2,
-            notes="done once installed; a conflict or a draft halts the run, the work kept "
-                  "on its branch",
+            notes="done once installed; a draft with safety findings halts for person "
+                  "approval; a conflict halts the run, the work kept on its branch",
         ),
     )
 

@@ -6,6 +6,11 @@ Part 1b: package mode delegates to `package_check.main` (structural);
          design mode delegates to `targeted_tests.main`.
 Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
          both runtimes call `workers.resumable()` and use the same session id.
+Part 1d: draft delivery installs the best attempt with known issues in the README;
+         a draft with safety findings halts for person approval; headless gets
+         ``delivered-draft`` status.
+Part 2: `fix_tier.cleared()` resumes the builder's session on full send-backs;
+         both runtimes call `workers.resumable()` and use the same session id.
 Part 3: every emit prompt starts with `BUILDER_CHECKLIST`.
 Part 4: real-layout test: the installed command finds its context files.
 Part 5: self-check fix-up resumes the builder's session.
@@ -313,6 +318,91 @@ def test_install_carries_run_dir_and_smoke_timeout(tmp_path):
     assert context["run_dir"] == str(run_dir.resolve())
     assert context["name"] == "my_pkg"
     assert context["smoke_timeout_s"] == 600
+
+
+# ── Part 1d: draft delivery ─────────────────────────────────────────────────
+
+
+def test_draft_delivery_adds_known_issues_to_readme():
+    """A draft package's README gets a Known Issues section with the unresolved
+    findings (both runtimes: install_package is pure Python)."""
+    from refactory_dsh.package_delivery import _add_known_issues, _KNOWN_ISSUES_START
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        pkg = Path(d) / "my_pkg"
+        pkg.mkdir()
+        (pkg / "README.md").write_text("# my_pkg\n\nDoes things.\n")
+        unresolved = [
+            {"text": "the mode crashes on empty input", "source": "gate", "rounds": [1]},
+            {"text": "output leaks to /tmp", "source": "judge", "rounds": [1, 2]},
+        ]
+        _add_known_issues(pkg, "check attempts exhausted after 3 failures", unresolved)
+        readme = (pkg / "README.md").read_text()
+        assert _KNOWN_ISSUES_START in readme
+        assert "## Known Issues" in readme
+        assert "the mode crashes on empty input" in readme
+        assert "output leaks to /tmp" in readme
+        assert "check attempts exhausted" in readme
+        assert "# my_pkg" in readme
+
+
+def test_draft_delivery_creates_readme_when_missing():
+    """When no README exists, _add_known_issues creates one with just the section."""
+    from refactory_dsh.package_delivery import _add_known_issues, _KNOWN_ISSUES_START
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        pkg = Path(d) / "my_pkg"
+        pkg.mkdir()
+        _add_known_issues(pkg, "limit reached", [{"text": "flaky score", "source": "gate"}])
+        readme = (pkg / "README.md").read_text()
+        assert _KNOWN_ISSUES_START in readme
+        assert "flaky score" in readme
+
+
+def test_has_safety_findings_detects_overwatch():
+    """Unresolved items from the overwatch (source='judge') are safety findings."""
+    from refactory_dsh.package_delivery import has_safety_findings
+
+    assert has_safety_findings([
+        {"text": "the mode writes outside its sandbox", "source": "judge"},
+    ])
+    assert not has_safety_findings([
+        {"text": "the mode crashes on empty", "source": "gate"},
+    ])
+    assert not has_safety_findings([])
+
+
+def test_gate_install_proceeds_on_delivered_draft_without_safety():
+    """A delivered-draft without safety findings auto-proceeds (both runtimes)."""
+    from refactory_dsh.package_delivery import gate_install, DELIVERED_DRAFT
+
+    class Ctx:
+        facts = {"install_result": DELIVERED_DRAFT,
+                 "has_safety_findings": False, "install_note": "installed as draft"}
+    assert str(gate_install(Ctx())) == "proceed"
+
+
+def test_gate_install_halts_on_delivered_draft_with_safety():
+    """A delivered-draft with safety findings halts for person approval (both runtimes)."""
+    from refactory_dsh.package_delivery import gate_install, DELIVERED_DRAFT
+
+    class Ctx:
+        facts = {"install_result": DELIVERED_DRAFT,
+                 "has_safety_findings": True,
+                 "install_note": "installed as draft at /tmp/pkg (safety)"}
+    verdict = gate_install(Ctx())
+    assert str(verdict) == "halt"
+    assert "safety" in str(verdict.reason).lower()
+
+
+def test_delivered_draft_status_distinct_from_draft():
+    """DELIVERED_DRAFT is a distinct status from DRAFT (both runtimes)."""
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT, DRAFT, INSTALLED
+    assert DELIVERED_DRAFT != DRAFT
+    assert DELIVERED_DRAFT != INSTALLED
+    assert DELIVERED_DRAFT == "delivered-draft"
 
 
 # ── Part 2: session resume on full send-backs ───────────────────────────────

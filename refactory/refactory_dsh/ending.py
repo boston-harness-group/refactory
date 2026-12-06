@@ -116,6 +116,12 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
     project = _project(config, facts, created, name)
     if status == "done" and result in ("", "installed"):
         return _built(workdir, name, project, facts, created)
+    if status == "done" and result == "delivered-draft":
+        lines = _built(workdir, name, project, facts, created)
+        reason = str(created.get("draft_reason") or facts.get("draft_reason") or "")
+        lines[0] = f"refactory: delivered as draft -- {reason}" if reason else "refactory: delivered as draft"
+        lines.append("  Known issues are listed in the package's README.md.")
+        return lines
     why = (str(facts.get("install_note") or created.get("install_note") or "")
            or _stop_reason(status_record) or f"the run ended {status or 'early'}")
     lines = [f"refactory: {'draft' if result == 'draft' else 'halted'} -- {why}"]
