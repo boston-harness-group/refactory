@@ -231,14 +231,25 @@ def _declared_import_hint(name: str, project: Path | None, exc: ImportError) -> 
     missing = getattr(exc, "name", None) or ""
     if not isinstance(exc, ModuleNotFoundError) or not missing:
         return ""
+    if _is_own_or_stdlib(missing, name):
+        return ""
     for root in ([workspace_root(project)] if project is not None else []) + [packages_root()]:
         if package_env.requirements_file(root / name) is not None:
-            # A module's name need not be its distribution's (sklearn, scikit-learn): say
-            # it of any missing module of a package that declares libraries.
             return (f" (if {missing!r} is one of the package's own libraries, from its "
                     f"{package_env.REQUIREMENTS}: import it in the steps that use it, "
                     "never in mode.py or __init__.py, which refactory reads itself)")
-    return ""
+    return (f". {missing!r} is not installed for this package; declare it in "
+            f"`{name}/{package_env.REQUIREMENTS}` (pip format, e.g. `numpy>=1.26`). "
+            "Refactory builds the package's own environment from that file before the check")
+
+
+def _is_own_or_stdlib(module: str, package: str) -> bool:
+    """True when the missing module is stdlib, refactory itself, or the package."""
+    import sys
+    top = module.split(".")[0]
+    if top in getattr(sys, "stdlib_module_names", ()):
+        return True
+    return top in (package, ROOT_PACKAGE, "refactory_dsh")
 
 
 def _evict_workspace(name: str, project: Path) -> None:

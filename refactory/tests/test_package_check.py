@@ -20,7 +20,8 @@ import pytest
 from refactory_dsh import (adversarial, create_ops, empty_input, input_guard, nn,
                            package_check, registry, sandbox, worktree)
 from refactory_dsh.run import BuildLoopStop
-from test_empty_input_check import _READ, FABRICATES, REFUSES, plate_files
+from test_empty_input_check import (_MODE, _PLATE_README, _READ, FABRICATES,
+                                   PLATE_ADVERSARIAL, REFUSES, plate_files)
 
 NAME = "plate_pkg"
 
@@ -1758,3 +1759,74 @@ def test_reuse_compares_a_cases_input_outside_the_package(tmp_path, project, pla
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
     assert "reused_from" not in result.payload
+
+
+# ── import-blindness fix: undeclared library ──────────────────────────────
+
+
+def test_undeclared_library_import_names_the_remedy(tmp_path, project, monkeypatch):
+    """When a package imports a non-stdlib module that is not declared in
+    requirements.txt, the structural check names the fix: declare it."""
+    name = "lib_probe"
+    init = (
+        '"""Probe."""\n'
+        'import nonexistent_xyzlib\n'
+        'from refactory_dsh.nn import Package\n'
+        'from .mode import Plate\n'
+        f'PACKAGE = Package(name="{name}", description="probe",'
+        f' modes=(Plate,), ops=("refactory_packages.{name}.ops",))\n'
+    )
+    mode = _MODE.format(name=name)
+    ops = REFUSES.replace("summary.json", "summary.json")
+    readme = _PLATE_README.format(name=name)
+    pkg_dir = registry.workspace_root(project) / name
+    pkg_dir.mkdir(parents=True)
+    for fname, content in [("__init__.py", init), ("mode.py", mode),
+                           ("ops.py", ops), ("README.md", readme),
+                           ("adversarial_samples.json", PLATE_ADVERSARIAL)]:
+        (pkg_dir / fname).write_text(content)
+    (pkg_dir / "fixtures" / "no-plates").mkdir(parents=True)
+    (pkg_dir / "fixtures" / "no-plates" / "notes.txt").write_text("none\n")
+
+    problems = create_ops.check_package(name, is_new=True)
+    remedy = [p for p in problems if "nonexistent_xyzlib" in p and "requirements.txt" in p]
+    assert remedy, f"expected remedy for undeclared import, got: {problems}"
+
+
+def test_declared_library_env_is_built_before_the_import_probe(tmp_path, project,
+                                                               monkeypatch):
+    """When a package declares libraries in requirements.txt, check_package builds
+    the environment before verify_sandboxed so the import probe can find them."""
+    from unittest.mock import patch
+    from refactory_dsh import package_env
+
+    name = "env_probe"
+    pkg_dir = registry.workspace_root(project) / name
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text(
+        f'"""Probe."""\nfrom refactory_dsh.nn import Package\n'
+        f'from .mode import Plate\n'
+        f'PACKAGE = Package(name="{name}", description="probe",'
+        f' modes=(Plate,), ops=("refactory_packages.{name}.ops",))\n')
+    mode = _MODE.format(name=name)
+    ops = REFUSES.replace("summary.json", "summary.json")
+    (pkg_dir / "mode.py").write_text(mode)
+    (pkg_dir / "ops.py").write_text(ops)
+    (pkg_dir / "README.md").write_text(_PLATE_README.format(name=name))
+    (pkg_dir / "adversarial_samples.json").write_text(PLATE_ADVERSARIAL)
+    (pkg_dir / "fixtures" / "no-plates").mkdir(parents=True)
+    (pkg_dir / "fixtures" / "no-plates" / "notes.txt").write_text("none\n")
+    (pkg_dir / "requirements.txt").write_text("pytest>=7\n")
+
+    calls: list[tuple] = []
+    real_ensure = package_env.ensure
+
+    def tracking_ensure(d, **kw):
+        calls.append(("ensure", str(d)))
+        return real_ensure(d, **kw)
+
+    with patch.object(package_env, "ensure", side_effect=tracking_ensure):
+        create_ops.check_package(name, is_new=True)
+
+    ensure_calls = [c for c in calls if c[0] == "ensure" and name in c[1]]
+    assert ensure_calls, "package_env.ensure was not called for the package before verify"

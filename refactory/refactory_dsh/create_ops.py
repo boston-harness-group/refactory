@@ -2233,6 +2233,12 @@ def check_package(
         from refactory_dsh import target_guard
         target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
 
+    from refactory_dsh import package_env
+    env_site: str | None = None
+    env_path = package_env.ensure(root)
+    if env_path is not None:
+        env_site = str(package_env.site_packages(env_path))
+
     checked = sandbox.verify_sandboxed(
         name,
         project=project,
@@ -2243,6 +2249,7 @@ def check_package(
         requires_input=requires_input,
         is_new=is_new,
         requires_success=requires_success,
+        env_site_packages=env_site,
     )
     problems.extend(checked.payload.get("problems") or [])
     from refactory_dsh import adversarial, hygiene
