@@ -138,6 +138,7 @@ def test_check():
         ctx = RunContext(run_dir)
         ctx._declared_facts = node.produces  # noqa: SLF001 - as the executor sets them
         ctx._produced = set()  # noqa: SLF001
+        design_ops._write_relaxed_advisory(ctx)
         result = design_ops.enforce_guardedness(ctx)
         assert result == [], f"a modified test must not block, got {result}"
         ctx._check_produces()  # noqa: SLF001 - raises on an undeclared fact

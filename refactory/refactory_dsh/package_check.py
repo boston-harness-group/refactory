@@ -447,14 +447,20 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
     handles infrastructure issues), or the exception when the mode itself
     failed (``smoke.json`` written with ``sandboxed=True, ok=False``).
     """
+    import shutil
     from refactory_dsh import create_ops
     from refactory_dsh.budgets import BudgetExhausted
 
     saved = ctx.knobs.get("smoke_items")
     ctx.knobs["smoke_items"] = 1
+    smoke_dir = ctx.workdir / "smoke"
+    before = set(smoke_dir.iterdir()) if smoke_dir.is_dir() else set()
     try:
         create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke",
                          check_input=False)
+        for d in (smoke_dir.iterdir() if smoke_dir.is_dir() else ()):
+            if d not in before:
+                shutil.rmtree(d, ignore_errors=True)
         return None
     except BudgetExhausted:
         raise
