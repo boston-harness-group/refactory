@@ -127,7 +127,6 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
             from refactory_dsh.nn.executor import render, RunContext
 
             ctx = RunContext(workdir)
-            # Load facts for rendering.
             facts_path = workdir / "facts.json"
             if facts_path.exists():
                 try:
@@ -141,15 +140,9 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
     if "halt" not in [v.lower() for v in verdict_labels]:
         verdict_labels.append("halt")
     verdicts_str = ", ".join(verdict_labels)
-    print(f"refactory: {gate_id} is waiting for a person.", file=sys.stderr)
-    if prompt:
-        for line in prompt.splitlines():
-            print(f"  {line}", file=sys.stderr)
-    print(f"  Accepted verdicts: {verdicts_str}", file=sys.stderr)
-    print(f"  Answer it (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-    print(f"    refactory steer --run {workdir} --verdict {gate_id}=<verdict> [--note ...]", file=sys.stderr)
-    print(f"  Or say it in your own words (for example \"looks good, but use Decimal\"):", file=sys.stderr)
-    print(f"    refactory steer --run {workdir} \"...\"", file=sys.stderr)
+    steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+    plan = workdir / "design.md"
+    plan_path = str(plan) if plan.is_file() else str(workdir)
     # Read resume command from run-config.json.
     resume_cmd = ""
     config_path = workdir / ".refactory/run-config.json"
@@ -159,9 +152,19 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
             resume_cmd = cfg.get("resume_command", "")
         except (json.JSONDecodeError, OSError):
             pass
+    print(f"Waiting for your approval of the plan: {plan_path}", file=sys.stderr)
     if resume_cmd:
-        print(f"  Then continue the run:", file=sys.stderr)
-        print(f"    {resume_cmd}", file=sys.stderr)
+        print(f"Approve:        {steer}proceed", file=sys.stderr)
+        print(f"Give feedback:  {steer}reloop --note \"...\"", file=sys.stderr)
+        print(f"Then resume:    {resume_cmd}", file=sys.stderr)
+    else:
+        print(f"Approve:        {steer}proceed --resume", file=sys.stderr)
+        print(f"Give feedback:  {steer}reloop --note \"...\" --resume", file=sys.stderr)
+    print(f"Accepted verdicts: {verdicts_str}", file=sys.stderr)
+    if prompt:
+        print(file=sys.stderr)
+        for line in prompt.splitlines():
+            print(f"  {line}", file=sys.stderr)
 
 
 # ── the walker's mains ─────────────────────────────────────────────────────

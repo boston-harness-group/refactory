@@ -652,6 +652,8 @@ def run(
         logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
     # In headless mode, when the run stopped at a user gate, print the exact
     # command a person uses to answer it and resume. Printed once, only here.
+    # The human-facing ending leads with the actionable lines; the gate's
+    # prompt and CEO notes follow, so the commands are never buried.
     if headless and code != 0:
         try:
             from refactory_dsh import console
@@ -661,14 +663,6 @@ def run(
                 prompt = gate_info.get("prompt", "")
                 verdicts = gate_info.get("verdicts", [])
                 verdicts_str = ", ".join(verdicts)
-                print(f"refactory: {gate_id} is waiting for a person.", file=sys.stderr)
-                if prompt:
-                    for line in prompt.splitlines():
-                        print(f"  {line}", file=sys.stderr)
-                if gate_info.get("ceo_notes"):
-                    print(f"  CEO observation:", file=sys.stderr)
-                    for ceo_line in gate_info["ceo_notes"].splitlines():
-                        print(f"    {ceo_line}", file=sys.stderr)
                 # Read the resume command from run-config.json when available.
                 graph_resume = f"refactory graph-control resume --run {workdir}"
                 resume_cmd = graph_resume
@@ -681,25 +675,25 @@ def run(
                     except (OSError, ValueError):
                         pass
                 steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+                plan = workdir / "design.md"
+                plan_path = str(plan) if plan.is_file() else str(workdir)
+                print(f"Waiting for your approval of the plan: {plan_path}", file=sys.stderr)
                 if resume_cmd != graph_resume:
-                    # `steer --resume` is the graph control's resume; a run another
-                    # command continues is answered, then continued with that command.
-                    print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-                    print(f"    {steer}<verdict>", file=sys.stderr)
-                    print(f"  Then continue the run:", file=sys.stderr)
-                    print(f"    {resume_cmd}", file=sys.stderr)
-                    continue
-                # One command answers the gate and continues the run: the verdict, then
-                # the note, are in the ledger before the run reads them.
-                approve = "proceed" if "proceed" in verdicts else "<verdict>"
-                act = "Approve" if approve == "proceed" else "Answer"
-                print(f"  {act} it and continue the run:", file=sys.stderr)
-                print(f"    {steer}{approve} --resume", file=sys.stderr)
-                print(f"  {act} it with a correction for the design and continue the run:", file=sys.stderr)
-                print(f"    {steer}{approve} --note \"...\" --resume", file=sys.stderr)
-                print(f"  Accepted verdicts: {verdicts_str}; give another in place of {approve} to answer differently.", file=sys.stderr)
-                print(f"  Or say it in your own words, which answers it and continues the run:", file=sys.stderr)
-                print(f"    refactory steer --run {workdir} \"looks good, but ...\"", file=sys.stderr)
+                    print(f"Approve:        {steer}proceed", file=sys.stderr)
+                    print(f"Give feedback:  {steer}reloop --note \"...\"", file=sys.stderr)
+                    print(f"Then resume:    {resume_cmd}", file=sys.stderr)
+                else:
+                    print(f"Approve:        {steer}proceed --resume", file=sys.stderr)
+                    print(f"Give feedback:  {steer}reloop --note \"...\" --resume", file=sys.stderr)
+                print(f"Accepted verdicts: {verdicts_str}", file=sys.stderr)
+                if prompt:
+                    print(file=sys.stderr)
+                    for line in prompt.splitlines():
+                        print(f"  {line}", file=sys.stderr)
+                if gate_info.get("ceo_notes"):
+                    print(f"  CEO observation:", file=sys.stderr)
+                    for ceo_line in gate_info["ceo_notes"].splitlines():
+                        print(f"    {ceo_line}", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
         # A run that stopped short of its end names the nodes it never reached;

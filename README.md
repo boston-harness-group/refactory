@@ -69,7 +69,7 @@ cd <the artifact path from the summary>
 python wordcount.py sample.txt
 ```
 
-An interactive run (a tty) pauses at the design card for approval; a headless or no-tty run proceeds on its own. `design` opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
+An interactive run (a tty) pauses at the design card (`design.md` in the run folder) for approval. For unattended runs (scripts, CI, an agent), add `--approve gate_strategy=proceed` to the command. If a run already stopped at the gate, approve it with `refactory steer --run <workdir> --verdict gate_strategy=proceed --resume` (the exact command is printed when the run stops). `design` opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
 **2. Watch the outer loop work** (no model key needed): a small search over the settings of a shipped circle-packing harness.
 
@@ -112,7 +112,7 @@ uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puz
   --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
-The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
 
 ```bash
 cd ~/refactory-projects/game24_pack

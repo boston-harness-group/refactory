@@ -259,7 +259,7 @@ def _spine_resumed(world: World) -> None:
     owner records it); the person steers, and `graph-control resume` goes on."""
     done = _ceo(world)
     assert done.returncode != 0 and _spine_status(world) == "refused", done.stderr[-5000:]
-    assert "gate_strategy is waiting for a person" in done.stderr, done.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in done.stderr, done.stderr[-3000:]
     _steer(world)
     resumed = world.call([REFACTORY, "graph-control", "resume", "--run", str(world.run), "--json"])
     assert resumed.returncode == 0, resumed.stdout[-2000:] + resumed.stderr[-3000:]
@@ -1134,7 +1134,7 @@ def _complex_spine_resumed(world: World) -> None:
     assert done.returncode != 0 and status == "refused", (
         f"expected refused, got rc={done.returncode} status={status}\n"
         f"stderr={done.stderr[-3000:]}")
-    assert "gate_strategy is waiting for a person" in done.stderr, done.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in done.stderr, done.stderr[-3000:]
     _steer(world)
     status = _spine_resume(world)
     assert status == "done", (world.run / ".refactory/spine-status.json").read_text()
@@ -1372,7 +1372,7 @@ def _correction_spine(world: World) -> None:
     first = world.call([REFACTORY, "ceo", "complex_test/correction", *knobs, "--workdir", str(world.run),
                         "--headless", "--omit-steering"])
     assert first.returncode != 0 and _spine_status(world) == "refused", first.stderr[-3000:]
-    assert "gate_strategy is waiting for a person" in first.stderr, first.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in first.stderr, first.stderr[-3000:]
     _steer(world)
     assert _spine_resume(world) == "refused"
     _stray_and_send_back(world)

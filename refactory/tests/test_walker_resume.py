@@ -98,7 +98,7 @@ def test_an_acknowledged_failure_sets_aside_what_it_cannot_vouch_for_and_goes_on
     (run / stray).write_text("half written\n")
     capsys.readouterr()
     assert _resume(run, "--acknowledge-failure") == 2, "it went on, to the gate it had not been answered at"
-    assert "gate_strategy is waiting for a person" in capsys.readouterr().err
+    assert "Waiting for your approval of the plan:" in capsys.readouterr().err
     [manifest] = (run / ".refactory/set-aside").glob("*/manifest.json")
     moved = json.loads(manifest.read_text())
     assert moved["checkpoint_status_before"] == "failed"
@@ -129,7 +129,7 @@ def test_a_node_whose_outcome_is_unknown_resumes_once_acknowledged(tmp_path, mon
     assert _resume(run) == 2
     assert "last node outcome is unknown" in capsys.readouterr().err
     assert _resume(run, "--acknowledge-failure") == 2
-    assert "gate_strategy is waiting for a person" in capsys.readouterr().err
+    assert "Waiting for your approval of the plan:" in capsys.readouterr().err
 
 
 def test_a_dispatched_workers_unknown_outcome_is_set_aside_first(tmp_path, monkeypatch, capsys):
@@ -143,7 +143,7 @@ def test_a_dispatched_workers_unknown_outcome_is_set_aside_first(tmp_path, monke
             f"python -m refactory_dsh.design --resume {run} --acknowledge-failure") in capsys.readouterr().err
     assert _resume(run, "--acknowledge-failure") == 2
     assert not marker.exists()
-    assert "gate_strategy is waiting for a person" in capsys.readouterr().err
+    assert "Waiting for your approval of the plan:" in capsys.readouterr().err
 
 
 def test_a_changed_input_is_refused_as_the_spine_refuses_it(tmp_path, monkeypatch, capsys):
