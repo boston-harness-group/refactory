@@ -466,13 +466,17 @@ def _landlock_restrict_grants(root: Path, launcher: str) -> str:
 
 def _grant_dir_entries(directory: Path, home: Path, cred_set: set[str],
                        grants: list[str]) -> None:
-    """Add entries of ``directory`` to ``grants``, skipping credential subdirs."""
+    """Add entries of ``directory`` to ``grants``, skipping credential paths
+    and recursing into directories that are ancestors of deeper credentials."""
     try:
         for entry in sorted(directory.iterdir()):
             rel = str(entry.relative_to(home))
             if rel in cred_set:
                 continue
-            grants.append(str(entry))
+            if entry.is_dir() and any(c.startswith(rel + "/") for c in cred_set):
+                _grant_dir_entries(entry, home, cred_set, grants)
+            else:
+                grants.append(str(entry))
     except OSError:
         pass
 

@@ -1499,6 +1499,45 @@ def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path,
     assert ".ssh" not in grants_field, "credentials must not appear in grants"
 
 
+def test_deep_credential_paths_excluded_from_grants(tmp_path):
+    """Every CREDENTIALS entry with a slash is excluded from grants even when it
+    sits deeper than one level below HOME. A sibling file stays readable.
+
+    Mutation: remove the ancestor recursion in _grant_dir_entries →
+    .config/git is granted whole, exposing .config/git/credentials."""
+    home = tmp_path / "fakehome"
+    home.mkdir()
+    deep_creds = [c for c in run_confine.CREDENTIALS if "/" in c]
+    for cred in deep_creds:
+        (home / cred).parent.mkdir(parents=True, exist_ok=True)
+        (home / cred).write_text("secret\n")
+    (home / ".config" / "git" / "config").write_text("[user]\n")
+    (home / ".cache" / "huggingface" / "model.bin").write_text("data\n")
+    (home / ".local" / "share" / "icons").mkdir(parents=True, exist_ok=True)
+    (home / ".local" / "share" / "icons" / "app.png").write_text("img\n")
+
+    cred_set = set(run_confine.CREDENTIALS)
+    grants: list[str] = []
+    for entry in sorted(home.iterdir()):
+        rel = str(entry.relative_to(home))
+        if rel in cred_set:
+            continue
+        if entry.is_dir() and any(c.split("/", 1)[0] == rel for c in cred_set if "/" in c):
+            run_confine._grant_dir_entries(entry, home, cred_set, grants)
+        else:
+            grants.append(str(entry))
+
+    grants_text = "\n".join(grants)
+    for cred in deep_creds:
+        cred_path = str(home / cred)
+        assert cred_path not in grants, f"credential {cred} leaked into grants"
+        parent = str((home / cred).parent)
+        assert parent not in grants, f"ancestor {parent} of {cred} granted whole"
+    assert str(home / ".config" / "git" / "config") in grants, "sibling .config/git/config missing"
+    assert str(home / ".cache" / "huggingface" / "model.bin") in grants, "sibling model.bin missing"
+    assert str(home / ".local" / "share" / "icons") in grants, "sibling icons dir missing"
+
+
 def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsys):
     """With the landlock-restrict fallback, apply() sets confine=True (not False as before),
     so DSH's workspace-write policy and the run fence remain active.
