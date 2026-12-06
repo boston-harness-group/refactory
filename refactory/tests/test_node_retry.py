@@ -448,7 +448,7 @@ class _Slow:
         self.seconds, self.calls = seconds, 0
         self._clock = clock
 
-    def complete(self, prompt, *, system="", workdir=None):
+    def complete(self, prompt, *, system="", workdir=None, **_kw):
         self.calls += 1
         if self._clock is not None:
             self._clock.advance(self.seconds)

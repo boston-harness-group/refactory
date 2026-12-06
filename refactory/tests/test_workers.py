@@ -905,7 +905,7 @@ class _TimesOutFor:
     def for_node(self, node, role='worker'):
         return _TimesOutFor(self.slow, node)
 
-    def complete(self, prompt, *, system='', workdir=None):
+    def complete(self, prompt, *, system='', workdir=None, **_kw):
         if self.node == self.slow:
             raise RuntimeError('model completion timed out after 1s; requested runtime shutdown; not retried')
         return 'ok'
