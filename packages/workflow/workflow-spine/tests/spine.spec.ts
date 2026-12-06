@@ -271,19 +271,19 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     // presize_scale is not optional: it never fails (it sizes full instead).
     expect(() => s.complete('presize_scale', { failed: true })).toThrow(/is not optional/)
     s.complete('presize_scale')
-    expect(ids(s)).toEqual(['research_director'])
+    expect(ids(s)).toEqual(['prepare_research'])
   })
 
-  it('a lean research is widened once: widen_research reloops to research_director, then proceeds to route_strategy', () => {
+  it('a lean research is widened once: widen_research reloops to prepare_research, then proceeds to route_strategy', () => {
     const s = new Spine(graph)
     expect(spineEdges(graph, 'classify_scale')).toEqual([['widen_research', '']])
     expect(spineEdges(graph, 'widen_research')).toEqual(
-      [['research_director', 'reloop'], ['route_strategy', 'proceed']])
+      [['prepare_research', 'reloop'], ['route_strategy', 'proceed']])
     advance(s, 'widen_research', 'proceed')
     s.verdict('widen_research', 'reloop', 'research ran lean but its footprint shows cross-cutting impact')
-    expect(ids(s)).toEqual(['research_director'])
+    expect(ids(s)).toEqual(['prepare_research'])
     const second = advance(s, 'widen_research', 'proceed')
-    expect(second).toEqual(['research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'gate_pitfalls', 'classify_scale'])
+    expect(second).toEqual(['prepare_research', 'research_director', 'record_findings', 'gate_research', 'record_pitfalls', 'gate_pitfalls', 'classify_scale'])
     s.verdict('widen_research', 'proceed')
     expect(ids(s)).toEqual(['route_strategy'])
   })

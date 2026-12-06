@@ -62,7 +62,7 @@ describe('reloop scope routing', () => {
     }
   })
 
-  it('research reloop goes back to research_director', () => {
+  it('research reloop goes back to prepare_research', () => {
     const shape = designGraphResearchReloop
     const runs = seededOrders(shape, 42, 10)
     for (const result of runs) {
@@ -71,7 +71,7 @@ describe('reloop scope routing', () => {
       checkNoDueDrop(result)
       checkDoneAndEnds(result, shape)
       const order = result.completedOrder
-      // After gate_strategy reloops, scope_reloop routes to research_director,
+      // After gate_strategy reloops, scope_reloop routes to prepare_research,
       // which re-runs the full research chain before strategy and design.
       const first = order.indexOf('gate_strategy')
       const second = order.indexOf('gate_strategy', first + 1)
@@ -79,7 +79,7 @@ describe('reloop scope routing', () => {
       const between = order.slice(first + 1, second)
       expect(between[0]).toBe('classify_reloop')
       expect(between[1]).toBe('scope_reloop')
-      expect(between[2]).toBe('research_director')
+      expect(between[2]).toBe('prepare_research')
       expect(between).toContain('record_findings')
       expect(between).toContain('gate_research')
       expect(between).toContain('design')

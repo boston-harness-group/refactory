@@ -320,9 +320,9 @@ export const designGraph: ShapeEntry = {
   name: 'designGraph',
   graph: designFixture,
   directors: {}, dataPasses: {},
-  // Research: gate_research, widen_research (lean→full, back to research_director),
+  // Research: gate_research, widen_research (lean→full, back to prepare_research),
   // gate_design_review (no Changes). gate_strategy is NOT relooped here: its reloop
-  // invalidates the research chain via scope_reloop→research_director, and the
+  // invalidates the research chain via scope_reloop→prepare_research, and the
   // approach path leaves those nodes unfinished. The gate_strategy reloop is covered
   // by reloop-scope.spec (designGraphDocumentReloop / designGraphApproachReloop).
   // Build: prepare_check, gate_check, gate_judges.
@@ -375,7 +375,7 @@ export const designGraphApproachReloop: ShapeEntry = {
   fixedVerdicts: { ...designGraphRefineLight.fixedVerdicts, scope_reloop: 'approach' },
 }
 
-/** Research reloop: scope_reloop routes to research_director, re-running research. */
+/** Research reloop: scope_reloop routes to prepare_research, re-running research. */
 export const designGraphResearchReloop: ShapeEntry = {
   ...designGraphRefineLight,
   name: 'designGraphResearchReloop',
