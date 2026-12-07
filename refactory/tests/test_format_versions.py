@@ -39,6 +39,11 @@ def test_non_int_version_refused():
         check_schema_version({"schema_version": "2"}, current=1, origin="test")
 
 
+def test_bool_version_refused():
+    with pytest.raises(ValueError, match="not supported"):
+        check_schema_version({"schema_version": True}, current=1, origin="test")
+
+
 # ── parts manifest ─────────────────────────────────────────────────────────
 
 def test_manifest_writes_schema_version(tmp_path):
@@ -143,26 +148,48 @@ def test_workers_config_newer_version_refused(tmp_path, monkeypatch):
 
 # ── run record ─────────────────────────────────────────────────────────────
 
-def test_run_record_writes_schema_version():
+def test_run_record_writes_schema_version(tmp_path):
+    """The run record in a finished report.json carries schema_version."""
+    from refactory_dsh.loop import Loop, LoopConfig
     from refactory_dsh.loop.report import RUN_RECORD_SCHEMA_VERSION
-    assert RUN_RECORD_SCHEMA_VERSION == 1
+
+    root = tmp_path / "run"
+    report = Loop(
+        "circle_packing/adaptive",
+        LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                   runs_root=root),
+        project=Path("."),
+    ).run()
+    record = report["run_record"]
+    assert record["schema_version"] == RUN_RECORD_SCHEMA_VERSION
 
 
 # ── resume: parsimony special case preserved ───────────────────────────────
 
-def test_resume_parsimony_error_message():
-    """The parsimony-key special case in resume still gives its specific message."""
-    # We test the branch directly: when context_hash differs and parsimony was in
-    # the old settings but not the new, the specific message fires.
-    old_snapshot = {"context_hash": "old", "settings": {"parsimony": 0.1}}
-    new_snapshot = {"context_hash": "new", "settings": {}}
+def test_resume_refuses_parsimony_run(tmp_path):
+    """Resuming a run whose snapshot has parsimony raises the specific message."""
+    from refactory_dsh import profiles
+    from refactory_dsh.loop import Loop, LoopConfig
+    from refactory_dsh.loop.config import LoopError
 
-    if old_snapshot.get("context_hash") != new_snapshot.get("context_hash"):
-        old_settings = old_snapshot.get("settings") or {}
-        if "parsimony" in old_settings and "parsimony" not in (new_snapshot.get("settings") or {}):
-            matched = True
-        else:
-            matched = False
-    else:
-        matched = False
-    assert matched, "parsimony special case should fire when parsimony is in old but not new"
+    root = tmp_path / "run"
+    Loop(
+        "circle_packing/adaptive",
+        LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                   runs_root=root),
+        project=Path("."),
+    ).run()
+
+    snapshot_path = root / profiles.SNAPSHOT
+    snapshot = json.loads(snapshot_path.read_text())
+    snapshot["settings"]["parsimony"] = 0.1
+    snapshot["context_hash"] = "stale-hash-to-force-mismatch"
+    snapshot_path.write_text(json.dumps(snapshot))
+
+    with pytest.raises(LoopError, match="size penalty"):
+        Loop(
+            "circle_packing/adaptive",
+            LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                       runs_root=root, resume=True),
+            project=Path("."),
+        ).run()

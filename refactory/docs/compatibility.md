@@ -31,9 +31,9 @@ are ignored.
 **Workers config.** Older file: read as is. Newer file: refused. Unknown
 routing fields: refused with a message.
 
-**Run record.** Written once per completed run inside `report.json`. Older
-record (no `schema_version`): read as version 1. Newer record: refused by
-any tool that checks it.
+**Run record.** Written once per completed run inside `report.json`. No
+reader validates the version today; the field is recorded for future
+readers that will need to distinguish record layouts.
 
 ## Internal formats
 

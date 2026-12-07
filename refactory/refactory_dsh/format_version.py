@@ -10,7 +10,7 @@ def check_schema_version(data: dict, *, current: int, origin: str) -> None:
     A version *newer* than ``current`` tells the caller to upgrade.
     """
     version = data.get("schema_version", 1)
-    if not isinstance(version, int) or version > current:
+    if not isinstance(version, int) or isinstance(version, bool) or version > current:
         raise ValueError(
             f"{origin}: schema_version {version!r} is not supported "
             f"(this refactory reads up to version {current}); "
