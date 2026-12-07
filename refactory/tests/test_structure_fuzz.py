@@ -1852,23 +1852,64 @@ def test_short_secret_in_step_output_not_flagged(tmp_path):
 def test_short_secret_cross_instance_not_flagged(tmp_path):
     """A gold label for one item that is a visible choice in another item must not be
     flagged. Regression test for the false positive that broke livemath_skill_graph."""
-    # Item 0: choices A, B, C, D — gold label is "B" (not unique across instances)
-    dir_0 = tmp_path / "node" / "pass_0" / "item_q0"
-    dir_0.mkdir(parents=True)
-    (dir_0 / "current_item.json").write_text(json.dumps({
-        "id": "q0", "question": "Q0",
-        "choices": [{"label": "A"}, {"label": "B"}, {"label": "C"}, {"label": "D"}],
-    }))
-    # Item 1: choices A, B — gold label is "D" (unique to item 1's grader fields,
-    # but "D" is a visible choice in item 0)
-    dir_1 = tmp_path / "node" / "pass_0" / "item_q1"
-    dir_1.mkdir(parents=True)
-    (dir_1 / "current_item.json").write_text(json.dumps({
-        "id": "q1", "question": "Q1",
-        "choices": [{"label": "A"}, {"label": "B"}],
-    }))
-    # "D" is visible in item 0, so grader_short_secrets should NOT include it.
-    # Pass an empty set: the cross-instance filtering happens in grader_short_secrets.
-    violations = sf.check_grader(set(), {"correct_label"}, tmp_path, None,
-                                 short_secrets=set())
-    assert not violations, f"false positive across instances: {violations}"
+    from refactory_dsh import task as task_module
+    from refactory_dsh.task import grader_short_secrets
+
+    class CrossInstanceTask(task_module.Task):
+        name = "_cross_instance_probe"
+        grader_fields = ("correct_label",)
+
+        def instances(self):
+            return [
+                task_module.TaskInstance(id="q0", metadata={
+                    "question": "Q0",
+                    "choices": [{"label": "A"}, {"label": "B"},
+                                {"label": "C"}, {"label": "D"}],
+                    "correct_label": "B",
+                }),
+                task_module.TaskInstance(id="q1", metadata={
+                    "question": "Q1",
+                    "choices": [{"label": "A"}, {"label": "B"}],
+                    "correct_label": "D",
+                }),
+            ]
+
+        def verify(self, instance, workspace, **kw):
+            return task_module.VerifyResult(passed=True, score=1.0)
+
+    task_module.register_task("_cross_instance_probe", CrossInstanceTask)
+    try:
+        state = {"graph": {
+            "start": "data",
+            "nodes": {
+                "data": {"id": "data", "kind": "data",
+                         "task_ref": "_cross_instance_probe",
+                         "subgraph_entry": "work", "subgraph_exit": "work"},
+                "work": {"id": "work", "kind": "op", "call": "loop_ops:noop"},
+            },
+            "edges": [],
+        }}
+        short = grader_short_secrets(state)
+        assert "D" not in short, (
+            f'"D" is a visible choice in q0 and must not be flagged: {short}')
+        assert "B" not in short, (
+            f'"B" is both a visible choice and a gold label — must not be flagged: {short}')
+
+        dir_0 = tmp_path / "node" / "pass_0" / "item_q0"
+        dir_0.mkdir(parents=True)
+        (dir_0 / "current_item.json").write_text(json.dumps({
+            "id": "q0", "question": "Q0",
+            "choices": [{"label": "A"}, {"label": "B"},
+                        {"label": "C"}, {"label": "D"}],
+        }))
+        dir_1 = tmp_path / "node" / "pass_0" / "item_q1"
+        dir_1.mkdir(parents=True)
+        (dir_1 / "current_item.json").write_text(json.dumps({
+            "id": "q1", "question": "Q1",
+            "choices": [{"label": "A"}, {"label": "B"}],
+        }))
+        violations = sf.check_grader(set(), {"correct_label"}, tmp_path, None,
+                                     short_secrets=short)
+        assert not violations, f"false positive across instances: {violations}"
+    finally:
+        task_module.TASKS.pop("_cross_instance_probe", None)
