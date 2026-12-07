@@ -160,6 +160,10 @@ def cmd_ceo(args: argparse.Namespace) -> int:
     runs_a_mode = "/" in mode if mode else _names_a_mode(target)
     identifier, authoring = "", ""
     if not runs_a_mode:
+        if mode.endswith("_fast"):
+            print("refactory: fast modes were removed; use create, edit or design",
+                  file=sys.stderr)
+            return 2
         if mode == "" or mode == "design":
             identifier, authoring = AUTHORING["design"], "design"
         elif mode in AUTHORING:
@@ -206,15 +210,13 @@ def cmd_ceo(args: argparse.Namespace) -> int:
         return 2
 
     # An invalid package name stops the run before any model call.
-    if args.name and authoring.removesuffix("_fast") in ("create", "edit"):
+    if args.name and authoring in ("create", "edit"):
         from refactory_dsh.nn.package import check_name
 
         problem = check_name(args.name)
         if problem:
             print(f"refactory: {problem}", file=sys.stderr)
             return 2
-
-    authoring = authoring.removesuffix("_fast")
     check = str(args.check or "")
     if authoring == "design" and not check:
         print(
@@ -731,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("what", help="what you want, or <package>/<mode> to run")
     run_parser.add_argument(
         "--mode", default="",
-        help="design (the default), create, edit, their _fast variants, or <package>/<mode>",
+        help="design (the default), create, edit, or <package>/<mode>",
     )
     run_parser.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
     run_parser.add_argument(

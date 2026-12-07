@@ -108,7 +108,7 @@ def ending(workdir: Path) -> str:
 
 def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
                    facts: dict[str, Any], config: dict[str, Any]) -> list[str]:
-    """The ending of a run whose product is a package (create, edit, their fast variants)."""
+    """The ending of a run whose product is a package (create, edit)."""
     created = _json(workdir / "create.json") or (_fact(facts, "created") if isinstance(
         _fact(facts, "created"), dict) else {})
     name = str(facts.get("name") or created.get("package") or "")

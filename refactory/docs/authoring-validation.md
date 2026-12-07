@@ -100,7 +100,7 @@ or via a frozen field binding to `route.max_completion_tokens`. A binding to an
 unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` tuple
 are errors on new creates and warnings on edits (via `target_guard.warn`).
 
-In create and edit (not their fast variants, whose plan declares no inputs) the smoke
+In create and edit the smoke
 runs on the brief's samples: the plan lists, for each input, the sample the brief names
 (`samples` in the strategy), and a sample is kept only if the brief names it whole (not
 as part of a longer path or word). The person's `--sample` values win over them. The
@@ -283,7 +283,7 @@ named without its target (`refactory run --mode create`) is a mention, not a com
 declares (`--knob <name>=<value>`). A new package's README must show at least one
 `refactory run <package>/<mode>` command.
 
-The builder's prompt (create, edit and their fast variants) carries these as rules for
+The builder's prompt (create and edit) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
 review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
 directly and refuses to report done when it does not hold, with no proxy such as

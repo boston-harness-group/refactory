@@ -249,7 +249,7 @@ def test_refactory_project_still_names_the_project_for_a_run(tmp_path, monkeypat
 
 def test_the_readme_outline_states_how_to_run_it_and_where_results_land():
     """The builder's README outline (`create.README_OUTLINE`, in create's and edit's
-    builder prompts and their fast variants'): run from the project folder, the run folder
+    builder prompts): run from the project folder, the run folder
     its results land in, and a run command the CLI parses."""
 
     outline = create.README_OUTLINE

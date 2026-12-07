@@ -239,9 +239,9 @@ last is carried. The
 install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
 any an earlier create or edit recorded that the delivered code still holds.
 A package folder that is the root of your own git repository is not a workspace: its
-ops go to its `.origin.json`. Create, edit and their
-fast variants tell their builder to use the command when the `structure_via_operators`
-knob is on (off by default; off, the builder's prompt is as it was).
+ops go to its `.origin.json`. Create and edit tell their builder to use the command
+when the `structure_via_operators` knob is on (off by default; off, the builder's
+prompt is as it was).
 
 ## Use a mode
 
@@ -469,7 +469,7 @@ worktree and delivery flags, `--worker-backend`, `--effort`, `--setting-sources`
 | `--resume <dir>` | continue a stopped run; no other arguments needed, and any flag that would change the run is refused |
 | `--acknowledge-failure` | with `--resume`: go on from a failed boundary, or one whose last node's outcome is unknown, once you have inspected it; what it left that the run cannot vouch for is set aside first |
 | `--approve <gate>=<value>` | answer a user gate up front (repeatable); `--verdict` is an alias |
-| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` (design), `attempts` (create, edit), `repair_attempts` (the `_fast` modes) |
+| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` (design), `attempts` (create, edit) |
 
 The walker never waits at a gate, so it refuses `--timeout` and names `--max-elapsed-s`.
 An authoring run takes its brief as its intent, so both commands refuse `--intent` and

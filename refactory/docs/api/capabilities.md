@@ -8275,7 +8275,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "mode": {
       "default": "",
-      "description": "design (the default), create, edit, their _fast variants, or <package>/<mode>",
+      "description": "design (the default), create, edit, or <package>/<mode>",
       "flags": [
         "--mode"
       ],
@@ -8658,7 +8658,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "f7221d4a88fc9c2ba3c0f6491decbaecaf5ec9be1edb09509bd4897a09dc26f1"
+  "reviewed_schema": "ce50dc6e50c23b51028a90a4475541ad447d915bd8d3b375c1dd0ff557fa0985"
 }
 ```
 

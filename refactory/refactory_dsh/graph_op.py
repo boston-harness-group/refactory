@@ -1,6 +1,6 @@
 """``refactory graph-op``: one structural operator, applied to a package's mode as code.
 
-A builder (create's, edit's and their fast variants') or a person adds structure to a mode
+A builder (create's or edit's) or a person adds structure to a mode
 -- a judge with a send-back, a routing judge, a step, parallel steps, a fallback, a step per
 list element -- with the outer loop's own operators instead of writing the wiring itself:
 

@@ -419,8 +419,7 @@ What the two share, rather than each doing its own way:
   into the same `NAME=VALUE` knob list, model route and resource limits: the brief, the
   name and the check travel as knobs on both, not as the walker's task. `--verdict` is
   an alias of `--approve`, and `--attempts N` of the mode's attempts knob
-  (`check_attempts` for design, create and edit, `repair_attempts` for their `_fast`
-  variants). A flag a runtime cannot honour is refused with the
+  (`check_attempts` for design, `attempts` for create and edit). A flag a runtime cannot honour is refused with the
   equivalent named (the walker never waits at a gate, so it refuses `--timeout` and
   names `--max-elapsed-s`; an authoring run refuses `--intent` and `--source`), and a
   knob a mode does not declare is refused by name on both.

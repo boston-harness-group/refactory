@@ -49,8 +49,8 @@ INTERVAL_S = 2.0
 #: How often a heartbeat line prints for a step that keeps running, in seconds.
 HEARTBEAT_S = 60.0
 
-#: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design
-#: and their fast variants). A node not named here is a phase of its own.
+#: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design).
+#: A node not named here is a phase of its own.
 PHASES: dict[str, str] = {
     # The opening router decides whether research runs at all: setup, not the design.
     **dict.fromkeys(("prepare", "route_refine_design"), "setup"),

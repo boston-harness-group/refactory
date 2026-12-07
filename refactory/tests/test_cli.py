@@ -956,6 +956,20 @@ def test_graph_control_is_readable_by_default_and_json_behind_flag(tmp_path):
         assert payload.get(key) == console_payload.get(key), f"--json and console disagree on {key}"
 
 
+# ── fast-mode refusal ─────────────────────────────────────────────────────
+
+
+def test_fast_mode_is_refused(monkeypatch, capsys):
+    """``refactory run --mode create_fast`` exits 2 with a plain refusal."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main(["run", "build it", "--mode", "create_fast", "--name", "x"])
+    assert code == 2
+    assert seen == []
+    captured = capsys.readouterr()
+    assert "fast modes were removed" in captured.err
+
+
 # ── empty-brief refusal ───────────────────────────────────────────────────
 
 

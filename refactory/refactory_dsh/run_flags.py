@@ -224,7 +224,7 @@ def refusal(args: argparse.Namespace, mode_id: str | None, *, runtime: str, labe
 
     ``mode_id`` is the authoring mode the run starts, or ``None`` for a mode run by name
     (`refactory run <package>/<mode>`), whose knobs the mode itself checks. ``label`` is
-    how the message names the mode (`--mode create`, `--fast`). The same flags give the
+    how the message names the mode (`--mode create`). The same flags give the
     same message on either runtime, except where a runtime cannot honour one.
     """
     located = _located(args)
