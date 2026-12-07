@@ -116,6 +116,8 @@ STAGE_SAYS = {
     "platform": ("the mode reported a false success on one of the platform's own cases: "
                  "its input's code crashing, an unrelated failing test, or its own result "
                  "run again"),
+    "authored": ("the tool's result differs from the person's expected answers beside "
+                 "the sample"),
 }
 
 
@@ -720,8 +722,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
                 described=about, only=only, check_input=False, agent_nodes=agent_nodes)
         if advice and authored:
-            # The success author's cases (C55, advisory), once its cases are ready: never a
-            # fix-up, a warning and a receipt for the person.
+            # The success author's cases (C55), once its cases are ready: synthetic cases
+            # are advisory; expected-answer cases (the brief's own answers) are a fix-up.
             jobs["authored"] = lambda: success_author.run_cases(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes)

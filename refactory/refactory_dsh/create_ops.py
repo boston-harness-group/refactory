@@ -3442,8 +3442,14 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, reach_scan
+    from refactory_dsh import hygiene, input_probe, reach_scan, success_author
 
+    if isinstance(exc, success_author.ExpectedAnswerFinding):
+        detail = str(exc)
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        return "repair", detail
     if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
                         hygiene.Finding, input_guard.InputCopyChanged,
                         reach_scan.ReachedOutside, input_probe.ProbeFinding)):
