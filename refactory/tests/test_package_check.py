@@ -1920,3 +1920,26 @@ def test_uv_failure_shows_full_tail_not_last_line(tmp_path, project, monkeypatch
         f"expected full uv panic tail in problems, got: {problems}")
     assert "RUST_BACKTRACE=1" in full, "expected last line too"
     assert "thread 'main' panicked" in full, "expected first line of tail"
+
+
+def test_self_check_includes_advice_stages(tmp_path, project, plates, monkeypatch):
+    """D2 W14: the platform's self-check skipped authored/platform stages
+    (advice=False), so a /tmp-reach finding from an authored case was only
+    caught by the check beside reviews, costing two extra review-round
+    send-backs.  The self-check must pass advice=True so those stages run.
+
+    Mutation guard: changing advice=True back to advice=not self_check makes
+    this fail — the self-check would pass advice=False."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    captured = []
+    real = package_check._run_stages
+
+    def spy(*args, **kwargs):
+        captured.append(kwargs.get("advice"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(package_check, "_run_stages", spy)
+    result = package_check.check(ctx, attempt="a0" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert captured == [True], (
+        f"self-check must pass advice=True to _run_stages; got {captured}")

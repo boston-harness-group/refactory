@@ -103,7 +103,8 @@ REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversari
 #: What the self-check is, in its record.
 SELF_CHECK_SAYS = ("the package check: its structure, then one sample as a fail-fast gate, "
                    "then the mode run on the brief's samples, with its input empty, on its "
-                   "adversarial cases and with its input scripts probed, at once")
+                   "adversarial cases, with its input scripts probed, with the success "
+                   "author's cases and the platform's own cases, at once")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
@@ -555,7 +556,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         os.environ[_secrets.DUMMY_ENV] = "1"
     try:
         stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                      kept=kept, advice=not self_check)
+                                      kept=kept, advice=True)
     finally:
         if _had_dummy is None:
             os.environ.pop(_secrets.DUMMY_ENV, None)
