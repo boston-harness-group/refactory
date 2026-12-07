@@ -455,8 +455,7 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
                       evaluator: str = "", output_kind: str = "", success_condition: str = "") -> None:
     """Add verifier and gate_verification nodes for custom wiring (fix_pack).
 
-    Full-mode and fast-mode graphs add the verifier directly to the review fork;
-    only the custom form (``check_node`` and ``proceed_target`` required) remains::
+    The custom form (``check_node`` and ``proceed_target`` required)::
 
       check_node →(proceed) [verification_inputs →] verifier → gate_verification →(proceed) proceed_target
 

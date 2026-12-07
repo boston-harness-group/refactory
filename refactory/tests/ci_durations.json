@@ -215,7 +215,6 @@
  "test_failfast.py": 11.9,
  "test_fallback_op.py": 237.3,
  "test_fast_cli.py": 0.1,
- "test_fast_modes.py": 22.4,
  "test_fast_worker_admission.py": 2.2,
  "test_feedback_refill.py": 0.3,
  "test_field_bindings.py": 9.6,

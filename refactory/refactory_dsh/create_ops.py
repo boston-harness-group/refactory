@@ -200,8 +200,7 @@ which writes the report file `name`, from the report operation; add
 `verification.wire_verification(graph, check_node=..., proceed_target=..., output_kind=...,
 success_condition=...)`, with the plan's `output` kind and success condition, after
 the check and report edges are connected, to add the design-blind verifier between
-the check gate and the proceed target.  Full-mode and fast-mode graphs add the
-verifier directly to the review fork; only this custom form is used by packages.
+the check gate and the proceed target.  This custom form is used by packages.
 `refactory_packages.fix_pack` is a complete example. `target` may be a git repository or a
 plain folder: `repo_change.locate` clones a repository (with the person's uncommitted and
 untracked changes committed on top) or snapshots a plain folder into the run, never writes

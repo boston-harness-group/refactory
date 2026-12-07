@@ -982,7 +982,7 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
 #: there: the check's own (``smoke``, ``empty-input``, ``adversarial``), the review round (``reviews``: the three reviews, the
 #: verifier and the early asks judge, opened by ``prepare_check`` and closed by
 #: ``gate_check``), and the judging after it (``judging``: the probe rerun, the QA judge and
-#: the overwatch, opened by ``gate_check`` and closed by ``gate_judges``); a fast mode's focused QA has a ``reviews`` window too. Each is what
+#: the overwatch, opened by ``gate_check`` and closed by ``gate_judges``). Each is what
 #: its step is told, for the builder.
 WINDOWS = {
     "smoke": "the smoke run",

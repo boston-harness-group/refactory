@@ -1,9 +1,9 @@
 """Fail-fast targeted pre-pass, stuck detection, and convergence history helpers.
 
-Shared by ``check_artifact`` (design mode) and ``focused_check`` (fast mode)
-so that the logic is not duplicated across two entry points. Design mode's
-``prepare_check`` runs the same pre-pass as its self-check (b41a): given a
-selection, it runs those tests in chunks within a time limit.
+Shared by ``check_artifact`` and ``focused_check`` so that the logic is not
+duplicated across two entry points. Design mode's ``prepare_check`` runs the
+same pre-pass as its self-check (b41a): given a selection, it runs those tests
+in chunks within a time limit.
 """
 
 from __future__ import annotations

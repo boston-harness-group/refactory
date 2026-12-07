@@ -426,8 +426,7 @@ coder. Full modes share an overall attempt cap across admission, runtime and
 review failure; within that cap, check failures and review reloops are counted
 separately (`check_attempts_used` against `check_attempts`,
 `review_attempts_used` against `review_attempts`), so a review reloop does not
-consume a check attempt. Fast modes use their existing total repair allowance
-but record which kind (`check_repairs_used`, `review_repairs_used`) spent it.
+consume a check attempt.
 Missing tools/credentials, cancellation, uncertain worker outcomes/timeouts and
 resource exhaustion stop with their actual outcome. The artifact and evidence
 remain for explicit unblock/recovery; repeating code generation cannot install an

@@ -77,8 +77,8 @@ def test_named_test_always_charged():
     assert jr.reasons["tests/test_a.py::test_x"] == "named-test"
 
 
-def test_touched_file_charged_fast_mode():
-    """A failure whose test file is in changed_files is charged in fast mode."""
+def test_touched_file_charged_without_named_text():
+    """A failure whose test file is in changed_files is charged when there is no named_text."""
     jr = judge_failures(
         {"tests/test_a.py::test_x"}, set(),
         changed_files=["tests/test_a.py"],

@@ -1,9 +1,8 @@
 """Integration tests for fail-fast targeted pre-pass and stuck detection.
 
-Each test is parametrized for design and fast modes.  The mock boundary is
-``repo_change.run_check``; everything above (pre-pass logic, digest parsing,
-record writing, history management, stuck detection, verdict construction)
-runs for real.
+The mock boundary is ``repo_change.run_check``; everything above (pre-pass
+logic, digest parsing, record writing, history management, stuck detection,
+verdict construction) runs for real.
 """
 
 from __future__ import annotations

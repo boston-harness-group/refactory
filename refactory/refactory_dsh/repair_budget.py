@@ -34,12 +34,6 @@ ROUNDS_USED_FACT = "repair_rounds_used"
 #: Default hard cap for full modes.
 FULL_CAP_DEFAULT = 5
 
-#: Default base limit for fast modes (the ``repair_attempts`` knob's default).
-FAST_BASE_DEFAULT = 2
-
-#: Maximum rounds fast modes may reach while making progress.
-FAST_CAP_DEFAULT = 4
-
 
 def rounds_used(facts: dict[str, Any]) -> int:
     """How many repair rounds have been used."""

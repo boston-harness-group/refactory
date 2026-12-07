@@ -1165,7 +1165,7 @@ def judge_failures(
                 reasons[failure] = "named-test"
                 continue
         else:
-            # Fast mode: check if any part appears in brief_text + design_text
+            # No named-test file: check if any part appears in brief_text + design_text
             if any(part.lower() in search_text for part in _test_name_parts(failure)):
                 charged.add(failure)
                 reasons[failure] = "named-test"
@@ -1174,7 +1174,7 @@ def judge_failures(
         # Step 2: A failure in a test file the change touched. A base match (whole run,
         # per step or targeted) excuses it only when both sides' failure signatures are
         # available and equal; otherwise the change may have broken it differently, so
-        # it is charged. Fast modes also charge one the base does not fail at all.
+        # it is charged.
         test_file = _test_file(failure)
         if test_file and changed_set and any(
                 path == test_file or path.endswith("/" + test_file) for path in changed_set):
@@ -4035,7 +4035,7 @@ def filter_check(
     ``guardedness`` is passed in (correction 2: computed once per attempt,
     reused here rather than recomputed). ``named_text`` selects design mode's rule
     (`design_comparison`, the same one its self-check uses); without it, the
-    three-condition rule (`compare_failures`) the fast modes use.
+    three-condition rule (`compare_failures`).
     """
     found = worktree.recorded(ctx.workdir)
     if found is None:

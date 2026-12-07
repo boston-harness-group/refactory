@@ -41,8 +41,8 @@ def configuration_fingerprints(root: Path, identifier: str, project: Path) -> di
     source = inspect.getsourcefile(mode)
     if source:
         paths.append(Path(source))
-    # Packages may name library ops instead of containing their implementation
-    # (the default fast modes do). Pin those executable modules as well.
+    # Packages may name library ops instead of containing their implementation.
+    # Pin those executable modules as well.
     for module in manifest.ops:
         spec = importlib.util.find_spec(module)
         if spec is None or not spec.origin or not Path(spec.origin).is_file():

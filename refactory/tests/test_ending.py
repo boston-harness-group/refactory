@@ -410,6 +410,11 @@ def test_run_warnings_no_node_id_or_advisory(tmp_path):
      "network error stopped the run"),
     ("invalid_grant: google oauth token refresh failed",
      "the Google key was refused"),
+    # env var named in key-refused messages
+    ("API Error: 401 Unauthorized (deepseek, request_id: req-001)",
+     "Set DEEPSEEK_API_KEY to a valid key"),
+    ("authentication_error: invalid x-api-key (anthropic)",
+     "Set ANTHROPIC_API_KEY to a valid key"),
 ])
 def test_provider_error_is_plain_language(tmp_path, error, expect):
     """Each provider failure class reaches the person as a plain-language line

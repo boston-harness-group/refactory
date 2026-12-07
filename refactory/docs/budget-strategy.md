@@ -50,9 +50,8 @@ used 29,341 tokens before handback crossed the limit. The runtime never complete
 the gate/report, so that file is partial evidence, not a completed run. A fixed
 1,000-token validation reserve was not a meaningful estimate of this QA stage.
 
-See the [release outcomes](../../docs/archive/refactory-docs/release-validation-20260926.md#fast-mode-outcomes) for
-all six attempts and their limits. They do not establish a successful minimum
-allocation or prove that more tokens would produce a good result.
+See the [release outcomes](../../docs/archive/refactory-docs/release-validation-20260926.md#fast-mode-outcomes)
+for the September 2026 attempts and their limits (fast modes have since been removed).
 
 ## Separate the controls
 
@@ -127,7 +126,8 @@ structural repair and no measured regression. Native Create failed after one
 repair on a framework API example import defect. After that example was corrected,
 native Create completed at 655,160 tokens in 99.89 seconds with no repair. All six
 CLI/native paths now have positive completion evidence; the earlier failures
-remain in the [validation record](../../docs/archive/refactory-docs/release-validation-20260926.md#fast-mode-outcomes).
+remain in the [validation record](../../docs/archive/refactory-docs/release-validation-20260926.md#fast-mode-outcomes)
+(fast modes have since been removed).
 
 Node orientation and focused prompts define each worker's task; they do not cap
 cumulative context processing or guarantee efficient tool use. A file appearing

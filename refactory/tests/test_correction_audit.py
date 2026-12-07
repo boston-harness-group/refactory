@@ -420,7 +420,7 @@ def test_correction_audit_scripted_design_run(tmp_path):
     assert isinstance(audit_data, list) and len(audit_data) > 0
 
 
-def test_correction_audit_scripted_design_fast_run(tmp_path):
+def test_correction_audit_scripted_design_run(tmp_path):
     """Items 1-3 integration: exercises the path with a real git_repo target.
 
     Uses the same three correction scenarios as the design run test,

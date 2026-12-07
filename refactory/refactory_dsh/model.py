@@ -503,6 +503,13 @@ SETUP_FAILURE_MARKERS = (
     "prompt is too long",
     # Claude Code with no login (no Vertex/API env): every session is refused the same way.
     "not logged in",
+    # Account-level billing failures (DeepSeek 402, OpenAI quota, etc.): persistent,
+    # the next session fails the same way until the account is topped up.
+    "insufficient balance",
+    "insufficient_quota",
+    "exceeded your current quota",
+    "out of credit",
+    "payment required",
 )
 
 

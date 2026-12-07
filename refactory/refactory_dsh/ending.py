@@ -428,8 +428,18 @@ def _provider_error(error: str) -> str | None:
 
     lowered = error.lower()
 
-    # ── provider name, when the error names one ──
+    # ── provider name and key variable, when the error names one ──
+    _KEY_VARS = {
+        "DeepSeek": "DEEPSEEK_API_KEY",
+        "Anthropic": "ANTHROPIC_API_KEY",
+        "OpenAI": "OPENAI_API_KEY",
+        "Google": "GOOGLE_API_KEY",
+        "OpenRouter": "OPENROUTER_API_KEY",
+        "Fireworks": "FIREWORKS_API_KEY",
+        "Together": "TOGETHER_API_KEY",
+    }
     provider = "model provider"
+    key_var = ""
     for name, markers in (
         ("DeepSeek", ("deepseek",)),
         ("Anthropic", ("anthropic", "claude")),
@@ -441,6 +451,7 @@ def _provider_error(error: str) -> str | None:
     ):
         if any(m in lowered for m in markers):
             provider = name
+            key_var = _KEY_VARS.get(name, "")
             break
 
     # ── quota / out of credit ──
@@ -450,7 +461,7 @@ def _provider_error(error: str) -> str | None:
         "insufficient_quota", "budget",
     )):
         return (f"your {provider} account is out of credit or over its quota. "
-                "Top it up, then continue the run")
+                "Top up the account, then continue the run")
     # ── bad or missing key ──
     if any(phrase in lowered for phrase in (
         "invalid api key", "invalid x-api-key", "invalid_api_key",
@@ -458,8 +469,8 @@ def _provider_error(error: str) -> str | None:
         "permission_error", "invalid_grant", "invalid_client",
         "forbidden", "not logged in",
     )):
-        return (f"the {provider} key was refused. "
-                "Check that the key is valid and has the right permissions")
+        fix = f"set {key_var} to a valid key" if key_var else "check that the key is valid"
+        return f"the {provider} key was refused. " + fix.capitalize()
     # ── rate limit ──
     if "rate limit" in lowered or "rate_limit" in lowered or re.search(r'(?<!\d)429(?!\d)', lowered):
         return (f"the {provider} API is rate-limiting this account. "

@@ -3311,6 +3311,7 @@ def _gate_check(ctx: Any) -> Any:
         label = str(decided.get("verdict") or "")
         if label == "proceed" and not damaged:
             return "proceed"
+        # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
         return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)

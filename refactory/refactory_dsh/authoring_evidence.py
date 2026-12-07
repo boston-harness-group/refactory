@@ -214,14 +214,6 @@ QA_DIRECTOR_REVIEW_CONTEXT = FULL_REVIEW_CONTEXT.replace(
     "Run the built mode as your QA instructions require. ",
 )
 
-#: Fast-mode variant for focused_qa: same replacement on REVIEW_CONTEXT
-#: (which uses {{repair_feedback}} instead of {{validation}}).
-QA_DIRECTOR_FAST_REVIEW_CONTEXT = REVIEW_CONTEXT.replace(
-    "do not repeat a full model/Task feed. "
-    "Use targeted spot checks only for a concrete uncovered requirement. ",
-    "Run the built mode as your QA instructions require. ",
-)
-
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
     "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" "
