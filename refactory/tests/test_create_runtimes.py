@@ -192,8 +192,14 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
 def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
-    _diag = [l for l in world.done.stderr.splitlines() if "refactory:" in l and ("gate_check" in l or "_reusable" in l or "check_beside" in l)]
-    assert nodes.count("emit") == 1, f"emit={nodes.count('emit')} nodes={nodes}\ndiag:\n" + "\n".join(_diag[-20:])
+    _diag_lines = [l for l in world.done.stderr.splitlines() if "refactory:" in l and ("gate_check" in l or "_reusable" in l or "check_beside" in l)]
+    _diag_file = world.run / ".refactory" / "gate-check-diag.log"
+    _diag_from_file = _diag_file.read_text().strip().splitlines() if _diag_file.exists() else ["(no diag file)"]
+    assert nodes.count("emit") == 1, (
+        f"emit={nodes.count('emit')} nodes={nodes}\n"
+        f"stderr diag:\n" + "\n".join(_diag_lines[-20:]) + "\n"
+        f"file diag:\n" + "\n".join(_diag_from_file[-30:])
+    )
     for reviewer in ("code_reviewer", "qa_director", "overwatch"):
         assert nodes.count(reviewer) == 1, (reviewer, nodes)
     # The builder worked in its workspace, a clone of the run's scratch repository.

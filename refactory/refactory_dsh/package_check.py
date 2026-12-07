@@ -979,7 +979,13 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
                                 f"now={str((key or {}).get(_k))[:100]!r}")
         if kept and not kept.get("windows"):
             _why.append("no windows in self-check pass")
-        print(f"refactory: _reusable: not reusable: {'; '.join(_why)}", file=_sys.stderr)
+        _msg = f"refactory: _reusable: not reusable: {'; '.join(_why)}"
+        print(_msg, file=_sys.stderr)
+        try:
+            with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
+                _f.write(f"{_msg}\n")
+        except Exception:
+            pass
         return None
     for stage, found in kept["windows"].items():
         inputs = input_guard._load_inputs(Path(ctx.workdir), at=Path(found["window"]))
@@ -987,8 +993,13 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
         window.mkdir(parents=True, exist_ok=True)
         if input_guard.window_baseline(Path(ctx.workdir), window, inputs) != found["inputs"]:
             import sys as _sys
-            print(f"refactory: _reusable: window baseline mismatch for stage={stage!r}",
-                  file=_sys.stderr)
+            _msg = f"refactory: _reusable: window baseline mismatch for stage={stage!r}"
+            print(_msg, file=_sys.stderr)
+            try:
+                with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
+                    _f.write(f"{_msg}\n")
+            except Exception:
+                pass
             return None
     return kept
 
