@@ -1105,34 +1105,6 @@ class GraphTelemetry:
 RUN_SUMMARY = '.refactory/run-summary.json'
 
 
-def write_token_summary(workdir: Path) -> None:
-    """Persist per-step token breakdown to run-summary.json at run end."""
-    import json as _json
-    from refactory_dsh.console import _authoring, _spine
-
-    spine = _spine(workdir)
-    if not spine:
-        return
-    authoring = _authoring(workdir, spine)
-    step_tokens = authoring.get("step_tokens")
-    breakdown = authoring.get("step_token_breakdown")
-    total = authoring.get("total_tokens")
-    if not step_tokens and not breakdown:
-        return
-    summary_path = workdir / RUN_SUMMARY
-    try:
-        existing = _json.loads(summary_path.read_text()) if summary_path.is_file() else {}
-    except (OSError, _json.JSONDecodeError):
-        existing = {}
-    if not isinstance(existing, dict):
-        existing = {}
-    existing["step_tokens"] = step_tokens
-    existing["step_token_breakdown"] = breakdown
-    existing["total_tokens"] = total
-    summary_path.parent.mkdir(parents=True, exist_ok=True)
-    summary_path.write_text(_json.dumps(existing, indent=2) + "\n")
-
-
 def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any],
                       timeout: float | None = None, env: dict[str, str] | None = None,
                       stop_condition: Any | None = None,

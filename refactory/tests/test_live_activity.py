@@ -1658,7 +1658,8 @@ def test_graph_control_resume_follows_run(monkeypatch, tmp_path, capsys):
 def test_write_token_summary_persists_breakdown(tmp_path):
     """write_token_summary writes step_tokens and step_token_breakdown to
     run-summary.json, merging with existing content."""
-    from refactory_dsh.workers import RUN_SUMMARY, write_token_summary
+    from refactory_dsh.interactive import _write_token_summary as write_token_summary
+    from refactory_dsh.workers import RUN_SUMMARY
 
     directory = tmp_path / '.refactory'
     directory.mkdir()
@@ -1685,7 +1686,8 @@ def test_write_token_summary_persists_breakdown(tmp_path):
 
 def test_write_token_summary_noop_without_workers(tmp_path):
     """No workers → write_token_summary does not create run-summary.json."""
-    from refactory_dsh.workers import RUN_SUMMARY, write_token_summary
+    from refactory_dsh.interactive import _write_token_summary as write_token_summary
+    from refactory_dsh.workers import RUN_SUMMARY
 
     directory = tmp_path / '.refactory'
     directory.mkdir()

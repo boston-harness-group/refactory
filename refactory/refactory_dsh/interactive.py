@@ -354,6 +354,35 @@ def default_workdir(identifier: str) -> Path:
     return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
 
 
+def _write_token_summary(workdir: Path) -> None:
+    """Persist per-step token breakdown to run-summary.json at run end."""
+    import json as _json
+    from refactory_dsh.console import _authoring, _spine
+
+    spine = _spine(workdir)
+    if not spine:
+        return
+    authoring = _authoring(workdir, spine)
+    step_tokens = authoring.get("step_tokens")
+    breakdown = authoring.get("step_token_breakdown")
+    total = authoring.get("total_tokens")
+    if not step_tokens and not breakdown:
+        return
+    from refactory_dsh.workers import RUN_SUMMARY
+    summary_path = workdir / RUN_SUMMARY
+    try:
+        existing = _json.loads(summary_path.read_text()) if summary_path.is_file() else {}
+    except (OSError, _json.JSONDecodeError):
+        existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
+    existing["step_tokens"] = step_tokens
+    existing["step_token_breakdown"] = breakdown
+    existing["total_tokens"] = total
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(_json.dumps(existing, indent=2) + "\n")
+
+
 def run(
     identifier: str,
     *,
@@ -628,8 +657,7 @@ def run(
                 budget.pause()
     # ── dm-94: ownership released; inline supervision runs outside ──
     try:
-        from refactory_dsh.workers import write_token_summary
-        write_token_summary(workdir)
+        _write_token_summary(workdir)
     except Exception:
         pass  # token summary is best-effort
     # dm-95: promote ready+last_failure to run-level failed before any reader
