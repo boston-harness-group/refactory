@@ -246,7 +246,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     registry.
     """
     from refactory_dsh import delivery, graph_op, sandbox
-    from refactory_dsh.create_ops import install_conflict, swap_in
+    from refactory_dsh.create_ops import _staging_lock, install_conflict, swap_in
     from refactory_dsh.package_check import _archive
 
     from refactory_dsh.delivery import _validate_design_after_corrections
@@ -261,33 +261,34 @@ def install_package(ctx: Any) -> dict[str, Any]:
     draft = delivery.draft_fact(ctx)
     if draft:
         return _deliver_draft(ctx, draft, name, project, found, commit, kept, shared)
-    try:
-        install_conflict(ctx, project, kept)
-    except ValueError as conflict:
-        report = _update_report(ctx, installed=False, install_result=CONFLICT,
-                                install_note=str(conflict))
-        release_worktree(found)
-        return {"install_result": CONFLICT, "install_note": str(conflict),
-                "created": json.dumps(report, default=str)}
-    built = Path(ctx.workdir) / "install" / uuid.uuid4().hex
-    package = built / name
-    try:
-        package.mkdir(parents=True)
-        _archive(Path(found.path), commit, package)
-        from refactory_dsh import package_env
-        package_env.ensure(package)
-        origin = _origin(ctx, shared)
-        # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
-        # before included, checked in the sandbox; the record never stops an install, and
-        # what it leaves out is said in the install's note.
-        ops, dropped = graph_op.run_records(Path(ctx.workdir), package, name,
-                                            origin.pop(graph_op.ORIGIN_KEY, None))
-        if ops:
-            origin[graph_op.ORIGIN_KEY] = ops
-        (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
-        swap_in(package, shared)
-    finally:
-        shutil.rmtree(built, ignore_errors=True)
+    with _staging_lock(shared):
+        try:
+            install_conflict(ctx, project, kept)
+        except ValueError as conflict:
+            report = _update_report(ctx, installed=False, install_result=CONFLICT,
+                                    install_note=str(conflict))
+            release_worktree(found)
+            return {"install_result": CONFLICT, "install_note": str(conflict),
+                    "created": json.dumps(report, default=str)}
+        built = Path(ctx.workdir) / "install" / uuid.uuid4().hex
+        package = built / name
+        try:
+            package.mkdir(parents=True)
+            _archive(Path(found.path), commit, package)
+            from refactory_dsh import package_env
+            package_env.ensure(package)
+            origin = _origin(ctx, shared)
+            # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
+            # before included, checked in the sandbox; the record never stops an install, and
+            # what it leaves out is said in the install's note.
+            ops, dropped = graph_op.run_records(Path(ctx.workdir), package, name,
+                                                origin.pop(graph_op.ORIGIN_KEY, None))
+            if ops:
+                origin[graph_op.ORIGIN_KEY] = ops
+            (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
+            swap_in(package, shared)
+        finally:
+            shutil.rmtree(built, ignore_errors=True)
     # refactory's own create put the package there, so the person's later runs from the
     # project folder may run it (`trust`): the record is refactory's, not the project's.
     from refactory_dsh.trust import trust

@@ -829,9 +829,11 @@ class Executor:
                 raise
             except Exception as exc:  # a failing branch ends the run, visibly
                 if self._missing_optional(node, exc):
-                    # Only the optional node is optional: it is recorded failed and
-                    # missing, and its branch goes on with its next node, as on the spine.
+                    from refactory_dsh.live import emit as _emit_missing
                     error = f"{type(exc).__name__}: {exc}"
+                    _emit_missing(self.ctx.workdir, "node_missing",
+                                  node_id=node.id, state="missing",
+                                  summary=error)
                     self.steps.append(Step(node.id, node.kind, time.time() - started,
                                            reason=f"missing: {error}"))
                     self.record.complete(node)
