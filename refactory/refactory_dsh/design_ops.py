@@ -3229,9 +3229,15 @@ def check_beside_reviews(ctx: Any) -> dict[str, Any]:
     except BudgetExhausted:
         raise
     except Exception as exc:  # recorded for gate_check to raise, not retried here
+        import sys as _sys
+        print(f"refactory: check_beside_reviews: exception {type(exc).__name__}: {exc}",
+              file=_sys.stderr)
         ctx.write_json(CHECK_VERDICT, {"attempt": attempt, "command": str(ctx.facts["check"]),
                                        "error": str(exc), "error_type": type(exc).__name__})
         return {}
+    import sys as _sys
+    print(f"refactory: check_beside_reviews: verdict={str(verdict)!r} attempt={attempt!r}",
+          file=_sys.stderr)
     _record_check_verdict(ctx, attempt, verdict)
     return {}
 
@@ -3308,7 +3314,17 @@ def _gate_check(ctx: Any) -> Any:
             return "proceed"
         # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
+        import sys as _sys
+        print(f"refactory: gate_check: send-back (decided path): "
+              f"verdict={label!r} damaged={damaged!r} reason={reason[:200]!r} "
+              f"attempt={attempt!r}", file=_sys.stderr)
         return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+    import sys as _sys
+    print(f"refactory: gate_check: no decision for attempt={attempt!r} "
+          f"command={str(ctx.facts.get('check') or '')!r} "
+          f"verdict_file_exists={ctx.exists(CHECK_VERDICT)} "
+          f"verdict_raw={ctx.read_json(CHECK_VERDICT, {}) if ctx.exists(CHECK_VERDICT) else 'MISSING'}",
+          file=_sys.stderr)
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)
                   else {}).get("validation", {})
     if (validation.get("status") == "skipped" and validation.get("source") == "person"
@@ -3323,8 +3339,11 @@ def _gate_check(ctx: Any) -> Any:
     _record_check_verdict(ctx, attempt, verdict)
     damaged = _reviews_input_damage(ctx, attempt)
     if str(verdict) == "proceed" and not damaged:
+        print(f"refactory: gate_check: inline check passed (proceed)", file=_sys.stderr)
         return "proceed"
     reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
+    print(f"refactory: gate_check: send-back (inline check path): "
+          f"verdict={str(verdict)!r} damaged={damaged!r}", file=_sys.stderr)
     return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
 
 
