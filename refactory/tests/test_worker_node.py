@@ -492,3 +492,48 @@ def test_the_spines_worker_runs_a_workspace_node_in_its_workspace_and_names_it(t
     execution = json.loads(contract[contract.rfind("\n{\n") + 1:])
     assert execution["workspace"]["kind"] == "scratch" and execution["workspace"]["path"] == str(cwd)
     assert f"Your workspace is {cwd}" in contract
+
+
+def test_reply_fact_and_declared_fact_from_real_worker(tmp_path):
+    """worker_node.execute writes {id}_reply (the reply) and the declared fact (the file)."""
+    from refactory_dsh.run import NODE_ENV
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    prompts_dir = workdir / ".refactory" / "prompts"
+    prompts_dir.mkdir(parents=True)
+    prompt_path = prompts_dir / "solver.md"
+    prompt_path.write_text("Solve it.")
+    (workdir / "answer.txt").write_text("FILE-CONTENT")
+
+    manifest = {
+        "id": "solver", "type": "AgentNode", "command": "refactory-worker",
+        "reads": [], "writes": ["answer.txt"], "prompt_file": str(prompt_path),
+    }
+    spec = {
+        "schema_version": 1, "node_id": "solver", "prompt": "fallback",
+        "reads": [], "writes": ["answer.txt"], "produces": ["result"],
+        "model_context": {"provider": "test", "model": "test"},
+    }
+
+    class FakeClient:
+        def __init__(self, **kwargs): pass
+        def for_node(self, node, role="worker"): return self
+        def complete(self, prompt, *, system="", workdir=None, **kw): return "AGENT-REPLY"
+        def context(self): return {"provider": "test", "model": "test"}
+        def route(self): return {"worker_backend": "dsh"}
+
+    with mock.patch.dict(os.environ, {NODE_ENV: json.dumps(manifest)}), \
+            mock.patch("refactory_dsh.model.DshModelClient", FakeClient), \
+            mock.patch("refactory_dsh.agent_delivery.begin",
+                       lambda workdir, node, prompt, writes, **kw: {"prompt": prompt, "node": node}), \
+            mock.patch("refactory_dsh.agent_delivery.finish",
+                       lambda workdir, node, **kw: {"node": node, "status": "delivered"}), \
+            mock.patch("refactory_dsh.run._knobs", return_value={}), \
+            mock.patch("refactory_dsh.run._read_facts", return_value={}):
+        from refactory_dsh import worker_node
+        worker_node.execute(spec, workdir)
+
+    facts = json.loads((workdir / "facts.json").read_text())
+    assert facts["result"] == "FILE-CONTENT", "declared fact holds the file content"
+    assert facts["solver_reply"] == "AGENT-REPLY", "reply fact holds the conversational reply"
