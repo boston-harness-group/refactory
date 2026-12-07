@@ -304,3 +304,22 @@ def copy_changes(workdir: Path, before: dict[str, str]) -> list[str]:
         for key, value in input_guard.snapshot_copies(Path(workdir) / FOLDER / name).items():
             now[f"knob-{name}/{key}"] = value
     return input_guard.copy_changes(was, now)
+
+
+def snapshot_working(workdir: Path) -> dict[str, str]:
+    """Snapshot ``inputs/`` in knob-style keys (``knob-<name>/…``).
+
+    Used as a baseline after a ``prepare`` callback has modified working copies,
+    so that only sandbox-caused writes are detected by `copy_changes`.
+    """
+    from refactory_dsh import input_guard
+
+    result: dict[str, str] = {}
+    for name, entry in _record(workdir).items():
+        if not (isinstance(entry, dict) and entry.get("how") == "copied"):
+            continue
+        folder = Path(workdir) / FOLDER / name
+        if folder.is_dir():
+            for key, value in input_guard.snapshot_copies(folder).items():
+                result[f"knob-{name}/{key}"] = value
+    return result

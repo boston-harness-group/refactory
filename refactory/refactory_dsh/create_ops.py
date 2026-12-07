@@ -3774,14 +3774,15 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                         stdout=f"inconclusive: case could not be set up: {exc}"),
                     "written": [], "setup_failed": True}
         before = input_guard.snapshot_copies(copies)
+        from refactory_dsh import run_inputs
+        inputs_before = run_inputs.snapshot_working(workdir) if prepare is not None else {}
         result = sandbox.smoke(
             entry["mode"], workdir, project=project, model=model,
             knobs={**entry["samples"], **working_knobs}, model_context=context,
             timeout_s=timeout_s, smoke_items=1, **split)
-        from refactory_dsh import run_inputs
         return {"result": result,
                 "written": [*input_guard.copy_changes(before, input_guard.snapshot_copies(copies)),
-                            *run_inputs.copy_changes(workdir, before)]}
+                            *run_inputs.copy_changes(workdir, inputs_before or before)]}
 
     # Each case's run in a copy of this context, so a cancel the package check set for its
     # runs reaches it (`sandbox.CANCEL`).

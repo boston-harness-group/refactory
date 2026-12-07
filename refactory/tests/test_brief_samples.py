@@ -271,7 +271,7 @@ def test_the_smoke_runs_on_a_copy_of_the_briefs_sample(tmp_path, monkeypatch):
 
     assert knobs_seen, "the smoke must run, not refuse an empty required input"
     copied = Path(knobs_seen[0]["input_path"])
-    assert copied != data_dir and "input-copies" in copied.parts
+    assert copied != data_dir and "inputs" in copied.parts
     assert (copied / "file.txt").read_text() == "original"
 
 
