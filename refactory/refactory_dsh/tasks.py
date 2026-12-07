@@ -59,6 +59,12 @@ __all__ = [
     "register_task",
 ]
 
+CARD_SCHEMA_VERSION = 1
+_CARD_KNOWN_KEYS = frozenset({
+    "schema_version", "source", "id", "inputs", "kind", "answer",
+    "scorer", "scorer_options", "split",
+})
+
 
 # ── Dataset ──────────────────────────────────────────────────────────────
 
@@ -766,9 +772,18 @@ def load_card(path: str | Path) -> Task:
     except ModuleNotFoundError:
         import tomli as tomllib  # type: ignore[no-redef]
 
+    import warnings
+
     path = Path(path)
     with open(path, "rb") as fh:
         card = tomllib.load(fh)
+
+    from refactory_dsh.format_version import check_schema_version
+    check_schema_version(card, current=CARD_SCHEMA_VERSION, origin=str(path))
+
+    unknown = set(card) - _CARD_KNOWN_KEYS
+    for key in sorted(unknown):
+        warnings.warn(f"{path}: unknown task-card key {key!r}", stacklevel=2)
 
     source = card.get("source", "")
     id_field = card.get("id", "id")
