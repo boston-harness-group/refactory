@@ -109,10 +109,17 @@ def test_a_fuzz_run_is_determined_by_its_seed():
 # ── the tiers ─────────────────────────────────────────────────────────────
 
 
-def test_quick_tier_every_accepted_edit_is_sound():
-    stats = sf.Fuzzer(QUICK_SEED, walker=True).run(QUICK_EDITS)
-    assert stats.accepted > QUICK_EDITS // 5, _report(stats)
-    assert not stats.findings, _report(stats)
+#: The quick tier's walks (12 edits a walk) checked on the walker in shares, so no one
+#: test carries the slowest walks together; how many it accepts is checked statically
+#: in `test_quick_tier_refusal_invariants_are_checked` (the same walks).
+QUICK_SHARES = 4
+
+
+@pytest.mark.parametrize("share", range(QUICK_SHARES))
+def test_quick_tier_every_accepted_edit_is_sound(share):
+    stats = sf.Fuzzer(QUICK_SEED, walker=True).run_walks(QUICK_EDITS // 12,
+                                                         share=(share, QUICK_SHARES))
+    assert stats.walker_runs > 0 and not stats.findings, _report(stats)
 
 
 #: The core operators' walk: its edits, and the tests its walker checks are shared over.
@@ -1372,6 +1379,7 @@ def test_quick_tier_refusal_invariants_are_checked():
     """Every refused edit's refusal message is checked for name claims and placement
     suggestions; the new invariants are reached often enough to matter."""
     stats = sf.Fuzzer(QUICK_SEED, walker=False).run(QUICK_EDITS)
+    assert stats.accepted > QUICK_EDITS // 5, _report(stats)
     hits = stats.refusal_hits
     assert hits["refusal_names_checked"] > 100, dict(hits)
     assert hits["refusal_suggestion_checked"] >= 5, dict(hits)

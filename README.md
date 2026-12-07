@@ -62,7 +62,7 @@ uv run refactory run \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-The run researches, designs, builds, and reviews in sequence; each step is one model session. Watch progress in another terminal with `refactory status --follow`.
+The run researches, designs, builds, and reviews in sequence; each step is one model session.
 
 Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. Watch progress in another terminal with `refactory status --follow` (when one run is going, `--run` is not needed). The run ends with a `Results:` line naming the branch and where the files are. To try what it built:
 
@@ -95,7 +95,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-**3. Let a model drive it** (about 20 minutes): a similar search, with the model reading each round's results and proposing the next changes instead of random settings:
+**3. Let a model drive it** (about 20 minutes on DeepSeek): a similar search, with the model reading each round's results and proposing the next changes instead of random settings. The model takes several minutes per round; `uv run refactory status --run .factory/loop/model-search` in another terminal shows what it is doing.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -104,7 +104,7 @@ uv run refactory optimize circle_packing/adaptive \
   --runs-root .factory/loop/model-search
 ```
 
-Each epoch proposes changes, evaluates candidates on the task, and keeps what scores better. Watch progress with `refactory status --follow`.
+Each epoch proposes changes, evaluates candidates on the task, and keeps what scores better.
 
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 

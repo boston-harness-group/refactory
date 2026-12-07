@@ -569,10 +569,16 @@ def _pyc_under(root: Path) -> list[str]:
 
 def test_no_bytecode_after_walker_and_package_check(tmp_path, project, installed, monkeypatch):
     """Running fix_repro twice — once on the walker, once through package_check — leaves
-    no .pyc or __pycache__ under the example's source fixtures."""
-    source = examples.root() / "fix_repro"
-    before = _pyc_under(source)
-    assert not before, f"stale bytecode before the test: {before}"
+    no .pyc or __pycache__ under the example's source fixtures.
+
+    Only ``fixtures/`` is checked: importing the example's own ``ops.py`` and ``mode.py``
+    (any earlier test may) writes ``fix_repro/__pycache__`` at the example root, which
+    is ordinary Python and not the leak. Bytecode already under ``fixtures/`` is residue
+    of an earlier test session, so it is cleared first."""
+    source = examples.root() / "fix_repro" / "fixtures"
+    for stale in sorted(source.rglob("__pycache__")):
+        shutil.rmtree(stale, ignore_errors=True)
+    assert not _pyc_under(source)
 
     sample = installed("fix_repro")
     _walk(project, tmp_path / "walker-run", "fix_repro", sample)
@@ -587,14 +593,17 @@ def test_no_bytecode_after_walker_and_package_check(tmp_path, project, installed
 
 
 def test_fixture_copy_skips_pycache(tmp_path):
-    """A copytree of a fixture with a stale __pycache__ must leave it out."""
+    """Installing a package whose fixtures hold a stale __pycache__ leaves it out
+    (`create_ops.swap_in`, the copy that puts a package's files in place)."""
+    from refactory_dsh import create_ops
+
     src = tmp_path / "src"
     (src / "tests" / "__pycache__").mkdir(parents=True)
     (src / "tests" / "test_calc.py").write_text("def test_add(): assert 1 + 1 == 2\n")
     (src / "tests" / "__pycache__" / "test_calc.cpython-312.pyc").write_bytes(b"stale")
     (src / "calc.py").write_text("def add(a, b): return a + b\n")
-    dest = tmp_path / "dest"
-    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    dest = tmp_path / "installed" / "pkg"
+    create_ops.swap_in(src, dest)
     assert (dest / "tests" / "test_calc.py").is_file()
     assert (dest / "calc.py").is_file()
     assert not (dest / "tests" / "__pycache__").exists()

@@ -54,9 +54,17 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import JOURNAL, LoopConfig, LoopError, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS
+from refactory_dsh.loop.config import JOURNAL, LoopConfig, LoopError, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS, _item_sources
 from refactory_dsh.loop.evaluate import _other_value
 
+
+def _selection_warning_fields(warning: str) -> dict[str, str]:
+    """The ``_progress("init", ...)`` kwargs for the selection warning."""
+    if not warning:
+        return {}
+    if warning == NO_DATA_ITEMS:
+        return {"note": warning}
+    return {"warning": warning}
 
 
 class _ResumeMixin:
@@ -189,6 +197,8 @@ class _ResumeMixin:
         else:
             self._journal("resume_configuration", resolved_profile=snapshot)
         self._resolve_val_gate()
+        if self.selection_warning == NO_VALIDATION and not _item_sources(seed_state):
+            self.selection_warning = NO_DATA_ITEMS
         if self.config.val_gate and self._custom_strategy is None and not self.config.selection:
             # Recorded as resolved, so config.json says the rule the run selects by and
             # a resume compares real values (``_keep_recorded_run_shape``).
@@ -295,7 +305,7 @@ class _ResumeMixin:
                               reason="explicit search resume")
             self._write_state()
             self._progress("init", resumed=True, population=len(self.population),
-                           **({"warning": self.selection_warning} if self.selection_warning else {}),
+                           **_selection_warning_fields(self.selection_warning),
                            **({"tools_not_offered": why_not} if (why_not := self._tools_not_offered())
                               else {}),
                            epochs=self.config.epochs, batch_size=self.config.batch_size,
@@ -320,8 +330,7 @@ class _ResumeMixin:
         self._write_state()
         self._progress(
             "init",
-            # The run's events say it (the command line prints them): no val items.
-            **({"warning": self.selection_warning} if self.selection_warning else {}),
+            **_selection_warning_fields(self.selection_warning),
             **({"tools_not_offered": tools_not_offered} if tools_not_offered else {}),
             resumed=False,
             population=len(self.population),

@@ -29,6 +29,8 @@ MEANINGFUL = frozenset({
     "rescore",
     "checkpoint",
     "optimizer",
+    "proposing",
+    "proposing_heartbeat",
     "scheduler",
     "report",
     "holdout",
@@ -64,9 +66,21 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
             f"population {record.get('population', '?')}"
             + (" · resumed" if record.get("resumed") else "")
             + (f" · warning: {record['warning']}" if record.get("warning") else "")
+            + (f" · {record['note']}" if record.get("note") else "")
             + (f" · no tool steps: {record['tools_not_offered']}"
                if record.get("tools_not_offered") else "")
         )
+    if step == "proposing":
+        model = record.get("model") or "the model"
+        batch = record.get("batch_size", "?")
+        runs_root = record.get("runs_root") or "<runs-root>"
+        return (
+            f"epoch {epoch} · asking {model} for {batch} proposal(s) "
+            f"(this can take several minutes; refactory status --run {runs_root} shows detail)"
+        )
+    if step == "proposing_heartbeat":
+        minutes = int(record.get("elapsed_s", 0)) // 60
+        return f"epoch {epoch} · still proposing · {minutes} min"
     if step == "forward":
         where = f"{record.get('index', '?')}/{record.get('of', '?')}"
         line = (

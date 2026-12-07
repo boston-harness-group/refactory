@@ -229,6 +229,9 @@ SMOKE_CODE = "E-smoke"
 #: falls back to selecting on train scores (``LoopConfig.val_gate`` left unset).
 NO_VALIDATION = "no validation items: selecting on train scores"
 
+#: What a run whose mode has no data node at all says instead of ``NO_VALIDATION``.
+NO_DATA_ITEMS = "scoring each candidate on the mode itself (it has no data items)"
+
 #: ``LoopConfig.portfolio`` values: off, or one candidate per edit level.
 PORTFOLIOS = ("", "prompt+pipeline")
 

@@ -57,9 +57,19 @@ from refactory_dsh.workers import StepRoutes
 from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _item_sources, _train_key
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
+#: How often the heartbeat fires while the optimizer is proposing (seconds).
+#: Tests patch this to a short value.
+HEARTBEAT_INTERVAL_S: float = 120.0
 
 
 class _ProposeMixin:
+
+    def _proposer_model_name(self) -> str:
+        """The model the optimizer's calls are routed to, via the loop's public client."""
+        route_for = getattr(self.model, "for_node", None)
+        client = route_for("optimizer", role="optimizer") if callable(route_for) else self.model
+        route = client.route() if callable(getattr(client, "route", None)) else {}
+        return str((route or {}).get("model") or "")
 
     # ── optimizer ──────────────────────────────────────────────────────────
     def optimizer_step(
@@ -126,7 +136,27 @@ class _ProposeMixin:
         before = len(self.rejections)
         self._levels_wanted, self._levels_done = self._round_levels(), []
         self._proposal_attempt = 0
-        proposals = self.propose(run, parents, n)
+        uses_model = getattr(self.optimizer, "uses_model", False)
+        if uses_model:
+            model_name = self._proposer_model_name()
+            self._progress("proposing", model=model_name, batch_size=n,
+                           runs_root=str(self.config.runs_root))
+        heartbeat_stop = threading.Event()
+        heartbeat_start = time.monotonic()
+        def _heartbeat() -> None:
+            while not heartbeat_stop.wait(HEARTBEAT_INTERVAL_S):
+                elapsed = int(time.monotonic() - heartbeat_start)
+                self._progress("proposing_heartbeat", elapsed_s=elapsed)
+        heartbeat_thread: threading.Thread | None = None
+        if uses_model:
+            heartbeat_thread = threading.Thread(target=_heartbeat, daemon=True)
+            heartbeat_thread.start()
+        try:
+            proposals = self.propose(run, parents, n)
+        finally:
+            heartbeat_stop.set()
+            if heartbeat_thread is not None:
+                heartbeat_thread.join(timeout=5)
         candidates = self.install(run, proposals, parents)
         rejections = self.rejections[before:]
         self._round_refusals.setdefault(self.epoch, []).extend(rejections)
