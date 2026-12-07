@@ -202,7 +202,8 @@ def count(steps: Sequence[Any], parent_state: Mapping[str, Any] | None, *,
     for edit in steps:
         try:
             if edit_route is not None and edit_route.is_graph:
-                states.append(nn_edits.apply(edit, states[-1]))
+                with edit_route.graph_data():
+                    states.append(nn_edits.apply(edit, states[-1]))
             else:
                 from refactory_dsh.code_edits import Refusal, apply_code_op
                 result = apply_code_op(source, class_name, edit, package=package,

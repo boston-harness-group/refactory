@@ -319,6 +319,8 @@ from .request.objective import (  # noqa: F401, E402
     objective_with_policy,
     time_lines,
 )
+from refactory_dsh.code_edits import apply_edit_via_code as _apply_via_code  # noqa: F401, E402
+
 from .types import (  # noqa: F401, E402
     COUNTING_RULE,
     MAX_EDITS_PER_PROPOSAL,
@@ -336,9 +338,6 @@ from .types import (  # noqa: F401, E402
 )
 
 
-from refactory_dsh.code_edits import apply_edit_via_code as _apply_via_code  # noqa: E402
-
-
 class Optimizer:
     """Base class: one ``propose``, and the validating loop around it."""
 
@@ -352,8 +351,16 @@ class Optimizer:
     #: with ``E-too-many-edits``.
     max_edits: int = MAX_EDITS_PER_PROPOSAL
 
-    #: Which edit route this run uses (`loop.edit_route.EditRoute`). The loop sets it.
+    #: Which edit route this run uses (`loop.edit_route.EditRoute`). The loop sets it;
+    #: unset optimizers get ``EditRoute("code")`` at first use (lazy to avoid a
+    #: circular import with ``loop/__init__``).
     edit_route: Any = None
+
+    def _ensure_route(self) -> Any:
+        if self.edit_route is None:
+            from refactory_dsh.loop.edit_route import EditRoute
+            self.edit_route = EditRoute("code")
+        return self.edit_route
 
     #: Whether an edit may add a code node (`refactory_dsh.snippet`); one that does
     #: otherwise is refused with ``E-code-nodes``. The loop sets it from
@@ -742,10 +749,11 @@ class Optimizer:
                 seed_state=seed_state, protected=protected,
                 graders=graders, record=False,
                 check_hints=False, dry_run_code=False))
+        route = self._ensure_route()
         refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state,
                                    parent_source=parent.source, parent_class_name=parent.class_name,
                                    parent_package=parent.package,
-                                   edit_route=self.edit_route)
+                                   edit_route=route)
         if refusal:
             return refusal
         frozen = set(frozen or ())
@@ -794,10 +802,6 @@ class Optimizer:
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
             before_source = source
-            route = self.edit_route
-            if route is None:
-                from refactory_dsh.loop.edit_route import EditRoute
-                route = EditRoute("code")
             reason = route.precheck_edit(edit, state, source, parent.class_name,
                                          parent.package, knob_values=run_inputs or None)
             if reason:
@@ -858,7 +862,7 @@ class Optimizer:
         dead = (_dead_edit(applied, parent.state, state, source=parent.source,
                           class_name=parent.class_name, package=parent.package,
                           knob_values=parent.run_inputs or None,
-                          edit_route=self.edit_route)
+                          edit_route=route)
                 if candidate_id(state) != parent.id else None)
         if dead is not None:
             return [_at(f"E-noop: {applied[dead].get('op')} has no effect on the result: the "
@@ -871,7 +875,7 @@ class Optimizer:
         wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
             parent.state, state, source=source, class_name=parent.class_name,
             package=parent.package, knob_values=run_inputs or None,
-            edit_route=self.edit_route)
+            edit_route=route)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
             if wired_source:

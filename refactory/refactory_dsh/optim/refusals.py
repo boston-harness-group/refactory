@@ -418,7 +418,8 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
             for other, edit in enumerate(steps):
                 if other != index:
                     if edit_route is not None and edit_route.is_graph:
-                        state = nn_edits.apply(edit, state)
+                        with edit_route.graph_data():
+                            state = nn_edits.apply(edit, state)
                     else:
                         from refactory_dsh.code_edits import Refusal, apply_code_op
                         r = apply_code_op(src, class_name, edit, package=package,

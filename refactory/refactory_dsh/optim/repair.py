@@ -271,7 +271,8 @@ def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
                     "node": file_text_node(reader, matches[0], slot)}
             try:
                 if edit_route is not None and edit_route.is_graph:
-                    state = nn_edits.apply(edit, state)
+                    with edit_route.graph_data():
+                        state = nn_edits.apply(edit, state)
                 else:
                     from refactory_dsh.code_edits import Refusal, apply_code_op
                     r = apply_code_op(source, class_name, edit, package=package,

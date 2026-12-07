@@ -1083,10 +1083,12 @@ def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
             return None
         return dict(state)
     from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops import on_graph_data
     state = parent_state
     try:
-        for edit in edits:
-            state = nn_edits.apply(edit, state)
+        with on_graph_data():
+            for edit in edits:
+                state = nn_edits.apply(edit, state)
     except Exception:  # noqa: BLE001
         return None
     return dict(state)

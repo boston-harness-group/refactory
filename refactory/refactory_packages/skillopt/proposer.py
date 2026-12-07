@@ -1007,8 +1007,10 @@ def _on_code(
     there is no code on the code route. On the graph route, applies via nn_edits.
     """
     if edit_route is not None and edit_route.is_graph:
+        from refactory_dsh.nn.core_ops import on_graph_data
         reports: list[dict[str, Any]] = []
-        state = nn_edits.apply(edit, state, edit_reports=reports)
+        with on_graph_data():
+            state = nn_edits.apply(edit, state, edit_reports=reports)
         return state, source, dict(run_inputs or {}), reports
     if not source:
         raise nn_edits.EditError(CODE_SOURCE_MESSAGE, code=CODE_SOURCE)

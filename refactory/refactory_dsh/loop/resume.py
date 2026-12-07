@@ -623,6 +623,7 @@ class _ResumeMixin:
         if getattr(self.optimizer, "uses_model", False):
             return
         sampler = RandomOptimizer(seed=self.config.seed)
+        sampler.edit_route = self.edit_route
         sampler.allow_code_nodes = bool(self.config.allow_code_nodes)
         sampler.step_routes = self.optimizer.step_routes
         sampler.sealed_tools = self.optimizer.sealed_tools

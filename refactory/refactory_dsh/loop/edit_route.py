@@ -7,7 +7,8 @@ the loop; no site inspects the string itself.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Iterator
 
 if TYPE_CHECKING:
     from refactory_dsh.optim.types import Candidate
@@ -41,6 +42,18 @@ class EditRoute:
     def __repr__(self) -> str:
         return f"EditRoute({self._name!r})"
 
+    # ── graph-data context ────────────────────────────────────────────
+
+    @contextmanager
+    def graph_data(self) -> Iterator[None]:
+        """On the graph route, enter ``on_graph_data()``; on code, a no-op."""
+        if self.is_graph:
+            from refactory_dsh.nn.core_ops import on_graph_data
+            with on_graph_data():
+                yield
+        else:
+            yield
+
     # ── per-site decisions ─────────────────────────────────────────────
 
     def require_state_from_code(self, candidate: Candidate) -> None:
@@ -64,7 +77,8 @@ class EditRoute:
         """Apply one edit, returning ``(state, source, reports, run_inputs)``.
 
         On the code route this patches source via ``apply_edit_via_code``; on the
-        graph route this applies ``nn_edits.apply`` and returns the source unchanged.
+        graph route this applies ``nn_edits.apply`` inside ``on_graph_data()`` and
+        returns the source unchanged.
         """
         if self.is_code:
             from refactory_dsh.code_edits import apply_edit_via_code
@@ -72,8 +86,10 @@ class EditRoute:
                 edit, state, source, class_name, package,
                 knob_values=knob_values, source_file=source_file)
         from refactory_dsh.nn import edits as nn_edits
+        from refactory_dsh.nn.core_ops import on_graph_data
         reports: list[dict[str, Any]] = []
-        state = nn_edits.apply(edit, state, edit_reports=reports)
+        with on_graph_data():
+            state = nn_edits.apply(edit, state, edit_reports=reports)
         return state, source, reports, dict(knob_values or {})
 
     def precheck_edit(
