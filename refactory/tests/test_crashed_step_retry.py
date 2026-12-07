@@ -672,6 +672,28 @@ def test_which_failures_are_crashes():
     assert is_infrastructure_failure("getaddrinfo ENOTFOUND api.example.com")
     assert not is_infrastructure_failure("FileNotFoundError: [Errno 2] No such file or directory")
 
+    # Rate limits (429) are transport, not setup — they are retried on the wire.
+    # Both runtimes share model.failure_kind for classification.
+    for rate_limit_msg in (
+        "API Error: 429 rate_limit_error: This request would exceed the rate limit for your organization",
+        "dsh: worker failed: 429 Too Many Requests",
+        "Rate Limit Reached",
+        "429 rate limit reached for requests",
+        "Error code: 429 - Rate limit reached for requests on tokens per min (TPM)",
+    ):
+        assert cause_kind(rate_limit_msg) == "transport", f"rate limit must be transport: {rate_limit_msg}"
+    # Billing failures stay setup (persistent, not retried).
+    for billing_msg in (
+        "dsh: QUOTA: Insufficient Balance",
+        "insufficient_quota: you have exceeded your usage quota",
+        "API Error: 402 Payment Required: exceeded your current quota",
+        "out of credit: please top up your account",
+    ):
+        assert cause_kind(billing_msg) == "setup", f"billing must be setup: {billing_msg}"
+    # A 429 CompletionFailed is transport — node_retry does not retry it (the wire does).
+    assert failure_kind(CompletionFailed("model completion failed on the wire 3 time(s)",
+                                         kind="transport")) is None
+
 
 def test_the_optimizer_is_told_what_a_crash_does():
     from refactory_dsh.nn import edits as nn_edits

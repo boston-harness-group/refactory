@@ -488,12 +488,10 @@ def test_builder_checklist_no_flag():
 
 
 def test_package_self_check_no_flag():
-    """PACKAGE_SELF_CHECK and PACKAGE_SELF_CHECK_FAST do not mention ``--run``
-    (mutation check)."""
-    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+    """PACKAGE_SELF_CHECK does not mention ``--run`` (mutation check)."""
+    from refactory_dsh.create import PACKAGE_SELF_CHECK
 
     assert "--run" not in PACKAGE_SELF_CHECK
-    assert "--run" not in PACKAGE_SELF_CHECK_FAST
 
 
 # ── Part 1d: draft delivery ─────────────────────────────────────────────────
