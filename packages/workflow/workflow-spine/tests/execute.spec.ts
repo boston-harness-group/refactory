@@ -284,12 +284,12 @@ describe('shared resource boundaries', () => {
     const root = mkdtempSync(join(tmpdir(), 'spine-repair-resources-'))
     try {
       const prepared = spawnSync(resolve('.venv/bin/python'), ['-c',
-        'import json,sys; from pathlib import Path; from refactory_dsh.budgets import RunBudget,ResourceLimits; from refactory_dsh.fast import DesignFastMode; from refactory_dsh.lowering import to_workflow; b=RunBudget.open(Path(sys.argv[1]),ResourceLimits(max_tokens=100,validation_reserve_tokens=20)); b.record_usage("prior",85); print(json.dumps(to_workflow(DesignFastMode().state_dict()).to_dict()["nodes"]))', root], { encoding: 'utf8' })
+        'import json,sys; from pathlib import Path; from refactory_dsh.budgets import RunBudget,ResourceLimits; from refactory_dsh.design import DesignMode; from refactory_dsh.lowering import to_workflow; b=RunBudget.open(Path(sys.argv[1]),ResourceLimits(max_tokens=100,validation_reserve_tokens=20)); b.record_usage("prior",85); print(json.dumps(to_workflow(DesignMode().state_dict()).to_dict()["nodes"]))', root], { encoding: 'utf8' })
       expect(prepared.status, prepared.stderr).toBe(0)
       const nodes = JSON.parse(prepared.stdout) as Record<string, NodeView>
       const bounded = { ...config, workdir: root, env: { PATH: `${resolve('.venv/bin')}:${process.env.PATH}`, REFACTORY_BUDGET_LEDGER: join(root, '.refactory/resource-usage.json') } }
       const phaseNode = (id: string, command: string): NodeView => ({ ...fn(id, command), ...(nodes[id]?.resource_role === undefined ? {} : { resource_role: nodes[id].resource_role }) })
-      for (const id of ['focused_check', 'focused_qa', 'gate_qa', 'report']) {
+      for (const id of ['check', 'qa_director', 'gate_check', 'report']) {
         expect(completed(await runDeterministic(localShell, phaseNode(id, `echo ${id}`), bounded)).stdout).toBe(id)
       }
       await expect(runDeterministic(localShell, phaseNode('emit', 'touch repair-dispatched'), bounded)).rejects.toThrow(/reserve retained/)

@@ -464,6 +464,24 @@ def _declared_top_names(writes: list[str]) -> set[str]:
     return {Path(name).parts[0] for name in writes if name}
 
 
+def _all_graph_declared_tops(workdir: Path, *, exclude_node: str) -> set[str]:
+    """Top-level names declared as writes by any node other than *exclude_node*.
+
+    Prevents files a concurrent node writes (e.g. check receipts) from being
+    blamed on the agent whose delivery is being processed.
+    """
+    from refactory_dsh.lowering import read_declarations
+
+    tops: set[str] = set()
+    for node_id, decl in read_declarations(workdir).items():
+        if node_id == exclude_node:
+            continue
+        for name in decl.get('writes') or ():
+            if name:
+                tops.add(Path(name).parts[0])
+    return tops
+
+
 def _path(workdir: Path, name: str) -> Path:
     relative = Path(name)
     if relative.is_absolute() or '..' in relative.parts:
@@ -856,7 +874,10 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
     run_dir_before = set(record.get('run_dir_files') or ())
     run_dir_after = _run_dir_files(workdir)
     declared_tops = _declared_top_names(writes)
-    undeclared = sorted(run_dir_after - run_dir_before - declared_tops)
+    # Exclude files that are declared writes of any other node in the graph
+    # (e.g. check receipts written concurrently by the check node).
+    all_node_tops = _all_graph_declared_tops(workdir, exclude_node=record['node'])
+    undeclared = sorted(run_dir_after - run_dir_before - declared_tops - all_node_tops)
     if undeclared:
         target_guard.warn(
             f"agent {record['node']!r} wrote undeclared files in the run "

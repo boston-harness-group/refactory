@@ -123,11 +123,9 @@ SNAPSHOT_DIR = Path(__file__).resolve().parent / "lowering_snapshots"
 def _mode_classes() -> list[tuple[str, type]]:
     """All shipped mode classes: discovered + the product mode classes."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode, CreateFastMode, EditFastMode
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
 
-    # Discovered modes include fix_pack-make_pass
     discovered = registry.discover()
     results: dict[str, type] = {}
     for pack_name, pack in discovered.items():
@@ -136,15 +134,10 @@ def _mode_classes() -> list[tuple[str, type]]:
             key = identifier.replace("/", "-")
             results[key] = mode_cls
 
-    # Add the product mode classes for default_pack explicitly
-    # (they are already discovered as default_pack/* but we ensure them)
     for cls, name in [
         (DesignMode, "default_pack-design"),
-        (DesignFastMode, "default_pack-design_fast"),
         (CreateMode, "default_pack-create"),
-        (CreateFastMode, "default_pack-create_fast"),
         (EditMode, "default_pack-edit"),
-        (EditFastMode, "default_pack-edit_fast"),
     ]:
         results[name] = cls
 
@@ -153,7 +146,6 @@ def _mode_classes() -> list[tuple[str, type]]:
 
 _SMOKE_MODES = frozenset({
     "default_pack-create", "default_pack-edit",
-    "default_pack-create_fast", "default_pack-edit_fast",
 })
 
 

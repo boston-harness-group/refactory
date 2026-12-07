@@ -193,7 +193,9 @@ def test_the_walker_leaves_the_spines_facts_and_status(tmp_path):
     model = FakeModel()
     result = nn.execute(_reloop_to_agent("loop_ops:explained_passes", "Write it."), tmp_path, model=model)
     assert result.exit_ok, result.error
-    assert json.loads((tmp_path / "facts.json").read_text()) == {"passes": 3}
+    persisted = json.loads((tmp_path / "facts.json").read_text())
+    assert persisted["passes"] == 3
+    assert "write_reply" in persisted
     status = _status(tmp_path)
     assert (status["status"], status["nodes"], status["running_nodes"]) == ("done", [], [])
     assert status["completed"] == ["gate", "write", "done"]

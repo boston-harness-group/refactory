@@ -14,7 +14,7 @@ from refactory_dsh import design_ops, fix_tier, judges, lowering, nn, workers
 from refactory_dsh.design import DesignMode
 from refactory_dsh.run import main as runner_main
 from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel,
+                           RESEARCH_ANSWER, FakeModel,
                            git_repo, overwatch_judgment, render)
 
 pytestmark = pytest.mark.usefixtures("fake_gh")
@@ -31,13 +31,13 @@ def _tool(word: str) -> str:
 
 
 def _round(emission: str, *, overwatch: str | None = None) -> list[str]:
-    return [emission, CODE, QA, VERIFICATION_ANSWER,
+    return [emission, CODE, QA,
             *([overwatch] if overwatch else [])]
 
 
 def _design(tmp_path: Path, *rounds: list[str], **knobs: int):
     repo = git_repo(tmp_path / "repo")
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    model = FakeModel([RESEARCH_ANSWER, "one plan",
                        DESIGN_DOC_ANSWER, *(answer for one in rounds for answer in one)])
     mode = DesignMode()
     state = mode.state_dict()
@@ -63,8 +63,8 @@ UNBUILT = {**DEFECT, "kind": "ask", "what": "the --quiet flag the brief asks for
 def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_path):
     """The overwatch sends back one exact defect: the builder's next session is the short fix
     prompt, the code reviewer that raised it re-reviews only it, the other reviewer writes
-    one line, the verifier stands down, the check runs in full, and the overwatch confirms
-    the item. One review attempt is spent, as for any send-back."""
+    one line, the check runs in full, and the overwatch confirms the item. One review
+    attempt is spent, as for any send-back."""
     result, model, run = _design(
         tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
@@ -80,7 +80,6 @@ def test_an_exact_send_back_is_a_fix_round_with_narrow_reviews_and_judges(tmp_pa
     narrow = _asked(model, NARROW_REVIEW)
     assert len(narrow) == 1 and "prints the wrong word" in narrow[0]
     assert len(_asked(model, IDLE_REVIEW)) == 1
-    assert len(_asked(model, "A fix round: nothing for you to do.")) == 1
     last = _asked(model, OVERWATCH_JUDGE_MARK)[-1]
     assert "## A fix round" in last and "prints the wrong word" in last
     assert result.facts["review_attempts_used"] == 1 and result.facts["finish_rounds"] == 1
@@ -97,16 +96,29 @@ def test_a_design_level_send_back_is_a_full_round(tmp_path):
     assert not _asked(model, NARROW_REVIEW)
 
 
-def test_a_fix_round_sent_back_again_is_followed_by_a_full_round(tmp_path):
+def test_a_fix_round_sent_back_with_new_finding_continues(tmp_path):
+    """When the second round introduces a different finding (progress), a third round runs."""
+    other_defect = {**DEFECT, "where": "tool.py:5", "what": "also prints the wrong greeting"}
     result, model, _ = _design(
         tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
-        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[other_defect])),
         _round(_tool("built"), overwatch=overwatch_judgment("pass")))
     assert result.exit_ok, result.error
     prompts = [prompt for prompt in model.prompts
                if EMIT_MARK in prompt or fix_tier.FIX_MARK in prompt]
     assert [fix_tier.FIX_MARK in prompt for prompt in prompts] == [False, True, False]
     assert result.facts["review_attempts_used"] == 2
+
+
+def test_same_finding_twice_stops_as_no_progress(tmp_path):
+    """The same finding sent back twice with no change is 'no progress': the run drafts."""
+    result, model, _ = _design(
+        tmp_path, _round(_tool("bilt"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])),
+        _round(_tool("bilt!"), overwatch=overwatch_judgment("redo", must_fix=[DEFECT])))
+    assert result.exit_ok, result.error
+    assert isinstance(result.facts.get("draft_delivery"), dict)
+    reason = result.facts["draft_delivery"]["reason"]
+    assert "no progress" in reason
 
 
 def test_the_fix_round_counts_against_fix_rounds(tmp_path):
@@ -256,7 +268,7 @@ def test_a_create_run_takes_a_fix_round_too(tmp_path, monkeypatch):
     fixed = {"ops.py": files["ops.py"] + "\n# the wrong word, fixed\n"}
     defect = {**DEFECT, "where": "ops.py:1", "what": "reports the wrong word"}
     reviews = ["code review: it matches the design",
-               "qa: every criterion holds", VERIFICATION_ANSWER]
+               "qa: every criterion holds"]
     model = FakeModel([RESEARCH_ANSWER, PERSPECTIVES_ANSWER, strategy_answer(name), DESIGN_ANSWER,
                        render(files), *reviews, overwatch_judgment("redo", must_fix=[defect]),
                        render(fixed), *reviews, OVERWATCH_PASS])

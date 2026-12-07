@@ -2,7 +2,7 @@
 
 ``python -m refactory_dsh.design`` is the walker's main for design mode only; a workspace
 mode (the complex parity scenario's) has none. This one does what that main does for any
-``<package>/<mode>``: prepare the run as `refactory ceo` prepares it (`prepare_run`, the
+``<package>/<mode>``: prepare the run as `refactory run` prepares it (`prepare_run`, the
 same knobs, intent, model route and ``run-config.json``), walk it with `DshModelClient`,
 and continue a stopped run from its own directory under the same checks
 (`recovery.prepare_walked`). It exits 2 at a gate waiting for a person, as the design
@@ -60,7 +60,6 @@ def main(argv: list[str] | None = None) -> int:
                     workflow, stage_dir or workdir, omit_steering=True),
                 runtime="walker", command=COMMAND,
                 resume_command=f"{COMMAND} --resume --workdir {workdir}",
-                fast=mode_id.endswith("_fast"),
                 worker_backend=client.route().get("worker_backend", ""),
                 project=project, knobs=list(args.knob), model_context=walker_context(client),
                 omit_steering=True,

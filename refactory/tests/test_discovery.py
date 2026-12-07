@@ -106,7 +106,7 @@ PACKAGE = nn.Package(name='discovery_fixture', description='A discovery fixture'
     assert mode['coverage_warnings']
     metadata = {'purpose': 'Exercise a tiny mode', 'doc': 'refactory/docs/discovery.md',
                 'examples': [{'knobs': {'extra': 4}, 'explanation': 'Four examples.'}],
-                'interfaces': {'cli': 'refactory ceo discovery_fixture/probe', 'chat': 'wf_open', 'panel': 'Mode picker'},
+                'interfaces': {'cli': 'refactory run discovery_fixture/probe', 'chat': 'wf_open', 'panel': 'Mode picker'},
                 'reviewed_schema': discovery.digest(discovery.mode_facts(mode))}
     assert gen_discovery.check_coverage({}, [mode], {'operations': {}, 'modes': {mode['id']: metadata}}) == []
     assert discovery.mode_help(mode, metadata)['coverage_warnings'] == []
@@ -122,8 +122,8 @@ def test_worker_configuration_and_unavailable_mutations_are_truthful(tmp_path):
     recovery = discovery.help_contract(tmp_path, 'graph-control')
     assert 'chat' not in recovery
     assert 'Unavailable' in recovery['interfaces']['chat']
-    mode = discovery.help_contract(tmp_path, 'default_pack/design_fast')['mode']
-    assert mode['action'] == 'design_fast'
+    mode = discovery.help_contract(tmp_path, 'default_pack/design')['mode']
+    assert mode['action'] == 'design'
     assert mode['scored'] is False
     assert any(node['id'] == 'emit' and node['role'] for node in mode['nodes'])
     assert not mode['coverage_warnings']

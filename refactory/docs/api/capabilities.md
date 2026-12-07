@@ -5440,616 +5440,15 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
 }
 ```
 
-## cli:ceo
-
-Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.
-
-Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
-
-```json
-{
-  "description": "describe what you want: the CEO designs or builds it (or run the mode you name)",
-  "doc": "refactory/docs/cli.md",
-  "examples": [
-    {
-      "arguments": {
-        "knob": [
-          "step=1",
-          "target=5"
-        ],
-        "what": "counting_pack/fixed_step"
-      },
-      "explanation": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct."
-    },
-    {
-      "arguments": {
-        "check": "python -m pytest -q",
-        "mode": "design",
-        "target": "/path/to/repository",
-        "what": "add a --json flag to the report command"
-      },
-      "explanation": "Change an existing repository: the run works on its own branch in a worktree of it, and the checkout at /path/to/repository is left as it is. Once its reviews pass it opens a pull request into the repository's default branch, which its approval gate names first (a run approved up front with --approve says it when it starts); --no-pr keeps the branch local. Without --target, a design run starts a new project in ~/refactory-projects, whose private GitHub repository is created at delivery."
-    },
-    {
-      "arguments": {
-        "check": "python -m pytest -q",
-        "mode": "design",
-        "refine": "https://github.com/owner/repository/pull/12",
-        "review_comments": true,
-        "what": "rename the --json flag to --format json, as the review asked"
-      },
-      "explanation": "Follow up an open pull request: a new run starts from its branch, designs straight from the pull request (its description and diff; no research or strategy step), goes through the full review, and pushes onto that branch, fast-forward only, leaving its title and description alone."
-    },
-    {
-      "arguments": {
-        "check": "python -m pytest -q",
-        "finish": true,
-        "mode": "design",
-        "refine": "https://github.com/owner/repository/pull/12",
-        "what": "finish the pull request's open items"
-      },
-      "explanation": "Finish a pull request's Open items: a truncated refine (no research or strategy) that works on every open item that is not a judgment_call (--items id1,id2 to choose), gets one fix round, pushes onto the same branch and updates each item in the description as resolved or still open, with its evidence. It skips the approval gate when every item worked on is concrete and the design review passed, resolves an item only on evidence (its tests passed, or the QA judge confirmed it), and re-checks environment items with the run's check instead of giving them to the builder."
-    },
-    {
-      "arguments": {
-        "check": "python -m pytest -q",
-        "mode": "design_fast",
-        "target": "/path/to/repository",
-        "what": "add a --json flag to the report command"
-      },
-      "explanation": "The same change with one strategist, coder and focused QA agent: it works in a worktree of the repository on its own branch, as design does, but has no approval gate, so it opens no pull request and takes no --no-pr, --refine or --review-comments; its work stays on the run's branch, which its report names."
-    }
-  ],
-  "interfaces": {
-    "chat": "Unavailable as a direct chat mutation; use the documented CLI/panel route.",
-    "cli": "refactory ceo",
-    "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
-  },
-  "parameters": {
-    "attempts": {
-      "default": null,
-      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
-      "flags": [
-        "--attempts"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "base": {
-      "default": "",
-      "description": "design and design_fast: the commit, branch or tag to start from",
-      "flags": [
-        "--base"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "check": {
-      "default": "",
-      "description": "required for design; optional focused check for create_fast/edit_fast",
-      "flags": [
-        "--check"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "claude_executable": {
-      "default": "",
-      "description": "claude_code workers only: the Claude Code executable they run, an absolute path (default: the one bundled with the Agent SDK)",
-      "flags": [
-        "--claude-executable"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "effort": {
-      "default": "",
-      "description": "the workers' reasoning effort",
-      "flags": [
-        "--effort"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "finish": {
-      "default": false,
-      "description": "design only, with --refine: finish the pull request's Open items in one fix round and update them in its description; the approval gate is skipped when every item worked on is concrete",
-      "flags": [
-        "--finish"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "generate": {
-      "default": "",
-      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
-      "flags": [
-        "--generate"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "headless": {
-      "default": false,
-      "description": "run without a conversation: one task, one report, then exit, for scripts and CI; without it a spine run is live and a line you type between turns reaches the CEO. The walker always runs this way",
-      "flags": [
-        "--headless"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "intent": {
-      "default": "",
-      "description": "run a mode: what this run is for, in your words; authored runs take the brief itself as the intent",
-      "flags": [
-        "--intent"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "items": {
-      "default": "",
-      "description": "with --finish: the Open items to work on (default: every open item that is not a judgment_call)",
-      "flags": [
-        "--items"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "knob": {
-      "default": [],
-      "description": "set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
-      "flags": [
-        "--knob"
-      ],
-      "items": {
-        "type": "string"
-      },
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "array"
-    },
-    "max_elapsed_s": {
-      "default": null,
-      "description": "shared elapsed seconds, including nested work and validation",
-      "flags": [
-        "--max-elapsed-s"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "number"
-    },
-    "max_tokens": {
-      "default": null,
-      "description": "shared tokens; requires provider usage telemetry",
-      "flags": [
-        "--max-tokens"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "mode": {
-      "default": "",
-      "description": "design (the default), create, edit, their _fast variants, or <package>/<mode>",
-      "flags": [
-        "--mode"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "model": {
-      "default": "",
-      "description": "model id for this run, e.g. deepseek-v4-pro (default: the stored choice; see `refactory model set`)",
-      "flags": [
-        "--model"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "model_timeout_s": {
-      "default": null,
-      "description": "seconds one model completion may take before it is called hung (default: 1800); sets the per-completion limit for every agent step",
-      "flags": [
-        "--model-timeout"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "name": {
-      "default": "",
-      "description": "the package or artifact name (default: from what you said)",
-      "flags": [
-        "--name"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "network": {
-      "default": false,
-      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
-      "flags": [
-        "--network"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "no_graph": {
-      "default": false,
-      "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
-      "flags": [
-        "--no-graph"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "no_pr": {
-      "default": false,
-      "description": "design only: keep the work on the run's local branch instead of opening a pull request once the reviews pass",
-      "flags": [
-        "--no-pr"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "no_worktree": {
-      "default": false,
-      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
-      "flags": [
-        "--no-worktree"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "node_routes": {
-      "default": null,
-      "description": "per-node worker routes, as a JSON object",
-      "flags": [
-        "--node-routes"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "object"
-    },
-    "omit_steering": {
-      "default": false,
-      "description": "omit the steering ledger from agent prompts (benchmark runs); gate routing, correction audits and overwatch enforcement still apply",
-      "flags": [
-        "--omit-steering"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "permission_mode": {
-      "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
-      "flags": [
-        "--permission-mode"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "provider": {
-      "default": "",
-      "description": "provider route for this run's model (default: the stored choice; see `refactory model set`)",
-      "flags": [
-        "--provider"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "refine": {
-      "default": "",
-      "description": "design only: follow up an open pull request (its URL or owner/repo#number); the run starts from its branch and updates it",
-      "flags": [
-        "--refine"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "repair_attempts": {
-      "default": null,
-      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
-      "flags": [
-        "--repair-attempts"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "review_comments": {
-      "default": false,
-      "description": "design only, with --refine: add the pull request's reviews and comments to the run's steering",
-      "flags": [
-        "--review-comments"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "revise": {
-      "default": "",
-      "description": "edit only: the mode to revise",
-      "flags": [
-        "--revise"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "role_routes": {
-      "default": null,
-      "description": "per-role worker routes, as a JSON object",
-      "flags": [
-        "--role-routes"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "object"
-    },
-    "setting_sources": {
-      "default": "",
-      "description": "claude_code workers only: the Claude Code settings they load, none or a comma list of user, project and local",
-      "flags": [
-        "--setting-sources"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "setup": {
-      "default": "",
-      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
-      "flags": [
-        "--setup"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "single_shot": {
-      "default": false,
-      "description": "create only: build a harness for one run of one thing, with no Task binding; one of --task or --single is required",
-      "flags": [
-        "--single"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "source": {
-      "default": "",
-      "description": "run a mode: read the items from here instead of the source the mode declares, so a harness built for a class of work is pointed at items it has not seen",
-      "flags": [
-        "--source"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "source_format": {
-      "default": "",
-      "description": "run a mode: how to read --source (default: a directory of one item per subdirectory)",
-      "enum": [
-        "",
-        "directory",
-        "jsonl",
-        "csv"
-      ],
-      "flags": [
-        "--source-format"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "source_project": {
-      "default": "",
-      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
-      "flags": [
-        "--source-project"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "target": {
-      "default": "",
-      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
-      "flags": [
-        "--target"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "task_ref": {
-      "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
-      "flags": [
-        "--task"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "timeout": {
-      "default": 0,
-      "description": "seconds the spine's run may take, waiting at a gate included; 0 waits for you. The walker never waits at a gate: bound it with --max-elapsed-s",
-      "flags": [
-        "--timeout"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "unverified_ok": {
-      "default": false,
-      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
-      "flags": [
-        "--unverified-ok"
-      ],
-      "nargs": 0,
-      "positional": false,
-      "required": false,
-      "type": "boolean"
-    },
-    "validation_reserve_s": {
-      "default": null,
-      "description": "elapsed seconds retained for required final validation",
-      "flags": [
-        "--validation-reserve-s"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "number"
-    },
-    "validation_reserve_tokens": {
-      "default": null,
-      "description": "tokens retained for required final validation",
-      "flags": [
-        "--validation-reserve-tokens"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "verdict": {
-      "default": [],
-      "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
-      "flags": [
-        "--approve",
-        "--verdict"
-      ],
-      "items": {
-        "type": "string"
-      },
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "array"
-    },
-    "warn_tokens": {
-      "default": null,
-      "description": "per-step token warning threshold; emits a run_warning once per step (does not stop the run)",
-      "flags": [
-        "--warn-tokens"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "integer"
-    },
-    "what": {
-      "default": null,
-      "description": "what you want, or <package>/<mode> to run",
-      "flags": [],
-      "nargs": null,
-      "position": 0,
-      "positional": true,
-      "required": true,
-      "type": "string"
-    },
-    "workdir": {
-      "default": "",
-      "description": "the run directory",
-      "flags": [
-        "--workdir"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "worker_backend": {
-      "default": "",
-      "description": "the backend every agent node runs on: dsh (default), codex or claude_code",
-      "flags": [
-        "--worker-backend"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    }
-  },
-  "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "341670a59876913afbd96afed75b2d03d53e23db18e7d86af6916fb7dfb81f44"
-}
-```
-
 ## cli:create
 
-Build a new package of modes. Equivalent to refactory ceo --mode create.
+Build a new package of modes. Equivalent to refactory run --mode create.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ```json
 {
-  "description": "describe what you want: the CEO builds a new package of modes",
+  "description": "describe what you want: it builds a new package of modes",
   "doc": "refactory/docs/cli.md",
   "examples": [
     {
@@ -6057,7 +5456,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "task_ref": "my_tasks:ClassifyTask",
         "what": "a classifier"
       },
-      "explanation": "Create a new package \u2014 equivalent to refactory ceo --mode create."
+      "explanation": "Create a new package \u2014 equivalent to refactory run --mode create."
     }
   ],
   "interfaces": {
@@ -6068,7 +5467,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   "parameters": {
     "attempts": {
       "default": null,
-      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "description": "an alias: --knob check_attempts=N for design, create and edit",
       "flags": [
         "--attempts"
       ],
@@ -6079,7 +5478,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "base": {
       "default": "",
-      "description": "design and design_fast: the commit, branch or tag to start from",
+      "description": "design: the commit, branch or tag to start from",
       "flags": [
         "--base"
       ],
@@ -6090,7 +5489,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "check": {
       "default": "",
-      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "description": "required for design; optional focused check for create/edit",
       "flags": [
         "--check"
       ],
@@ -6134,7 +5533,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "generate": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "description": "design: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
       "flags": [
         "--generate"
       ],
@@ -6280,7 +5679,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "no_worktree": {
       "default": false,
-      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "description": "design: write the artifact under .factory/artifacts instead of a worktree",
       "flags": [
         "--no-worktree"
       ],
@@ -6346,7 +5745,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "repair_attempts": {
       "default": null,
-      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "description": "an alias: --knob repair_attempts=N, the repair limit (0..3)",
       "flags": [
         "--repair-attempts"
       ],
@@ -6401,7 +5800,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "setup": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "description": "design: a command run in the worktree before each check, such as a build",
       "flags": [
         "--setup"
       ],
@@ -6451,7 +5850,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "source_project": {
       "default": "",
-      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "description": "design only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
       "flags": [
         "--source-project"
       ],
@@ -6462,7 +5861,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "target": {
       "default": "",
-      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "description": "design: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
       "flags": [
         "--target"
       ],
@@ -6585,20 +5984,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Build a new package of modes. Equivalent to refactory ceo --mode create.",
-  "reviewed_schema": "2a21c65f5ba6dbe455ff77793ace7c6e27dc1e56101ffbd133ccce5fb26502e0"
+  "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
+  "reviewed_schema": "a38ae7a02ac5999ff9bc8cd4399eca97b3f71cb2f3e322ab4f73b844666120b7"
 }
 ```
 
 ## cli:design
 
-Design a checked artifact. This is the default authoring mode. Equivalent to refactory ceo --mode design.
+Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ```json
 {
-  "description": "describe what you want: the CEO designs a checked artifact (default mode)",
+  "description": "describe what you want: it designs a checked artifact (default mode)",
   "doc": "refactory/docs/cli.md",
   "examples": [
     {
@@ -6606,7 +6005,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "check": "pytest -q",
         "what": "add a healthcheck endpoint"
       },
-      "explanation": "Design a checked artifact \u2014 equivalent to refactory ceo --mode design."
+      "explanation": "Design a checked artifact \u2014 equivalent to refactory run --mode design."
     }
   ],
   "interfaces": {
@@ -6617,7 +6016,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   "parameters": {
     "attempts": {
       "default": null,
-      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "description": "an alias: --knob check_attempts=N for design, create and edit",
       "flags": [
         "--attempts"
       ],
@@ -6628,7 +6027,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "base": {
       "default": "",
-      "description": "design and design_fast: the commit, branch or tag to start from",
+      "description": "design: the commit, branch or tag to start from",
       "flags": [
         "--base"
       ],
@@ -6639,7 +6038,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "check": {
       "default": "",
-      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "description": "required for design; optional focused check for create/edit",
       "flags": [
         "--check"
       ],
@@ -6683,7 +6082,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "generate": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "description": "design: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
       "flags": [
         "--generate"
       ],
@@ -6829,7 +6228,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "no_worktree": {
       "default": false,
-      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "description": "design: write the artifact under .factory/artifacts instead of a worktree",
       "flags": [
         "--no-worktree"
       ],
@@ -6895,7 +6294,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "repair_attempts": {
       "default": null,
-      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "description": "an alias: --knob repair_attempts=N, the repair limit (0..3)",
       "flags": [
         "--repair-attempts"
       ],
@@ -6950,7 +6349,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "setup": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "description": "design: a command run in the worktree before each check, such as a build",
       "flags": [
         "--setup"
       ],
@@ -7000,7 +6399,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "source_project": {
       "default": "",
-      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "description": "design only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
       "flags": [
         "--source-project"
       ],
@@ -7011,7 +6410,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "target": {
       "default": "",
-      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "description": "design: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
       "flags": [
         "--target"
       ],
@@ -7134,8 +6533,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory ceo --mode design.",
-  "reviewed_schema": "eda430ac11528b2ac0159e806d49d8b34afdbe3dc2414eda4459289b2227cabb"
+  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
+  "reviewed_schema": "4c5255e6e00f34f90b30c08591e5c503976e767559050f8bb756c93698567e7d"
 }
 ```
 
@@ -7208,13 +6607,13 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## cli:edit
 
-Revise an existing mode. Equivalent to refactory ceo --mode edit.
+Revise an existing mode. Equivalent to refactory run --mode edit.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ```json
 {
-  "description": "describe what you want: the CEO revises an existing mode",
+  "description": "describe what you want: it revises an existing mode",
   "doc": "refactory/docs/cli.md",
   "examples": [
     {
@@ -7222,7 +6621,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "revise": "my_pack/my_mode",
         "what": "improve accuracy"
       },
-      "explanation": "Edit an existing mode \u2014 equivalent to refactory ceo --mode edit."
+      "explanation": "Edit an existing mode \u2014 equivalent to refactory run --mode edit."
     }
   ],
   "interfaces": {
@@ -7233,7 +6632,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   "parameters": {
     "attempts": {
       "default": null,
-      "description": "an alias: --knob check_attempts=N for design, create and edit, repair_attempts=N for their _fast variants",
+      "description": "an alias: --knob check_attempts=N for design, create and edit",
       "flags": [
         "--attempts"
       ],
@@ -7244,7 +6643,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "base": {
       "default": "",
-      "description": "design and design_fast: the commit, branch or tag to start from",
+      "description": "design: the commit, branch or tag to start from",
       "flags": [
         "--base"
       ],
@@ -7255,7 +6654,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "check": {
       "default": "",
-      "description": "required for design; optional focused check for create_fast/edit_fast",
+      "description": "required for design; optional focused check for create/edit",
       "flags": [
         "--check"
       ],
@@ -7299,7 +6698,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "generate": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "description": "design: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
       "flags": [
         "--generate"
       ],
@@ -7445,7 +6844,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "no_worktree": {
       "default": false,
-      "description": "design and design_fast: write the artifact under .factory/artifacts instead of a worktree",
+      "description": "design: write the artifact under .factory/artifacts instead of a worktree",
       "flags": [
         "--no-worktree"
       ],
@@ -7511,7 +6910,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "repair_attempts": {
       "default": null,
-      "description": "an alias: --knob repair_attempts=N, the _fast modes' repair limit (0..3)",
+      "description": "an alias: --knob repair_attempts=N, the repair limit (0..3)",
       "flags": [
         "--repair-attempts"
       ],
@@ -7566,7 +6965,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "setup": {
       "default": "",
-      "description": "design and design_fast: a command run in the worktree before each check, such as a build",
+      "description": "design: a command run in the worktree before each check, such as a build",
       "flags": [
         "--setup"
       ],
@@ -7616,7 +7015,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "source_project": {
       "default": "",
-      "description": "design_fast only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "description": "design only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
       "flags": [
         "--source-project"
       ],
@@ -7627,7 +7026,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "target": {
       "default": "",
-      "description": "design and design_fast: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "description": "design: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
       "flags": [
         "--target"
       ],
@@ -7750,8 +7149,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Revise an existing mode. Equivalent to refactory ceo --mode edit.",
-  "reviewed_schema": "d5747c01776a0f183e47e52ab659bd8a8e23d1388d77231cbdce0ea397402705"
+  "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
+  "reviewed_schema": "b255c7d9249f99f24d940ed1124d6cf18af1addc14001d436088af22ed02537a"
 }
 ```
 
@@ -8581,7 +7980,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "provider": "deepseek-official",
         "run_flag": "/path/to/existing-run"
       },
-      "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory ceo`, so a home with no stored choice needs --provider and --model."
+      "explanation": "Replay the verifier on a chosen model; the route resolves as for `refactory run`, so a home with no stored choice needs --provider and --model."
     }
   ],
   "interfaces": {
@@ -8625,7 +8024,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "provider": {
       "default": "",
-      "description": "the verifier's provider route (default: as `refactory ceo` resolves it)",
+      "description": "the verifier's provider route (default: as `refactory run` resolves it)",
       "flags": [
         "--provider"
       ],
@@ -8658,7 +8057,608 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
-  "reviewed_schema": "490073a8bf7bd514fa540d3c9fb464d200f1fb71b866658b0438e33d0ea9fbe8"
+  "reviewed_schema": "82ec041c884ee85043accef042cac72d0b5452afd837b046e61dae842f427f83"
+}
+```
+
+## cli:run
+
+Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "describe what you want: it designs or builds it (or run the mode you name)",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "knob": [
+          "step=1",
+          "target=5"
+        ],
+        "what": "counting_pack/fixed_step"
+      },
+      "explanation": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct."
+    },
+    {
+      "arguments": {
+        "check": "python -m pytest -q",
+        "mode": "design",
+        "target": "/path/to/repository",
+        "what": "add a --json flag to the report command"
+      },
+      "explanation": "Change an existing repository: the run works on its own branch in a worktree of it, and the checkout at /path/to/repository is left as it is. Once its reviews pass it opens a pull request into the repository's default branch, which its approval gate names first (a run approved up front with --approve says it when it starts); --no-pr keeps the branch local. Without --target, a design run starts a new project in ~/refactory-projects, whose private GitHub repository is created at delivery."
+    },
+    {
+      "arguments": {
+        "check": "python -m pytest -q",
+        "mode": "design",
+        "refine": "https://github.com/owner/repository/pull/12",
+        "review_comments": true,
+        "what": "rename the --json flag to --format json, as the review asked"
+      },
+      "explanation": "Follow up an open pull request: a new run starts from its branch, designs straight from the pull request (its description and diff; no research or strategy step), goes through the full review, and pushes onto that branch, fast-forward only, leaving its title and description alone."
+    },
+    {
+      "arguments": {
+        "check": "python -m pytest -q",
+        "finish": true,
+        "mode": "design",
+        "refine": "https://github.com/owner/repository/pull/12",
+        "what": "finish the pull request's open items"
+      },
+      "explanation": "Finish a pull request's Open items: a truncated refine (no research or strategy) that works on every open item that is not a judgment_call (--items id1,id2 to choose), gets one fix round, pushes onto the same branch and updates each item in the description as resolved or still open, with its evidence. It skips the approval gate when every item worked on is concrete and the design review passed, resolves an item only on evidence (its tests passed, or the QA judge confirmed it), and re-checks environment items with the run's check instead of giving them to the builder."
+    },
+    {
+      "arguments": {
+        "check": "python -m pytest -q",
+        "mode": "design",
+        "target": "/path/to/repository",
+        "what": "add a --json flag to the report command"
+      },
+      "explanation": "Change an existing repository on a branch of its own, in a worktree of it; the checkout is left as it is. An interactive run pauses at the design card for approval; a headless run proceeds. Design opens a pull request when the target has a GitHub remote."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI/panel route.",
+    "cli": "refactory run",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
+  },
+  "parameters": {
+    "attempts": {
+      "default": null,
+      "description": "an alias: --knob check_attempts=N for design, create and edit",
+      "flags": [
+        "--attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "base": {
+      "default": "",
+      "description": "design: the commit, branch or tag to start from",
+      "flags": [
+        "--base"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "check": {
+      "default": "",
+      "description": "required for design; optional focused check for create/edit",
+      "flags": [
+        "--check"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "claude_executable": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code executable they run, an absolute path (default: the one bundled with the Agent SDK)",
+      "flags": [
+        "--claude-executable"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "effort": {
+      "default": "",
+      "description": "the workers' reasoning effort",
+      "flags": [
+        "--effort"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "finish": {
+      "default": false,
+      "description": "design only, with --refine: finish the pull request's Open items in one fix round and update them in its description; the approval gate is skipped when every item worked on is concrete",
+      "flags": [
+        "--finish"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "generate": {
+      "default": "",
+      "description": "design: a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "flags": [
+        "--generate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "headless": {
+      "default": false,
+      "description": "run without a conversation: one task, one report, then exit, for scripts and CI; without it a spine run is live and a line you type between turns reaches the CEO. The walker always runs this way",
+      "flags": [
+        "--headless"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "intent": {
+      "default": "",
+      "description": "run a mode: what this run is for, in your words; authored runs take the brief itself as the intent",
+      "flags": [
+        "--intent"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "items": {
+      "default": "",
+      "description": "with --finish: the Open items to work on (default: every open item that is not a judgment_call)",
+      "flags": [
+        "--items"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "knob": {
+      "default": [],
+      "description": "set one of the mode's knobs for this run, e.g. allow_regression=1 (repeatable)",
+      "flags": [
+        "--knob"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "max_elapsed_s": {
+      "default": null,
+      "description": "shared elapsed seconds, including nested work and validation",
+      "flags": [
+        "--max-elapsed-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "max_tokens": {
+      "default": null,
+      "description": "shared tokens; requires provider usage telemetry",
+      "flags": [
+        "--max-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "mode": {
+      "default": "",
+      "description": "design (the default), create, edit, or <package>/<mode>",
+      "flags": [
+        "--mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "model": {
+      "default": "",
+      "description": "model id for this run, e.g. deepseek-v4-pro (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--model"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "model_timeout_s": {
+      "default": null,
+      "description": "seconds one model completion may take before it is called hung (default: 1800); sets the per-completion limit for every agent step",
+      "flags": [
+        "--model-timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "name": {
+      "default": "",
+      "description": "the package or artifact name (default: from what you said)",
+      "flags": [
+        "--name"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "network": {
+      "default": false,
+      "description": "allow outbound network for the built tool's confined agents; equivalent to REFACTORY_RUN_NETWORK=1",
+      "flags": [
+        "--network"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_graph": {
+      "default": false,
+      "description": "design only: skip the code knowledge graph build (also REFACTORY_CODE_GRAPH=0, or \"code_graph\": {\"enabled\": false} in refactory.workers.json)",
+      "flags": [
+        "--no-graph"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_pr": {
+      "default": false,
+      "description": "design only: keep the work on the run's local branch instead of opening a pull request once the reviews pass",
+      "flags": [
+        "--no-pr"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "no_worktree": {
+      "default": false,
+      "description": "design: write the artifact under .factory/artifacts instead of a worktree",
+      "flags": [
+        "--no-worktree"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "node_routes": {
+      "default": null,
+      "description": "per-node worker routes, as a JSON object",
+      "flags": [
+        "--node-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "omit_steering": {
+      "default": false,
+      "description": "omit the steering ledger from agent prompts (benchmark runs); gate routing, correction audits and overwatch enforcement still apply",
+      "flags": [
+        "--omit-steering"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "permission_mode": {
+      "default": "",
+      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "flags": [
+        "--permission-mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "provider": {
+      "default": "",
+      "description": "provider route for this run's model (default: the stored choice; see `refactory model set`)",
+      "flags": [
+        "--provider"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "refine": {
+      "default": "",
+      "description": "design only: follow up an open pull request (its URL or owner/repo#number); the run starts from its branch and updates it",
+      "flags": [
+        "--refine"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "repair_attempts": {
+      "default": null,
+      "description": "an alias: --knob repair_attempts=N, the repair limit (0..3)",
+      "flags": [
+        "--repair-attempts"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "review_comments": {
+      "default": false,
+      "description": "design only, with --refine: add the pull request's reviews and comments to the run's steering",
+      "flags": [
+        "--review-comments"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "revise": {
+      "default": "",
+      "description": "edit only: the mode to revise",
+      "flags": [
+        "--revise"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "role_routes": {
+      "default": null,
+      "description": "per-role worker routes, as a JSON object",
+      "flags": [
+        "--role-routes"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "object"
+    },
+    "setting_sources": {
+      "default": "",
+      "description": "claude_code workers only: the Claude Code settings they load, none or a comma list of user, project and local",
+      "flags": [
+        "--setting-sources"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "setup": {
+      "default": "",
+      "description": "design: a command run in the worktree before each check, such as a build",
+      "flags": [
+        "--setup"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "single_shot": {
+      "default": false,
+      "description": "create only: build a harness for one run of one thing, with no Task binding; one of --task or --single is required",
+      "flags": [
+        "--single"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "source": {
+      "default": "",
+      "description": "run a mode: read the items from here instead of the source the mode declares, so a harness built for a class of work is pointed at items it has not seen",
+      "flags": [
+        "--source"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_format": {
+      "default": "",
+      "description": "run a mode: how to read --source (default: a directory of one item per subdirectory)",
+      "enum": [
+        "",
+        "directory",
+        "jsonl",
+        "csv"
+      ],
+      "flags": [
+        "--source-format"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "source_project": {
+      "default": "",
+      "description": "design only: copy this directory into the artifact directory and apply the change there, instead of working in a worktree",
+      "flags": [
+        "--source-project"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "target": {
+      "default": "",
+      "description": "design: the git repository to change; the run works in a worktree of it on its own branch (default: a new project in ~/refactory-projects)",
+      "flags": [
+        "--target"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "task_ref": {
+      "default": "",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "flags": [
+        "--task"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "timeout": {
+      "default": 0,
+      "description": "seconds the spine's run may take, waiting at a gate included; 0 waits for you. The walker never waits at a gate: bound it with --max-elapsed-s",
+      "flags": [
+        "--timeout"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "unverified_ok": {
+      "default": false,
+      "description": "exit 0 when the run finished but its verifier did not pass the result (verified: false); by default such a run exits 5, 'done, unverified'",
+      "flags": [
+        "--unverified-ok"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "validation_reserve_s": {
+      "default": null,
+      "description": "elapsed seconds retained for required final validation",
+      "flags": [
+        "--validation-reserve-s"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "number"
+    },
+    "validation_reserve_tokens": {
+      "default": null,
+      "description": "tokens retained for required final validation",
+      "flags": [
+        "--validation-reserve-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "verdict": {
+      "default": [],
+      "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
+      "flags": [
+        "--approve",
+        "--verdict"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
+    "warn_tokens": {
+      "default": null,
+      "description": "per-step token warning threshold; emits a run_warning once per step (does not stop the run)",
+      "flags": [
+        "--warn-tokens"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "integer"
+    },
+    "what": {
+      "default": null,
+      "description": "what you want, or <package>/<mode> to run",
+      "flags": [],
+      "nargs": null,
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "workdir": {
+      "default": "",
+      "description": "the run directory",
+      "flags": [
+        "--workdir"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
+    "worker_backend": {
+      "default": "",
+      "description": "the backend every agent node runs on: dsh (default), codex or claude_code",
+      "flags": [
+        "--worker-backend"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
+  "reviewed_schema": "ce50dc6e50c23b51028a90a4475541ad447d915bd8d3b375c1dd0ff557fa0985"
 }
 ```
 
@@ -8732,14 +8732,14 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ```json
 {
-  "description": "let `ceo` and `list` run the packages of a project you trust",
+  "description": "let `run` and `list` run the packages of a project you trust",
   "doc": "refactory/docs/cli.md",
   "examples": [
     {
       "arguments": {
         "folder": "/path/to/project"
       },
-      "explanation": "Trust a project so `refactory ceo` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
+      "explanation": "Trust a project so `refactory run` and `refactory list`, run from it or any folder inside it, use the packages in its .factory/packages."
     }
   ],
   "interfaces": {
@@ -8760,7 +8760,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Record a project the person trusts, outside the project, so its packages may run when it is found by standing in it.",
-  "reviewed_schema": "984e8c2ed8100a2a16f03443f3c6528c6d86b5e3578bdae370c1b67fe98a9e1d"
+  "reviewed_schema": "6e8dc04a2be33afa858d4660594937f31e635ecd5918ae61bc7f69d68d5275c0"
 }
 ```
 
@@ -8960,7 +8960,7 @@ hill-climb a greedy circle packing by accepting non-worsening moves. Inspect dec
     ],
     "interfaces": {
       "chat": "wf_open mode=annealing_pack/anneal; use refactory help topic=annealing_pack/anneal first",
-      "cli": "refactory ceo annealing_pack/anneal",
+      "cli": "refactory run annealing_pack/anneal",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "hill-climb a greedy circle packing by accepting non-worsening moves. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9082,7 +9082,7 @@ classify bank customer messages into one of 12 confusable intents. Inspect decla
     ],
     "interfaces": {
       "chat": "wf_open mode=banking77/route; use refactory help topic=banking77/route first",
-      "cli": "refactory ceo banking77/route",
+      "cli": "refactory run banking77/route",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "classify bank customer messages into one of 12 confusable intents. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9336,7 +9336,7 @@ population search over circle placements with a budget gate. Inspect declared po
     ],
     "interfaces": {
       "chat": "wf_open mode=circle_packing/adaptive; use refactory help topic=circle_packing/adaptive first",
-      "cli": "refactory ceo circle_packing/adaptive",
+      "cli": "refactory run circle_packing/adaptive",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "population search over circle placements with a budget gate. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9462,7 +9462,7 @@ count up to a target in fixed steps; no RNG, so no seed knob. Inspect declared p
     ],
     "interfaces": {
       "chat": "wf_open mode=counting_pack/fixed_step; use refactory help topic=counting_pack/fixed_step first",
-      "cli": "refactory ceo counting_pack/fixed_step",
+      "cli": "refactory run counting_pack/fixed_step",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "count up to a target in fixed steps; no RNG, so no seed knob. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9601,7 +9601,7 @@ count up to a target in reproducible random steps, one draw per step. Inspect de
     ],
     "interfaces": {
       "chat": "wf_open mode=counting_pack/random_walk; use refactory help topic=counting_pack/random_walk first",
-      "cli": "refactory ceo counting_pack/random_walk",
+      "cli": "refactory run counting_pack/random_walk",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "count up to a target in reproducible random steps, one draw per step. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9683,7 +9683,7 @@ iterate a Task's items and score the passes it verified. Inspect declared ports 
     ],
     "interfaces": {
       "chat": "wf_open mode=dataset_probe/dataset; use refactory help topic=dataset_probe/dataset first",
-      "cli": "refactory ceo dataset_probe/dataset",
+      "cli": "refactory run dataset_probe/dataset",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "iterate a Task's items and score the passes it verified. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -9753,7 +9753,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "proceed",
@@ -9776,19 +9776,9 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "report"
     },
     {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
       "condition": "reloop",
       "source": "gate_research",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": "proceed",
@@ -9871,6 +9861,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "report"
     },
     {
+      "condition": null,
+      "source": "prepare_research",
+      "target": "research_director"
+    },
+    {
       "condition": "proceed",
       "source": "read_overwatch",
       "target": "gate_judges"
@@ -9887,8 +9882,8 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
+      "source": "record_perspectives",
+      "target": "route_plan"
     },
     {
       "condition": null,
@@ -9899,11 +9894,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": null,
       "source": "report",
       "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -9936,14 +9926,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "target": "design"
     },
     {
-      "condition": "proceed",
+      "condition": "skip",
       "source": "route_perspectives",
       "target": "route_plan"
     },
     {
-      "condition": "skip",
+      "condition": "proceed",
       "source": "route_perspectives",
-      "target": "route_plan"
+      "target": "write_perspectives"
     },
     {
       "condition": "merged",
@@ -9968,7 +9958,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": "research",
       "source": "scope_reloop",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": "approach",
@@ -9988,7 +9978,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "survey",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": null,
@@ -9999,6 +9989,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": null,
       "source": "synthesize_strategy",
       "target": "review"
+    },
+    {
+      "condition": null,
+      "source": "write_perspectives",
+      "target": "record_perspectives"
     }
   ],
   "gates": [
@@ -10012,10 +10007,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "id": "gate_judges",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -10122,7 +10113,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -10132,7 +10123,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's gate feedback as document, approach or research",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -10152,7 +10143,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "design__system_prompt"
       ],
-      "notes": "plan the package before any code is written",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -10180,7 +10171,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -10230,15 +10221,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
@@ -10261,7 +10243,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is delivered but not installed, with known issues in the README",
       "role": "ceo"
     },
     {
@@ -10270,7 +10252,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed or delivered as draft; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -10278,7 +10260,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -10364,6 +10346,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.create_ops:prepare_research",
+      "id": "prepare_research",
+      "kind": "op",
+      "knobs": [],
+      "notes": "pre-read source files into the prompt to prevent tool-call file reads",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "qa_director",
       "kind": "agent",
@@ -10389,18 +10379,16 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "record_findings",
       "kind": "op",
       "knobs": [],
-      "notes": "write each direction's finding where the reviews will look for it",
+      "notes": "write each direction's finding and set research_content fact",
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
+      "call": "refactory_dsh.create_ops:record_perspectives",
+      "id": "record_perspectives",
+      "kind": "op",
+      "knobs": [],
+      "notes": "set strategy_plan and perspectives_content facts from the written perspectives",
+      "role": "ceo"
     },
     {
       "call": "",
@@ -10421,21 +10409,13 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
-      "role": "ceo"
-    },
-    {
       "call": "",
       "id": "research_director",
       "kind": "agent",
       "knobs": [
         "research_director__system_prompt"
       ],
-      "notes": "choose the research directions and have a subagent answer each one",
+      "notes": "answer each research question directly, writing compact findings to files",
       "role": "ceo"
     },
     {
@@ -10500,7 +10480,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -10538,18 +10518,18 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "knobs": [
         "synthesize_strategy__system_prompt"
       ],
-      "notes": "spawn perspectives if needed, then compile them into one strategy",
+      "notes": "compile the perspectives into one strategy (single-shot)",
       "role": "ceo"
     },
     {
       "call": "",
-      "id": "verifier",
+      "id": "write_perspectives",
       "kind": "agent",
       "knobs": [
-        "verifier__system_prompt"
+        "write_perspectives__system_prompt"
       ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
+      "notes": "write each perspective file directly, then the perspective plan",
+      "role": "ceo"
     }
   ],
   "parameters": {
@@ -10734,15 +10714,15 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "holdout": {
@@ -10890,18 +10870,6 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "repair_strategy__system_prompt": {
@@ -11084,9 +11052,9 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "value": "",
       "values": []
     },
-    "verifier__system_prompt": {
+    "write_perspectives__system_prompt": {
       "default": "",
-      "description": "system prompt for verifier",
+      "description": "system prompt for write_perspectives",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -11113,610 +11081,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     ],
     "interfaces": {
       "chat": "wf_open mode=default_pack/create; use refactory help topic=default_pack/create first",
-      "cli": "refactory ceo default_pack/create",
+      "cli": "refactory run default_pack/create",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-package-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "56acb18bffcc9b7c6878c4dafcfe6503fb0f7f64206d90f866b6dec78cc9412f"
-  }
-}
-```
-
-## default_pack/create_fast
-
-Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.
-
-```json
-{
-  "description": "create a small package with one sequential strategist, coder and QA agent",
-  "edges": [
-    {
-      "condition": null,
-      "source": "emit",
-      "target": "materialise"
-    },
-    {
-      "condition": null,
-      "source": "focused_check",
-      "target": "gate_check"
-    },
-    {
-      "condition": null,
-      "source": "focused_qa",
-      "target": "gate_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_check",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_check",
-      "target": "focused_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_emit",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_emit",
-      "target": "focused_check"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "report"
-    },
-    {
-      "condition": null,
-      "source": "install",
-      "target": "install_gate"
-    },
-    {
-      "condition": "proceed",
-      "source": "install_gate",
-      "target": "done"
-    },
-    {
-      "condition": "reloop",
-      "source": "install_gate",
-      "target": "emit"
-    },
-    {
-      "condition": null,
-      "source": "materialise",
-      "target": "gate_emit"
-    },
-    {
-      "condition": null,
-      "source": "prepare",
-      "target": "survey"
-    },
-    {
-      "condition": null,
-      "source": "report",
-      "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "strategy",
-      "target": "emit"
-    },
-    {
-      "condition": null,
-      "source": "survey",
-      "target": "strategy"
-    }
-  ],
-  "gates": [
-    {
-      "id": "gate_check",
-      "user": false
-    },
-    {
-      "id": "gate_emit",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
-      "user": false
-    },
-    {
-      "id": "install_gate",
-      "user": false
-    }
-  ],
-  "guidance": "",
-  "id": "default_pack/create_fast",
-  "nodes": [
-    {
-      "call": "refactory_dsh.design_ops:noop",
-      "id": "done",
-      "kind": "op",
-      "knobs": [],
-      "notes": "terminal node after the package is installed",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "emit",
-      "kind": "agent",
-      "knobs": [
-        "structure_via_operators",
-        "emit__system_prompt"
-      ],
-      "notes": "write the package in a clone of the last attempt; its diff is the emission",
-      "role": "builder"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:focused_check",
-      "id": "focused_check",
-      "kind": "op",
-      "knobs": [
-        "check",
-        "check_timeout_s",
-        "check_attempt_cap",
-        "smoke_timeout_s",
-        "smoke_items",
-        "sample_knobs",
-        "profile",
-        "holdout",
-        "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
-      ],
-      "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
-      "role": "validation"
-    },
-    {
-      "call": "",
-      "id": "focused_qa",
-      "kind": "agent",
-      "knobs": [
-        "focused_qa__system_prompt"
-      ],
-      "notes": "one light focused QA stage; no reviewer fan-out",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_check",
-      "gate_kind": "fn",
-      "id": "gate_check",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap"
-      ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_emit",
-      "gate_kind": "fn",
-      "id": "gate_emit",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts"
-      ],
-      "notes": "send an emission materialise could not apply back to emit, within the repair bound",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap"
-      ],
-      "notes": "repair only within the shared bound; unresolved findings are failure",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.package_delivery:install_package",
-      "id": "install",
-      "kind": "op",
-      "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.package_delivery:gate_install",
-      "gate_kind": "fn",
-      "id": "install_gate",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:materialise_artifact",
-      "id": "materialise",
-      "kind": "op",
-      "knobs": [
-        "refusal_attempts"
-      ],
-      "notes": "commit the emitted files on the run's branch, or write the artifact directory",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:prepare_package",
-      "id": "prepare",
-      "kind": "op",
-      "knobs": [
-        "name",
-        "brief",
-        "task_ref",
-        "single_shot",
-        "data_node",
-        "revision_of",
-        "requires_input",
-        "smoke_timeout_s",
-        "holdout"
-      ],
-      "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:report_package",
-      "id": "report",
-      "kind": "op",
-      "knobs": [],
-      "notes": "report only observed checks and the actual repair limit",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "strategy",
-      "kind": "agent",
-      "knobs": [
-        "strategy__system_prompt"
-      ],
-      "notes": "one concise strategy, followed by one coder and one QA agent; no parallel workers",
-      "role": "strategist"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:survey_package",
-      "id": "survey",
-      "kind": "op",
-      "knobs": [],
-      "notes": "record only the explicitly requested reference; fast mode does not research other packages",
-      "role": "ceo"
-    }
-  ],
-  "parameters": {
-    "allow_regression": {
-      "default": false,
-      "description": "for an edit: skip original-mode execution and score comparison; still validate the revised mode (default false)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "brief": {
-      "default": "",
-      "description": "what the package should do, in the asker's words",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check": {
-      "default": "",
-      "description": "explicit focused check command in the emitted package; empty means not requested",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check_attempt_cap": {
-      "default": 8,
-      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        null
-      ],
-      "value": 8,
-      "values": []
-    },
-    "check_timeout_s": {
-      "default": 60,
-      "description": "inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        600
-      ],
-      "value": 60,
-      "values": []
-    },
-    "data_node": {
-      "default": false,
-      "description": "build the package as a DataNode that runs its subgraph once per data item; naming a Task implies this, so the knob is only for a caller that wants to be explicit",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "emit__system_prompt": {
-      "default": "",
-      "description": "system prompt for emit",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "focused_qa__system_prompt": {
-      "default": "",
-      "description": "system prompt for focused_qa",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "holdout": {
-      "default": "",
-      "description": "the holdout fraction the produced mode's runs use, from 0 to below 1; the smoke samples only the train part of that split. Ignored for the split when a parts manifest is given (empty: the profile's, else the outer loop's default 0.3)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "name": {
-      "default": "",
-      "description": "the package to create (empty takes the name from the brief)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "parts_manifest": {
-      "default": "",
-      "description": "the parts manifest (parts.json with train/val/test id lists) the produced mode's runs use; the smoke samples only its train ids. A relative path, here or in the profile, is the project's (`refactory optimize` reads one against its working directory) (empty: the profile's, else the holdout fraction's split)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "profile": {
-      "default": "",
-      "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "refusal_attempts": {
-      "default": 3,
-      "description": "consecutive refused emissions before the run stops",
-      "frozen": true,
-      "kind": "int",
-      "range": [
-        1,
-        10
-      ],
-      "value": 3,
-      "values": []
-    },
-    "repair_attempts": {
-      "default": 2,
-      "description": "total repairs across admission, runtime validation and focused QA",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        3
-      ],
-      "value": 2,
-      "values": []
-    },
-    "requires_input": {
-      "default": "",
-      "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "revision_of": {
-      "default": "",
-      "description": "for an edit: the <package>/<mode> being revised",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "sample_knobs": {
-      "default": "",
-      "description": "knob values a validation run should use, as a JSON array of \"NAME=VALUE\" strings; without them the smoke runs the declared defaults, which for an input-taking mode is the built-in fixture",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "single_shot": {
-      "default": false,
-      "description": "build the harness for one run of one thing, with no Task binding; the explicit alternative to naming a Task, and one of the two is required",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "smoke_items": {
-      "default": 3,
-      "description": "number of items to run from a task-bound data node during smoke; the full item set is not exercised",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        null
-      ],
-      "value": 3,
-      "values": []
-    },
-    "smoke_timeout_s": {
-      "default": 3600,
-      "description": "seconds a smoke pass may go with no sign of work before it is stopped. Work is: any output of the smoke or of a node command; a node's declared writes; the run's own state files (status, checkpoint, events, progress, facts); a worker's receipt and activity file; an item pass's marker and record, up to four levels of nested passes. A plain file written anywhere else, or output a node captures from its own subprocesses, is not. A wall-clock backstop (four times this, capped at 4 hours by default) still ends each pass",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        86400
-      ],
-      "value": 3600,
-      "values": []
-    },
-    "strategy__system_prompt": {
-      "default": "",
-      "description": "system prompt for strategy",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "structure_via_operators": {
-      "default": false,
-      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "task_ref": {
-      "default": "",
-      "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    }
-  },
-  "ports": [],
-  "scored": false,
-  "usage": {
-    "doc": "refactory/docs/authoring-validation.md",
-    "examples": [
-      {
-        "explanation": "A small starting configuration; use a fresh workdir and inspect required ports and user gates before launch.",
-        "knobs": {
-          "brief": "Write a tiny counter with an exact output check",
-          "name": "tiny_example",
-          "single_shot": true
-        }
-      }
-    ],
-    "interfaces": {
-      "chat": "wf_open mode=default_pack/create_fast; use refactory help topic=default_pack/create_fast first",
-      "cli": "refactory ceo default_pack/create_fast",
-      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
-    },
-    "purpose": "Build a small reusable package with a strategist, a workspace coder and focused QA. The package check (structure, smoke, empty input) precedes focused QA; check and review failures share repair_attempts; the package is installed once QA passes. Supply a brief, name and task/single-shot inputs.",
-    "reviewed_schema": "4fdce71afaa0f7ec1b0418e52b12fd629700ead4010af9af719b92c72c38c7a8"
+    "reviewed_schema": "115f01f250043131fe6474ad1264d2be126054d828185a21caed74d8ae240143"
   }
 }
 ```
@@ -11786,7 +11155,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "design_doc",
+      "source": "design",
       "target": "check_design_claims"
     },
     {
@@ -11822,12 +11191,12 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "reloop",
       "source": "gate_design_review",
-      "target": "design_doc"
+      "target": "design"
     },
     {
       "condition": "proceed",
@@ -11845,34 +11214,24 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "report"
     },
     {
-      "condition": "reloop",
-      "source": "gate_pitfalls",
-      "target": "pitfalls_researcher"
-    },
-    {
       "condition": "proceed",
       "source": "gate_pitfalls",
-      "target": "route_strategy"
-    },
-    {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_research",
       "target": "classify_scale"
     },
     {
       "condition": "reloop",
+      "source": "gate_pitfalls",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "reloop",
       "source": "gate_research",
-      "target": "research_director"
+      "target": "prepare_research"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_research",
+      "target": "record_pitfalls"
     },
     {
       "condition": "reloop",
@@ -11921,11 +11280,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "pitfalls_researcher",
-      "target": "gate_pitfalls"
-    },
-    {
-      "condition": null,
       "source": "prepare",
       "target": "route_refine_design"
     },
@@ -11946,8 +11300,13 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "presize_scale",
+      "source": "prepare_research",
       "target": "research_director"
+    },
+    {
+      "condition": null,
+      "source": "presize_scale",
+      "target": "prepare_research"
     },
     {
       "condition": "proceed",
@@ -11971,18 +11330,18 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
+      "source": "record_perspectives",
+      "target": "synthesize_strategy"
+    },
+    {
+      "condition": null,
+      "source": "record_pitfalls",
+      "target": "gate_pitfalls"
     },
     {
       "condition": null,
       "source": "report",
       "target": "deliver"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -11997,12 +11356,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": "light",
       "source": "route_refine_design",
-      "target": "design_doc"
-    },
-    {
-      "condition": "proceed",
-      "source": "route_strategy",
-      "target": "synthesize_strategy"
+      "target": "design"
     },
     {
       "condition": "scoped",
@@ -12010,9 +11364,19 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "target": "synthesize_strategy"
     },
     {
+      "condition": "proceed",
+      "source": "route_strategy",
+      "target": "write_perspectives"
+    },
+    {
       "condition": "document",
       "source": "scope_reloop",
-      "target": "design_doc"
+      "target": "design"
+    },
+    {
+      "condition": "research",
+      "source": "scope_reloop",
+      "target": "prepare_research"
     },
     {
       "condition": "approach",
@@ -12027,17 +11391,22 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "synthesize_strategy",
-      "target": "design_doc"
-    },
-    {
-      "condition": "proceed",
-      "source": "widen_research",
-      "target": "pitfalls_researcher"
+      "target": "design"
     },
     {
       "condition": "reloop",
       "source": "widen_research",
-      "target": "research_director"
+      "target": "prepare_research"
+    },
+    {
+      "condition": "proceed",
+      "source": "widen_research",
+      "target": "route_strategy"
+    },
+    {
+      "condition": null,
+      "source": "write_perspectives",
+      "target": "record_perspectives"
     }
   ],
   "gates": [
@@ -12059,10 +11428,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "id": "gate_pitfalls",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -12163,7 +11528,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "deterministic check: cited paths exist, quoted lines match within a window, named identifiers are present; resolves drift, lists the rest",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -12173,7 +11538,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's strategy-gate feedback as document or approach",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -12181,7 +11546,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "classify_scale",
       "kind": "op",
       "knobs": [],
-      "notes": "classify the change's scale from the research footprint",
+      "notes": "classify the change\u2019s scale from the research footprint",
       "role": "ceo"
     },
     {
@@ -12226,12 +11591,12 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     },
     {
       "call": "",
-      "id": "design_doc",
+      "id": "design",
       "kind": "agent",
       "knobs": [
-        "design_doc__system_prompt"
+        "design__system_prompt"
       ],
-      "notes": "write the design document the code is written from",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -12276,7 +11641,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -12309,7 +11674,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "design_review_attempts"
       ],
-      "notes": "reloop to design_doc only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
       "role": "ceo"
     },
     {
@@ -12330,16 +11695,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "gate_pitfalls",
       "kind": "gate",
       "knobs": [],
-      "notes": "reloop once only when there are no parseable pitfalls; otherwise proceed, with what is off listed on the approval card",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
+      "notes": "send research back once if pitfalls.json holds no parseable pitfalls; then proceed with whatever exists. Validation problems are advisory.",
       "role": "ceo"
     },
     {
@@ -12373,7 +11729,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -12411,16 +11767,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "pitfalls_researcher",
-      "kind": "agent",
-      "knobs": [
-        "pitfalls_researcher__system_prompt"
-      ],
-      "notes": "identify risk-ranked pitfalls before strategy, independent of any design",
       "role": "ceo"
     },
     {
@@ -12465,6 +11811,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.create_ops:prepare_research",
+      "id": "prepare_research",
+      "kind": "op",
+      "knobs": [],
+      "notes": "pre-read source files into the prompt to prevent tool-call file reads",
+      "role": "ceo"
+    },
+    {
       "call": "refactory_dsh.design_ops:presize_scale",
       "id": "presize_scale",
       "kind": "op",
@@ -12498,7 +11852,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "record_findings",
       "kind": "op",
       "knobs": [],
-      "notes": "write each direction's finding where the reviews will look for it",
+      "notes": "write each direction's finding and set research_content fact",
       "role": "ceo"
     },
     {
@@ -12510,14 +11864,20 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
+      "call": "refactory_dsh.create_ops:record_perspectives",
+      "id": "record_perspectives",
+      "kind": "op",
+      "knobs": [],
+      "notes": "set strategy_plan and perspectives_content facts from the written perspectives",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:record_pitfalls",
+      "id": "record_pitfalls",
+      "kind": "op",
+      "knobs": [],
+      "notes": "publish the pitfalls fact from the research director\u2019s pitfalls.md",
+      "role": "ceo"
     },
     {
       "call": "refactory_dsh.design_ops:report_judged",
@@ -12528,21 +11888,13 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
-      "role": "ceo"
-    },
-    {
       "call": "",
       "id": "research_director",
       "kind": "agent",
       "knobs": [
         "research_director__system_prompt"
       ],
-      "notes": "choose the research directions and have a subagent answer each one",
+      "notes": "answer each research question directly, writing compact findings to files",
       "role": "ceo"
     },
     {
@@ -12551,7 +11903,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "route_refine_design",
       "kind": "gate",
       "knobs": [],
-      "notes": "on a refine, skip research and strategy and go straight to design_doc; on a finish whose items are all concrete, answer gate_strategy proceed up front",
+      "notes": "on a refine, skip research and strategy and go straight to design; on a finish whose items are all concrete, answer gate_strategy proceed up front",
       "role": "ceo"
     },
     {
@@ -12569,7 +11921,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to synthesize_strategy (approach) or design_doc (document)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -12597,18 +11949,8 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "knobs": [
         "synthesize_strategy__system_prompt"
       ],
-      "notes": "spawn perspectives if needed, then compile them into one strategy",
+      "notes": "compile the perspectives into one strategy (single-shot)",
       "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
     },
     {
       "call": "refactory_dsh.design_ops:widen_research",
@@ -12617,6 +11959,16 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "send a lean research back once at full scope when its footprint shows cross-cutting impact; otherwise proceed",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "write_perspectives",
+      "kind": "agent",
+      "knobs": [
+        "write_perspectives__system_prompt"
+      ],
+      "notes": "write each perspective file directly, then the perspective plan",
       "role": "ceo"
     }
   ],
@@ -12789,9 +12141,9 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "design_doc__system_prompt": {
+    "design__system_prompt": {
       "default": "",
-      "description": "system prompt for design_doc",
+      "description": "system prompt for design",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -12862,15 +12214,15 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "generate": {
@@ -12933,18 +12285,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "pitfalls_researcher__system_prompt": {
-      "default": "",
-      "description": "system prompt for pitfalls_researcher",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "pr": {
       "default": true,
       "description": "open a pull request once the reviews pass: into the target's default branch, or a new project's own GitHub repository; off keeps the work on the run's local branch, with its pull request text in pull-request.md and finishing commands in delivery.json",
@@ -12991,18 +12331,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "repo_owner": {
@@ -13141,18 +12469,6 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "value": "",
       "values": []
     },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
     "worktree": {
       "default": true,
       "description": "work in a worktree of the target on the run's own branch; off writes the artifact under .factory/artifacts instead",
@@ -13163,6 +12479,18 @@ Build a software artifact from a brief, name and acceptance command, as commits 
         null
       ],
       "value": true,
+      "values": []
+    },
+    "write_perspectives__system_prompt": {
+      "default": "",
+      "description": "system prompt for write_perspectives",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
       "values": []
     }
   },
@@ -13213,514 +12541,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     ],
     "interfaces": {
       "chat": "wf_open mode=default_pack/design; use refactory help topic=default_pack/design first",
-      "cli": "refactory ceo default_pack/design",
+      "cli": "refactory run default_pack/design",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "fac7d8690f32c4482b59c7704c5d2aed8d60100453b14bf805cc99ba5dbd6af9"
-  }
-}
-```
-
-## default_pack/design_fast
-
-Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.
-
-```json
-{
-  "description": "build a small artifact with one sequential strategist, coder and QA agent",
-  "edges": [
-    {
-      "condition": null,
-      "source": "emit",
-      "target": "materialise"
-    },
-    {
-      "condition": null,
-      "source": "focused_check",
-      "target": "gate_check"
-    },
-    {
-      "condition": null,
-      "source": "fork_qa",
-      "target": "join_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_check",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_check",
-      "target": "fork_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_emit",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_emit",
-      "target": "focused_check"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "report"
-    },
-    {
-      "condition": null,
-      "source": "join_qa",
-      "target": "gate_qa"
-    },
-    {
-      "condition": null,
-      "source": "materialise",
-      "target": "gate_emit"
-    },
-    {
-      "condition": null,
-      "source": "prepare",
-      "target": "strategy"
-    },
-    {
-      "condition": null,
-      "source": "strategy",
-      "target": "emit"
-    },
-    {
-      "condition": null,
-      "source": "verifier",
-      "target": "join_qa"
-    }
-  ],
-  "gates": [
-    {
-      "id": "gate_check",
-      "user": false
-    },
-    {
-      "id": "gate_emit",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
-      "user": false
-    }
-  ],
-  "guidance": "",
-  "id": "default_pack/design_fast",
-  "nodes": [
-    {
-      "call": "",
-      "id": "emit",
-      "kind": "agent",
-      "knobs": [
-        "emit__system_prompt"
-      ],
-      "notes": "make the change in a clone of the last attempt; its diff is the emission",
-      "role": "builder"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:focused_check",
-      "id": "focused_check",
-      "kind": "op",
-      "knobs": [
-        "check",
-        "check_timeout_s",
-        "check_attempt_cap"
-      ],
-      "notes": "run the explicitly requested bounded check; no implicit full evaluation",
-      "role": "validation"
-    },
-    {
-      "call": "",
-      "id": "focused_qa",
-      "kind": "agent",
-      "knobs": [
-        "focused_qa__system_prompt"
-      ],
-      "notes": "one light focused QA stage; no reviewer fan-out",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "",
-      "id": "fork_qa",
-      "kind": "fork",
-      "knobs": [],
-      "notes": "focused QA and verifier in parallel",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_check",
-      "gate_kind": "fn",
-      "id": "gate_check",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap",
-        "fix_rounds"
-      ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_emit",
-      "gate_kind": "fn",
-      "id": "gate_emit",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts"
-      ],
-      "notes": "send an emission materialise could not apply back to emit, within the repair bound",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap",
-        "fix_rounds"
-      ],
-      "notes": "repair only within the shared bound; unresolved findings are failure",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "join_qa",
-      "kind": "join",
-      "knobs": [],
-      "notes": "wait for focused QA (verifier is optional)",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:materialise_artifact",
-      "id": "materialise",
-      "kind": "op",
-      "knobs": [
-        "refusal_attempts"
-      ],
-      "notes": "commit the emitted files on the run's branch, or write the artifact directory: a copy of source_project, when there is one",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:prepare_artifact",
-      "id": "prepare",
-      "kind": "op",
-      "knobs": [
-        "name",
-        "brief",
-        "check",
-        "source_project",
-        "target",
-        "base",
-        "worktree",
-        "setup",
-        "generate",
-        "include_uncommitted"
-      ],
-      "notes": "read the artifact brief, and say where the run works",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:report_artifact",
-      "id": "report",
-      "kind": "op",
-      "knobs": [],
-      "notes": "report only observed checks and the actual repair limit",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "strategy",
-      "kind": "agent",
-      "knobs": [
-        "strategy__system_prompt"
-      ],
-      "notes": "one concise strategy, followed by one coder and one QA agent; no parallel workers",
-      "role": "strategist"
-    },
-    {
-      "call": "",
-      "id": "verifier",
-      "kind": "agent",
-      "knobs": [
-        "verifier__system_prompt"
-      ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo",
-      "role": "code_reviewer"
-    }
-  ],
-  "parameters": {
-    "base": {
-      "default": "",
-      "description": "the commit, branch or tag the run starts from (default: the target's HEAD, or a new project's main)",
-      "frozen": true,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "brief": {
-      "default": "",
-      "description": "what to build, in the asker's words",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check": {
-      "default": "",
-      "description": "the command that decides whether the artifact works",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check_attempt_cap": {
-      "default": 8,
-      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        null
-      ],
-      "value": 8,
-      "values": []
-    },
-    "check_timeout_s": {
-      "default": 180,
-      "description": "inactivity limit for the brief's check (seconds of no output); the command is stopped only when it has produced no stdout/stderr for this many seconds, and the shared backstop is the absolute wall cap",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        10,
-        1800
-      ],
-      "value": 180,
-      "values": []
-    },
-    "emit__system_prompt": {
-      "default": "",
-      "description": "system prompt for emit",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        10
-      ],
-      "value": 1,
-      "values": []
-    },
-    "focused_qa__system_prompt": {
-      "default": "",
-      "description": "system prompt for focused_qa",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "generate": {
-      "default": "",
-      "description": "a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
-      "frozen": true,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "include_uncommitted": {
-      "default": false,
-      "description": "start from the target's uncommitted changes instead of only committed HEAD; copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "name": {
-      "default": "",
-      "description": "the artifact to design (empty takes the name from the brief)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "refusal_attempts": {
-      "default": 3,
-      "description": "consecutive refused emissions before the run stops",
-      "frozen": true,
-      "kind": "int",
-      "range": [
-        1,
-        10
-      ],
-      "value": 3,
-      "values": []
-    },
-    "repair_attempts": {
-      "default": 2,
-      "description": "total repairs, for an emission materialise could not apply, a failed check or focused QA",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        3
-      ],
-      "value": 2,
-      "values": []
-    },
-    "setup": {
-      "default": "",
-      "description": "a command run in the worktree before each check, after its dependencies are installed, such as a build",
-      "frozen": true,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "source_project": {
-      "default": "",
-      "description": "an existing directory copied into the artifact directory before the change is applied, instead of a worktree; it takes no target, base or setup",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "strategy__system_prompt": {
-      "default": "",
-      "description": "system prompt for strategy",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "target": {
-      "default": "",
-      "description": "the git repository to change, or a plain folder, which the run snapshots and only reads; empty starts a new project in the projects folder",
-      "frozen": true,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "verifier__system_prompt": {
-      "default": "",
-      "description": "system prompt for verifier",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "worktree": {
-      "default": true,
-      "description": "work in a worktree of the target on the run's own branch; off writes the artifact under .factory/artifacts instead",
-      "frozen": true,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    }
-  },
-  "ports": [],
-  "scored": false,
-  "usage": {
-    "doc": "refactory/docs/budgets-fast-modes.md",
-    "examples": [
-      {
-        "explanation": "A small starting configuration; use a fresh workdir and inspect required ports and user gates before launch.",
-        "knobs": {
-          "brief": "Write hello.txt containing hello",
-          "check": "test -s hello.txt",
-          "name": "tiny_example"
-        }
-      },
-      {
-        "explanation": "Change an existing repository on a branch of its own, in a worktree of it; the checkout at /path/to/repository is left as it is, and the branch is not pushed.",
-        "knobs": {
-          "brief": "Add a --json flag to the report command",
-          "check": "python -m pytest -q",
-          "name": "report_json",
-          "target": "/path/to/repository"
-        }
-      }
-    ],
-    "interfaces": {
-      "chat": "wf_open mode=default_pack/design_fast; use refactory help topic=default_pack/design_fast first",
-      "cli": "refactory ceo default_pack/design_fast",
-      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
-    },
-    "purpose": "Build a small artifact with one sequential strategist, coder and QA agent, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none (`worktree=0` writes .factory/artifacts instead; `source_project` copies a directory there). The check runs in that worktree before focused QA. It has no approval gate, so it opens no pull request: the branch is left for you to push. The coder works in a prepared clone of the last attempt, whose diff becomes the attempt.",
-    "reviewed_schema": "f79d24768f5cff7472a7297d2e8c3a9deb1ebea50c4c54e6da4b116c4eafa5be"
+    "reviewed_schema": "61044cb29acab6c4645abf750406c956424737c6fa0ca2c4ce691a6499a57607"
   }
 }
 ```
@@ -13786,7 +12611,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "proceed",
       "source": "gate_check",
-      "target": "rerun_probes"
+      "target": "synthesize_qa"
     },
     {
       "condition": "proceed",
@@ -13809,19 +12634,9 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "report"
     },
     {
-      "condition": "repair",
-      "source": "gate_probes",
-      "target": "repair_probes"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_probes",
-      "target": "synthesize_qa"
-    },
-    {
       "condition": "reloop",
       "source": "gate_research",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": "proceed",
@@ -13904,6 +12719,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "report"
     },
     {
+      "condition": null,
+      "source": "prepare_research",
+      "target": "research_director"
+    },
+    {
       "condition": "proceed",
       "source": "read_overwatch",
       "target": "gate_judges"
@@ -13920,8 +12740,8 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
-      "source": "repair_probes",
-      "target": "rerun_probes"
+      "source": "record_perspectives",
+      "target": "route_plan"
     },
     {
       "condition": null,
@@ -13932,11 +12752,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": null,
       "source": "report",
       "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "rerun_probes",
-      "target": "gate_probes"
     },
     {
       "condition": null,
@@ -13969,14 +12784,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "target": "design"
     },
     {
-      "condition": "proceed",
+      "condition": "skip",
       "source": "route_perspectives",
       "target": "route_plan"
     },
     {
-      "condition": "skip",
+      "condition": "proceed",
       "source": "route_perspectives",
-      "target": "route_plan"
+      "target": "write_perspectives"
     },
     {
       "condition": "merged",
@@ -14001,7 +12816,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": "research",
       "source": "scope_reloop",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": "approach",
@@ -14021,7 +12836,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "survey",
-      "target": "research_director"
+      "target": "prepare_research"
     },
     {
       "condition": null,
@@ -14032,6 +12847,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": null,
       "source": "synthesize_strategy",
       "target": "review"
+    },
+    {
+      "condition": null,
+      "source": "write_perspectives",
+      "target": "record_perspectives"
     }
   ],
   "gates": [
@@ -14045,10 +12865,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "id": "gate_judges",
-      "user": false
-    },
-    {
-      "id": "gate_probes",
       "user": false
     },
     {
@@ -14155,7 +12971,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "check_design_claims",
       "kind": "op",
       "knobs": [],
-      "notes": "an edit's design claims about the package it revises are checked deterministically; a new package's are skipped, with the reason",
+      "notes": "check cited paths, quoted lines and identifiers",
       "role": "ceo"
     },
     {
@@ -14165,7 +12981,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "classify_reloop__system_prompt"
       ],
-      "notes": "classify the person's gate feedback as document, approach or research",
+      "notes": "classify the person's gate feedback",
       "role": "ceo"
     },
     {
@@ -14185,7 +13001,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "design__system_prompt"
       ],
-      "notes": "plan the package before any code is written",
+      "notes": "plan the artifact before any code is written",
       "role": "ceo"
     },
     {
@@ -14213,7 +13029,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "fork_qa",
       "kind": "fork",
       "knobs": [],
-      "notes": "start the code review, the QA director's live runs, the advisory verifier and the binding check (C62)",
+      "notes": "start the code review, the QA director's live runs and the binding check",
       "role": "ceo"
     },
     {
@@ -14263,15 +13079,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:gate_probes",
-      "gate_kind": "fn",
-      "id": "gate_probes",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "a probe that failed of its own error (an import of a module it faked, a setup or name error in its own code) goes back to the verifier to repair, once an attempt; past that it is dropped with a note; never to the builder",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_dsh.design_ops:gate_design_research",
       "gate_kind": "fn",
       "id": "gate_research",
@@ -14294,7 +13101,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "install",
       "kind": "op",
       "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
+      "notes": "install the reviewed commit's package in the person's project; a draft is delivered but not installed, with known issues in the README",
       "role": "ceo"
     },
     {
@@ -14303,7 +13110,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "install_gate",
       "kind": "gate",
       "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
+      "notes": "done once installed or delivered as draft; a conflict halts the run, the work kept on its branch",
       "role": "ceo"
     },
     {
@@ -14311,7 +13118,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "join_qa",
       "kind": "join",
       "knobs": [],
-      "notes": "wait for the check, the two reviews and the verifier",
+      "notes": "wait for the check and the two reviews",
       "role": "ceo"
     },
     {
@@ -14397,6 +13204,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "validation"
     },
     {
+      "call": "refactory_dsh.create_ops:prepare_research",
+      "id": "prepare_research",
+      "kind": "op",
+      "knobs": [],
+      "notes": "pre-read source files into the prompt to prevent tool-call file reads",
+      "role": "ceo"
+    },
+    {
       "call": "",
       "id": "qa_director",
       "kind": "agent",
@@ -14422,18 +13237,16 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "record_findings",
       "kind": "op",
       "knobs": [],
-      "notes": "write each direction's finding where the reviews will look for it",
+      "notes": "write each direction's finding and set research_content fact",
       "role": "ceo"
     },
     {
-      "call": "",
-      "id": "repair_probes",
-      "kind": "agent",
-      "knobs": [
-        "repair_probes__system_prompt"
-      ],
-      "notes": "the verifier repairs its broken probes, in a clone of the attempt",
-      "role": "code_reviewer"
+      "call": "refactory_dsh.create_ops:record_perspectives",
+      "id": "record_perspectives",
+      "kind": "op",
+      "knobs": [],
+      "notes": "set strategy_plan and perspectives_content facts from the written perspectives",
+      "role": "ceo"
     },
     {
       "call": "",
@@ -14454,21 +13267,13 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.probe_rerun:rerun_probes",
-      "id": "rerun_probes",
-      "kind": "op",
-      "knobs": [],
-      "notes": "rerun each probe file the verifier wrote on the attempt in a scratch clone (120 s each, 600 s total, shared with the base rerun); the same probes run on the base in parallel for discrimination (wall-clock seconds in probe-results.json); a probe failing for the product is a blocking defect, one failing of its own error goes back to the verifier, a PROBED claim without a probe file of its own is unverified, a requirement no probe tells apart from the base is advisory",
-      "role": "ceo"
-    },
-    {
       "call": "",
       "id": "research_director",
       "kind": "agent",
       "knobs": [
         "research_director__system_prompt"
       ],
-      "notes": "choose the research directions and have a subagent answer each one",
+      "notes": "answer each research question directly, writing compact findings to files",
       "role": "ceo"
     },
     {
@@ -14533,7 +13338,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "scope_reloop",
       "kind": "gate",
       "knobs": [],
-      "notes": "route to the design's writer (document) or the plan (approach), through the front end's switches (design or plan; synthesize_strategy or plan), or to research_director (research)",
+      "notes": "route the reloop to the right target",
       "role": "ceo"
     },
     {
@@ -14571,18 +13376,18 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "knobs": [
         "synthesize_strategy__system_prompt"
       ],
-      "notes": "spawn perspectives if needed, then compile them into one strategy",
+      "notes": "compile the perspectives into one strategy (single-shot)",
       "role": "ceo"
     },
     {
       "call": "",
-      "id": "verifier",
+      "id": "write_perspectives",
       "kind": "agent",
       "knobs": [
-        "verifier__system_prompt"
+        "write_perspectives__system_prompt"
       ],
-      "notes": "design-blind verification: apply the evidence log's methods to the brief, diff and repo; for each behaviour-changing requirement, revert the implementing hunk in the workspace clone, run the specific test, and report caught/not caught",
-      "role": "code_reviewer"
+      "notes": "write each perspective file directly, then the perspective plan",
+      "role": "ceo"
     }
   ],
   "parameters": {
@@ -14767,15 +13572,15 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "values": []
     },
     "fix_rounds": {
-      "default": 1,
-      "description": "how many fix rounds the builder gets after the first build; every gate's send-back counts against this shared budget, and the run delivers a draft when it is spent",
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
       "frozen": false,
       "kind": "int",
       "range": [
         0,
         10
       ],
-      "value": 1,
+      "value": 5,
       "values": []
     },
     "holdout": {
@@ -14923,18 +13728,6 @@ Revise an existing mode package on design mode's build loop: the run starts from
         10
       ],
       "value": 3,
-      "values": []
-    },
-    "repair_probes__system_prompt": {
-      "default": "",
-      "description": "system prompt for repair_probes",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
       "values": []
     },
     "repair_strategy__system_prompt": {
@@ -15117,9 +13910,9 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "value": "",
       "values": []
     },
-    "verifier__system_prompt": {
+    "write_perspectives__system_prompt": {
       "default": "",
-      "description": "system prompt for verifier",
+      "description": "system prompt for write_perspectives",
       "frozen": false,
       "kind": "str",
       "range": [
@@ -15146,583 +13939,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     ],
     "interfaces": {
       "chat": "wf_open mode=default_pack/edit; use refactory help topic=default_pack/edit first",
-      "cli": "refactory ceo default_pack/edit",
+      "cli": "refactory run default_pack/edit",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "07fd7b1bded0b1e7cf0473455dffa54a4ae642acb27072348083d65a1ac7ec2f"
-  }
-}
-```
-
-## default_pack/edit_fast
-
-Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.
-
-```json
-{
-  "description": "make a small package revision directly with one coder, focused QA and regression validation",
-  "edges": [
-    {
-      "condition": null,
-      "source": "emit",
-      "target": "materialise"
-    },
-    {
-      "condition": null,
-      "source": "focused_check",
-      "target": "gate_check"
-    },
-    {
-      "condition": null,
-      "source": "focused_qa",
-      "target": "gate_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_check",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_check",
-      "target": "focused_qa"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_emit",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_emit",
-      "target": "focused_check"
-    },
-    {
-      "condition": "reloop",
-      "source": "gate_qa",
-      "target": "emit"
-    },
-    {
-      "condition": "proceed",
-      "source": "gate_qa",
-      "target": "report"
-    },
-    {
-      "condition": null,
-      "source": "install",
-      "target": "install_gate"
-    },
-    {
-      "condition": "proceed",
-      "source": "install_gate",
-      "target": "done"
-    },
-    {
-      "condition": "reloop",
-      "source": "install_gate",
-      "target": "emit"
-    },
-    {
-      "condition": null,
-      "source": "materialise",
-      "target": "gate_emit"
-    },
-    {
-      "condition": null,
-      "source": "prepare",
-      "target": "survey"
-    },
-    {
-      "condition": null,
-      "source": "report",
-      "target": "install"
-    },
-    {
-      "condition": null,
-      "source": "survey",
-      "target": "emit"
-    }
-  ],
-  "gates": [
-    {
-      "id": "gate_check",
-      "user": false
-    },
-    {
-      "id": "gate_emit",
-      "user": false
-    },
-    {
-      "id": "gate_qa",
-      "user": false
-    },
-    {
-      "id": "install_gate",
-      "user": false
-    }
-  ],
-  "guidance": "",
-  "id": "default_pack/edit_fast",
-  "nodes": [
-    {
-      "call": "refactory_dsh.design_ops:noop",
-      "id": "done",
-      "kind": "op",
-      "knobs": [],
-      "notes": "terminal node after the package is installed",
-      "role": "ceo"
-    },
-    {
-      "call": "",
-      "id": "emit",
-      "kind": "agent",
-      "knobs": [
-        "structure_via_operators",
-        "emit__system_prompt"
-      ],
-      "notes": "write the package in a clone of the last attempt; its diff is the emission",
-      "role": "builder"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:focused_check",
-      "id": "focused_check",
-      "kind": "op",
-      "knobs": [
-        "check",
-        "check_timeout_s",
-        "check_attempt_cap",
-        "smoke_timeout_s",
-        "smoke_items",
-        "sample_knobs",
-        "profile",
-        "holdout",
-        "parts_manifest",
-        "allow_regression",
-        "platform_cases",
-        "success_author"
-      ],
-      "notes": "run the package check on the attempt: its structure, its smoke and its empty-input run",
-      "role": "validation"
-    },
-    {
-      "call": "",
-      "id": "focused_qa",
-      "kind": "agent",
-      "knobs": [
-        "focused_qa__system_prompt"
-      ],
-      "notes": "one light focused QA stage; no reviewer fan-out",
-      "role": "code_reviewer"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_check",
-      "gate_kind": "fn",
-      "id": "gate_check",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap"
-      ],
-      "notes": "route check failures and guardedness blocks; verifier handled in gate_qa",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_emit",
-      "gate_kind": "fn",
-      "id": "gate_emit",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts"
-      ],
-      "notes": "send an emission materialise could not apply back to emit, within the repair bound",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:gate_qa",
-      "gate_kind": "fn",
-      "id": "gate_qa",
-      "kind": "gate",
-      "knobs": [
-        "repair_attempts",
-        "check_attempt_cap"
-      ],
-      "notes": "repair only within the shared bound; unresolved findings are failure",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.package_delivery:install_package",
-      "id": "install",
-      "kind": "op",
-      "knobs": [],
-      "notes": "install the reviewed commit's package in the person's project, unless another run changed it since this run's prepare",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.package_delivery:gate_install",
-      "gate_kind": "fn",
-      "id": "install_gate",
-      "kind": "gate",
-      "knobs": [],
-      "notes": "done once installed; a conflict or a draft halts the run, the work kept on its branch",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:materialise_artifact",
-      "id": "materialise",
-      "kind": "op",
-      "knobs": [
-        "refusal_attempts"
-      ],
-      "notes": "commit the emitted files on the run's branch, or write the artifact directory",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:prepare_package",
-      "id": "prepare",
-      "kind": "op",
-      "knobs": [
-        "name",
-        "brief",
-        "task_ref",
-        "single_shot",
-        "data_node",
-        "revision_of",
-        "requires_input",
-        "smoke_timeout_s",
-        "holdout"
-      ],
-      "notes": "read the brief, open the run's worktree on its own package repository, and publish to the prompts",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:report_package",
-      "id": "report",
-      "kind": "op",
-      "knobs": [],
-      "notes": "report only observed checks and the actual repair limit",
-      "role": "ceo"
-    },
-    {
-      "call": "refactory_dsh.fast_ops:survey_package",
-      "id": "survey",
-      "kind": "op",
-      "knobs": [],
-      "notes": "record only the explicitly requested reference; fast mode does not research other packages",
-      "role": "ceo"
-    }
-  ],
-  "parameters": {
-    "allow_regression": {
-      "default": false,
-      "description": "for an edit: skip original-mode execution and score comparison; still validate the revised mode (default false)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "brief": {
-      "default": "",
-      "description": "what the package should do, in the asker's words",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check": {
-      "default": "",
-      "description": "explicit focused check command in the emitted package; empty means not requested",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "check_attempt_cap": {
-      "default": 8,
-      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below repair_attempts disables the extension",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        null
-      ],
-      "value": 8,
-      "values": []
-    },
-    "check_timeout_s": {
-      "default": 60,
-      "description": "inactivity limit for the explicit focused check (seconds of no output); the shared backstop is the absolute wall cap",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        600
-      ],
-      "value": 60,
-      "values": []
-    },
-    "data_node": {
-      "default": false,
-      "description": "build the package as a DataNode that runs its subgraph once per data item; naming a Task implies this, so the knob is only for a caller that wants to be explicit",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "emit__system_prompt": {
-      "default": "",
-      "description": "system prompt for emit",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "focused_qa__system_prompt": {
-      "default": "",
-      "description": "system prompt for focused_qa",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "holdout": {
-      "default": "",
-      "description": "the holdout fraction the produced mode's runs use, from 0 to below 1; the smoke samples only the train part of that split. Ignored for the split when a parts manifest is given (empty: the profile's, else the outer loop's default 0.3)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "name": {
-      "default": "",
-      "description": "the package to create (empty takes the name from the brief)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "parts_manifest": {
-      "default": "",
-      "description": "the parts manifest (parts.json with train/val/test id lists) the produced mode's runs use; the smoke samples only its train ids. A relative path, here or in the profile, is the project's (`refactory optimize` reads one against its working directory) (empty: the profile's, else the holdout fraction's split)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "platform_cases": {
-      "default": true,
-      "description": "run the platform's own cases in the package check beside the smoke: the input's code crashing, an unrelated failing test, and the mode run again on its own result; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "profile": {
-      "default": "",
-      "description": "a saved optimize profile (`refactory profile-save`) whose holdout and parts_manifest the smoke samples by; holdout and parts_manifest given here win (empty: none)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "refusal_attempts": {
-      "default": 3,
-      "description": "consecutive refused emissions before the run stops",
-      "frozen": true,
-      "kind": "int",
-      "range": [
-        1,
-        10
-      ],
-      "value": 3,
-      "values": []
-    },
-    "repair_attempts": {
-      "default": 2,
-      "description": "total repairs across admission, runtime validation and focused QA",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        0,
-        3
-      ],
-      "value": 2,
-      "values": []
-    },
-    "requires_input": {
-      "default": "",
-      "description": "the inputs the produced mode must accept, comma-separated (e.g. `package` or `source_tree`); each must be received as a knob named after it or read from the run directory",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "revision_of": {
-      "default": "",
-      "description": "for an edit: the <package>/<mode> being revised",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "sample_knobs": {
-      "default": "",
-      "description": "knob values a validation run should use, as a JSON array of \"NAME=VALUE\" strings; without them the smoke runs the declared defaults, which for an input-taking mode is the built-in fixture",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    },
-    "single_shot": {
-      "default": false,
-      "description": "build the harness for one run of one thing, with no Task binding; the explicit alternative to naming a Task, and one of the two is required",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "smoke_items": {
-      "default": 3,
-      "description": "number of items to run from a task-bound data node during smoke; the full item set is not exercised",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        null
-      ],
-      "value": 3,
-      "values": []
-    },
-    "smoke_timeout_s": {
-      "default": 3600,
-      "description": "seconds a smoke pass may go with no sign of work before it is stopped. Work is: any output of the smoke or of a node command; a node's declared writes; the run's own state files (status, checkpoint, events, progress, facts); a worker's receipt and activity file; an item pass's marker and record, up to four levels of nested passes. A plain file written anywhere else, or output a node captures from its own subprocesses, is not. A wall-clock backstop (four times this, capped at 4 hours by default) still ends each pass",
-      "frozen": false,
-      "kind": "int",
-      "range": [
-        1,
-        86400
-      ],
-      "value": 3600,
-      "values": []
-    },
-    "structure_via_operators": {
-      "default": false,
-      "description": "tell the builder to add structure (judges, send-backs, steps, parallel steps, fallbacks) with `refactory graph-op`, the outer loop's operators applied as code; off (the default) leaves the builder's prompt as it was",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": false,
-      "values": []
-    },
-    "success_author": {
-      "default": true,
-      "description": "have an agent separate from the builder write cases of the brief's success condition from the design's success check, run in the package check as advice for the person; off skips them (default true)",
-      "frozen": false,
-      "kind": "bool",
-      "range": [
-        null,
-        null
-      ],
-      "value": true,
-      "values": []
-    },
-    "task_ref": {
-      "default": "",
-      "description": "a Task class the produced mode must satisfy, as `module:Class` or a registered name (empty for none)",
-      "frozen": false,
-      "kind": "str",
-      "range": [
-        null,
-        null
-      ],
-      "value": "",
-      "values": []
-    }
-  },
-  "ports": [],
-  "scored": false,
-  "usage": {
-    "doc": "refactory/docs/authoring-validation.md",
-    "examples": [
-      {
-        "explanation": "A small starting configuration; use a fresh workdir and inspect required ports and user gates before launch.",
-        "knobs": {
-          "brief": "Write a tiny counter with an exact output check",
-          "name": "tiny_example",
-          "revision_of": "counting_pack/fixed_step"
-        }
-      }
-    ],
-    "interfaces": {
-      "chat": "wf_open mode=default_pack/edit_fast; use refactory help topic=default_pack/edit_fast first",
-      "cli": "refactory ceo default_pack/edit_fast",
-      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
-    },
-    "purpose": "Revise a small mode package with a workspace coder that starts from its files, the package check and focused QA. Supply revision_of, name and brief. allow_regression=true skips original execution/comparison but still requires revised validation and intent evidence.",
-    "reviewed_schema": "92537403f40d96a5a023b878f50ecf998793d75da9bdfdfc4db4d93a658c0ba7"
+    "reviewed_schema": "6f71236bbac08677fa596bcc5e79fd754d607be9f328ee04cbe8e02ac13d2218"
   }
 }
 ```
@@ -15798,7 +14019,7 @@ sealed-script candidate for C2 (second autocorrelation inequality). The candidat
     ],
     "interfaces": {
       "chat": "wf_open mode=discovery_math/c2",
-      "cli": "refactory ceo discovery_math/c2",
+      "cli": "refactory run discovery_math/c2",
       "panel": "Mode picker; sealed-script candidate for the second autocorrelation inequality."
     },
     "purpose": "sealed-script candidate for C2 (second autocorrelation inequality). The candidate program constructs a sampled nonnegative function and writes construction.json; the scorer computes C2(f) normalised against the best known value (0.96359).",
@@ -15878,7 +14099,7 @@ sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum 
     ],
     "interfaces": {
       "chat": "wf_open mode=discovery_math/circle_packing",
-      "cli": "refactory ceo discovery_math/circle_packing",
+      "cli": "refactory run discovery_math/circle_packing",
       "panel": "Mode picker; sealed-script candidate for circle packing in the unit square."
     },
     "purpose": "sealed-script candidate for circle packing (26 circles in [0,1]^2, maximise sum of radii). The candidate program constructs circles and writes construction.json; the scorer validates geometry (tolerance 1e-9) and normalises against the best known value (2.6359830849).",
@@ -15958,7 +14179,7 @@ sealed-script candidate for Heilbronn (13 points in a convex region, maximise mi
     ],
     "interfaces": {
       "chat": "wf_open mode=discovery_math/heilbronn",
-      "cli": "refactory ceo discovery_math/heilbronn",
+      "cli": "refactory run discovery_math/heilbronn",
       "panel": "Mode picker; sealed-script candidate for the Heilbronn problem (13 points, convex)."
     },
     "purpose": "sealed-script candidate for Heilbronn (13 points in a convex region, maximise min triangle area / hull area). The candidate program places points and writes construction.json; the scorer uses exact rational arithmetic and normalises against the best known value (0.030936889).",
@@ -16305,7 +14526,7 @@ Change a repository until a failing check passes, in its own clone of it (the re
     ],
     "interfaces": {
       "chat": "wf_open mode=fix_pack/make_pass; use refactory help topic=fix_pack/make_pass first",
-      "cli": "refactory ceo fix_pack/make_pass",
+      "cli": "refactory run fix_pack/make_pass",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Change a repository until a failing check passes, in its own clone of it (the repository is only read; the fix comes back as result/changes.patch and files, or as a branch in the repository with branch_in_target), through the steps any mode that changes a repository attaches (`repo_change`): the example mode authors copy. It opens no pull request; unscored, so not an optimization target.",
@@ -16427,7 +14648,7 @@ solve Game of 24 puzzles: combine four numbers with +-×÷ to make 24. Inspect d
     ],
     "interfaces": {
       "chat": "wf_open mode=game24/solve; use refactory help topic=game24/solve first",
-      "cli": "refactory ceo game24/solve",
+      "cli": "refactory run game24/solve",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -16542,7 +14763,7 @@ write a build script that compiles and runs any small Java tree. Inspect declare
     ],
     "interfaces": {
       "chat": "wf_open mode=java_build_pack/build; use refactory help topic=java_build_pack/build first",
-      "cli": "refactory ceo java_build_pack/build",
+      "cli": "refactory run java_build_pack/build",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "write a build script that compiles and runs any small Java tree. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -16757,7 +14978,7 @@ prove a theorem in Lean and score what the Lean checker accepted. Inspect declar
     ],
     "interfaces": {
       "chat": "wf_open mode=lean_pack/prover; use refactory help topic=lean_pack/prover first",
-      "cli": "refactory ceo lean_pack/prover",
+      "cli": "refactory run lean_pack/prover",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "prove a theorem in Lean and score what the Lean checker accepted. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -17084,7 +15305,7 @@ solve each LiveMathematicianBench item with arm A's seed skill as an explicit gr
     ],
     "interfaces": {
       "chat": "wf_open mode=livemath/skill_graph; use refactory help topic=livemath/skill_graph first",
-      "cli": "refactory ceo livemath/skill_graph",
+      "cli": "refactory run livemath/skill_graph",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve each LiveMathematicianBench item with arm A's seed skill as an explicit graph (arm C): compare every option, check theorem-level precision and hypotheses in parallel, then decide (only decide answers; the three analysis steps write notes); graded by livemath/solver's grader. Each step has an open system-prompt knob (compare__system_prompt, ...; seeded with its skill section) and an open task-text knob (compare_task, ...); no knob shows an item's theorem or sketch (the theorem states the answer); 4 model calls per item. There is no skill knob.",
@@ -17222,7 +15443,7 @@ solve a LiveMathematicianBench multiple-choice item with a single agent call and
     ],
     "interfaces": {
       "chat": "wf_open mode=livemath/solver; use refactory help topic=livemath/solver first",
-      "cli": "refactory ceo livemath/solver",
+      "cli": "refactory run livemath/solver",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a LiveMathematicianBench multiple-choice item with a single agent call and grade the answer with SkillOpt's evaluator. The prompt never carries the item's theorem or proof sketch (SkillOpt's use_theorem / use_sketch, off in its runs, are not ported: the theorem states the correct option). max_completion_tokens caps each solve-node model call (default 0 = no cap, as arm A's claude_chat solver runs; a run setting the search does not move). data_parallelism sets how many items the data node runs at once (default 1, sequential; --knob data_parallelism=24 matches arm A's workers 24). Arm-A parity: --worker-backend claude_code --permission-mode dontAsk --model claude-opus-4-6 --effort medium --setting-sources project --knob data_parallelism=24 --strategy skillopt (see the mode's docstring). Requires LIVEMATH_DATA_PATH pointing at qa_*_final.json files. Optimize only when scored; higher is better.",
@@ -17455,7 +15676,7 @@ fork two independent solve attempts for each LiveMathematicianBench item, join t
     ],
     "interfaces": {
       "chat": "wf_open mode=livemath/solver_judge; use refactory help topic=livemath/solver_judge first",
-      "cli": "refactory ceo livemath/solver_judge",
+      "cli": "refactory run livemath/solver_judge",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "fork two independent solve attempts for each LiveMathematicianBench item, join them, then let a judge agent pick the best answer. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 3 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -17634,7 +15855,7 @@ solve each LiveMathematicianBench item then ask the same agent to re-evaluate th
     ],
     "interfaces": {
       "chat": "wf_open mode=livemath/solver_self_check; use refactory help topic=livemath/solver_self_check first",
-      "cli": "refactory ceo livemath/solver_self_check",
+      "cli": "refactory run livemath/solver_self_check",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve each LiveMathematicianBench item then ask the same agent to re-evaluate the answer with SkillOpt's multi-turn refinement prompt. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 2 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -17813,7 +16034,7 @@ solve each LiveMathematicianBench item then verify the answer with a second agen
     ],
     "interfaces": {
       "chat": "wf_open mode=livemath/solver_verify; use refactory help topic=livemath/solver_verify first",
-      "cli": "refactory ceo livemath/solver_verify",
+      "cli": "refactory run livemath/solver_verify",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve each LiveMathematicianBench item then verify the answer with a second agent call. Part of the structure-ablation grid (F22): same knobs, grader and route settings as livemath/solver; 2 model calls per item. Not an optimizer target (block is a constructor parameter, not a knob).",
@@ -18148,7 +16369,7 @@ The optimizer loop's eight steps as a runnable, searchable graph.. Inspect decla
     ],
     "interfaces": {
       "chat": "wf_open mode=loop_mode/loop; use refactory help topic=loop_mode/loop first",
-      "cli": "refactory ceo loop_mode/loop",
+      "cli": "refactory run loop_mode/loop",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "The optimizer loop's eight steps as a runnable, searchable graph.. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better. The frozen integrity_judge knob (off by default) turns on the loop's integrity judge as LoopConfig.integrity_judge does.",
@@ -18305,7 +16526,7 @@ draft, check, and let a person approve before publishing. Inspect declared ports
     ],
     "interfaces": {
       "chat": "wf_open mode=review_pack/review; use refactory help topic=review_pack/review first",
-      "cli": "refactory ceo review_pack/review",
+      "cli": "refactory run review_pack/review",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "draft, check, and let a person approve before publishing. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
@@ -18479,7 +16700,7 @@ solve a SpreadsheetBench item as SkillOpt's Claude Code agent harness does (clau
     ],
     "interfaces": {
       "chat": "wf_open mode=spreadsheetbench/agent; use refactory help topic=spreadsheetbench/agent first",
-      "cli": "refactory ceo spreadsheetbench/agent",
+      "cli": "refactory run spreadsheetbench/agent",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a SpreadsheetBench item as SkillOpt's Claude Code agent harness does (claude_code_exec, mode single): one sealed Claude Code session with Read and Bash, given SkillOpt's prompt byte for byte, works in a workspace holding the input, the skill as .agents/skills/skillopt-target/SKILL.md, task.md and run_solution.py, its commands seeing only that workspace and the pinned interpreter as python, and writes solution.py; that code (else the reply's first fenced block) is run against a copy of the input in the code sandbox and graded by SkillOpt's cell comparison (SB_GRADER=recalc by default). No gold feedback reaches the agent, as in SkillOpt's single path. The session ends on inactivity with no wall (SkillOpt: 600 s per item). Needs the claude_code worker in skip (bypassPermissions) mode; the thinking budget (16384) is a frozen knob. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Requires SB_DATA. Optimize only when scored; higher is better.",
@@ -18745,7 +16966,7 @@ solve a SpreadsheetBench item as SkillOpt's SpreadsheetBench target agent does (
     ],
     "interfaces": {
       "chat": "wf_open mode=spreadsheetbench/solver; use refactory help topic=spreadsheetbench/solver first",
-      "cli": "refactory ceo spreadsheetbench/solver",
+      "cli": "refactory run spreadsheetbench/solver",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a SpreadsheetBench item as SkillOpt's SpreadsheetBench target agent does (multi mode): each turn one claude -p call whose prompt is the whole conversation in a History: block, its first fenced block run against a copy of the input by a pinned interpreter in a sandbox that cannot see the answer, an execution error as the next message, up to 30 turns, each call ending on inactivity with no wall (SkillOpt: 600 s per item), an item past the harness backstop (REFACTORY_MODEL_BACKSTOP_S) a harness incident; graded by SkillOpt's cell comparison, with a LibreOffice-recalculated copy when the answer cells hold formulas (SB_GRADER=recalc, default; cached is SkillOpt's alone; a failed recalculation is a harness incident). On a train evaluation that asks for gold feedback (the SkillOpt strategy's train rollout, and the default loop's own train evaluations) a wrong clean run is told which cells are wrong and gets another turn, its train score staying its first attempt's. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Requires SB_DATA. Optimize only when scored; higher is better.",
@@ -18919,7 +17140,7 @@ solve a SpreadsheetBench 2 task with SkillOpt's Claude Code agent harness (the g
     ],
     "interfaces": {
       "chat": "wf_open mode=spreadsheetbench_v2/agent; use refactory help topic=spreadsheetbench_v2/agent first",
-      "cli": "refactory ceo spreadsheetbench_v2/agent",
+      "cli": "refactory run spreadsheetbench_v2/agent",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a SpreadsheetBench 2 task with SkillOpt's Claude Code agent harness (the graph of spreadsheetbench/agent): one sealed Claude Code session with Read and Bash, given SkillOpt's prompt and a task.md holding V2's instruction, input file and output path, writes solution.py, which is run on a copy of the input in the code sandbox; the output is recalculated by LibreOffice as V2's open_spreadsheet.py does and graded by V2's evaluation.py (1% tolerance, 99.8% of unchanged cells). Items are the 277 file-graded tasks of the prepared release, split by workbook/project (66 train, 38 val, 173 test). No gold feedback; no wall-clock or turn cap. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA (a prepared directory) and LibreOffice. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Optimize only when scored; higher is better.",
@@ -19250,7 +17471,7 @@ solve a SpreadsheetBench 2 task with V2's agent setup (as spreadsheetbench_v2/sw
     ],
     "interfaces": {
       "chat": "wf_open mode=spreadsheetbench_v2/steps; use refactory help topic=spreadsheetbench_v2/steps first",
-      "cli": "refactory ceo spreadsheetbench_v2/steps",
+      "cli": "refactory run spreadsheetbench_v2/steps",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a SpreadsheetBench 2 task with V2's agent setup (as spreadsheetbench_v2/swe) split into its workflow's steps: inspect -> plan -> implement -> verify, four sealed Claude Code sessions with Bash, view_xlsx and LibreOffice on the PATH. Each step's prompt is V2's instance template with the workflow cut to its stages plus a section naming its files, and V2's system template appended; both are the step's own open knobs (<step>__task, <step>__system_prompt). Steps hand on inspect_notes.md, plan.md and output.xlsx; verify may correct output.xlsx, which is graded by V2's pipeline after the last step; no output.xlsx fails the item. Same 277 items and split as spreadsheetbench_v2/agent. Each step has the 50-turn cap, 60 s per Bash command and 10,000 characters of output shown; final.json records each step's turns and the total. The skill (one SKILL.md every step reads; empty by default) and the eight step texts are open knobs; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. A different starting point from V2's one session: baseline to be measured. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA, LibreOffice and Linux. Optimize only when scored; higher is better.",
@@ -19452,7 +17673,7 @@ solve a SpreadsheetBench 2 task with V2's own agent setup (SWE-agent/config/spre
     ],
     "interfaces": {
       "chat": "wf_open mode=spreadsheetbench_v2/swe; use refactory help topic=spreadsheetbench_v2/swe first",
-      "cli": "refactory ceo spreadsheetbench_v2/swe",
+      "cli": "refactory run spreadsheetbench_v2/swe",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "solve a SpreadsheetBench 2 task with V2's own agent setup (SWE-agent/config/spreadsheet.yaml ported to one sealed Claude Code session): V2's instance template as the prompt (Bash for bash, view_xlsx run as a command, submit meaning ending the turn) and V2's system template appended to Claude Code's; the session has Claude Code's Bash, view_xlsx and LibreOffice on its PATH and a /tmp of its own, edits the workbook and writes output.xlsx, which is recalculated by LibreOffice as V2's open_spreadsheet.py does and graded by V2's evaluation.py; no output.xlsx fails the item. Same 277 items and split as spreadsheetbench_v2/agent. Turn cap 50 (V2's call cap, Claude Code's --max-turns), 60 s per Bash command and 10,000 characters of output shown (V2's); a session stopped at the cap is graded on what it left and its record says so. No gold feedback. Needs the claude_code worker in skip (bypassPermissions) mode, SB2_DATA (a prepared directory), LibreOffice and Linux. The skill (empty by default, then not mentioned) is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Optimize only when scored; higher is better.",
@@ -19604,7 +17825,7 @@ establish closed forms of sums with sympy and score what checked out. Inspect de
     ],
     "interfaces": {
       "chat": "wf_open mode=sympy_pack/exact; use refactory help topic=sympy_pack/exact first",
-      "cli": "refactory ceo sympy_pack/exact",
+      "cli": "refactory run sympy_pack/exact",
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "establish closed forms of sums with sympy and score what checked out. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",

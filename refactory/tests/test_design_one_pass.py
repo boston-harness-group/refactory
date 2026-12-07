@@ -1,9 +1,9 @@
 """One design pass: research, strategy and design go straight to the person's gate.
 
-On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design_doc was
+On runs b39a, b39b, b40a and b41a the design phase took 81-87 minutes: design was
 written three or four times, sent back by the claims check for a quote a few lines from
 its citation, a quote with an ellipsis or a bare file name, and by the design-review
-agent's BLOCKING findings. Now there is no reviewer: design_doc runs once unless the
+agent's BLOCKING findings. Now there is no reviewer: design runs once unless the
 design has no ``## Changes``, the claims check resolves drift and lists what it cannot
 confirm, and the research and pitfalls gates never fail the run. These tests drive the
 real design graph with scripted answers, and the gate through the node runner the spine
@@ -20,12 +20,11 @@ import pytest
 
 from refactory_dsh import create_ops, design_contract, design_ops, nn
 from refactory_dsh.design import DesignMode
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
+from tests_support import (DESIGN_DOC_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER, FakeModel, git)
 
 DESIGN_WRITER = "Write the design document for this artifact"
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 
 #: pkg/sub/engine.py: run_engine is defined on line 34 and returns on line 36.
 ENGINE = ("".join(f"# filler {n}\n" for n in range(1, 34))
@@ -80,7 +79,7 @@ def _run_to_the_gate(tmp_path, answers, *, extra_knobs=None):
     return run, model
 
 
-FULL_HEAD = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan"]
+FULL_HEAD = [RESEARCH_ANSWER, "one plan"]
 
 
 def _card(run) -> list[str]:
@@ -94,20 +93,20 @@ def _writes(model) -> list[str]:
 @pytest.mark.parametrize("research, head", [
     # The code explorer runs first (it answers nothing here: no code context), then the
     # change sizer (nothing either, so the change is sized full).
-    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
-    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "pitfalls", "plan"]),
+    (RESEARCH_ANSWER, ["explorer", "sizing", "research", "perspectives", "plan"]),
+    (SCOPED_RESEARCH_ANSWER, ["explorer", "sizing", "research", "plan"]),
 ], ids=["full", "scoped"])
 def test_no_reviewer_runs_between_the_design_and_the_gate(tmp_path, research, head):
-    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, "one plan", DESIGN_DOC_ANSWER]
     run, model = _run_to_the_gate(tmp_path, answers)
 
     # Every scripted answer was used, and the last model call was the design itself.
     assert len(model.prompts) == len(head) + 1
     assert DESIGN_WRITER in model.prompts[-1]
     assert run.facts["design_review_status"].startswith("Design review: PASS")
-    # And in the graph: from design_doc to gate_strategy only deterministic nodes.
+    # And in the graph: from design to gate_strategy only deterministic nodes.
     graph = DesignMode().build()
-    seen, frontier = set(), ["design_doc"]
+    seen, frontier = set(), ["design"]
     while frontier:
         node = frontier.pop()
         for edge in graph.out_edges(node):
@@ -313,7 +312,7 @@ ONE_DIRECTION = json.dumps([{"focus": "where the tool prints", "slug": "printing
 
 def test_research_with_one_direction_proceeds_with_a_card_note(tmp_path):
     run, model = _run_to_the_gate(
-        tmp_path, [ONE_DIRECTION, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [ONE_DIRECTION, "one plan", DESIGN_DOC_ANSWER])
 
     assert len([p for p in model.prompts if RESEARCH_DIRECTOR in p]) == 1
     assert ("- research: the plan has 1 direction(s); three to five are suggested"
@@ -336,7 +335,7 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     prose = "The subagents are still running in the background."
     run, model = _run_to_the_gate(
-        tmp_path, [prose, prose, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER])
+        tmp_path, [prose, prose, "one plan", DESIGN_DOC_ANSWER])
 
     research = [p for p in model.prompts if RESEARCH_DIRECTOR in p]
     assert len(research) == 2
@@ -344,17 +343,6 @@ def test_unparseable_research_goes_back_once_then_proceeds(tmp_path, monkeypatch
     assert len(_writes(model)) == 1
     assert any(line.startswith("- research: research-plan.json is not a JSON array")
                and line.endswith("the design proceeded without a research plan")
-               for line in _card(run))
-
-
-def test_unparseable_pitfalls_go_back_once_then_proceed(tmp_path):
-    run, model = _run_to_the_gate(
-        tmp_path, [RESEARCH_ANSWER, "no pitfalls", "still none", "one plan",
-                   DESIGN_DOC_ANSWER])
-
-    assert len([p for p in model.prompts if PITFALLS_RESEARCHER in p]) == 2
-    assert len(_writes(model)) == 1
-    assert any(line.startswith("- pitfalls: pitfalls.json holds no parseable pitfalls")
                for line in _card(run))
 
 
@@ -405,67 +393,79 @@ def test_only_design_modes_builder_checks_each_correction_fails_without_its_chan
     assert "revert that change in the workspace" not in emit
     assert "restore the change" not in emit
     others = {key: cls().build().nodes.get("emit") for key, cls in _mode_classes() if cls is not DesignMode}
-    assert "default_pack-design_fast" in others
     assert [key for key, node in others.items()
             if node is not None and "## Before you stop" in node.prompt_template] == []
 
 
 def test_both_design_modes_builders_and_reviewers_get_the_test_writing_rules():
     """The five test-writing rules (no per-case runtime runs, no real sleeps, extend the
-    existing file, no machine state, the CI time budget) reach design's and design_fast's
-    builders and code reviewers; design_fast's builder gets the rules, not the revert check."""
+    existing file, no machine state, the CI time budget) reach design's builders and
+    code reviewers."""
     from refactory_dsh.design import CI_TIME_BUDGET_S, TEST_REVIEW_RULES, TEST_RULES
-    from refactory_dsh.fast import DesignFastMode
 
-    design, fast = DesignMode().build().nodes, DesignFastMode().build().nodes
+    nodes = DesignMode().build().nodes
     assert f"({CI_TIME_BUDGET_S} s)" in TEST_RULES and f"({CI_TIME_BUDGET_S} s)" in TEST_REVIEW_RULES
-    assert TEST_RULES in design["emit"].prompt_template
-    assert TEST_RULES in fast["emit"].prompt_template
-    assert TEST_REVIEW_RULES in design["code_reviewer"].prompt_template
-    assert TEST_REVIEW_RULES in fast["focused_qa"].prompt_template
+    assert TEST_RULES in nodes["emit"].prompt_template
+    assert TEST_REVIEW_RULES in nodes["code_reviewer"].prompt_template
 
 
 def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     """In the live trial (dm-149) the workspace builder's full-suite runs took 11.6 of its 27
     minutes; in measure11-structural it edited for 14 minutes and tested for 60, sweeping
     some 20 files with `refactory-targeted-tests` and reverting to prove its tests. Design's,
-    design_fast's and create's builders are told to run only the test files of the modules
+    create's builders are told to run only the test files of the modules
     they changed and their new tests: no sweeps, no revert-and-rerun proofs (owner,
-    2026-11-30). A silent command is stopped instead of bounded by a wall. design_fast's
-    builder has the briefing with the fast modes' rule on subagents (it works alone)."""
-    from refactory_dsh.build_loop import TEST_SCOPE, WORKSPACE_BRIEFING_FAST
+    2026-11-30). A silent command is stopped instead of bounded by a wall."""
+    from refactory_dsh.build_loop import TEST_SCOPE
     from refactory_dsh.design import WORKSPACE_BRIEFING
     from refactory_dsh.model import DEFAULT_INACTIVITY_S
     from test_lowering_smoke import _mode_classes
 
     modes = dict(_mode_classes())
     told = {key: cls().build().nodes.get("emit") for key, cls in modes.items()}
-    briefed = {key: briefing for key, node in told.items() for briefing in
-               (WORKSPACE_BRIEFING, WORKSPACE_BRIEFING_FAST)
-               if node is not None and briefing in node.prompt_template}
-    assert briefed == {"default_pack-design": WORKSPACE_BRIEFING,
-                       "default_pack-design_fast": WORKSPACE_BRIEFING_FAST}
+    briefed = {key for key, node in told.items()
+               if node is not None and WORKSPACE_BRIEFING in node.prompt_template}
+    assert briefed == {"default_pack-design"}
     scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
-    assert scoped == {"default_pack-design", "default_pack-design_fast", "default_pack-create",
-                      "default_pack-edit", "default_pack-create_fast", "default_pack-edit_fast"}
+    assert scoped == {"default_pack-design", "default_pack-create", "default_pack-edit"}
     for line in ("Run only the tests of the code you touched (its modules' test files) and your "
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line
     from refactory_dsh.fix_tier import FIX_MARK
-    has_fix_branch = {k for k in scoped if "{% else %}" in told[k].prompt_template}
+    has_fix_branch = {k for k in scoped if FIX_MARK in told[k].prompt_template}
     for key in scoped:
         emit = told[key].prompt_template
-        full = emit.split("{% else %}", 1)[1].rsplit("{% endif %}", 1)[0] if "{% else %}" in emit else emit
-        assert full.count(TEST_SCOPE) == 1, key
+        assert TEST_SCOPE in emit, f"{key}: TEST_SCOPE missing"
+        if "{% if fix_now %}" in emit:
+            fix_start = emit.index("{% if fix_now %}")
+            fix_else = emit.index("{% else %}", fix_start)
+            nesting = 1
+            pos = fix_else + len("{% else %}")
+            while nesting > 0:
+                next_if = emit.find("{% if ", pos)
+                next_endif = emit.find("{% endif %}", pos)
+                if next_endif == -1:
+                    break
+                if next_if != -1 and next_if < next_endif:
+                    nesting += 1
+                    pos = next_if + 1
+                else:
+                    nesting -= 1
+                    if nesting == 0:
+                        fix_end = next_endif + len("{% endif %}")
+                    pos = next_endif + 1
+            non_fix = emit[fix_else + len("{% else %}"):fix_end - len("{% endif %}")]
+        else:
+            non_fix = emit
+        assert non_fix.count(TEST_SCOPE) == 1, key
         for gone in ("refactory-targeted-tests", "{{builder_tests}}", "whole test suite",
                      "full suite", "`timeout`", "per-command cap", "revert that change"):
-            assert gone not in full, (key, gone)
+            assert gone not in non_fix, (key, gone)
     for key in has_fix_branch:
         assert FIX_MARK in told[key].prompt_template, f"{key}: fix branch must be present"
-    for key in ("default_pack-design", "default_pack-design_fast"):
-        emit = told[key].prompt_template
-        assert "Run the brief's own example or CLI path there too" in emit, key
-        assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
-                "stopped.") in emit, key
-        assert "targeted edits" in emit, (key, "targeted edits")
-        assert ("subagents only for short" in emit) == (key == "default_pack-design"), key
+    emit = told["default_pack-design"].prompt_template
+    assert "Run the brief's own example or CLI path there too" in emit
+    assert (f"A command that prints nothing for {DEFAULT_INACTIVITY_S // 60} minutes is "
+            "stopped.") in emit
+    assert "targeted edits" in emit
+    assert "subagents only for short" in emit

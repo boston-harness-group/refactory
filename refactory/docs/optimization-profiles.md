@@ -24,4 +24,4 @@ Runs that share a seed can skip re-measuring it. `python -m refactory_dsh.seed_c
 
 Adoption writes the winner as readable Python — `build()` and `declare()` methods that reconstruct the winner's graph and knob defaults — and records the profile snapshot and held-out audit in its provenance. Historical configurations without profiles remain readable. Profiles apply to scored modes, including generated Create/Edit packages; standalone Design artifacts have no separate optimizer.
 
-See [shared budgets and fast modes](budgets-fast-modes.md), [model and worker routing](models.md), [live controls and recovery](live-control.md) for the resource, execution and continuation contracts used by these settings, and [the outer loop](outer-loop.md) for how to run a search, selection modes, speed settings, and the run record.
+See [model and worker routing](models.md), [live controls and recovery](live-control.md) for the resource, execution and continuation contracts used by these settings, and [the outer loop](outer-loop.md) for how to run a search, selection modes, speed settings, and the run record.

@@ -28,7 +28,6 @@ from tests_support import (
     DESIGN_DOC_ANSWER,
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     REVIEW_ANSWERS,
     FakeModel,
     create_answers,
@@ -301,9 +300,7 @@ def test_design_emit_works_in_a_clone_whose_diff_is_its_answer():
     from the clone's diff (`workspace.py`). So the block grammar (`emit_scope`), "write
     nothing but emit.txt" and the probe instruction are gone from its prompt, and its
     checklist reverts nothing: the check and the correction audit do (owner, 2026-11-30)."""
-    from refactory_dsh.fast import DesignFastMode
-
-    for mode in (DesignMode(), DesignFastMode()):
+    for mode in (DesignMode(),):
         node = mode.build().nodes["emit"]
         prompt = node.prompt_template
         assert node.workspace == {"kind": "clone", "of": "attempt", "collect": "diff"}
@@ -329,15 +326,13 @@ def _design_answers(emit: list[str]) -> list[str]:
         # The research answer is the plan array its gate checks, for the same reason
         # create's fixture is: a prose answer is the failure the gate catches.
         RESEARCH_ANSWER,
-        PITFALLS_ANSWER,
         "perspectives: the simplest thing that passes the check",
         "one plan: the files, and how the check exercises them",
         DESIGN_DOC_ANSWER,
         *emit,
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
 
 
 def test_the_design_graph_is_a_different_shape_from_a_package_one():
@@ -352,19 +347,18 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "apply_corrections", "audit_corrections", "build_code_graph",
         "check", "check_design_claims",
         "classify_reloop", "classify_scale", "clear_sizing", "code_reviewer", "deliver",
-        "delivery_gate", "design_doc", "done",
+        "delivery_gate", "design", "done",
         "emit", "fork_qa", "fork_size",
         "gate_check", "gate_design_review", "gate_judges",
-        "gate_pitfalls", "gate_probes", "gate_research", "gate_strategy",
+        "gate_pitfalls", "gate_research", "gate_strategy",
         "join_qa", "join_size",
-        "materialise", "overwatch", "pick_corrections", "pitfalls_researcher",
-        "prepare", "prepare_check", "presize_scale", "qa_director", "read_overwatch",
-        "record_findings",
-        "repair_probes", "report", "rerun_probes", "research_director", "route_refine_design",
+        "materialise", "overwatch", "pick_corrections",
+        "prepare", "prepare_check", "prepare_research", "presize_scale", "qa_director", "read_overwatch",
+        "record_findings", "record_perspectives", "record_pitfalls",
+        "report", "research_director", "route_refine_design",
         "route_strategy",
         "scope_reloop", "size_change", "synthesize_qa",
-        "synthesize_strategy", "verifier", "widen_research",
-    ]), "the graph is design-v2's phases, not v1's"
+        "synthesize_strategy", "widen_research", "write_perspectives"]), "the graph is design-v2's phases, not v1's"
     assert graph.nodes["check"].call.endswith("check_beside_reviews")
     assert "register" not in graph.nodes, "an artifact is not a package"
     assert "smoke" not in graph.nodes
@@ -910,7 +904,7 @@ def test_a_revision_records_the_state_it_came_from(tmp_path):
 
 # ── the comparison, on the path a person actually runs ─────────────────────
 #
-# `refactory ceo "…" --mode edit` lowers `default_pack/edit` and runs its nodes on
+# `refactory run "…" --mode edit` lowers `default_pack/edit` and runs its nodes on
 # DSH; it does not call `edit.edit()`. The comparison therefore belongs to the
 # `smoke` node, which is the step that has just scored the new mode, and these hold
 # it there. Before this existed the CLI recorded `revision_of` and nothing else: no
@@ -1047,6 +1041,159 @@ def test_a_comparison_names_the_defaults_the_revision_changed(tmp_path, monkeypa
     monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"sample_knobs": '["budget=8"]'}))
     produced = run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert produced["revision_note"] == "compared with circle_packing/adaptive: 0.875 → 1.08"
+
+
+def test_a_revision_that_changes_a_frozen_knobs_default_is_refused(tmp_path, monkeypatch):
+    """A frozen knob controls speed or infrastructure; an edit must not change its default."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+    assert source["seed"]["spec"]["frozen"] is True
+    assert revised["seed"] == 7
+    revised["seed"] = 42
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    with pytest.raises(ValueError, match="frozen knob.*seed"):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+
+
+def test_frozen_knob_sendback_names_the_knob_and_values(tmp_path, monkeypatch):
+    """The send-back must name each changed frozen knob with its old → new value and
+    state the rule so the builder knows exactly what to keep."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+    assert source["seed"]["spec"]["frozen"] is True
+    revised["seed"] = 42
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    with pytest.raises(ValueError, match=r"seed \(7 → 42\)") as exc_info:
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    msg = str(exc_info.value)
+    assert "keep the source" in msg
+    assert "declare()" in msg
+
+
+def test_a_revision_comparison_runs_when_a_model_is_available(tmp_path, monkeypatch):
+    """When a model client is on the context, the comparison runs even for modes with
+    agent nodes — a Task-bound mode's score over multiple items is meaningful."""
+    from refactory_dsh import lowering, sandbox
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    revised = {name: entry["value"] for name, entry in source.items()}
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.8, "iterations": 2})
+        return SandboxResult(ok=True, payload={"score": 1.0, "iterations": 2, "knobs": revised})
+
+    # Pretend the new mode has an agent node. With ctx.model available, the comparison
+    # should still run rather than being skipped as "one sample is not a score".
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
+    monkeypatch.setattr(sandbox, "smoke", stub)
+
+    class FakeModel:
+        def route(self): return {"provider": "test", "model": "test"}
+
+    monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"sample_knobs": "[]"}))
+    # Inject a model onto the runtime context so the comparison is not skipped.
+    from refactory_dsh import run as run_module
+
+    original_run_node = run_module.run_node
+
+    def run_with_model(ref, *, workdir, node_id, **kw):
+        from refactory_dsh import create_ops
+        original_revision = create_ops._revision
+
+        def patched_revision(ctx, *args, **kwargs):
+            ctx.model = FakeModel()
+            return original_revision(ctx, *args, **kwargs)
+
+        monkeypatch.setattr(create_ops, "_revision", patched_revision)
+        return original_run_node(ref, workdir=workdir, node_id=node_id, **kw)
+
+    produced = run_with_model("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert produced["before_score"] == 0.8
+    assert produced["after_score"] == 1.0
+    assert produced["regressed"] is False
+
+
+def test_model_calling_regression_is_advisory_not_refused(tmp_path, monkeypatch):
+    """A model-calling mode's one-sample regression is advisory: both scores are
+    recorded, but the edit is not refused."""
+    import refactory_dsh.create_ops as create_ops
+
+    pkg = "edited_advisory"
+    pkg_dir = registry.workspace_root(project_for_nodes()) / pkg
+    shutil.rmtree(pkg_dir, ignore_errors=True)
+    try:
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        workdir = tmp_path / "smoke-run"
+        workdir.mkdir(parents=True, exist_ok=True)
+        ctx = nn.RunContext(workdir)
+        ctx.task = {"name": pkg, "brief": "count", "mode": "circle_packing/adaptive",
+                    "revision_of_state": None}
+        ctx._declared = ("smoke.json", "revision.json")
+        ctx.knobs = {"smoke_timeout_s": 60, "allow_regression": 0,
+                     "sample_knobs": "[]", "attempts": 1}
+        ctx.facts = {"name": pkg, "revision_of": "circle_packing/adaptive",
+                     "package_path": str(pkg_dir)}
+        ctx.model = type("FM", (), {"route": lambda self: {"provider": "t", "model": "t"}})()
+
+        def _fake_smoke(identifier, wdir, **kw):
+            if identifier == "circle_packing/adaptive":
+                return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 5.0})
+            return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 1.0})
+
+        def _fake_describe(name, **kw):
+            return sandbox.SandboxResult(ok=True, payload={"ids": [f"{name}/counter"], "describe": {}})
+
+        monkeypatch.setattr(sandbox, "smoke", _fake_smoke)
+        monkeypatch.setattr(sandbox, "describe_package", _fake_describe)
+
+        # Monkeypatch _agent_nodes to report agent nodes for the new mode,
+        # making it a model-calling mode whose one sample is not a score.
+        monkeypatch.setattr(create_ops, "_agent_nodes", lambda *a, **kw: ["emit"])
+
+        result = create_ops.smoke(ctx)
+        assert result["smoke_score"] == 1.0
+        assert result["before_score"] == 5.0
+        assert result["after_score"] == 1.0
+        assert result["regressed"] is True
+        assert "advisory" in result.get("revision_note", "")
+        recorded = json.loads((workdir / "revision.json").read_text())
+        assert recorded["model_calling_advisory"] is True
+    finally:
+        shutil.rmtree(pkg_dir, ignore_errors=True)
+
+
+def test_deterministic_regression_is_still_refused(tmp_path, monkeypatch):
+    """A deterministic mode's regression is a hard refusal (not advisory)."""
+    from refactory_dsh.run import run_node
+
+    workdir = _smoke_run(tmp_path, monkeypatch, scores={
+        "circle_packing/adaptive": 0.4,
+        "counting_pack/fixed_step": 0.9,
+    })
+    with pytest.raises(ValueError, match="scores 0.4 where counting_pack/fixed_step scores 0.9"):
+        run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
 
 
 def test_the_sandboxed_smoke_reports_the_knob_values_it_ran_with(tmp_path):
@@ -1193,9 +1340,7 @@ def test_the_run_summary_reports_what_a_revision_recorded(tmp_path):
         "package_path": "/tmp/nowhere",
     }))
     line = run_summary(workdir)
-    assert line.startswith("refactory: what the run recorded")
-    for wanted in ("revision_of", "before_score", "after_score", "regressed"):
-        assert wanted in line
+    assert "revised counting_pack/fixed_step as counting_revised" in line
 
 
 def test_the_run_summary_says_nothing_when_there_is_nothing_to_say(tmp_path):
@@ -1249,17 +1394,43 @@ def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
     assert "def greedy_pack" in (run / REFERENCE_FILE).read_text()
     assert "circle_packing/adaptive: knobs" in (run / SURVEY_FILE).read_text()
     assert model.prompts
-    for prompt in model.prompts:
-        assert "def greedy_pack" not in prompt
-        assert "You are writing a package for the refactory mode library" not in prompt
-        assert "circle_packing/adaptive: knobs" not in prompt
     emit = next(p for p in model.prompts if "Write the package `" in p)
     assert f"`{REFERENCE_FILE}`" in emit and f"`{API_FILE}`" in emit
     graph = EditMode().build()
     assert {API_FILE, REFERENCE_FILE} <= set(graph.nodes["prepare"].writes)
     assert SURVEY_FILE in graph.nodes["survey"].writes
-    for node, files in (("research_director", (API_FILE, REFERENCE_FILE, SURVEY_FILE)),
+    for node, files in (("write_perspectives", (SURVEY_FILE, REFERENCE_FILE)),
                         ("synthesize_strategy", (SURVEY_FILE, REFERENCE_FILE)),
                         ("design", (API_FILE, REFERENCE_FILE)),
                         ("emit", (API_FILE, REFERENCE_FILE))):
         assert set(files) <= set(graph.nodes[node].reads), node
+
+
+def test_edit_guidance_mentions_frozen_knobs_and_minimal_diffs():
+    """The edit builder prompt must tell the builder to keep frozen knobs and use
+    minimal diffs, so it does not regenerate whole files."""
+    from refactory_dsh.create import PACKAGE_RULES
+
+    # The revision_of block contains the guidance; check the raw template.
+    assert "Frozen knobs" in PACKAGE_RULES
+    assert "minimal diffs" in PACKAGE_RULES
+    assert "never regenerate" in PACKAGE_RULES
+
+
+def test_frozen_knob_changes_reports_old_and_new_values():
+    """_frozen_knob_changes must return descriptive strings with the old → new values
+    so the builder knows exactly what it changed and what to restore."""
+    from refactory_dsh.create_ops import _frozen_knob_changes
+
+    state = {"knobs": {
+        "seed": {"value": 7, "spec": {"frozen": True}},
+        "budget": {"value": 3, "spec": {"frozen": False}},
+        "data_parallelism": {"value": 8, "spec": {"frozen": True}},
+    }}
+    revised = {"seed": 42, "budget": 10, "data_parallelism": 4}
+    result = _frozen_knob_changes(state, revised)
+    assert len(result) == 2
+    assert any("seed" in r and "7" in r and "42" in r for r in result)
+    assert any("data_parallelism" in r and "8" in r and "4" in r for r in result)
+    # budget is not frozen, so it should not appear
+    assert not any("budget" in r for r in result)

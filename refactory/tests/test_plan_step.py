@@ -26,7 +26,6 @@ from refactory_dsh.nn import RunContext
 from refactory_dsh.nn.executor.context import render
 from refactory_dsh.create_ops import STRATEGY_SCHEMA
 from refactory_dsh.edit import EditMode
-from refactory_dsh.fast import CreateFastMode, EditFastMode
 from refactory_dsh.interactive import with_knobs
 from refactory_dsh.nn import validate_state
 
@@ -69,9 +68,6 @@ def test_the_switches_default_to_todays_front_and_are_frozen():
         "plan_step": "split", "perspectives": True, "codespec": False}
     assert all(knobs[name].frozen for name in plan_step.KNOBS)
     assert all("TEMPORARY" in knobs[name].description for name in plan_step.KNOBS)
-    # The fast modes have no such front: they declare none of the switches.
-    for mode in (CreateFastMode, EditFastMode):
-        assert not set(plan_step.KNOBS) & set(mode.declare()), mode
 
 
 @pytest.mark.parametrize("mode", [CreateMode, EditMode])
@@ -89,7 +85,7 @@ def test_today_is_the_proceed_path_through_every_router(tmp_path):
     taken = {(edge.source, edge.condition): edge.target for edge in graph.edges
              if edge.source in plan_step.ROUTERS}
     assert taken == {
-        ("route_perspectives", "proceed"): "route_plan",
+        ("route_perspectives", "proceed"): "write_perspectives",
         ("route_perspectives", "skip"): "route_plan",
         ("route_plan", "proceed"): "synthesize_strategy",
         ("route_plan", "merged"): "plan",
@@ -116,7 +112,7 @@ def test_every_send_back_that_went_to_a_planning_step_goes_through_a_router():
     assert edges[("gate_design_review", "reloop")] == "route_redesign"
     assert edges[("scope_reloop", "document")] == "route_redesign"
     assert edges[("scope_reloop", "approach")] == "route_plan"
-    assert edges[("scope_reloop", "research")] == "research_director"
+    assert edges[("scope_reloop", "research")] == "prepare_research"
     assert edges[("plan", None)] == "check_codespec"
     assert edges[("check_codespec", None)] == "review"
     assert edges[("synthesize_strategy", None)] == "review"
@@ -297,17 +293,11 @@ def test_corrections_reach_the_spec_until_the_builder_starts_in_create_only(tmp_
     assert _render(CODESPEC_CORRECTIONS, tmp_path, codespec="no") == ""
 
 
-def test_no_reviewer_takes_the_spec_for_evidence_and_the_verifier_never_reads_it():
+def test_no_reviewer_takes_the_spec_for_evidence():
     graph = CreateMode().graph()
     for reviewer in ("code_reviewer", "qa_director"):
         assert CODESPEC_REVIEW in graph.nodes[reviewer].prompt_template, reviewer
-    verifier = graph.nodes["verifier"].prompt_template
-    assert verifier.endswith(CODESPEC_BLIND)
-    assert "Do not read `codespec/` either" in _render(verifier, Path("."), codespec="yes")
-    assert "codespec" not in _render(verifier, Path("."), codespec="no")
-    # Design mode's verifier is as it was.
-    assert "codespec" not in DesignMode().graph().nodes["verifier"].prompt_template
-    # Nothing a judge audits against is the spec.
+    assert "verifier" not in graph.nodes
     from refactory_dsh import authoring_evidence
     assert not any("codespec" in name for name in authoring_evidence.INPUTS)
 

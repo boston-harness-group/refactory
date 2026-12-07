@@ -749,7 +749,7 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
                           **({"sentinel": sentinel} if sentinel else {})})
             if status in ("inconclusive", "finding"):
-                target_guard.warn(f"advisory: a platform case ({family}) was {status}: {reason}")
+                target_guard.warn(f"a platform case ({family}) was {status}: {reason}")
     cases += [{"family": family, "name": family.replace("_", " "), "status": "not_applicable",
                "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()
               if family not in (ran.get("declared") or {})]

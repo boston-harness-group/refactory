@@ -147,7 +147,7 @@ RECIPES: tuple[Recipe, ...] = (
         id="use-agent-mode",
         group="use",
         title="Use a mode whose graph calls a model",
-        command='uv run refactory ceo counting_pack/fixed_step --intent "count up to five"',
+        command='uv run refactory run counting_pack/fixed_step --intent "count up to five"',
         expect="the mode runs on DSH under the CEO, leaving facts.json, trace.json and the intent ledger",
         tier=MODEL,
         contains=("best_score", "session_id"),
@@ -168,7 +168,7 @@ RECIPES: tuple[Recipe, ...] = (
         title="Smoke says so, rather than failing deep inside the run",
         command="uv run refactory package smoke default_pack/create",
         expect="a refusal naming the agent node and the command that does supply a model",
-        contains=("calls a model", "refactory ceo default_pack/create"),
+        contains=("calls a model", "refactory run default_pack/create"),
         script="uv run refactory package smoke default_pack/create || true",
     ),
     Recipe(
@@ -261,7 +261,7 @@ RECIPES: tuple[Recipe, ...] = (
         group="create",
         title="Create a harness for one run of one thing",
         command=(
-            'uv run refactory ceo "one agent node drafts a blurb, one op checks it" \\\n'
+            'uv run refactory run "one agent node drafts a blurb, one op checks it" \\\n'
             "  --mode create --name my_pack --single --approve gate_strategy=proceed"
         ),
         expect="a package under .factory/packages, registered and smoke-scored",
@@ -273,7 +273,7 @@ RECIPES: tuple[Recipe, ...] = (
         group="create",
         title="Create a harness for a class of work",
         command=(
-            'uv run refactory ceo "for any item a counting Task lists, a harness that records '
+            'uv run refactory run "for any item a counting Task lists, a harness that records '
             'the item and scores what it did" \\\n'
             "  --mode create --name my_harness \\\n"
             "  --task refactory_packages.dataset_probe.tasks:CountingTask \\\n"
@@ -291,7 +291,7 @@ RECIPES: tuple[Recipe, ...] = (
         group="create",
         title="Design an artifact, checked by a command you name",
         command=(
-            'uv run refactory ceo "a CLI that counts words, with tests" \\\n'
+            'uv run refactory run "a CLI that counts words, with tests" \\\n'
             '  --mode design --name wordcount_tool --check "pytest -q" --approve gate_strategy=proceed'
         ),
         expect="the artifact, and the exit status of your check command",
@@ -303,7 +303,7 @@ RECIPES: tuple[Recipe, ...] = (
         group="create",
         title="Revise a mode, refusing a regression",
         command=(
-            "uv run refactory ceo \"ask for fewer steps\" --mode edit \\\n"
+            "uv run refactory run \"ask for fewer steps\" --mode edit \\\n"
             "  --revise counting_pack/fixed_step --name counting_revised \\\n"
             "  --approve gate_strategy=proceed"
         ),

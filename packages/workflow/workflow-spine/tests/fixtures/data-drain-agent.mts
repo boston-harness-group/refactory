@@ -200,6 +200,11 @@ for (let step = 0; step < 1000; step += 1) {
         const factsFile = join(base, 'facts.json')
         writeFileSync(factsFile, JSON.stringify({ ...readJson(factsFile), [fact]: response }))
       }
+      // The agent's conversational reply, as `worker_node.execute` records it.
+      if (node._type === 'AgentNode') {
+        const factsFile = join(base, 'facts.json')
+        writeFileSync(factsFile, JSON.stringify({ ...readJson(factsFile), [`${node.id}_reply`]: response }))
+      }
       await call('wf_done', { node: node.id, output: response })
     } else {
       await call('wf_done', { node: node.id })

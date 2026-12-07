@@ -41,8 +41,8 @@ def configuration_fingerprints(root: Path, identifier: str, project: Path) -> di
     source = inspect.getsourcefile(mode)
     if source:
         paths.append(Path(source))
-    # Packages may name library ops instead of containing their implementation
-    # (the default fast modes do). Pin those executable modules as well.
+    # Packages may name library ops instead of containing their implementation.
+    # Pin those executable modules as well.
     for module in manifest.ops:
         spec = importlib.util.find_spec(module)
         if spec is None or not spec.origin or not Path(spec.origin).is_file():
@@ -128,6 +128,35 @@ def _require_settled(root: Path, saved: dict[str, Any], *, acknowledge_command: 
     for name, expected in (saved.get('file_fingerprints') or {}).items():
         if fingerprint(Path(root) / name) != expected:
             raise ValueError(f'input/output {name!r} changed; dependent results need explicit invalidation')
+
+
+def next_resume_command(root: Path) -> str:
+    """The command a person runs next, using the same preconditions resume does.
+
+    Pending worker markers need acknowledge first; a failed or executing
+    checkpoint needs its own flag.  Callers that display "Next:" use this
+    so they never disagree with what resume actually accepts.
+    """
+    root = Path(root).resolve()
+    checkpoint_path = root / '.refactory/spine-checkpoint.json'
+    if not checkpoint_path.exists():
+        return ''
+    try:
+        payload = checkpoint_path.read_bytes()
+        saved = json.loads(payload)
+    except (OSError, json.JSONDecodeError):
+        return ''
+    status = saved.get('status', '')
+    ack_cmd = f'refactory graph-control acknowledge --run {root}'
+    resume_cmd = f'refactory graph-control resume --run {root}'
+    fail_cmd = f'refactory graph-control resume --acknowledge-failure --run {root}'
+    if _pending_markers(root):
+        return ack_cmd
+    if status == 'executing' and not _acknowledged(root, payload, 'acknowledge_executing'):
+        return ack_cmd
+    if status == 'failed' and not _acknowledged(root, payload, 'acknowledge_failed'):
+        return fail_cmd
+    return resume_cmd
 
 
 def check_configuration(root: Path, config: dict[str, Any], *, skip_driver_paths: str | None = None) -> None:

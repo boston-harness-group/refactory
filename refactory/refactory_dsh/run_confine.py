@@ -20,9 +20,11 @@ model through the same call (`model.DshModelClient.complete`, from the spine's
   still read them: that needs read confinement, which is later work.
 - **A temporary folder of its own**: ``TMPDIR`` and the package caches (pip, uv, npm, pnpm,
   ``XDG_CACHE_HOME``) point inside the run, so installs work, from a cold cache. Under
-  bubblewrap ``/tmp`` is the command's own; under Landlock and Seatbelt the host's ``/tmp``
-  stays writable, and only ``TMPDIR`` steers a tool away from it (`reach_scan` reports a
-  ``/tmp`` path an agent names).
+  bubblewrap ``/tmp`` is the command's own; under Landlock a second Landlock layer blocks
+  ``/tmp`` writes with EPERM (the full shield with user namespaces gives an ephemeral
+  ``/tmp``; the ``landlock-restrict`` fallback achieves the same through Landlock layer
+  intersection); under Seatbelt the host's ``/tmp`` stays writable, and only ``TMPDIR``
+  steers a tool away from it (`reach_scan` reports a ``/tmp`` path an agent names).
 
 Where nothing can confine the agent (no runner on the machine, or a worker backend that
 brings its own settings) it runs with full access, said in one line. Network is off for
@@ -104,6 +106,10 @@ class Confinement:
     allow: tuple[str, ...] = ()
     #: Whether its package declares NETWORK (`declares_network`).
     network: bool = False
+    #: The shield method used for this run's commands: "bwrap", "landlock-restrict", "seal",
+    #: "seatbelt", or "" (unconfined). Recorded by `apply` so `reach_scan` can distinguish
+    #: a blocked attempt from a real escape.
+    shield: str = ""
     #: Granted secret names for this run's package (`secrets.declared`).
     granted_secrets: tuple[str, ...] = ()
 
@@ -267,6 +273,7 @@ def find(workdir: Path | str | None) -> Confinement | None:
                                by=str(found.get("by") or ""),
                                allow=tuple(str(a) for a in found.get("allow") or ()),
                                network=found.get("network") is True,
+                               shield=str(found.get("shield") or ""),
                                granted_secrets=tuple(str(s) for s in found.get("granted_secrets") or ()))
         if str(folder) in remembered:
             # The record went missing while the run went on: it stays confined.
@@ -398,6 +405,82 @@ def declares_network(root: Path | None) -> bool:
     return False
 
 
+def _landlock_restrict_grants(root: Path, launcher: str) -> str:
+    """Build a landlock-restrict grants string that hides credentials.
+
+    Instead of ``--ro /`` (which exposes all credential files), enumerate each
+    top-level entry of ``/`` and each entry of ``$HOME``, skipping credential
+    directories from ``CREDENTIALS`` and the DSH homes. The run root, refactory
+    checkout, and package-env cache are always granted.
+    """
+    import pwd
+
+    homes: set[Path] = {Path(pwd.getpwuid(os.getuid()).pw_dir)}
+    if os.environ.get("HOME"):
+        homes.add(Path(os.environ["HOME"]))
+    home_parents: set[Path] = set()
+    for home in homes:
+        if home.parent != Path("/"):
+            home_parents.add(home.parent)
+        else:
+            home_parents.add(home)
+    cred_set = set(CREDENTIALS)
+    dsh_homes: set[Path] = set()
+    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
+        val = os.environ.get(name)
+        if val:
+            dsh_homes.add(Path(val).resolve())
+    grants: list[str] = []
+    try:
+        for entry in sorted(Path("/").iterdir()):
+            if entry in home_parents or entry.resolve() in {p.resolve() for p in home_parents}:
+                continue
+            grants.append(str(entry))
+    except OSError:
+        grants.append("/")
+        return ",".join(grants)
+    for home in sorted(homes):
+        try:
+            for entry in sorted(home.iterdir()):
+                rel = str(entry.relative_to(home))
+                if rel in cred_set or entry.resolve() in dsh_homes:
+                    continue
+                skip = False
+                for cred in cred_set:
+                    cred_parts = cred.split("/", 1)
+                    if len(cred_parts) > 1 and rel == cred_parts[0]:
+                        skip = True
+                        break
+                if skip:
+                    _grant_dir_entries(entry, home, cred_set, grants)
+                else:
+                    grants.append(str(entry))
+        except OSError:
+            grants.append(str(home))
+    for extra_env in ("REFACTORY_PACKAGE_ENVS",):
+        val = os.environ.get(extra_env)
+        if val and val not in grants:
+            grants.append(val)
+    return ",".join(grants)
+
+
+def _grant_dir_entries(directory: Path, home: Path, cred_set: set[str],
+                       grants: list[str]) -> None:
+    """Add entries of ``directory`` to ``grants``, skipping credential paths
+    and recursing into directories that are ancestors of deeper credentials."""
+    try:
+        for entry in sorted(directory.iterdir()):
+            rel = str(entry.relative_to(home))
+            if rel in cred_set:
+                continue
+            if entry.is_dir() and any(c.startswith(rel + "/") for c in cred_set):
+                _grant_dir_entries(entry, home, cred_set, grants)
+            else:
+                grants.append(str(entry))
+    except OSError:
+        pass
+
+
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            root: Path, *, granted: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
@@ -408,6 +491,13 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     known socket files and the person's credentials, drops credential variables, and makes
     the run's .refactory read only. Under bubblewrap it adds those to bubblewrap's profile;
     under Landlock, which governs none of them, it needs unprivileged user namespaces.
+
+    Without user namespaces, the full shield is unavailable but a Landlock-only restriction
+    still blocks ``/tmp`` writes: a second Landlock layer that grants only the run folder
+    intersects with DSH's outer layer (which grants the workspace and ``/tmp``), so the
+    effective writable set is the run folder alone. Sockets, credentials and PID isolation
+    need mount namespaces and are not covered in this case; credential environment variables
+    are still dropped. Both runtimes reach here through the same ``DshModelClient`` path.
     """
     import sys
 
@@ -415,10 +505,6 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         return None, f"no socket shield on {sys.platform}"
     launcher = "-"
     if kind == "landlock":
-        if not _user_namespaces():
-            return None, ("Landlock cannot stop a command reaching sockets outside the run (tmux's, "
-                          "ssh-agent's, docker's), and this machine allows no unprivileged user "
-                          "namespace to hide them")
         from refactory_dsh.paths import dsh_root
         from refactory_dsh.workspace import _landlock_launcher
 
@@ -426,6 +512,21 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         if found is None:
             return None, "DSH's Landlock launcher is not installed"
         launcher = str(found)
+        if not _user_namespaces():
+            # No mount/PID/network namespace, but Landlock layers intersect: a second
+            # ruleset that omits /tmp makes /tmp writes fail with EPERM, while $TMPDIR
+            # (inside the run) stays writable. Covers both runtimes (spine and walker).
+            # Credentials are hidden by granting reads per-entry of / and $HOME, skipping
+            # the credential directories. Unix sockets are not a Landlock FS right.
+            script = Path(__file__).with_name("run_shield.sh")
+            root_resolved = Path(root).resolve()
+            grants = _landlock_restrict_grants(root_resolved, launcher)
+            return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
+                    launcher, str(os.getuid()), str(os.getgid()),
+                    grants, ":", "none",
+                    ":".join(granted)), (
+                        "Landlock cannot stop a command reaching unix sockets; "
+                        "credential files and /tmp writes are blocked")
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
     import shutil
@@ -473,16 +574,29 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     elif not confine:
         why = "its workspace could not be confined"
     shielded: tuple[str, ...] | None = None
+    shield_method = "seal" if sealed else ""
     if confine and not sealed:
         shielded, why = shield(kind, runtime_root, confinement, where,
                                granted=confinement.granted_secrets)
         confine = shielded is not None
+        shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:
+        shield_method = ""
         if not _opted_out():
             target_guard.warn(f"This machine can't confine the built tool's agents ({why}); "
                               "running them with your account's access")
         path = confinement.run / RECORD
-        path.write_text(json.dumps({**_read(path), "unconfined": why}, indent=2) + "\n")
+        path.write_text(json.dumps({**_read(path), "unconfined": why,
+                                    "shield": shield_method}, indent=2) + "\n")
+    else:
+        path = confinement.run / RECORD
+        existing = _read(path)
+        updates: dict[str, Any] = {"shield": shield_method}
+        if why:
+            target_guard.warn(why)
+            updates["restricted"] = why
+        if updates != {k: existing.get(k) for k in updates}:
+            path.write_text(json.dumps({**existing, **updates}, indent=2) + "\n")
     return Call(cwd=where, confine=confine, env=merged, fence=confinement.run, in_run=in_run,
                 runner=shielded)
 

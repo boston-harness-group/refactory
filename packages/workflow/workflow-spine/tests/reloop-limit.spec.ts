@@ -16,9 +16,9 @@ import type { WorkflowGraph } from '../src/types.ts'
 
 const graph: WorkflowGraph = {
   name: 'reloop-limit',
-  start_node: 'design_doc',
+  start_node: 'design',
   nodes: {
-    design_doc: { _type: 'FnNode', id: 'design_doc', content: 'design', writes: [] },
+    design: { _type: 'FnNode', id: 'design', content: 'design', writes: [] },
     gate_strategy: {
       _type: 'GateNode', id: 'gate_strategy', evaluator_type: 'user', reads: [], max_iterations: 2,
       gate_prompt: 'Approve the design?',
@@ -26,9 +26,9 @@ const graph: WorkflowGraph = {
     emit: { _type: 'FnNode', id: 'emit', writes: [], command: '' },
   },
   edges: [
-    { source: 'design_doc', target: 'gate_strategy' },
+    { source: 'design', target: 'gate_strategy' },
     { source: 'gate_strategy', target: 'emit', condition: 'proceed' },
-    { source: 'gate_strategy', target: 'design_doc', condition: 'reloop' },
+    { source: 'gate_strategy', target: 'design', condition: 'reloop' },
   ],
 }
 
@@ -63,7 +63,7 @@ async function answering(workdir: string, asked: string[], answer = 'reloop', cu
 /** Run the design step, then put the gate to the person; return what the gate call returned. */
 async function askOnce(ctx: Context): Promise<Record<string, unknown>> {
   await run(ctx, 'wf_next', {})
-  await run(ctx, 'wf_done', { node: 'design_doc' })
+  await run(ctx, 'wf_done', { node: 'design' })
   await run(ctx, 'wf_next', {})
   return await run(ctx, 'wf_verdict', { gate: 'gate_strategy' }) as Record<string, unknown>
 }
@@ -83,14 +83,14 @@ describe('the reloop limit at a user gate', () => {
     expect(asked[0]).toBe('Approve the design? Reloops left: 2 of 2.')
     expect(asked[1]).toBe('Approve the design? Reloops left: 1 of 2.')
     expect(asked[2]).toBe('Approve the design? Reloops left: 0 of 2. '
-      + 'A reloop now stops the run instead of going back to design_doc.')
+      + 'A reloop now stops the run instead of going back to design.')
 
     // The limit holds: the third reloop stops the run, and says why and what to do.
     expect(last).toMatchObject({ status: 'routed', verdict: 'reloop', answered_by: 'user', halted: true })
     const message = String(last.message)
     expect(message).toContain('The run stopped: gate_strategy reached its limit of 2 reloops.')
-    expect(message).toContain(`refactory graph-control preview --run ${workdir} --node design_doc`)
-    expect(message).toContain(`refactory graph-control rerun --run ${workdir} --node design_doc --revision REVISION`)
+    expect(message).toContain(`refactory graph-control preview --run ${workdir} --node design`)
+    expect(message).toContain(`refactory graph-control rerun --run ${workdir} --node design --revision REVISION`)
     expect(message).toContain('A rerun by a person resets the limit.')
 
     // Every later status write keeps the message, where `refactory status` and the

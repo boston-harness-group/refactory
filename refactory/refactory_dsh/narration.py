@@ -49,8 +49,8 @@ INTERVAL_S = 2.0
 #: How often a heartbeat line prints for a step that keeps running, in seconds.
 HEARTBEAT_S = 60.0
 
-#: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design
-#: and their fast variants). A node not named here is a phase of its own.
+#: The authoring graphs' nodes, by the phase a person knows them as (create, edit, design).
+#: A node not named here is a phase of its own.
 PHASES: dict[str, str] = {
     # The opening router decides whether research runs at all: setup, not the design.
     **dict.fromkeys(("prepare", "route_refine_design"), "setup"),
@@ -58,23 +58,25 @@ PHASES: dict[str, str] = {
         "survey", "research_director", "record_findings", "gate_research", "widen_research",
         "fork_explore", "explore_code", "join_explore", "build_code_graph", "await_code_graph",
         "record_graph_context", "fork_size", "size_change", "join_size", "classify_scale",
-        "presize_scale", "clear_sizing", "pitfalls_researcher", "gate_pitfalls",
+        "presize_scale", "clear_sizing", "record_pitfalls",
     ), "research"),
     **dict.fromkeys((
         "synthesize_strategy", "review", "route_strategy",
-        "design", "design_doc", "check_design_claims",
+        "design", "check_design_claims",
         "gate_design_review", "classify_reloop", "scope_reloop", "strategy",
+        # Router and repair nodes fold into the phase they route for.
+        "route_perspectives", "route_plan", "route_design", "repair_strategy",
     ), "design"),
     "gate_strategy": "approval",
     **dict.fromkeys((
-        "pick_corrections", "apply_corrections", "emit", "materialise", "prepare_check",
+        "pick_corrections", "apply_corrections", "start_success_author",
+        "emit", "materialise", "prepare_check",
         "gate_emit",
     ), BUILDING := "building"),
     **dict.fromkeys((
         "fork_qa", "check", "code_reviewer", "qa_director",
-        "verifier", "join_qa", "synthesize_qa", "overwatch",
-        "read_overwatch", "gate_judges", "rerun_probes",
-        "gate_probes", "repair_probes", "gate_check", "audit_corrections",
+        "join_qa", "synthesize_qa", "overwatch",
+        "read_overwatch", "gate_judges", "gate_check", "audit_corrections",
         "focused_check", "focused_qa",
     ), REVIEWS := "reviews"),
     **dict.fromkeys((
@@ -187,7 +189,7 @@ def self_check_finding(workdir: Path) -> str:
 
 #: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
 AUTHORING = frozenset(f"default_pack/{name}" for name in (
-    "create", "create_fast", "design", "design_fast", "edit", "edit_fast"))
+    "create", "design", "edit"))
 
 #: The graph control's resume, which `steer --resume` is; a run another command continues
 #: (the walker's mains) is answered first and then continued with its own command.
@@ -363,32 +365,12 @@ class Narrator:
             return found
         return self._routers_cache
 
-    def _worker_calls(self) -> dict[str, int]:
-        """Model calls per running node, counted from worker receipts on disk."""
-        workers_dir = self.workdir / ".refactory" / "workers"
-        counts: dict[str, int] = {}
-        try:
-            paths = list(workers_dir.glob("*.json"))
-        except OSError:
-            return counts
-        for path in paths:
-            try:
-                record = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if not isinstance(record, dict):
-                continue
-            node = record.get("node_id")
-            if node:
-                counts[node] = counts.get(node, 0) + 1
-        return counts
-
     def heartbeat(self, now: float) -> list[str]:
         """Heartbeat lines for active nodes running longer than ``HEARTBEAT_S``."""
         if not self.active or self.waiting:
             return []
-        calls = None
         lines: list[str] = []
+        seen_phases: set[str] = set()
         routers = self.routers
         for node in self.active:
             if node in routers or node in _STRUCTURAL:
@@ -402,12 +384,12 @@ class Narrator:
             last = self._last_heartbeat.get(node, started)
             if now - last < HEARTBEAT_S:
                 continue
-            if calls is None:
-                calls = self._worker_calls()
+            label = phase_of(node) if self.authoring else node
+            if label in seen_phases:
+                continue
+            seen_phases.add(label)
             self._last_heartbeat[node] = now
-            n = calls.get(node, 0)
-            call_part = f"{n} model call{'s' if n != 1 else ''}, " if n else ""
-            lines.append(f"  {node}: working — {call_part}{elapsed(running_s)}")
+            lines.append(f"  {label}: working — {elapsed(running_s)}")
         return lines
 
     def _running_reviews(self, nodes: list[str]) -> int:

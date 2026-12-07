@@ -4,7 +4,7 @@ The scenario: a brief for a small counter package whose strategy has a form prob
 whose design lacks ## Changes (C42: both go to the person, not back), the person's
 approval, one build that passes the package check (its structure, its smoke and its
 empty-input run), passing reviews and judges, and the install. The walker runs it through
-``python -m refactory_dsh.create``; the spine through ``refactory ceo --mode create``, each
+``python -m refactory_dsh.create``; the spine through ``refactory run --mode create``, each
 node its own process. Both runtimes drive the same scripted agents (`parity_dsh.py`), and
 the test checks that each builds once, in its workspace, and installs the same package.
 """
@@ -22,8 +22,8 @@ import pytest
 
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_ANSWER, PERSPECTIVES_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, good_files, graph_profile, model_home_with_a_key,
-                           render, strategy_answer)
+                           good_files, graph_profile, model_home_with_a_key, render,
+                           strategy_answer)
 
 HERE = Path(__file__).resolve().parent
 FAKE_DSH = HERE / "parity_dsh.py"
@@ -84,45 +84,20 @@ def _with_outcomes(files: dict[str, str]) -> dict[str, str]:
 FILES = _with_outcomes(good_files(NAME))
 QA_PROCEED = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": []})
 
-#: d2_m6's probe shape (C50): it stands in an empty module for `refactory_dsh`, so the
-#: package's mode fails on the stand-in at import, before reaching anything it checks.
-BROKEN_PROBE = """# R1: the counter's mode builds a graph with a start node
-import sys
-import types
-
-nn = types.ModuleType("refactory_dsh.nn")
-sys.modules.setdefault("refactory_dsh", types.ModuleType("refactory_dsh"))
-sys.modules["refactory_dsh"].nn = nn
-sys.modules["refactory_dsh.nn"] = nn
-
-import mode
-
-
-def test_the_mode_builds():
-    assert "start" in mode.Counter().build().nodes
-"""
-#: The verifier's repair: the real module, the same check.
-REPAIRED_PROBE = """# R1: the counter's mode builds a graph with a start node
-import mode
-
-
-def test_the_mode_builds():
-    assert "start" in mode.Counter().build().nodes
-"""
-
 SCRIPT: dict[str, list[Any]] = {
     "research_director": [RESEARCH_ANSWER],
-    "synthesize_strategy": [{"text": UNWIRED, "files": {
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
+    "synthesize_strategy": [UNWIRED],
     "repair_strategy": [ONE_APPROACH],
     "design": [NO_CHANGES],
     "emit": [render(FILES)],
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True}],
     "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True}],
-    "verifier": [{"text": VERIFICATION_ANSWER, "files": {"reviews/probes/R1-1.py": BROKEN_PROBE}}],
-    "repair_probes": [{"text": "R1-1.py: imports the real refactory_dsh",
-                       "files": {"reviews/probes/R1-1.py": REPAIRED_PROBE}}],
     "overwatch": [{"text": QA_PROCEED, "judge": "intent_audit"}],
 }
 
@@ -193,7 +168,7 @@ def _walker(world: World) -> subprocess.CompletedProcess[str]:
 
 
 def _spine(world: World) -> subprocess.CompletedProcess[str]:
-    return world.call([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)])
+    return world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)])
 
 
 @pytest.fixture(scope="module")
@@ -213,11 +188,31 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
     return made
 
 
+def _send_back_reason(world: World) -> str:
+    """The gate's or check verdict's reason, for the assertion message."""
+    for name in ("check-verdict.json", "check-record.json"):
+        path = world.run / name
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text())
+                reason = data.get("reason") or data.get("must_fix") or data.get("verdict")
+                if reason:
+                    text = json.dumps(reason, default=str)
+                    return f"{name}: {text[:1500]}"
+            except (OSError, json.JSONDecodeError):
+                continue
+    check = world.run / "check.txt"
+    if check.is_file():
+        return f"check.txt: {check.read_text()[:1500]}"
+    return "(no verdict files found)"
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
-    assert nodes.count("emit") == 1, nodes
+    assert nodes.count("emit") == 1, (
+        f"emit={nodes.count('emit')} nodes={nodes}\n{_send_back_reason(world)}")
     for reviewer in ("code_reviewer", "qa_director", "overwatch"):
         assert nodes.count(reviewer) == 1, (reviewer, nodes)
     # The builder worked in its workspace, a clone of the run's scratch repository.
@@ -235,16 +230,18 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True and created["install_result"] == "installed"
     assert created["smoke_score"] == 3.0
-    # The API, the reference and the survey are run-directory files the prompts point at
-    # (C36-4): written before their first reader, which each runtime requires of a
-    # declared read, and never pasted whole into a prompt.
+    # The API, the reference and the survey are run-directory files; prepare_research
+    # pre-reads them into the research_director's prompt (source_context fact), so only
+    # that node's prompt may contain the API text.
     from refactory_dsh.create_ops import API, API_FILE, REFERENCE_FILE, SURVEY_FILE
     assert (world.run / API_FILE).read_text() == API
     assert (world.run / REFERENCE_FILE).is_file() and (world.run / SURVEY_FILE).is_file()
     for call in world.calls():
+        if call["node"] == "research_director":
+            continue
         assert "You are writing a package for the refactory mode library" not in call["prompt"]
     research = next(call for call in world.calls() if call["node"] == "research_director")
-    assert f"`{API_FILE}`" in research["prompt"] and f"`{SURVEY_FILE}`" in research["prompt"]
+    assert f"## {API_FILE}" in research["prompt"] and f"## {SURVEY_FILE}" in research["prompt"]
     assert f"`{API_FILE}`" in emit["prompt"]
     # The self-check ran the mode on the brief's sample before the reviews, on each runtime
     # (`design_ops._package_self_check`): its record says its package check passed, and
@@ -272,22 +269,6 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
-def test_a_probe_broken_by_its_own_stub_goes_back_to_the_verifier_not_the_builder(worlds, runtime):
-    """C50 on each runtime: the verifier's probe stubs `refactory_dsh` (d2_m6) and crashes
-    on the stand-in. That is the probe's error, not the package's: the verifier repairs it
-    once, the repaired probe passes on the package's own interpreter, and the builder is
-    never sent back for it."""
-    world = worlds[runtime]
-    nodes = [call["node"] for call in world.calls()]
-    assert nodes.count("repair_probes") == 1 and nodes.count("emit") == 1, nodes
-    repair = next(call for call in world.calls() if call["node"] == "repair_probes")
-    assert "probe broken: it replaces refactory_dsh with a stand-in" in repair["prompt"]
-    [probe] = json.loads((world.run / "reviews/probe-results.json").read_text())["probes"]
-    assert (probe["file"], probe["status"]) == ("R1-1.py", "pass"), probe
-    assert "probe rerun" not in (world.run / "reviews/qa-gate.txt").read_text()
-
-
-@pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run_it(worlds, runtime):
     """While it runs, one line per phase change from the run's own journal
     (`narration`); at its end what it built, the command to run it from the project, where
@@ -311,14 +292,14 @@ def test_a_headless_create_run_narrates_each_phase_once_and_ends_with_how_to_run
     assert not any("attempt 2" in line for line in narrated), narrated  # one build
 
     said = (world.done.stderr if runtime == "walker" else world.done.stdout).splitlines()
-    start = next(i for i, line in enumerate(said) if line.startswith("refactory: finished -- "))
-    ending = said[start:start + 4]
+    start = next(i for i, line in enumerate(said) if line.startswith("refactory: Done. "))
+    ending_lines = said[start:start + 5]
     installed = world.project / ".factory" / "packages" / NAME
-    assert ending[0] == f"refactory: finished -- built the package {NAME} ({NAME}/counter), installed at {installed}"
-    assert ending[1].startswith(f"  Run it: cd {world.project} && ")
-    assert f" ceo {NAME}/counter" in ending[1]
-    assert ending[2].startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
-    assert ending[3].startswith("  Checks: self-check passed on attempt 1 · the check passed"), ending
+    assert f"Package {NAME} installed" in ending_lines[0]
+    assert any(line.startswith(f"  Run it: cd {world.project} && ") for line in ending_lines)
+    assert any(f" run {NAME}/counter" in line for line in ending_lines)
+    assert any(line.startswith(f"  Results: each run writes to {world.project}/.factory/interactive/{NAME}-counter/")
+               for line in ending_lines)
     # refactory's own create installed the package, so the project is trusted, in
     # refactory's own folder and never in the project (`trust`).
     from refactory_dsh import trust

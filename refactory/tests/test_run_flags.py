@@ -1,6 +1,6 @@
-"""One flag builder for `refactory ceo` and the walker's mains (dm-134, #436 gap 22).
+"""One flag builder for `refactory run` and the walker's mains (dm-134, #436 gap 22).
 
-Each run flag is given to both real entry points, `refactory ceo` (which forwards to
+Each run flag is given to both real entry points, `refactory run` (which forwards to
 `refactory_dsh.interactive`, the spine's launcher) and `python -m refactory_dsh.design`
 (the walker's main), and what each would run with is captured where it is handed on: the
 knobs, the model route, the resource limits and the gates answered up front must be the
@@ -25,8 +25,7 @@ pytestmark = pytest.mark.usefixtures("fake_gh")
 BRIEF = "Change tool.py to VERSION 2."
 BASE = ["--name", "tool", "--check", "true"]
 
-#: Each flag, as one case: what both commands are given (the walker's `--fast` is the
-#: spine's `--mode design_fast`).
+#: Each flag, as one case: what both commands are given.
 CASES: dict[str, tuple[bool, list[str]]] = {
     "name and check": (False, []),
     "--knob": (False, ["--knob", "check_timeout_s=60", "--knob", "self_check_fixups=1"]),
@@ -39,9 +38,6 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--no-graph": (False, ["--no-graph"]),
     "--refine": (False, ["--refine", "octo/app#3", "--review-comments"]),
     "--finish, --items": (False, ["--refine", "octo/app#3", "--finish", "--items", "qa-1,qa-2"]),
-    "the fast modes' --attempts": (True, ["--attempts", "2"]),
-    "--repair-attempts": (True, ["--repair-attempts", "2"]),
-    "--source-project": (True, ["--source-project", "src"]),
     "--worker-backend, --effort, --permission-mode": (False, ["--worker-backend", "codex", "--effort", "high",
                                                               "--permission-mode", "default"]),
     "--setting-sources": (False, ["--worker-backend", "claude_code", "--setting-sources", "user,project"]),
@@ -60,7 +56,8 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--network": (False, ["--network"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
-REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both"}
+REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both",
+           "--source-project": "both", "--repair-attempts": "both"}
 
 
 def _shared_options() -> set[str]:
@@ -71,7 +68,7 @@ def _shared_options() -> set[str]:
 
 
 def _spine(monkeypatch, fast: bool, flags: list[str]) -> dict[str, Any]:
-    """`refactory ceo`, forwarded to the spine's launcher, which is stopped where it would run."""
+    """`refactory run`, forwarded to the spine's launcher, which is stopped where it would run."""
     seen: dict[str, Any] = {}
 
     def run(identifier, **kwargs):
@@ -79,8 +76,7 @@ def _spine(monkeypatch, fast: bool, flags: list[str]) -> dict[str, Any]:
         return 0
 
     monkeypatch.setattr(interactive, "run", run)
-    mode = ["--mode", "design_fast"] if fast else []
-    assert cli.main(["ceo", BRIEF, *mode, *BASE, *flags]) == 0
+    assert cli.main(["run", BRIEF, *BASE, *flags]) == 0
     return seen
 
 
@@ -116,11 +112,9 @@ def _walker(monkeypatch, tmp_path: Path, fast: bool, flags: list[str]) -> dict[s
     monkeypatch.setattr("refactory_dsh.model.DshModelClient", Client)
     monkeypatch.setattr("refactory_dsh.run_preparation.prepare_run", prepare_run)
     monkeypatch.setattr("refactory_dsh.create.parse_verdicts", parse_verdicts)
-    from refactory_dsh.fast import DesignFastMode
     monkeypatch.setattr(design.DesignMode, "run", walk)
-    monkeypatch.setattr(DesignFastMode, "run", walk)
     monkeypatch.chdir(tmp_path)
-    assert design.main(["--brief", BRIEF, *(["--fast"] if fast else []), *BASE, *flags]) == 0
+    assert design.main(["--brief", BRIEF, *BASE, *flags]) == 0
     return seen
 
 
@@ -166,7 +160,6 @@ def test_the_aliases_say_what_they_map_to(monkeypatch, tmp_path):
     help_text = {action.dest: action.help for action in _parser()._actions}  # noqa: SLF001
     assert "--verdict is an alias of --approve" in help_text["verdict"]
     assert "check_attempts=N for design, create and edit" in help_text["attempts"]
-    assert "repair_attempts=N for their _fast variants" in help_text["attempts"]
     assert run_flags.ATTEMPTS["default_pack/design"] == "check_attempts"
     # create and edit run design's build loop, and take its attempts knob.
     assert run_flags.ATTEMPTS["default_pack/create"] == run_flags.ATTEMPTS["default_pack/edit"] == "check_attempts"
@@ -196,12 +189,12 @@ def test_the_walker_refuses_a_gate_timeout_and_names_the_limit(monkeypatch, tmp_
                                          ("--source-format", "jsonl")])
 def test_a_mode_runs_flags_are_refused_by_both_authoring_commands(flag, value, monkeypatch, tmp_path, capsys):
     """An authoring run takes its brief as its intent and reads no items: refused on both,
-    with the same message, where `refactory ceo` used to drop them."""
-    message = (f"refactory: {flag} is for running a mode (`refactory ceo <package>/<mode> {flag} ...`); "
+    with the same message, where `refactory run` used to drop them."""
+    message = (f"refactory: {flag} is for running a mode (`refactory run <package>/<mode> {flag} ...`); "
                "an authoring run takes its brief as its intent and reads no items")
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", BRIEF, *BASE, flag, value]) == 2
+    assert cli.main(["run", BRIEF, *BASE, flag, value]) == 2
     assert message in capsys.readouterr().err and not seen
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit):
@@ -210,8 +203,8 @@ def test_a_mode_runs_flags_are_refused_by_both_authoring_commands(flag, value, m
 
 
 def test_a_knob_a_mode_does_not_declare_is_refused_on_both(monkeypatch, tmp_path, capsys):
-    """`--repair-attempts` is the _fast modes' knob: design refuses it by name on both
-    runtimes, which apply the same knobs the same way, where the walker used to drop it."""
+    """`--repair-attempts` names a knob that design does not declare: design refuses it
+    by name on both runtimes, which apply the same knobs the same way."""
     spine = _spine(monkeypatch, False, ["--repair-attempts", "2"])
     with pytest.raises(ValueError, match="repair_attempts") as on_the_spine:
         interactive.with_knobs(design.DesignMode().state_dict(), spine["knobs"])
@@ -221,29 +214,29 @@ def test_a_knob_a_mode_does_not_declare_is_refused_on_both(monkeypatch, tmp_path
 
 
 def test_a_named_mode_takes_the_authoring_flags_as_knobs(monkeypatch):
-    """`refactory ceo <package>/<mode>` used to drop `--name`, `--check` and `--attempts`;
+    """`refactory run <package>/<mode>` used to drop `--name`, `--check` and `--attempts`;
     they reach the mode as knobs now, and `--attempts`, which names no knob of an arbitrary
     mode, is refused by name."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "default_pack/design", "--name", "tool", "--check", "true"]) == 0
+    assert cli.main(["run", "default_pack/design", "--name", "tool", "--check", "true"]) == 0
     assert {"name=tool", "check=true"} <= set(seen[0])
-    assert cli.main(["ceo", "default_pack/design", "--attempts", "2"]) == 2
+    assert cli.main(["run", "default_pack/design", "--attempts", "2"]) == 2
     assert len(seen) == 1
 
 
 def test_the_located_flags_are_refused_the_same_on_create(monkeypatch, tmp_path, capsys):
-    """Only design and design_fast work in a worktree of their target, on either command."""
+    """Only design works in a worktree of their target, on either command."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", BRIEF, "--mode", "create", "--single", "--target", "."]) == 2
+    assert cli.main(["run", BRIEF, "--mode", "create", "--single", "--target", "."]) == 2
     spine = capsys.readouterr().err
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit):
         create.main(["--name", "tool", "--brief", BRIEF, "--single", "--target", "."])
     walker = capsys.readouterr().err
-    tail = "does not take --target: only --mode design and design_fast work in a worktree of their target"
-    assert f"refactory: --mode create {tail}" in spine and f"refactory: create {tail}" in walker
+    tail = "does not take --target: only --mode design work"
+    assert tail in spine and tail in walker
 
 
 @pytest.mark.parametrize("main", [design.main, create.main, edit.main], ids=["design", "create", "edit"])
@@ -275,7 +268,7 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
     ("edit", ["--mode", "edit", "--revise", "circle_packing/adaptive"], ["--mode", "circle_packing/adaptive"]),
 ])
 def test_create_and_edit_take_the_same_knobs(verb, spine_flags, walker_flags, monkeypatch, tmp_path):
-    """The walker's create and edit mains configure the run `refactory ceo` configures:
+    """The walker's create and edit mains configure the run `refactory run` configures:
     the brief, the name, the creation directive, the mode to revise, the attempts alias and
     every `--knob`, in the same order."""
     from refactory_dsh.create import CreateMode
@@ -283,7 +276,7 @@ def test_create_and_edit_take_the_same_knobs(verb, spine_flags, walker_flags, mo
 
     flags = ["--name", "tool", "--attempts", "2", "--knob", "smoke_timeout_s=60"]
     monkeypatch.chdir(tmp_path)
-    spine = _spine_argv(monkeypatch, ["ceo", BRIEF, *spine_flags, *flags])
+    spine = _spine_argv(monkeypatch, ["run", BRIEF, *spine_flags, *flags])
     seen: dict = {}
     monkeypatch.setattr("refactory_dsh.run_preparation.prepare_run",
                         lambda state, workdir, **kwargs: seen.update(kwargs) or Path(workdir))
@@ -339,7 +332,7 @@ def test_a_claude_executable_under_home_reaches_both_runtimes_expanded(monkeypat
 def test_the_spine_launcher_takes_a_runs_flags_from_here(monkeypatch):
     """`python -m refactory_dsh.interactive` declares no run flag of its own: it takes
     `run_flags.add_run_arguments` (plus `--resume`), so its flags cannot drift from
-    `refactory ceo`'s; each one it takes reaches `interactive.run`."""
+    `refactory run`'s; each one it takes reaches `interactive.run`."""
     run_only = argparse.ArgumentParser()
     run_flags.add_run_arguments(run_only)
     expected = {option for action in run_only._actions for option in action.option_strings}  # noqa: SLF001

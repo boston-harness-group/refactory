@@ -45,14 +45,14 @@ def test_qa_director_prompt_has_coverage_rule():
     qa_node = graph.nodes.get("qa_director")
     assert qa_node is not None
     prompt = qa_node.prompt_template
-    assert "every requirement" in prompt.lower()
+    assert "every core requirement" in prompt.lower()
     assert "exact command" in prompt
 
 
 def test_overwatch_prompt_has_critical_probe_instruction():
     """The overwatch prompt contains text about running critical requirements."""
     from refactory_dsh import design
-    assert "most critical requirements" in design.OVERWATCH_PROMPT
+    assert "each ask in the brief" in design.OVERWATCH_PROMPT
 
 
 UNVERIFIED_MAP = {"requirements": [
@@ -105,7 +105,7 @@ def test_all_verified_proceeds_with_no_coverage_note(tmp_path, monkeypatch):
 def test_audit_instructions_mention_unverified():
     """AUDIT_INSTRUCTIONS mentions that a requirement with no run probe gets unverified."""
     assert "unverified" in evidence.AUDIT_INSTRUCTIONS
-    assert "no run probe evidence" in evidence.AUDIT_INSTRUCTIONS
+    assert "no evidence at all" in evidence.AUDIT_INSTRUCTIONS
 
 
 def test_no_coverage_rerun_is_left_in_the_graph():
@@ -145,7 +145,7 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
 
     from refactory_dsh.design import DesignMode
     from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK, PITFALLS_ANSWER,
-                               RESEARCH_ANSWER, VERIFICATION_ANSWER, FakeModel, git_repo, render)
+                               RESEARCH_ANSWER, FakeModel, git_repo, render)
 
     class Unverifying(FakeModel):
         def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None,
@@ -162,9 +162,9 @@ def test_an_unverified_requirement_costs_no_agent_call_on_the_walker(tmp_path, m
     def run(name, model_class):
         monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / name / "project"))
         repo = git_repo(tmp_path / name / "repo")
-        model = model_class([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        model = model_class([RESEARCH_ANSWER, "one plan",
                              DESIGN_DOC_ANSWER, render({"tool.py": "print('built')\n"}),
-                             "code review: ok", "qa: ok", VERIFICATION_ANSWER])
+                             "code review: ok", "qa: ok"])
         mode = DesignMode()
         state = mode.state_dict()
         state["knobs"]["pr"]["value"] = False

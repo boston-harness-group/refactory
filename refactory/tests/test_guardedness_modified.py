@@ -129,16 +129,16 @@ def test_check():
     # the node runs: an advisory finding must not produce a fact the node does not
     # declare, or the run ends -- the opposite of advisory.
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
 
     callers = [DesignMode().graph().nodes["check"], DesignMode().graph().nodes["gate_check"],
-               DesignFastMode().graph().nodes["focused_check"]]
+]
     record_text = (run_dir / "test-guardedness.json").read_text()
     for node in callers:
         (run_dir / "test-guardedness.json").write_text(record_text)
         ctx = RunContext(run_dir)
         ctx._declared_facts = node.produces  # noqa: SLF001 - as the executor sets them
         ctx._produced = set()  # noqa: SLF001
+        design_ops._write_relaxed_advisory(ctx)
         result = design_ops.enforce_guardedness(ctx)
         assert result == [], f"a modified test must not block, got {result}"
         ctx._check_produces()  # noqa: SLF001 - raises on an undeclared fact

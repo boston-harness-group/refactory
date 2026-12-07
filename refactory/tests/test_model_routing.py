@@ -1,4 +1,4 @@
-"""R5 tests: model routing for design_doc, and model recording."""
+"""R5 tests: model routing for design, and model recording."""
 
 from __future__ import annotations
 
@@ -15,26 +15,26 @@ from refactory_dsh.workers import resolve_route
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
-def test_resolve_route_with_node_routes_for_design_doc():
+def test_resolve_route_with_node_routes_for_design():
     base = {"worker_backend": "dsh", "model": "default-model",
             "provider": "", "effort": "", "permission_mode": "default"}
-    result = resolve_route(base, node="design_doc",
-                           node_routes={"design_doc": {"model": "test-strong-model"}})
+    result = resolve_route(base, node="design",
+                           node_routes={"design": {"model": "test-strong-model"}})
     assert result["model"] == "test-strong-model"
 
 
-def test_resolve_route_with_node_routes_for_design_doc():
+def test_resolve_route_with_node_routes_for_design_override():
     base = {"worker_backend": "dsh", "model": "default-model",
             "provider": "", "effort": "", "permission_mode": "default"}
-    result = resolve_route(base, node="design_doc",
-                           node_routes={"design_doc": {"model": "test-strong-model"}})
+    result = resolve_route(base, node="design",
+                           node_routes={"design": {"model": "test-strong-model"}})
     assert result["model"] == "test-strong-model"
 
 
-def test_design_doc_node_has_routable_role():
+def test_design_node_has_routable_role():
     graph = DesignMode().build()
-    assert graph.nodes["design_doc"].role == "ceo"
-    # No design reviewer: design_doc is the one planning node.
+    assert graph.nodes["design"].role == "ceo"
+    # No design reviewer: design is the one planning node.
     assert "design_review" not in graph.nodes
 
 
@@ -49,7 +49,7 @@ def test_report_artifact_reads_planning_models_from_worker_receipts(tmp_path):
 
     receipt1 = {
         "schema_version": 1,
-        "node_id": "design_doc",
+        "node_id": "design",
         "actual_route": {"model": "claude-opus-4-20250514"},
         "state": "completed",
     }
@@ -78,13 +78,13 @@ def test_report_artifact_reads_planning_models_from_worker_receipts(tmp_path):
         try:
             rec = json.loads(wf.read_text())
             nid = rec.get("node_id", "")
-            if nid == "design_doc":
+            if nid == "design":
                 route = rec.get("actual_route") or rec.get("requested_route") or {}
                 planning_models[nid] = route.get("model") or None
         except (json.JSONDecodeError, OSError):
             pass
 
-    assert planning_models == {"design_doc": "claude-opus-4-20250514"}
+    assert planning_models == {"design": "claude-opus-4-20250514"}
     assert "emit" not in planning_models
 
 
@@ -97,7 +97,6 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, render)
 
     class _NodeClient:
@@ -109,7 +108,7 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             answer = self._parent.complete(prompt, system=system, workdir=workdir, **workspace)
-            if workdir is not None and self._node_id == "design_doc":
+            if workdir is not None and self._node_id == "design":
                 from pathlib import Path as P
                 workers_dir = P(workdir) / ".refactory" / "workers"
                 workers_dir.mkdir(parents=True, exist_ok=True)
@@ -137,14 +136,13 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
             return _NodeClient(self, node_id, self._node_routes.get(node_id, {}))
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
-    routes = {"design_doc": {"model": "test-strong-model"}}
+
+        REVIEW_ANSWERS[2]]
+    routes = {"design": {"model": "test-strong-model"}}
     result = DesignMode().run(
         tmp_path / "run", model=RoutedModel(answers, node_routes=routes),
         verdicts={"gate_strategy": "proceed"},
@@ -155,7 +153,7 @@ def test_run_records_planning_models(tmp_path, monkeypatch):
     assert "planning_models" in report, (
         "report must include planning_models from worker receipts"
     )
-    assert report["planning_models"] == {"design_doc": "test-strong-model"}
+    assert report["planning_models"] == {"design": "test-strong-model"}
 
 
 def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
@@ -163,7 +161,6 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
                                PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
                                REVIEW_ANSWERS, FakeModel, render)
 
     class _NodeClient:
@@ -174,7 +171,7 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
 
         def complete(self, prompt, *, system="", workdir=None, **workspace):
             answer = self._parent.complete(prompt, system=system, workdir=workdir, **workspace)
-            if workdir is not None and self._node_id == "design_doc":
+            if workdir is not None and self._node_id == "design":
                 from pathlib import Path as P
                 workers_dir = P(workdir) / ".refactory" / "workers"
                 workers_dir.mkdir(parents=True, exist_ok=True)
@@ -201,14 +198,13 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
             return _NodeClient(self, node_id, self._node_routes.get(node_id, {}))
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
-    routes = {"design_doc": {"model": "test-strong-model"}}
+
+        REVIEW_ANSWERS[2]]
+    routes = {"design": {"model": "test-strong-model"}}
     model = RoutedModel(answers, node_routes=routes)
     result = DesignMode().run(
         tmp_path / "run", model=model,
@@ -219,4 +215,4 @@ def test_delivery_body_includes_planning_models(tmp_path, monkeypatch):
     # The design.json report should have planning_models
     report = json.loads((tmp_path / "run" / "design.json").read_text())
     assert "planning_models" in report
-    assert report["planning_models"] == {"design_doc": "test-strong-model"}
+    assert report["planning_models"] == {"design": "test-strong-model"}

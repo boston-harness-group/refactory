@@ -124,7 +124,7 @@ _PLATE_README = """\
 Summarise a folder of plate CSVs.
 
 ## Usage
-Run `refactory ceo {name}/plate --knob input_dir=<folder of plate CSVs>`.
+Run `refactory run {name}/plate --knob input_dir=<folder of plate CSVs>`.
 
 ## Outputs
 Produces a summary JSON with plate statistics.
@@ -895,24 +895,20 @@ def test_the_report_lists_input_damage_the_run_found(tmp_path, project, capsys):
     assert "/data/a.csv" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mode", ["create", "edit", "create_fast", "edit_fast"])
+@pytest.mark.parametrize("mode", ["create", "edit"])
 def test_every_create_graph_lowers_the_check_into_its_smoke_gate(mode):
-    """Both runtimes run the package check's own op (design's check beside the reviews, or
-    create_fast's focused check), which runs the smoke and the empty-input run; the lowered
-    node (the spine's) declares their receipts and has room for three sandboxed runs."""
+    """Both runtimes run the package check's own op (design's check beside the reviews),
+    which runs the smoke and the empty-input run; the lowered node (the spine's) declares
+    their receipts and has room for three sandboxed runs."""
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
-    from refactory_dsh.fast import CreateFastMode, EditFastMode
 
-    cls = {"create": CreateMode, "edit": EditMode, "create_fast": CreateFastMode,
-           "edit_fast": EditFastMode}[mode]
+    cls = {"create": CreateMode, "edit": EditMode}[mode]
     state = cls().state_dict()
     workflow = lowering.to_workflow(state, name=f"default_pack-{mode}")
-    node, op = (("focused_check", "refactory_dsh.fast_ops:focused_check") if "fast" in mode
-                else ("check", "refactory_dsh.design_ops:check_beside_reviews"))
-    check = workflow.nodes[node]
+    check = workflow.nodes["check"]
     assert empty_input.RECEIPT in check.writes and "smoke.json" in check.writes
-    assert check.command.endswith(op)
+    assert check.command.endswith("refactory_dsh.design_ops:check_beside_reviews")
     assert check.command_timeout_s >= lowering._smoke_envelope_s(state, 3)
     assert "smoke" not in workflow.nodes
 

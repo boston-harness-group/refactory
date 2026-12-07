@@ -50,7 +50,7 @@ from one a person gave, so it must not be invented.
 ## Run it with a person
 
 ```bash
-uv run refactory ceo review_pack/review \
+uv run refactory run review_pack/review \
   --knob 'topic=circle packing' \
   --intent "draft a note about circle packing and let me approve it"
 ```
@@ -106,7 +106,7 @@ answer does not substitute for that authorization.
 
 ## Reusing a work directory
 
-`ceo` and `wf_open` start a fresh graph invocation, including when you explicitly
+`run` and `wf_open` start a fresh graph invocation, including when you explicitly
 reuse a work directory. Prior declared outputs, current facts, lowering and runtime
 receipts move into `.refactory/invocations/<id>/artifacts/`; `archive.json` lists
 what moved. A rejected second review therefore has no current `published_chars`

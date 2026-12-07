@@ -32,7 +32,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
-    VERIFICATION_ANSWER,
     create_answers,
     good_files,
     render,
@@ -42,23 +41,19 @@ from tests_support import (
 
 PRE_GATE = [
     RESEARCH_ANSWER,
-    PITFALLS_ANSWER,
     "one plan",
-    DESIGN_DOC_ANSWER,
-]
+    DESIGN_DOC_ANSWER]
 
 POST_GATE_PROCEED = [
     render({"tool.py": "print('built')\n"}),
     *REVIEW_ANSWERS[:2],
-    VERIFICATION_ANSWER,
-    REVIEW_ANSWERS[2],
-]
+
+    REVIEW_ANSWERS[2]]
 
 POST_GATE_RELOOP = [
     '{"scope": "approach", "reason": "probe reloop"}',  # classify_reloop
     "one plan",
-    DESIGN_DOC_ANSWER,
-]
+    DESIGN_DOC_ANSWER]
 
 
 # ── monkeypatch helper ────────────────────────────────────────────────────
@@ -91,8 +86,7 @@ def test_proceed_with_note(tmp_path, monkeypatch, capsys):
     # 1. Fresh run stops at gate_strategy.
     code = design.main([
         "--name", "probe_tool", "--brief", "a tool",
-        "--check", "python tool.py", "--no-worktree", "--workdir", RUN,
-    ])
+        "--check", "python tool.py", "--no-worktree", "--workdir", RUN])
     assert code == 2
     progress = json.loads((Path(RUN) / ".refactory/progress.json").read_text())
     assert progress["outcome"] == "refused"
@@ -106,8 +100,7 @@ def test_proceed_with_note(tmp_path, monkeypatch, capsys):
         "steer", "--run", RUN,
         "--verdict", "gate_strategy=proceed",
         "--kind", "correction",
-        "--note", "PROBE-NOTE use argparse",
-    ])
+        "--note", "PROBE-NOTE use argparse"])
     assert code2 == 0
     out2 = capsys.readouterr().out
     assert "python -m refactory_dsh.design --resume" in out2
@@ -135,8 +128,7 @@ def test_halt(tmp_path, monkeypatch, capsys):
     # 1. Fresh run stops at gate_strategy.
     code = design.main([
         "--name", "probe_tool", "--brief", "a tool",
-        "--check", "python tool.py", "--no-worktree", "--workdir", RUN,
-    ])
+        "--check", "python tool.py", "--no-worktree", "--workdir", RUN])
     assert code == 2
     progress = json.loads((Path(RUN) / ".refactory/progress.json").read_text())
     assert progress["outcome"] == "refused"
@@ -144,8 +136,7 @@ def test_halt(tmp_path, monkeypatch, capsys):
     # 2. Steer: halt.
     code2 = console.main([
         "steer", "--run", RUN,
-        "--verdict", "gate_strategy=halt",
-    ])
+        "--verdict", "gate_strategy=halt"])
     assert code2 == 0
 
     # 3. Resume: exits 2, halted.
@@ -168,8 +159,7 @@ def test_reloop(tmp_path, monkeypatch, capsys):
     # 1. Fresh run stops at gate_strategy.
     code = design.main([
         "--name", "probe_tool", "--brief", "a tool",
-        "--check", "python tool.py", "--no-worktree", "--workdir", RUN,
-    ])
+        "--check", "python tool.py", "--no-worktree", "--workdir", RUN])
     assert code == 2
     progress = json.loads((Path(RUN) / ".refactory/progress.json").read_text())
     assert progress["outcome"] == "refused"
@@ -178,8 +168,7 @@ def test_reloop(tmp_path, monkeypatch, capsys):
     code2 = console.main([
         "steer", "--run", RUN,
         "--verdict", "gate_strategy=reloop",
-        "--note", "PROBE-RELOOP split the module",
-    ])
+        "--note", "PROBE-RELOOP split the module"])
     assert code2 == 0
 
     # 3. Resume: reloops back through strategy, hits gate again.
@@ -208,11 +197,10 @@ def test_create_gate_stop(tmp_path, monkeypatch, capsys):
     _patch_model(monkeypatch, fake)
     monkeypatch.chdir(tmp_path)
 
-    # No --check: create declares none, so it is refused by name, as `refactory ceo` refuses it (dm-134).
+    # No --check: create declares none, so it is refused by name, as `refactory run` refuses it (dm-134).
     code = create.main([
         "--name", "probe_tool", "--brief", "a tool",
-        "--single", "--workdir", RUN,
-    ])
+        "--single", "--workdir", RUN])
     assert code == 2
     progress = json.loads((Path(RUN) / ".refactory/progress.json").read_text())
     assert progress["outcome"] == "refused"
@@ -242,8 +230,7 @@ def test_edit_gate_stop(tmp_path, monkeypatch, capsys):
             "--mode", "circle_packing/adaptive",
             "--name", NAME,
             "--brief", "count to a target",
-            "--workdir", RUN,
-        ])
+            "--workdir", RUN])
         assert code == 2
         progress = json.loads((Path(RUN) / ".refactory/progress.json").read_text())
         assert progress["outcome"] == "refused"

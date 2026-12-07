@@ -151,31 +151,6 @@ def test_an_unreadable_input_stops_the_smoke_plainly_never_word_scanned(tmp_path
     assert "validation unavailable" not in text
     assert not calls and not repaired
 
-
-def test_fast_gate_qa_check_failed_branch_keeps_path_words_out(tmp_path, monkeypatch):
-    """With the check failed, an input change under 'credentials/' still goes to repair."""
-    from refactory_dsh import fast_ops, nn
-
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    data = tmp_path / "data"
-    target = data / "credentials" / "keys.json"
-    target.parent.mkdir(parents=True)
-    target.write_text("orig")
-    (run_dir / "focused-check.json").write_text(json.dumps(
-        {"status": "fail", "returncode": 1, "stderr": "assert 1 == 2"}))
-    ctx = nn.RunContext(run_dir, facts={"package_path": str(run_dir)},
-                        knobs={"repair_attempts": "5"}, enforce_writes=False)
-    input_guard.baseline(run_dir, [_inp(data)])
-    target.write_text("tampered")
-    got: list[list[str]] = []
-    monkeypatch.setattr(fast_ops, "_repair",
-                        lambda c, f, *, kind="check": got.append(f) or "reloop")
-    assert fast_ops.gate_qa(ctx) == "reloop"
-    joined = " ".join(got[0])
-    assert "modified the person's input" in joined and "credentials" in joined
-
-
 # ── keep going after damage: content against the original, only new writes blamed ──
 
 def _rewrite_later(path: Path, text: str) -> None:
@@ -271,12 +246,10 @@ def test_a_link_above_the_input_is_left_out_of_hashes_and_copies_alike(tmp_path)
     assert not (Path(knobs["input_path"]) / "up").exists()
 
 
-@pytest.mark.parametrize("module, fn", [("create_ops", "repair"), ("fast_ops", "_repair")])
-def test_a_run_that_runs_out_of_attempts_names_the_input_damage(tmp_path, monkeypatch, module, fn):
-    import importlib
+def test_a_run_that_runs_out_of_attempts_names_the_input_damage(tmp_path, monkeypatch):
     from refactory_dsh.run import BuildLoopStop
+    from refactory_dsh import create_ops
 
-    mod = importlib.import_module(f"refactory_dsh.{module}")
     data, run_dir, inputs = _guarded(tmp_path)
     _rewrite_later(data / "a.txt", "tampered")
     with pytest.raises(input_guard.InputChanged):
@@ -285,14 +258,13 @@ def test_a_run_that_runs_out_of_attempts_names_the_input_damage(tmp_path, monkey
     def out_of_attempts(*a, **k):
         raise BuildLoopStop("authoring unresolved after 3 attempt(s)")
 
-    monkeypatch.setattr(mod, "_repair_full" if module == "create_ops" else "_repair_fast",
-                        out_of_attempts)
+    monkeypatch.setattr(create_ops, "_repair_full", out_of_attempts)
 
     class Ctx:
         workdir = run_dir
 
     with pytest.raises(BuildLoopStop) as exc:
-        getattr(mod, fn)(Ctx(), ["x"])
+        create_ops.repair(Ctx(), ["x"])
     assert str(exc.value).startswith("Your input was changed"), "the notice leads the stop"
     assert "authoring unresolved" in str(exc.value) and "a.txt" in str(exc.value)
 

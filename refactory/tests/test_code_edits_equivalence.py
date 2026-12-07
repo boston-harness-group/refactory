@@ -66,8 +66,8 @@ MODES: list[tuple[str, str, str]] = [
     ("sympy_pack", "Exact", "mode.py"),
 ]
 
-# Excluded: default_pack's 6 modes (CreateMode, EditMode, DesignMode and their
-# Fast variants) are authoring modes defined in core code (create.py, edit.py,
+# Excluded: default_pack's 3 modes (CreateMode, EditMode, DesignMode) are
+# authoring modes defined in core code (create.py, edit.py,
 # design.py), not in a package mode.py. They have no standalone source file to
 # patch; they switch to code edits with the create session, not the search path.
 

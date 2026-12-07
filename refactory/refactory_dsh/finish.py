@@ -7,7 +7,7 @@ review: read those items, fix the ones named, and push onto the same pull reques
 - **Which items.** `prepare` reads the description (`select`): the ids the
   ``finish_items`` knob names, or every open item that is not a ``judgment_call``.
 - **Light path.** It is a refine, so `route_refine_design` skips research and strategy;
-  design_doc is shown exactly the selected items (`context_block`). ``environment``
+  design is shown exactly the selected items (`context_block`). ``environment``
   items are never shown to it, nor to the builder: the run's own check re-evaluates
   them (`results`).
 - **The approval gate.** When every selected item the builder gets is concrete (a
@@ -41,8 +41,9 @@ from refactory_dsh.open_items import OpenItem
 #: The fix rounds a finish run gets.
 ROUNDS = 1
 
-#: The default fix-round budget for every design run (the ``fix_rounds`` knob).
-FIX_ROUNDS_DEFAULT = 1
+#: The default fix-round budget for every design run (the ``fix_rounds`` knob):
+#: the hard safety cap on repair rounds.
+FIX_ROUNDS_DEFAULT = 5
 
 #: The round knobs a finish run sets (`run_flags`), and the most `prepare` accepts:
 #: ``check_attempts=2`` lets gate_check send back once (`design_ops._combined_sendback_bound`),
@@ -97,24 +98,70 @@ def fix_rounds_budget(ctx: Any) -> int:
     return int(val)
 
 
-def allows_round(ctx: Any) -> bool:
-    """Whether a gate may send the change back to the builder: once the run's
-    fix-round budget is spent, the next send-back is a draft instead.
+def allows_round(ctx: Any, finding_ids: list[str] | None = None) -> bool:
+    """Whether a gate may send the change back to the builder.
 
-    Finish runs get `ROUNDS` (1). Design runs with the ``fix_rounds`` knob get
-    that value (default `FIX_ROUNDS_DEFAULT`, 1). Runs without the knob are unlimited."""
-    return rounds_spent(ctx.facts) < fix_rounds_budget(ctx)
+    The hard cap (``fix_rounds`` knob) is always enforced.  When *finding_ids*
+    is provided and a prior round recorded its open findings, a round is denied
+    when there is no progress: the set of finding ids has not changed since the
+    last round (`repair_budget.has_progress`).
+
+    Finish runs get `ROUNDS` (1). Design runs get the ``fix_rounds`` knob
+    (default `FIX_ROUNDS_DEFAULT`, 5). Runs without the knob are unlimited."""
+    from refactory_dsh import repair_budget
+
+    spent = rounds_spent(ctx.facts)
+    if spent >= fix_rounds_budget(ctx):
+        return False
+    if finding_ids is not None and spent > 0:
+        sources = {repair_budget._source_of(fid) for fid in finding_ids}
+        for src in sources:
+            prior = repair_budget._prior_findings(ctx.facts, source=src)
+            current = {fid for fid in finding_ids if repair_budget._source_of(fid) == src}
+            if prior and not repair_budget.has_progress(prior, current):
+                return False
+    return True
 
 
-def round_spent_reason(ctx: Any) -> str:
-    """The reason a gate gives when the fix-round budget is spent."""
-    return ROUND_SPENT if fact(ctx) is not None else FIX_ROUND_SPENT
+def round_spent_reason(ctx: Any, finding_ids: list[str] | None = None) -> str:
+    """The reason a gate gives when a repair round is denied."""
+    from refactory_dsh import repair_budget
+
+    if fact(ctx) is not None:
+        return ROUND_SPENT
+    spent = rounds_spent(ctx.facts)
+    if spent >= fix_rounds_budget(ctx):
+        return FIX_ROUND_SPENT
+    if finding_ids is not None and spent > 0:
+        sources = {repair_budget._source_of(fid) for fid in finding_ids}
+        for src in sources:
+            prior = repair_budget._prior_findings(ctx.facts, source=src)
+            current = {fid for fid in finding_ids if repair_budget._source_of(fid) == src}
+            if prior and not repair_budget.has_progress(prior, current):
+                return (f"no progress: the same {len(current)} finding(s) remain "
+                        f"open after {spent} repair round(s)")
+    return FIX_ROUND_SPENT
 
 
-def sent_back(ctx: Any, verdict: Any) -> Any:
-    """``verdict``, counted as the run's fix round when it sends the change back."""
+def sent_back(ctx: Any, verdict: Any, finding_ids: list[str] | None = None) -> Any:
+    """``verdict``, counted as the run's fix round when it sends the change back.
+
+    When *finding_ids* is provided, records them for the progress check in the
+    next round's `allows_round` and prints a narration line.
+    """
+    from refactory_dsh import repair_budget
+
     if str(verdict) == "reloop" and _has_fix_round_budget(ctx):
-        ctx.set_fact(ROUNDS_FACT, rounds_spent(ctx.facts) + 1)
+        new_round = rounds_spent(ctx.facts) + 1
+        ctx.set_fact(ROUNDS_FACT, new_round)
+        if finding_ids is not None:
+            sources = {repair_budget._source_of(fid) for fid in finding_ids}
+            prior = set()
+            for src in sources:
+                prior |= repair_budget._prior_findings(ctx.facts, source=src)
+            fixed = len(prior - set(finding_ids)) if prior else 0
+            repair_budget.record_round(ctx, finding_ids)
+            repair_budget.narrate_round(new_round, fixed, len(finding_ids))
     return verdict
 
 
@@ -200,20 +247,20 @@ def builder_items(found: dict[str, Any]) -> list[OpenItem]:
     return [item for item in _selected(found) if item.effective_kind != "environment"]
 
 
-#: What design_doc is told on a finish, above the items.
+#: What design is told on a finish, above the items.
 FIX_PLAN = ("This is a finish run: a truncated refine that fixes exactly the open items below, "
             "each with the evidence that it is open. Write a short fix plan: for each item, the "
             "file and function to change and the test that proves it fixed. Change nothing else.")
 
 
 def context_block(found: dict[str, Any]) -> str:
-    """The items design_doc plans for, after the pull request in its ``refine_context``."""
+    """The items design plans for, after the pull request in its ``refine_context``."""
     return ("### Open items this finish run fixes\n" + FIX_PLAN + "\n\n"
             + "\n".join(_line(item) for item in builder_items(found)) + "\n\n")
 
 
 def shown_description(body: str) -> str:
-    """A finish's pull request description as design_doc sees it: without its Open items,
+    """A finish's pull request description as design sees it: without its Open items,
     which `context_block` gives selected, and without a draft's unresolved findings."""
     from refactory_dsh.delivery import _without_draft_section
 

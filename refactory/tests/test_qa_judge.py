@@ -27,7 +27,7 @@ from refactory_dsh.edit import EditMode
 from refactory_dsh.run import FAILURE_MARKER, main as runner_main
 from refactory_dsh.steering import Ledger
 from tests_support import (DESIGN_DOC_ANSWER, OVERWATCH_JUDGE_MARK,
-                           PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                           PITFALLS_ANSWER, RESEARCH_ANSWER,
                            FakeModel, Scripted, git, git_repo, overwatch_judgment, qa_judgment,
                            render)
 
@@ -43,19 +43,19 @@ pytestmark = pytest.mark.usefixtures("fake_gh")
 
 
 def _round(emission: str, *, reviews: tuple[str, str] = (CODE, QA),
-           verifier: str = VERIFICATION_ANSWER, judge: str | list[str] | None = None,
-           overwatch: str | list[str] | None = None) -> list[str]:
-    """One attempt's answers: the emission, the reviews and the verifier beside the
-    check, then the judge (C62: one judge). A ``judge`` without ``overwatch`` is a QA-style
-    verdict the FakeModel shim merges into the overwatch's; both together are merged too."""
+           judge: str | list[str] | None = None,
+           overwatch: str | list[str] | None = None, **_kw: str) -> list[str]:
+    """One attempt's answers: the emission, the reviews beside the check, then the
+    judge (one judge). A ``judge`` without ``overwatch`` is a QA-style verdict the
+    FakeModel shim merges into the overwatch's; both together are merged too."""
     def answers(value: str | list[str] | None) -> list[str]:
         return [] if value is None else [value] if isinstance(value, str) else list(value)
 
-    return [emission, *reviews, verifier, *answers(judge), *answers(overwatch)]
+    return [emission, *reviews, *answers(judge), *answers(overwatch)]
 
 
 def _answers(*rounds: list[str]) -> list[str]:
-    head = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    head = [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER]
     return head + [answer for one in rounds for answer in one]
 
@@ -141,9 +141,6 @@ def test_prose_quoting_the_marker_does_not_send_the_change_back(tmp_path):
     assert gate.startswith("proceed: the judge"), gate
     assert "dismissed [code_reviewer] R1" in gate
     assert "judge:" in gate, "dismissed line must attribute the reason to the judge"
-    # The verifier went to the judge whole and was not parsed for findings.
-    assert QUOTING_VERIFIER.strip() in (run / "reviews/qa-synthesized.md").read_text()
-    assert not (run / "reviews/verification-unresolved.md").exists()
     # The same text through the parser the QA gate used: core findings, so a reloop.
     for text in (QUOTING_CODE, QUOTING_QA):
         core, _ = create_ops.split_core(create_ops.blocking_findings(text))
@@ -232,7 +229,7 @@ def test_the_judge_sees_what_sent_the_attempt_back(tmp_path):
     first, second = (model.prompts[index] for index in _prompts(model, OVERWATCH_JUDGE_MARK))
     sent_back = "[code_reviewer] tool.py:1: prints the wrong word (why: the brief asks for built)"
     assert sent_back not in first
-    assert f"What sent this attempt back: {result.facts['review_feedback']}" in second
+    assert f"## What sent this attempt back\n{result.facts['review_feedback']}" in second
     assert sent_back in second
 
 
@@ -418,7 +415,7 @@ def test_an_overwatch_redo_counts_toward_the_review_limit_and_stops_at_it(tmp_pa
 
     assert result.exit_ok, result.error
     fact = result.facts["draft_delivery"]
-    assert fact["reason"] == "review reloop limit reached after 2 review cycle(s)"
+    assert "no progress" in fact["reason"]
     [item] = fact["unresolved"]
     assert "tool.py:1: no test shows built is printed" in item["text"]
     assert (item["source"], item["rounds"]) == ("judge", [1, 2])
@@ -503,12 +500,12 @@ def test_the_rereads_follow_their_knob(tmp_path, allowed, verdicts):
 # ── the judge's place in the graph (C62) ──────────────────────────────────────
 @pytest.mark.parametrize("mode", [DesignMode, CreateMode, EditMode])
 def test_the_one_judge_runs_after_the_correction_audit(mode):
-    """C62: after the probe rerun, the synthesis and the correction audit, the one judge
-    (overwatch) starts; its read gate rereads it once; one gate decides, back to the
-    builder (through pick_corrections, dm-226) or on to the report."""
+    """After the synthesis and the correction audit, the one judge (overwatch) starts;
+    its read gate rereads it once; one gate decides, back to the builder (through
+    pick_corrections) or on to the report."""
     graph = mode().build()
     assert graph.nodes["synthesize_qa"].call == "refactory_dsh.design_ops:synthesize_qa"
-    assert [e.target for e in graph.out_edges("rerun_probes")] == ["gate_probes"]
+    assert "rerun_probes" not in graph.nodes
     assert [e.target for e in graph.out_edges("synthesize_qa")] == ["audit_corrections"]
     assert [e.target for e in graph.out_edges("audit_corrections")] == ["overwatch"]
     assert graph.nodes["read_overwatch"].evaluator == "refactory_dsh.design_ops:read_overwatch"
@@ -520,8 +517,8 @@ def test_the_one_judge_runs_after_the_correction_audit(mode):
     assert {(e.target, e.condition) for e in graph.out_edges("gate_judges")} == {
         ("pick_corrections", "reloop"), ("report", "proceed")}
     for gone in ("qa_judge", "read_qa_judge", "fork_judges", "join_judges",
-                 "early_asks_check",
-                 "gate_qa", "gate_overwatch", "qa_director_rerun"):
+                 "early_asks_check", "verifier", "rerun_probes", "gate_probes",
+                 "repair_probes", "gate_qa", "gate_overwatch", "qa_director_rerun"):
         assert gone not in graph.nodes
     knob = mode.declare()["judge_rereads"]
     assert (knob.default, knob.frozen) == (1, True)
@@ -582,9 +579,9 @@ def test_a_judgment_is_one_json_object_and_a_redo_names_what_to_fix():
     assert (item["severity"], item["breaks"], judges.blocks(item)) == ("high", "none", True)
 
 
-def test_the_synthesis_carries_every_review_unread_and_the_verifier_only_when_it_reported(tmp_path):
+def test_the_synthesis_carries_every_review_unread(tmp_path):
     """R05: each review goes to the QA judge exactly as written, with nothing a parser read
-    out of it, and the verifier only when it reported."""
+    out of it."""
     ctx = nn.RunContext(tmp_path, facts={"check": "python tool.py", "validation": "(the check passed)"})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         ctx.write_text(name, f"{name}: BLOCKING: tool.py: quoted\nmore prose\n")
@@ -592,10 +589,8 @@ def test_the_synthesis_carries_every_review_unread_and_the_verifier_only_when_it
     body = design_ops.synthesize_qa(ctx)["qa"]
     for name, who in design_ops.DESIGN_QA_REVIEWS:
         assert f"## {name} (the {who})\n\n{name}: BLOCKING: tool.py: quoted\nmore prose\n\n" in body
-    assert "verification" not in body, "a verifier that left nothing is simply absent"
+    assert "verification" not in body
     assert "## The design's Changes\n\n- tool.py\n" in body
-    ctx.write_text(design_ops.VERIFICATION, "the verifier's report\n")
-    assert "the verifier's report" in design_ops.synthesize_qa(ctx)["qa"]
 
 
 def test_each_round_starts_with_nothing_an_earlier_round_judged(tmp_path):
@@ -778,46 +773,11 @@ def test_the_judge_prompts_state_the_bar_and_ask_for_each_items_kind():
             "an unavailable tool") in flat
 
 
-def test_the_judge_gets_the_brief_conflict_rule():
-    """The judge gets the brief-conflict rule with the same field names the gate keys on,
-    and writes `dismissed`; the gate clears a probe dismissed as a brief conflict."""
+def test_the_judge_gets_the_dismissed_shape():
+    """The judge gets the dismissed shape and writes `dismissed`."""
     from refactory_dsh import build_loop, design
     prompt = design.OVERWATCH_PROMPT
-    assert build_loop.PROBE_CONFLICT_RULE in prompt
     assert build_loop.DISMISSED_SHAPE in prompt
-    flat = " ".join(prompt.split())
-    assert "`probe` and that ask in `conflicts_with`" in flat
-    assert "Check the conflict is real: if both asks can be met, the unmet one is unbuilt." in flat
-    assert "alone never makes `redo`" in flat
-    conflict = judges.Judgment("pass", dismissed=(
-        {"source": "verifier", "finding": "f", "why": "w",
-         "probe": "probes/edge.py", "conflicts_with": "the other ask"},))
-    assert set(judges.brief_conflicts(conflict)) == {"probes/edge.py"}
-
-
-@pytest.mark.parametrize("probe, cleared", [
-    ("reviews/probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    ("./reviews/probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    ("probes/R1-1.py", ["reviews/probes/R1-1.py"]),
-    # The bare file name is two cases' here, so it clears neither.
-    ("R1-1.py", []),
-    ("reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
-    ("R2-1.py", ["reviews/probes/R2-1.py"]),
-    ("other/R2-1.py", []),
-    # An absolute path the judge wrote ends in the case's own path.
-    ("/home/someone/run/reviews/probes/R2-1.py", ["reviews/probes/R2-1.py"]),
-    ("/home/someone/run/reviews/success/R1-1.py", ["reviews/success/R1-1.py"]),
-])
-def test_a_dismissal_clears_the_case_it_names_never_a_namesake(probe, cleared):
-    """Dismissals are keyed by the case's path, not its file name (C55 v1): a verifier's
-    probe and another case of the same name in another folder are told apart."""
-    failing = [{"where": "reviews/probes/R1-1.py"}, {"where": "reviews/success/R1-1.py"},
-               {"where": "reviews/probes/R2-1.py"}]
-    conflicts = judges.brief_conflicts(judges.Judgment("proceed", dismissed=(
-        {"source": "verifier", "finding": "f", "why": "w", "probe": probe,
-         "conflicts_with": "the other ask"},)))
-    assert [item["where"] for item in failing
-            if judges.conflict_for(item, conflicts, failing) is not None] == cleared
 
 
 def test_a_weakened_test_does_not_cost_a_build_round(tmp_path):
@@ -1213,7 +1173,7 @@ def test_a_judge_that_answers_in_its_message_is_captured_into_its_verdict_file(
     verdict = (overwatch_judgment("pass") if mode is DesignMode
                else "Every ask has evidence.\n\nVERDICT: PASS")
 
-    def complete(self, prompt, *, system="", workdir=None):
+    def complete(self, prompt, *, system="", workdir=None, **_kw):
         if other:
             (Path(workdir) / other).write_text(json.dumps({"requirements": []}))
         return verdict
@@ -1294,7 +1254,7 @@ def test_a_repository_change_is_not_told_how_to_check_drawings_or_units(tmp_path
     from refactory_dsh.nn.executor import render
 
     graph = DesignMode().build()
-    checks = {"design_doc": "For visual output", "synthesize_strategy": "For exchange formats",
+    checks = {"design": "For visual output", "synthesize_strategy": "For exchange formats",
               "code_reviewer": "count/role binding", "qa_director": "sign/unit encodings"}
     for kind, shown in (("artifact", True), ("repository_change", False)):
         ctx = RunContext(tmp_path, facts={"deliverable_kind": kind})

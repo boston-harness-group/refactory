@@ -13,7 +13,7 @@ Configure [managed model credentials](../models.md#credentials-for-nested-execut
 ## Create a reusable harness
 
 ```bash
-uv run refactory ceo \
+uv run refactory run \
   "Draft and check a project README from a supplied brief. Declare the input and output contract clearly." \
   --mode create --name readme_pack --single
 ```
@@ -38,7 +38,7 @@ The catalogue/report names its generated mode IDs. Use the actual ID to run it. 
 ## Edit an existing mode
 
 ```bash
-uv run refactory ceo "Improve the search strategy while preserving its input and output contract" \
+uv run refactory run "Improve the search strategy while preserving its input and output contract" \
   --mode edit --revise circle_packing/adaptive --name revised_pack
 ```
 
@@ -51,7 +51,7 @@ The Python entry point supports `--sample NAME=VALUE`, `--allow-regression` and 
 ## Design an artifact
 
 ```bash
-uv run refactory ceo \
+uv run refactory run \
   "Build wordcount.py for a UTF-8 input file. Include sample.txt and verify line, word and character counts." \
   --mode design --name wordcount --check "python wordcount.py sample.txt"
 ```
@@ -62,7 +62,7 @@ The original brief, approved design and explicit steering remain the acceptance 
 
 With no `--target`, the run starts a new project, `~/refactory-projects/wordcount`, and the artifact is the run's branch of it, `refactory/run-<id>`: the files are in the worktree the report names as `artifact`, while the project's `main` stays empty until the work is delivered. A second run on the project starts from that empty `main` unless you pass `--base refactory/run-<id>`. To change a repository you already have, pass `--target <its root>`: the run gets a branch and a worktree of its own, and your checkout stays as it is. The run report names the branch, its base commit and a `diff_stat`; the full diff is `changes.diff` in the run directory. Design does not register a mode or produce a numeric optimization objective. Use it when the deliverable is the artifact itself.
 
-Once its reviews pass, the run delivers its branch as a pull request. For a new project, its GitHub repository is created then, private and under your gh account, and its first pull request holds all of the code; for `--target`, the pull request goes into the branch the run started from when GitHub has it, and otherwise the repository's default branch. The approval gate shows which, in its question and in `delivery.md`; with `--approve gate_strategy=proceed`, the run prints it when it starts instead (`refactory: delivery — …`). Without a gh login, or with `--no-pr`, the work stays on the local branch; the run still writes `pull-request.md` with the text a pull request would carry, and `delivery.json` has the complete commands to push and open it. To follow up, run `uv run refactory ceo "<what to change>" --mode design --check "…" --refine <the pull request's URL>`: a new run starts from the pull request's branch, goes through the same reviews, and pushes onto it. `--review-comments` adds what its reviewers said to the run's steering.
+Once its reviews pass, the run delivers its branch as a pull request. For a new project, its GitHub repository is created then, private and under your gh account, and its first pull request holds all of the code; for `--target`, the pull request goes into the branch the run started from when GitHub has it, and otherwise the repository's default branch. The approval gate shows which, in its question and in `delivery.md`; with `--approve gate_strategy=proceed`, the run prints it when it starts instead (`refactory: delivery — …`). Without a gh login, or with `--no-pr`, the work stays on the local branch; the run still writes `pull-request.md` with the text a pull request would carry, and `delivery.json` has the complete commands to push and open it. To follow up, run `uv run refactory run "<what to change>" --mode design --check "…" --refine <the pull request's URL>`: a new run starts from the pull request's branch, goes through the same reviews, and pushes onto it. `--review-comments` adds what its reviewers said to the run's steering.
 
 ## Approval, time and evidence
 
@@ -72,6 +72,6 @@ Create/Edit's `smoke_timeout_s` knob bounds each full smoke pass (default 3600 s
 
 Use the exact work directory returned by the launch. Research, design, review, progress and final report files belong to that run. Do not confuse authoring evidence with an optimizer's `analysis/generation-*.md` records.
 
-For a small task, fast Create and Design use one strategist, coder and focused QA agent sequentially; fast Edit goes directly to the coder and QA. They omit research and reviewer fan-out, allow two repairs by default, and retain the required checks. All three fast modes completed bounded CLI/GUI acceptance, including required validation and actual structural repairs; see [fast modes and budgets](../budgets-fast-modes.md) for the tested scope, resource choices and retained failures. Users can define their own modes; research and QA are graph choices, and the platform does not require every mode to use the full authoring pipeline.
+Users can define their own modes; research and QA are graph choices, and the platform does not require every mode to use the full authoring pipeline.
 
 Next: [run with a person](06-run-it-with-a-person.md) or [drive GUI chat](05-drive-it-from-the-gui.md).

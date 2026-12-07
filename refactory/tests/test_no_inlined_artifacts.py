@@ -16,7 +16,6 @@ from refactory_dsh.authoring_evidence import INLINE_LIMIT, requirements
 from refactory_dsh.create import CreateMode
 from refactory_dsh.design import DesignMode
 from refactory_dsh.edit import EditMode
-from refactory_dsh.fast import CreateFastMode, DesignFastMode, EditFastMode
 
 
 # Known large-artifact template variables that must not appear in agent prompts.
@@ -34,8 +33,8 @@ def _agent_nodes(graph):
 # Nodes that are allowed to inline specific large artifacts because they
 # produce those artifacts or use them before the artifact exists as a file.
 ALLOWED = {
-    # design_doc produces the design from the strategy — it needs {{strategy}} inline
-    ("design_doc", "{{strategy}}"): "DesignMode",
+    # design produces the design from the strategy — it needs {{strategy}} inline
+    ("design", "{{strategy}}"): "DesignMode",
     # synthesize_strategy compiles perspectives into strategy — no large artifacts
     # design node in create produces the design from strategy
     ("design", "{{strategy}}"): "CreateMode",
@@ -136,8 +135,7 @@ def test_runtime_evidence_fact_has_no_oversized_requirements():
 
 #: Every mode refactory ships, by the name a person opens it with.
 BUILT_IN_MODES = {
-    "create": CreateMode, "edit": EditMode, "create-fast": CreateFastMode,
-    "edit-fast": EditFastMode, "design": DesignMode, "design-fast": DesignFastMode,
+    "create": CreateMode, "edit": EditMode, "design": DesignMode,
 }
 
 

@@ -376,7 +376,7 @@ the same thing both ways and compare:
   real model calls, so it runs only with `--run-integration`.
 - `refactory/tests/test_runtime_equivalence.py` runs one scripted design run on each
   runtime through its real entry point: `python -m refactory_dsh.design` on the walker,
-  `refactory ceo` on the spine, with the real lowering, spine and workers, and one fake
+  `refactory run` on the spine, with the real lowering, spine and workers, and one fake
   `dsh` answering by node id. It compares node visits and outcomes, gate verdicts, facts,
   run files, each agent's prompt and model route, the commits pushed and the pull request.
   It runs in the ordinary suite.
@@ -414,13 +414,12 @@ What the two share, rather than each doing its own way:
   console reports its kind as `walker` and offers no graph controls, graph-control
   refuses it naming the walker's own resume command, and `invocations.prepare` archives a
   walked directory's files for a new run even when it was walked without declarations.
-- **One set of run flags** (`run_flags`, dm-134). `refactory ceo` and the walker's mains
+- **One set of run flags** (`run_flags`, dm-134). `refactory run` and the walker's mains
   (`python -m refactory_dsh.design | create | edit`) add the same flags, and turn them
   into the same `NAME=VALUE` knob list, model route and resource limits: the brief, the
   name and the check travel as knobs on both, not as the walker's task. `--verdict` is
   an alias of `--approve`, and `--attempts N` of the mode's attempts knob
-  (`check_attempts` for design, create and edit, `repair_attempts` for their `_fast`
-  variants). A flag a runtime cannot honour is refused with the
+  (`check_attempts` for design, `attempts` for create and edit). A flag a runtime cannot honour is refused with the
   equivalent named (the walker never waits at a gate, so it refuses `--timeout` and
   names `--max-elapsed-s`; an authoring run refuses `--intent` and `--source`), and a
   knob a mode does not declare is refused by name on both.
@@ -511,7 +510,7 @@ outer-loop evaluations):
   refuses one on a node that may change the run's worktree or the target, and a
   timed-out attempt during which the run's worktree changed is not retried
   (another branch of its fork may have written there). Design mode
-  declares it on the verifier only, the one agent seen to time out; a node is
+  declares it on agent nodes seen to time out; a node is
   added when it is seen to time out. A node without tools (`tool_policy: none`,
   or `refused`: offered Claude Code's own, each refused) may declare a retry too: its
   only effect is the reply the runtime captures.
@@ -559,9 +558,7 @@ outer-loop evaluations):
   receipt, on both runtimes (the receipt path reaches it as `REFACTORY_WORKER_RECEIPT`),
   leaving out partial streaming chunks (the final messages hold them) and keeping the
   file under 16 MB (`REFACTORY_TRANSCRIPT_MAX_BYTES`): past it the older half goes and a
-  note says so. The design-blind verifier is told never to read them (they are the
-  builder's reasoning; a fence that enforces it belongs with C45);
-  before, the run kept only the stub session of DSH's bridge. A codex worker's thread is
+  note says so. Before, the run kept only the stub session of DSH's bridge. A codex worker's thread is
   ephemeral and is not yet kept.
 
 - **Fact restore.** Before each op attempt, `ctx.facts` is deep-copied. On
@@ -590,8 +587,7 @@ outer-loop evaluations):
   and traceback.
 
 - **Budget readers with None.** Under `enable_recovery`, ops get no
-  `ctx.budget`. Readers: `fast_ops.py:111,226,307,573` (skip budget check);
-  `base_check.py:425,582,721` (skip budget-clamped timeout);
+  `ctx.budget`. Readers: `base_check.py:425,582,721` (skip budget-clamped timeout);
   `repo_change.py:1095,1148` (skip budget check); `delivery.py:1426` (skip
   budget check); `design_ops.py:636` (skip budget check);
   `create_ops.py:1592` (skip budget check).
@@ -649,9 +645,9 @@ All three produce something **new** and never mutate their input.
 
 | mode | also an entry point | input | output |
 |---|---|---|---|
-| `default_pack/create` | `uv run refactory ceo "…" --mode create --task <module:Class>\|--single` | a brief, and which of the two things it is building | a package: `__init__.py`, `mode.py`, `ops.py` |
-| `default_pack/edit` | `uv run refactory ceo "…" --mode edit` | a brief + an existing mode | a revised package, recording `revision_of` **and the state it came from** |
-| `default_pack/design` | `uv run refactory ceo "…" --mode design` | a brief | a checked software artifact |
+| `default_pack/create` | `uv run refactory run "…" --mode create --task <module:Class>\|--single` | a brief, and which of the two things it is building | a package: `__init__.py`, `mode.py`, `ops.py` |
+| `default_pack/edit` | `uv run refactory run "…" --mode edit` | a brief + an existing mode | a revised package, recording `revision_of` **and the state it came from** |
+| `default_pack/design` | `uv run refactory run "…" --mode design` | a brief | a checked software artifact |
 
 They are discovered and validated like any other mode, and they are also entry
 points because a creation is a thing you run once from a shell as often as from a
@@ -661,9 +657,9 @@ loop.
 **design-v2**: a research director chooses what has to be learned and has a
 subagent answer each question, a strategy director chooses the perspectives and
 records which asks each one covers, `synthesize_strategy` compiles them into one
-intent-faithful plan, and design-v2 adds `design_doc` — the design document the
+intent-faithful plan, and design-v2 adds `design` — the design document the
 code is written from. Research, strategy and
-design go straight to the person's gate: **no reviewer** sits between `design_doc` and
+design go straight to the person's gate: **no reviewer** sits between `design` and
 `gate_strategy`, at either scale. Two deterministic steps run there. The
 `check_design_claims` op verifies each claim in the subject-at-citation-quote format:
 that the cited path names a file (as written, or the one tracked file that ends with it,
@@ -728,7 +724,7 @@ perspectives step.
 
 **Sizing before research.** On `route_refine_design`'s `proceed` edge the change is
 sized before research, so a small fix gets a lean research plan (a refine never reaches
-it: `route_refine_design` sends a refine straight to `design_doc`). First the code is
+it: `route_refine_design` sends a refine straight to `design`). First the code is
 mapped: `build_code_graph` starts the background graph build, `await_code_graph` waits up
 to `code_graph_wait_s` for it, `fork_explore` starts `explore_code` (optional, 600 s, read
 only), which maps the code the brief names with `refactory graph query|explain|path`, or
@@ -756,9 +752,9 @@ decision; the findings stay in `research/` and `strategy/` for the design writer
 read.
 
 **Light refine.** A refine skips more than the perspectives step. `route_refine_design`,
-right after `prepare`, answers `light` on every refine and the run goes straight to `design_doc`: no research, pitfalls or strategy agent runs.
+right after `prepare`, answers `light` on every refine and the run goes straight to `design`: no research, pitfalls or strategy agent runs.
 The gate writes those steps' files and facts as "skipped" sentinels, so every later node
-finds its declared reads on both runtimes, and gives `design_doc` the pull request it
+finds its declared reads on both runtimes, and gives `design` the pull request it
 follows up as `refine_context`: its description (framed as other people's words and
 capped at 6,000 characters), and its diff stat and changed files against its base branch
 as GitHub has it now ("unavailable" when that cannot be read, never "empty"). A person's
@@ -790,32 +786,25 @@ carried by fact substitution to all template-rendered surfaces (terminal, GUI,
 headless refusal, `refactory status`). A **person answers `gate_strategy`** at that point, because a
 run that can approve its own plan is not reviewed at all, so a walker run stops at
 the gate and records the visit; a headless DSH run stops and prints the steer and resume commands;
-the caller can supply the verdict up front via the ledger. Create and edit then run design mode's build loop (`build_loop.wire_build_loop`), the same nodes and ops, with a package's acceptance check (`package_check`) in place of the test command and an install in place of the pull request (`package_delivery`); docs/authoring-validation.md has the shape. Before the review fork, a **self-check** runs: an attempt's first runs the whole check once, beside an **early asks judge** that reads the diff against the brief's asks and the approved corrections, and a fix-up's runs the last failures and the tests that what the fix-up changed can break, in chunks within a time limit. The attempt's own failures and the asks the judge found not built go back to the builder together as a fix-up, amended into the same attempt, without spending an attempt or running the reviews; a failure the base shares is inherited unless the brief or a correction names it, in the self-check and in the whole check alike (docs/hardening.md, "Self-check inside the attempt"). In design mode the check runs **beside the reviews**, as a branch of the review fork, on the commit `prepare_check` settles first, reusing the first self-check's run while the attempt is unchanged, and `gate_check` routes on it after the join (docs/hardening.md, "The check beside the reviews"). Then three
-reviews (a health check, a code review and an adversarial QA pass) run **in
-parallel** and merge into one synthesis. In design, create and edit **judges decide**: a QA judge reads the synthesis whole and writes a JSON verdict (proceed, or redo with what must be fixed) and the evidence map; a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and writes its own JSON verdict. Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). An **independent verifier** runs in parallel with the reviews as a branch of the review fork, applying design-blind methods to the brief, diff and repository without reading design.md, within ten minutes — for a repository change only those the code reviewers do not apply (M1, M2, M13, M15), for a new artifact all seven; see docs/hardening.md §15. Overwatch judges its findings; in design mode the QA judge reads its report with the reviews. A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design_doc: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
+the caller can supply the verdict up front via the ledger. Create and edit then run design mode's build loop (`build_loop.wire_build_loop`), the same nodes and ops, with a package's acceptance check (`package_check`) in place of the test command and an install in place of the pull request (`package_delivery`); docs/authoring-validation.md has the shape. Before the review fork, a **self-check** runs: an attempt's first runs the whole check once, beside an **early asks judge** that reads the diff against the brief's asks and the approved corrections, and a fix-up's runs the last failures and the tests that what the fix-up changed can break, in chunks within a time limit. The attempt's own failures and the asks the judge found not built go back to the builder together as a fix-up, amended into the same attempt, without spending an attempt or running the reviews; a failure the base shares is inherited unless the brief or a correction names it, in the self-check and in the whole check alike (docs/hardening.md, "Self-check inside the attempt"). In design mode the check runs **beside the reviews**, as a branch of the review fork, on the commit `prepare_check` settles first, reusing the first self-check's run while the attempt is unchanged, and `gate_check` routes on it after the join (docs/hardening.md, "The check beside the reviews"). Then two
+reviews (a code review and an adversarial QA pass) run **in
+parallel** and merge into one synthesis. In design, create and edit **judges decide**: a correction audit measures each correction's sites against the diff and its tests, and decides nothing; Overwatch reads that audit and the synthesis and writes a JSON verdict (pass, or redo with what must be fixed). Each gate reads its judge's JSON and never scans prose. Only an ask, a correction, or a critical or high defect sends the build back, a correction Overwatch finds unmet always does, and a judge whose verdict cannot be read is asked again once, judge only (docs/hardening.md, "Judges decide QA in design mode"). A **failure digest** is built from the check output per runner (pytest, vitest, node's test runner) and stored in `check-record.json`, which survives redo; the builder receives the digest rather than the raw output. The **builder works in a workspace**: a prepared clone of the last attempt, where it changes the code and runs the tests its change touches and the brief's own example (the check runs the full suite), and whose diff the runtime writes into `emit.txt` (docs/hardening.md, "Agent workspaces"). A **builder probe** is available during design: design agents can run commands (`--command`) in a throwaway clone to verify mechanisms the design relies on. At the post-build gates, **per-correction audit** checks each gate correction item by item: for every correction in the ledger it records the site in the diff, the test that reaches that site (via mechanical hunk-level revert), and the evidence scope (via AST-based patch-target detection); see docs/hardening.md §25-27. A QA or
 overwatch reloop goes back to the emit step, not to the plan a person approved.
 
-**Core and non-core findings.** Every post-build reviewer (the three reviews, and the fast
+**Core and non-core findings.** Every post-build reviewer (the two reviews, and the fast
 modes' focused QA) ends the first line of each BLOCKING finding with `[core]` when it breaks
 an ask in the brief, an acceptance criterion, a correction or constraint the person
 gave, or existing behaviour, and with `[non-core]` otherwise: extra tests, docs, edge
 cases beyond the asks, refactors and style. An untagged finding, or one whose tag is
 anywhere but the end of its first line, is core, so a missing or misplaced tag never
 lets a core defect through; a finding one reviewer calls core is core even if another
-calls it non-core. A fast-mode check of something non-core that fails names itself
-with the tag. In the fast modes (`fast_ops.gate_qa`) only a core defect sends the build
-back; the round's non-core findings ride along in the same feedback, for the builder to
-fix if it is cheap, and a round whose findings are all non-core proceeds without
-spending a review attempt. In design, create and edit the QA judge and Overwatch decide
+calls it non-core. The QA judge and Overwatch decide
 (above), and the findings they let through are recorded the same way. The findings a gate proceeded with are
 the run's **follow-ups**: `reviews/follow-ups.json` and `reviews/follow-ups.md` list
 them, `reviews/finding-sources.json` gives each finding its `class` and the fate
 `follow-up`, and the pull request carries a "Follow-ups (non-core findings)" section
 while its Verification says the reviews found no core defect. The delivery result
-reads "…, with N follow-up(s)". The verifier never gets a builder round of its own:
-its findings ride along with a core repair, and otherwise go to Overwatch, which sends
-the build back only for one that breaks an ask, and to the pull request (see
-docs/hardening.md §15). It is bounded at ten minutes on both runtimes.
+reads "…, with N follow-up(s)".
 
 **Finding coverage.** Each research and perspective file carries finding ids in the format `FND-<slug>-<n>` (e.g. `FND-api-surface-1`). `gate_design_review` records, in the `finding_coverage` fact, which finding ids from `research/*.md` and `strategy/*.md` the design cites, read from the detail files rather than the summaries (`research-plan.json`, `strategy-plan.json`). A design cites a finding only where it changes a decision, so an uncited finding is neither listed at the person's gate nor a reason to send the design back; the findings stay in their files for the reviewer. Create mode's `review_design` gate runs the same check against the `findings` field of `strategy.json`, but only as advice: an unmapped or free-text finding is listed on the approval card under `Other advisories: N`, labelled `research:` or `perspective:` by its source, never a reason to send the strategy back. Only the graph validator's structural problems send it back, at most `design_attempts` times (default 1, at most 2); a malformed strategy is such a problem, never a crash. Out of sends-back the strategy goes on, and the card shows `Strategy review: FAIL, N unresolved` with the problems; the run never stops there.
 
@@ -865,8 +854,8 @@ is a declaration rather than a special case in the library:
   `refactory_dsh`, because a mode that writes a package needs the validator and the
   registry. A package may name any importable ops module. Where a design run works,
   and how its change lands and is checked, is `repo_change`'s, which any mode that
-  changes a repository attaches (`fix_pack` is one); design and design_fast are two
-  such modes, not special cases of the engine.
+  changes a repository attaches (`fix_pack` is one); design is one
+  such mode, not a special case of the engine.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds
@@ -921,8 +910,8 @@ is a declaration rather than a special case in the library:
   The `branch_in_target` knob (off by default) puts the run's branch and worktree in the
   repository instead, as before C40; it then also writes the repository's config once,
   `[extensions] worktreeConfig = true` (`git_hooks._isolate_hooks`), to give the run's
-  worktree hooks of its own, as design's runs do. Design and design_fast's prepare,
-  which deliver a pull request from the person's repository at their request, and
+  worktree hooks of its own, as design's runs do. Design's prepare,
+  which delivers a pull request from the person's repository at their request, and
   create's own scratch repository, keep working in the repository
   (`locate(..., clone_git_target=False)`); they declare no such knob.
 
@@ -1057,7 +1046,7 @@ after its Follow-ups.
 mode declared a gate a person answers, so the path had nothing to exercise it.
 
 ```bash
-uv run refactory ceo review_pack/review \
+uv run refactory run review_pack/review \
   --knob 'topic=circle packing' \
   --intent "draft a note about circle packing and let me approve it"
 ```
@@ -1198,7 +1187,7 @@ newcomer's first reading a description of the wrong system.
 
 ### Fresh graph invocation ownership
 
-Terminal `ceo` and console/GUI `wf_open` share `interactive.prepare`. Preparation
+Terminal `run` and console/GUI `wf_open` share `interactive.prepare`. Preparation
 stages a complete lowering before retiring any previous state. Prior declared
 outputs and runtime facts, run-retention memory, graph declarations/status and agent-delivery receipts
 are archived under `.refactory/invocations/<id>/artifacts/`, with an `archive.json`
@@ -1297,7 +1286,7 @@ naming product modules by string:
    caching.
 
 **Behaviour changes:** Behaviour is unchanged on both runtimes
-(`python -m refactory_dsh.design` and `refactory ceo`). After pulling:
+(`python -m refactory_dsh.design` and `refactory run`). After pulling:
 `uv sync` is needed to register the new entry point
 (`refactory.owner_module`). Runs created before this change respawn through
 the `refactory.owner_module` entry point, so `uv sync` is required. No

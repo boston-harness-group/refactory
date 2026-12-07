@@ -239,9 +239,9 @@ def test_a_later_clean_verification_clears_an_earlier_result(tmp_path):
     assert not ctx.exists("reviews/verification-unresolved.md")
 
 
-def test_design_fast_reports_are_not_marked_by_the_generic_gate(tmp_path):
-    """design_fast writes verification-unresolved.md for its own never-blocking
-    verifier; only the generic gate's result file marks a report unverified."""
+def test_reports_are_not_marked_by_the_generic_gate(tmp_path):
+    """verification-unresolved.md alone does not trigger the generic gate's
+    result file; only the generic gate's result file marks a report unverified."""
     from refactory_dsh import repo_change
 
     class Ctx:

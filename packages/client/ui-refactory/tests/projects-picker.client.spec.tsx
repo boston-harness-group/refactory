@@ -3,7 +3,7 @@
  * The target picker: the registered projects appear in the GUI, and picking one
  * sets the `target` knob in the start request (#351).
  *
- * The picker shows only for modes that declare `target` (design, design_fast).
+ * The picker shows only for modes that declare `target` (design).
  * Modes that do not declare it (create, edit) do not show the picker.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'

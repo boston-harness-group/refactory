@@ -1,6 +1,6 @@
 """create-mode: a mode whose output is a whole package.
 
-Internal entry point.  The public way to run create mode is ``refactory ceo``
+Internal entry point.  The public way to run create mode is ``refactory run``
 or ``refactory create`` (the CLI).  ``python -m refactory_dsh.create`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -40,15 +40,17 @@ from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
                                       SURVEY_FILE)
-from refactory_dsh.design import (COVER_EVERY_ASK, RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
+from refactory_dsh.design import (COVER_EVERY_ASK, PERSPECTIVES_WRITER_ROLE,
+                                  RESEARCH_DIRECTOR_ROLE, RESEARCH_DIRECTOR_SPAWN,
                                   RESEARCH_DIRECTOR_WRITE, STRATEGY_DIRECTOR_ROLE)
-from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, TEST_SCOPE, WORKSPACE_INTRO, WORKSPACE_STOP,
+from refactory_dsh.build_loop import (ACCEPTANCE_BASELINE, BUILDER_CHECKLIST, TEST_SCOPE,
+                                      WORKSPACE_INTRO, WORKSPACE_STOP,
                                       build_loop_knobs, wire_build_loop)
+from refactory_dsh.front_end import wire_front_end, RESEARCH, PERSPECTIVES, STRATEGY, DESIGN_STEP, APPROVAL
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.design_ops import DESIGN_RELOOP_SCOPES, reloop_classifier_prompt
 from refactory_dsh.sandbox import DEFAULT_MODEL_SMOKE_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
-
 OPS = "refactory_dsh.create_ops"
 
 #: What an edit's design writer is told about citing the package it revises, so design's
@@ -76,8 +78,9 @@ CREATE_RELOOP_SCOPES = (
 
 #: What the QA director is told about running the built mode beyond smoke.
 QA_RUN_RULE = (
-    "Run the built mode through its public interface at least twice beyond "
-    "smoke, each on a COPY of the inputs (never the person's originals):\n"
+    "Run the built mode through its public interface up to two times beyond "
+    "smoke, chosen to cover the core requirements, each on a COPY of the "
+    "inputs (never the person's originals):\n"
     "(a) a fresh input you construct that differs from the sample — a second "
     "report, a variant repo, a different data file — exercising the same entry "
     "point smoke uses (`sandbox.smoke` or the package run path);\n"
@@ -123,8 +126,8 @@ QA_DIRECTOR_PACKAGE_NOTE = (
     + QA_CODING_TOOL_RULE
 )
 
-#: How a Task-bound or data-fed harness takes its items, stated once (create's and
-#: create_fast's emit prompts). Rendered only when the run's harness has a `data` node:
+#: How a Task-bound or data-fed harness takes its items, stated once (create's
+#: emit prompt). Rendered only when the run's harness has a `data` node:
 #: `prepare` publishes ``data_node`` as "yes" when a Task is named or a data node asked
 #: for (`create_ops._binding_metadata`).
 TASK_BINDING_RULES = (
@@ -145,12 +148,14 @@ TASK_BINDING_RULES = (
     "assume nothing about a particular one. Treat the Task input's documented JSON "
     "values and strings as data; do not reject ordinary quoted prose just because it "
     "resembles Python syntax.\n\n"
+    "{% if revision_of == '' %}"
     "A Task-bound `data` node should declare a `data_parallelism` knob "
     "(`nn.Knob(8, \"int\", lo=1, hi=64, frozen=True, description=\"concurrent items\")`) "
     "and set `parallelism_knob=\"data_parallelism\"` on the node, with the knob in its "
     "`knobs` tuple, so items run concurrently. Use default 1 instead when items share one "
     "mutable target (e.g. a repo-change tool editing one checkout) or the brief says "
     "serial; write the reason in the knob description.\n\n"
+    "{% endif %}"
     "{% endif %}"
 )
 
@@ -163,7 +168,10 @@ HARNESS_RULES = TASK_BINDING_RULES + (
     "the promised structure and substantive content. Identify unresolved "
     "fields in their actual template context; punctuation, braces, or "
     "ordinary words alone are not evidence of a placeholder. Keep guards "
-    "small and specific to a stated contract violation.\n\n"
+    "small and specific to a stated contract violation.\n"
+    "Every tunable decision (threshold, count, model, temperature, prompt "
+    "choice) should be a declared knob with a meaningful range; freeze "
+    "knobs that only trade speed or cost.\n\n"
 )
 
 #: Where a package's files go and what it must hold (create's emit prompt, for a builder
@@ -184,9 +192,17 @@ PACKAGE_RULES = (
     "unless `branch_in_target` is on. Use the declared ops "
     "module path in every `call` and `evaluator`.\n"
     "{% if revision_of %}A revision starts from the package it revises, already in your "
-    "workspace: change only what the brief asks for, with targeted edits, and keep every "
+    "workspace: edit in place with minimal diffs — never regenerate a whole file. "
+    "Change only what the brief asks for, with targeted edits, and keep every "
     "other file as it is, its README, data and other non-Python files included. Remove a "
-    "file only when the brief asks for it to go.\n{% endif %}\n"
+    "file only when the brief asks for it to go.\n"
+    "Frozen knobs (marked `frozen=True` in `declare()`) must not be added, removed "
+    "or changed; keep the source's knob block exactly as it is.\n"
+    "Unless the brief specifically asks for it or the change will not run without it, "
+    "do NOT touch: `score()`, `unscored_reason`, `adversarial_samples.json`, "
+    "`__init__.py` (the PACKAGE manifest and INPUTS), ops imports, or `declare()` knobs "
+    "the brief does not mention. If you must change one of these for the edit to work, "
+    "say which and why in your revision notes.\n{% endif %}\n"
 )
 
 #: The README every built package carries (create's and edit's builder prompts, through
@@ -203,7 +219,7 @@ README_OUTLINE = (
     "## How to run it\n"
     "From the project folder, or any folder inside it (refactory finds the package in the "
     "project's `.factory/packages/`):\n"
-    "`refactory ceo {{name}}/<mode> --knob <name>=<value>`\n"
+    "`refactory run {{name}}/<mode> --knob <name>=<value>`\n"
     "<each knob it needs, and what it means>\n\n"
     "## Outputs\n"
     "Each run writes to its run folder, `.factory/interactive/{{name}}-<mode>/` in the "
@@ -215,8 +231,16 @@ README_OUTLINE = (
     "The run command takes only knobs the mode declares; there is no `refactory run`.\n\n"
 )
 
+def _outcome_fields(cls: type) -> str:
+    """Render a dataclass's field + property names for the builder prompt."""
+    import dataclasses as _dc
+    names = [f.name for f in _dc.fields(cls)]
+    names += sorted(n for n in dir(cls) if isinstance(getattr(cls, n, None), property))
+    return ", ".join(f"`{n}`" for n in names)
+
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
-#: edit's builder prompts (and their fast variants'), beside `BUILT_TOOL_REVIEW` for the
+#: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
 BUILT_TOOL_RULES = (
     "## What the built tool must guarantee\n"
@@ -236,7 +260,13 @@ BUILT_TOOL_RULES = (
     "gives (a reproducer, a check) may write: run it only on the run's own copy (the "
     "snapshot, clone or worktree inside the run). Its agents may write only inside their run "
     "folder (the run refuses writes anywhere else, and reads of other runs' folders) and "
-    "use `$TMPDIR`, which is inside the run, never a fixed `/tmp/...` path. Their commands "
+    "use `$TMPDIR`, which is inside the run, never a fixed `/tmp/...` path. "
+    "An op or agent that runs a subprocess (`subprocess.run`, `python3 -c`, `os.system`) "
+    "must set its cwd inside the run folder — "
+    "`subprocess.run([...], cwd=str(ctx.workdir))` or `cwd=str(Path(workdir) / 'scratch')` "
+    "— and never pass a path outside the run as an argument; operate on the copy the run "
+    "made, not the original. "
+    "Their commands "
     "have no network unless `__init__.py` declares `NETWORK = True` (outbound only, for an "
     "agent that must install or fetch); the person's credentials are hidden from them. "
     "Give an agent "
@@ -254,15 +284,36 @@ BUILT_TOOL_RULES = (
     "  # .failed_for_the_right_reason\n"
     "s = run_script([py, \"check.py\"], cwd=repo)  # .crashed, .failed_on_purpose\n"
     "```\n"
-    "Only judged tests count. `py` is the target's Python. Other runners: use the exit "
-    "code, and check the success condition itself.\n"
+    "`run_tests` takes pytest args only — it prepends `python -m pytest`; "
+    "never pass the full command.\n"
+    "`py` is the target's Python. Other runners: use the exit code, and check the "
+    "success condition itself. Only judged tests count.\n"
+    "TestOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
+        fromlist=["TestOutcome"]).TestOutcome) + ".\n"
+    "ScriptOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
+        fromlist=["ScriptOutcome"]).ScriptOutcome) + ".\n"
+    "**A crash is never a success.** When `t.crashed` is non-empty (TestOutcome) or "
+    "`s.crashed` is True (ScriptOutcome), the mode MUST raise an error (non-zero exit) "
+    "and MUST NOT report success (score 0 or below, or stop). An import error, a "
+    "collection error, a NameError on fixed code — each exits 1 the same as a real "
+    "assertion failure. `outcomes` tells them apart; your mode must check and act on "
+    "the difference. A mode that exits 0 or scores > 0 when `outcomes` says the check "
+    "crashed is a defect the adversarial cases will catch.\n"
     "A tool acting on a claim (brief.json's `claim`) checks it on the original first, before "
     "any agent: `outcomes.record_claim(..., outcomes.BEFORE, ...)`, then `AFTER` on the "
     "result; when it does not hold, it returns `outcomes.not_reproducible` and changes "
     "nothing.\n\n"
     "## Adversarial cases\n"
-    "A new package declares one or two cases that tempt a false success for this brief "
-    "(an edit keeps and updates its package's): a crashing check for a check writer, an "
+    "{% if revision_of %}"
+    "An edit keeps its package's existing `adversarial_samples.json` "
+    "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
+    "asks for it or the edit changes what the existing cases test. "
+    "A case that finds a defect is locked for the rest of the run: fix the tool, never "
+    "the case; a locked case changed or removed comes back to you.\n"
+    "{% endif %}"
+    "{% if revision_of == '' %}"
+    "A new package declares one or two cases that tempt a false success for this brief: "
+    "a crashing check for a check writer, an "
     "unusual import or call form for a migration, a non-reproducing report for a patcher. "
     "Write them in `adversarial_samples.json` at the package root as a JSON list of "
     "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
@@ -275,6 +326,7 @@ BUILT_TOOL_RULES = (
     "on copies and sends back a mode that claims success on one. A case that finds a "
     "defect is locked for the rest of the run: fix the tool, never the case; a locked "
     "case changed or removed comes back to you. New cases may still be added.\n"
+    "{% endif %}"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
     "on import (the mode must not report success on a check that crashed), an unrelated "
@@ -306,11 +358,11 @@ BUILT_TOOL_REVIEW = (
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
-    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (e) A tool "
+    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
     "acting on a claim checks it on the original before any change, keeps both checks "
-    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (f) Its "
+    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (g) Its "
     "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
-    "README's run command is `refactory ceo {{name}}/<mode> --knob <name>=<value>`, run "
+    "README's run command is `refactory run {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
     "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
     "there), is a finding. A "
@@ -443,12 +495,16 @@ _SAMPLES_AS_GIVEN = (
 )
 
 #: How create's builder checks its package before it stops, and what the run checks next:
-#: the whole package check as its self-check, before any review
-#: (`design_ops._package_self_check`). That check, not the builder, proves the mode
-#: catches what it should: it runs the adversarial cases and the empty input.
+#: ``refactory-self-check`` runs the static check, import probe, then the mode on ONE
+#: sample in a sandbox, the same code path as the post-stop check
+#: (`package_check.check` / `sandbox.smoke`), so a crash, a missing attribute or a
+#: confinement violation shows up before the builder stops. The post-stop check still runs
+#: all samples, the empty input, the adversarial cases and the probes
+#: (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run itself runs the mode on the brief's samples (on "
+    + "It also runs the mode on one sample in a sandbox. "
+    "After you stop, the run runs the mode on all samples (on "
     "copies, with a model), with its input empty, on its adversarial cases and with its "
     "input scripts swapped for a probe, all at once, before any review: a mode that fails "
     "there, reports success on one of its cases, runs a script on the person's folder or "
@@ -456,27 +512,8 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: its focused check (`fast_ops.focused_check`, the whole
-#: `package_check.check`) runs the samples, the empty input and the adversarial cases at
-#: once, before its focused QA.
-PACKAGE_SELF_CHECK_FAST = (
-    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "As soon as you stop, the run's focused check runs the mode on the brief's samples "
-    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
-    "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
-    + "Never run the mode on the person's input itself.\n"
-)
-
-#: The switch that has create's and edit's builders (and their fast variants') told about
-#: `refactory-graph-op` (`GRAPH_OP_GUIDANCE`). Off by default until an on-vs-off comparison;
-#: off, the builder's prompt renders as it did before the switch existed.
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
-#: What a builder is told about ``refactory-graph-op`` (`graph_op`, on its workspace's PATH:
-#: `package_check.install`) when `STRUCTURE_VIA_OPERATORS` is on: structure through the outer
-#: loop's operators, as a change to the mode's code, with their checks.
 GRAPH_OP_GUIDANCE = (
     "{% if " + STRUCTURE_VIA_OPERATORS + " %}"
     "For structure (a judge or check with a send-back, a retry loop, parallel steps, a "
@@ -533,19 +570,22 @@ CODESPEC_REVIEW = (
 
 #: create's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``): the build
 #: loop's workspace builder, with create's package rules.
-#: The builder's one line on `reference.md` (create's and create_fast's builder prompts):
+#: The builder's one line on `reference.md` (create's builder prompt):
 #: the worked example of the brief's kind, or the package it extends or revises, is there
 #: (`create_ops.write_reference`).
 REFERENCE_LINE = ("Read `reference.md` in the run directory first and adapt its pattern; "
                   "don't search other checkouts.\n\n")
 
 CREATE_EMIT_PROMPT = (
-    "Write the package `{{name}}` as complete, runnable Python.\n\n"
+    BUILDER_CHECKLIST
+    + "Write the package `{{name}}` as complete, runnable Python.\n\n"
     "{{intent}}\n\n"
     "Brief: {{brief}}\n\n"
     "## The class of work this harness is for\n{{class_of_work}}\n\n"
     + HARNESS_RULES
-    + "## The design\nRead the approved design from `design.md` in the run directory. It "
+    + "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
+    "run directory.\n\n"
+    "## The design\nRead the approved design from `design.md` in the run directory. It "
     "contains the package design with all operations, nodes, knobs, and score "
     "definitions.\n\n"
     + CODESPEC_START
@@ -566,14 +606,15 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "check.txt", "check-record.json", API_FILE,
-                     REFERENCE_FILE)
+CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
+                     "check-record.json", API_FILE, REFERENCE_FILE)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
     """create's delivery (`build_loop.wire_build_loop`'s ``deliver`` and
     ``delivery_gate``): install the reviewed package in the person's project, then end the
-    run; a conflict or a draft halts it with the work kept (`package_delivery`)."""
+    run; a conflict halts; a draft is delivered (kept at a stated path, known issues in the
+    README) but NOT installed — the person chooses (`package_delivery`)."""
     return (
         Node(
             "install", "op", call="refactory_dsh.package_delivery:install_package",
@@ -582,15 +623,16 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             writes=("create.json", "registered.json"),
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
-                      "after_score", "regressed", "revision_note"),
-            notes="install the reviewed commit's package in the person's project, unless "
-                  "another run changed it since this run's prepare",
+                      "after_score", "regressed", "revision_note",
+                      "has_safety_findings", "draft_path"),
+            notes="install the reviewed commit's package in the person's project; a draft "
+                  "is delivered but not installed, with known issues in the README",
         ),
         Node(
             "install_gate", "gate", evaluator="refactory_dsh.package_delivery:gate_install",
             max_iterations=2,
-            notes="done once installed; a conflict or a draft halts the run, the work kept "
-                  "on its branch",
+            notes="done once installed or delivered as draft; a conflict halts the run, "
+                  "the work kept on its branch",
         ),
     )
 
@@ -772,11 +814,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph = Graph()
         graph.add(Node(
             "prepare", "op", call=f"{OPS}:prepare_create",
-            # What to build (`name`, `brief`) and the creation directives
-            # (`task_ref`, `single_shot`, `data_node`) are read here and published as
-            # facts. The walker passes the first two in the run's task; on DSH they
-            # are knobs. Naming no Task and not asking for `single_shot` is refused
-            # here, before the first model call.
             knobs=("name", "brief", "task_ref", "single_shot", "data_node",
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
@@ -788,7 +825,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "overwatch_review", "source_hash", "source_existed", "dest_hash",
                       "dest_existed", "check", "acceptance", "delivery",
                       "deliverable_kind", "review_instructions", "verification_methods",
-                      "stub_warning", "requirements_and_corrections", "finish_items_check",
+                      "stub_warning", "requirements_and_corrections",
+                      "target_is_refactory", "probe_import_extra", "finish_items_check",
                       "design_review_feedback", "design_review_status", "claims_check_feedback",
                       "gate_strategy_feedback", "gate_revision_instruction",
                       *repo_change.produces()),
@@ -802,60 +840,105 @@ class CreateMode(build_loop.LoopLimits, Mode):
             notes="enumerate what already exists, before anything is invented",
         ))
 
-        # ── create-v2: the research director ───────────────────────────────
-        # v2 replaced v1's fixed three-researcher fork with a director that chooses
-        # the directions itself. Ours spawns one subagent per direction, which is
-        # this runtime's way of fanning out, and the plan it leaves behind is what
-        # the strategy director reads — the fan-out is not a side effect.
-        graph.add(Node(
-            "research_director", "agent",
-            prompt_template=(
+        # ── the shared front end: research → strategy → design → approval ──
+        wire_front_end(
+            graph,
+            research_prompt=(
                 "{{intent}}\n\n"
                 "Package name: {{name}}\nBrief: {{brief}}\n\n"
                 "## What already exists\n{{survey}}\n\n"
+                "## Source context\n{{source_context}}\n\n"
                 + RESEARCH_DIRECTOR_ROLE
                 + "between three and five questions, each one answerable from this "
-                "checkout, from the reference package or from the API. "
+                "checkout, from the reference package or from the API (the survey, "
+                "the reference package and the API are provided in the source context above). "
                 + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"
-                "## API\n{{api}}\n\n## Reference package\n{{reference}}\n"
             ),
-            reads=("brief.json", "survey.json", "research-review.txt", SURVEY_FILE, API_FILE,
-                   REFERENCE_FILE),
-            writes=("research-plan.json",),
-            produces=("research",),
-            notes="choose the research directions and have a subagent answer each one",
-        ))
-        # The plan says what was learned; these two make sure it is a plan at all, and
-        # that the findings it names exist before the strategy stage reads them. A
-        # node's `writes` contract is satisfied by any bytes, so the stage that was
-        # supposed to ground the design could narrate its intent and pass.
-        graph.add(Node(
-            "record_findings", "op", call=f"{OPS}:record_findings",
-            reads=("research-plan.json",),
-            writes=("research/",),
-            produces=("findings_recorded",),
-            notes="write each direction's finding where the reviews will look for it",
-        ))
-        # Design's research gate (`design_ops.gate_design_research`, C36): it re-asks once
-        # only when there is no parseable plan, then proceeds; what is off goes on the
-        # approval card as ``research:`` advisories (`create_ops.review_design`).
-        graph.add(Node(
-            "gate_research", "gate", evaluator="refactory_dsh.design_ops:gate_design_research",
-            reads=("research-plan.json",),
-            writes=("research-review.txt",),
-            produces=("research_review", "research_attempts_used", "research_advisory"),
-            max_iterations=8,
-            notes="reloop once only when there is no parseable plan; otherwise proceed, "
-                  "with what is off listed on the approval card",
-        ))
-        # ── the front end's A/B switches (C49, TEMPORARY: `plan_step`) ──
-        # Each router routes ``proceed`` on today's path; the knobs' defaults keep it.
+            research_reads=("brief.json", "survey.json", "research-review.txt"),
+            research_source_reads=(SURVEY_FILE, API_FILE, REFERENCE_FILE),
+            perspectives_prompt=(
+                "{{intent}}\n\n"
+                "Package name: {{name}}\nBrief: {{brief}}\n\n"
+                "## What already exists\n{{survey}}\n\n"
+                "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
+                + PERSPECTIVES_WRITER_ROLE
+                + " For a package, one perspective says what its acceptance criteria must "
+                "be, and an ask no perspective covers is named rather than left out.\n"
+            ),
+            perspectives_reads=("brief.json", "survey.json", "research-plan.json",
+                                SURVEY_FILE, REFERENCE_FILE),
+            strategy_prompt=(
+                "{{intent}}\n\n"
+                "Package name: {{name}}\nBrief: {{brief}}\n\n"
+                "## What already exists\n{{survey}}\n\n"
+                "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
+                "## The perspectives\n{{strategy_plan}}\n\n"
+                "## Perspective details\n{{perspectives_content}}\n\n"
+                "## What went wrong last time\n{{design_review}}\n\n"
+                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
+                "## What this mode must take as input\n{{requires_input}}\n\n"
+                + ACCEPTANCE_BASELINE
+                + STRATEGY_TASK + STRATEGY_SCHEMA
+            ),
+            strategy_reads=("brief.json", "survey.json", "research-plan.json",
+                            "strategy-review.txt",
+                            SURVEY_FILE, REFERENCE_FILE),
+            design_prompt=(
+                "{{intent}}\n\n"
+                "Package name: {{name}}\nBrief: {{brief}}\n\n"
+                "## The class of work this harness is for\n{{class_of_work}}\n\n"
+                + DESIGN_TASK
+                + "## The approach\nRead the approved strategy from `strategy.json` "
+                "in the run directory.\n\n"
+                "## What this mode must take as input\n{{requires_input}}\n"
+                "## API and reference\nRead `api.md` and `reference.md` in the run "
+                "directory.\n\n"
+                "## What the design checks found\n{{design_review_feedback}}\n\n"
+                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
+                "{{gate_revision_instruction}}\n\n"
+                + DESIGN_LAYOUT
+                + "\n## Claims check feedback\n{{claims_check_feedback}}"
+            ),
+            design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
+                          API_FILE, REFERENCE_FILE),
+            check_claims_call=f"{OPS}:check_package_claims",
+            design_review_evaluator=f"{OPS}:gate_package_design_review",
+            design_review_reads=("design.md", "brief.json", "research/", "strategy/"),
+            design_review_produces=("design_review_feedback", "design_review_attempts_used",
+                                    "design_review_rewrites", "design_review_findings",
+                                    "pitfall_coverage", "finding_coverage",
+                                    "design_review_status", "design_card",
+                                    "design_review_advisory", "design_review_blocking",
+                                    "gate_strategy_feedback", "reloop_scope",
+                                    "reloop_scope_reason", "gate_revision_instruction",
+                                    "finish_gate"),
+            reloop_scopes=CREATE_RELOOP_SCOPES,
+            scope_evaluator=f"{OPS}:scope_strategy_reloop",
+            scope_writes=("research-superseded/", "research/", "strategy/",
+                          "research-plan.json", "strategy-plan.json"),
+            scope_produces=("reloop_scope", "reloop_scope_reason",
+                            "gate_strategy_feedback", "gate_revision_instruction"),
+            gate_notes=(
+                "{{design_card}}\n\n"
+                "Approve the design before any code is written? The package is built "
+                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
+                "to build it and install it that way (a note corrects the design first), "
+                "or reloop with what to change: the document is revised, the approach is "
+                "planned again, or the research is redone first when you ask for something "
+                "to be learned. Declared inputs: {{requires_input}}"
+            ),
+            gate_reads=("design.md", "brief.json", "delivery.md"),
+        )
+
+        # ── create-specific: C49 routers, strategy review, merged plan ──
         graph.add(Node(
             "route_perspectives", "gate", evaluator="refactory_dsh.plan_step:route_perspectives",
             writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
+            produces=("strategy_plan", "perspectives_content"),
             knobs=("perspectives",),
             max_iterations=16,
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): the perspectives run, or the plan "
@@ -871,8 +954,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "route_design", "gate", evaluator="refactory_dsh.plan_step:route_design",
-            # Not plan-design.md as a read: only the merged path writes it, and a declared
-            # input must exist on the spine.
             writes=("design.md",),
             knobs=("plan_step",),
             max_iterations=16,
@@ -886,38 +967,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): a design sent back is rewritten by "
                    "design, or by plan"),
         ))
-        graph.add(Node(
-            "synthesize_strategy", "agent",
-            prompt_template=(
-                "{{intent}}\n\n"
-                "Package name: {{name}}\nBrief: {{brief}}\n\n"
-                "## What already exists\n{{survey}}\n\n"
-                "## What the research found\n{{research}}\n\n"
-                "{% if strategy_plan %}"
-                "## The perspectives\n{{strategy_plan}}\n\n"
-                "{% else %}"
-                + STRATEGY_DIRECTOR_ROLE
-                + " For a package, one perspective says what its acceptance criteria must "
-                "be, and an ask no perspective covers is named rather than left out.\n\n"
-                "## Reference package\n{{reference}}\n\n"
-                "Once you have written the perspectives and `strategy-plan.json`, compile "
-                "them into the strategy.\n\n"
-                "{% endif %}"
-                "## What went wrong last time\n{{design_review}}\n\n"
-                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
-                "## What this mode must take as input\n{{requires_input}}\n\n"
-                + ACCEPTANCE_BASELINE
-                + STRATEGY_TASK + STRATEGY_SCHEMA
-            ),
-            reads=("brief.json", "survey.json", "research-plan.json",
-                   "strategy-review.txt",
-                   "research/", SURVEY_FILE, REFERENCE_FILE),
-            writes=("strategy.json",),
-            produces=("strategy",),
-            notes="spawn perspectives if needed, then compile them into one strategy",
-        ))
-        # The merged plan (C49, TEMPORARY until the A/B decides): synthesize_strategy's
-        # and design's jobs in one session, the same two files for the same readers.
         graph.add(Node(
             "plan", "agent",
             prompt_template=PLAN_PROMPT,
@@ -939,7 +988,6 @@ class CreateMode(build_loop.LoopLimits, Mode):
         graph.add(Node(
             "review", "gate", evaluator=f"{OPS}:review_design",
             reads=("strategy.json", "brief.json", "research/", "strategy/"),
-            # strategy.json and the strategy fact, when it declares a platform fact in code.
             writes=("strategy-review.txt", "brief.json", "strategy.json",
                     "strategy-repair-input.json", REFERENCE_FILE),
             produces=("strategy", "design_review", "design_attempts_used",
@@ -947,14 +995,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
                       "requires_input", "strategy_repair", "strategy_repair_pending",
                       "strategy_repairs_used", "strategy_declared", "reference"),
             knobs=("design_attempts",),
-            # Each strategy is reviewed again after its one repair (C46).
             max_iterations=16,
             notes="check the intended graph before any code exists",
         ))
-        # C46: a strategy whose only binding problems are wiring (the validator's V-rules,
-        # e.g. V15 "needs {{brief}}") is repaired by one small call, not a whole synthesis;
-        # review checks the result again, and a repair that fails falls back to the
-        # send-back. The problems name the node to fix where it can be inferred.
         graph.add(Node(
             "repair_strategy", "agent",
             tool_policy="none",
@@ -963,109 +1006,9 @@ class CreateMode(build_loop.LoopLimits, Mode):
             produces=("strategy",),
             notes="make the smallest edit to strategy.json that fixes its wiring problems",
         ))
-        # ── sort the person's send-back at gate_strategy, as design does (C36-8) ──
-        # classify_reloop reads the person's feedback and says whether it is about the
-        # document (design revises design.md only), the approach (synthesize_strategy
-        # plans again from the research and perspectives it has), or asks for something to
-        # be learned first (research again, then the perspectives). Design's prompt and
-        # router (`design_ops`), create's scopes.
-        graph.add(Node(
-            "classify_reloop", "agent",
-            tool_policy="none",
-            prompt_template=reloop_classifier_prompt("design", CREATE_RELOOP_SCOPES),
-            writes=("reloop-scope.json",),
-            notes="classify the person's gate feedback as document, approach or research",
-        ))
-        graph.add(Node(
-            "scope_reloop", "gate",
-            evaluator=f"{OPS}:scope_strategy_reloop",
-            reads=("reloop-scope.json",),
-            # A research send-back moves the old research and perspectives aside
-            # (`create_ops._supersede_research`), so the new round writes them afresh.
-            writes=("research-superseded/", "research/", "strategy/", "research-plan.json",
-                    "strategy-plan.json"),
-            produces=("reloop_scope", "reloop_scope_reason", "gate_strategy_feedback",
-                      "gate_revision_instruction"),
-            max_iterations=4,
-            notes="route to the design's writer (document) or the plan (approach), through "
-                  "the front end's switches (design or plan; synthesize_strategy or plan), or "
-                  "to research_director (research)",
-        ))
-        graph.add(Node(
-            "design", "agent",
-            prompt_template=(
-                "{{intent}}\n\n"
-                "Package name: {{name}}\nBrief: {{brief}}\n\n"
-                "## The class of work this harness is for\n{{class_of_work}}\n\n"
-                + DESIGN_TASK
-                + "## The approach that was chosen\n{{strategy}}\n\n"
-                "## What this mode must take as input\n{{requires_input}}\n"
-                "## API\n{{api}}\n\n"
-                "## Reference package\n{{reference}}\n\n"
-                # What design's design review and the person's gate sent back (C36-3).
-                "## What the design checks found\n{{design_review_feedback}}\n\n"
-                "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
-                "{{gate_revision_instruction}}\n\n"
-                + DESIGN_LAYOUT
-                + "\n## Claims check feedback\n{{claims_check_feedback}}"
-            ),
-            reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
-                   API_FILE, REFERENCE_FILE),
-            writes=("design.md",),
-            produces=("design",),
-            notes="plan the package before any code is written",
-        ))
-        # Design's checks between the design and the person (C36-3): the claims check for
-        # an edit, whose design cites the package it revises (a new package's is skipped,
-        # with the reason recorded), then design's design review, which sends the design
-        # back only for a missing or empty ## Changes and lists the rest on the card.
-        graph.add(Node(
-            "check_design_claims", "op",
-            call=f"{OPS}:check_package_claims",
-            reads=("design.md",),
-            produces=("claims_check", "claims_check_feedback"),
-            notes="an edit's design claims about the package it revises are checked "
-                  "deterministically; a new package's are skipped, with the reason",
-        ))
-        graph.add(Node(
-            "gate_design_review", "gate",
-            evaluator=f"{OPS}:gate_package_design_review",
-            reads=("design.md", "brief.json", "research/", "strategy/"),
-            writes=("reviews/design-review-feedback.txt",),
-            produces=("design_review_feedback", "design_review_attempts_used",
-                      "design_review_rewrites", "design_review_findings", "pitfall_coverage",
-                      "finding_coverage", "design_review_status", "design_card",
-                      "design_review_advisory", "design_review_blocking",
-                      "gate_strategy_feedback", "reloop_scope", "reloop_scope_reason",
-                      "gate_revision_instruction", "finish_gate"),
-            knobs=("design_review_attempts",),
-            max_iterations=6,
-            notes="reloop to design only for a missing or empty ## Changes; list "
-                  "everything else on the approval card; never fail the run",
-        ))
-        # The person approves the design document the package is built from, as in design
-        # mode (C36-3): the strategy is a decision the person owns, and a run that can
-        # approve its own design is not reviewed at all. A walker run stops at it; a
-        # headless DSH run stops and prints the steer and resume commands. The approval
-        # covers delivery too, as design's does (#350): delivery.md says where the package
-        # is installed once its reviews pass. The card is design's (`design_ops.design_card`).
-        graph.add(Node(
-            "gate_strategy", "gate", gate_kind="user",
-            reads=("design.md", "brief.json", "delivery.md"),
-            max_iterations=4,
-            notes=(
-                "{{design_card}}\n\n"
-                "Approve the design before any code is written? The package is built "
-                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
-                "to build it and install it that way (a note corrects the design first), "
-                "or reloop with what to change: the document is revised, the approach is "
-                "planned again, or the research is redone first when you ask for something "
-                "to be learned. Declared inputs: {{requires_input}}"
-            ),
-        ))
-        # ── the build loop, emit through done: design's (`build_loop`), with create's
-        # builder prompt, report and delivery, and a package's acceptance check ──
+        # ── the build loop ──
         install, install_gate = create_delivery_nodes()
+        emit_reads = CREATE_EMIT_READS
         wire_build_loop(
             graph,
             emit_prompt=CREATE_EMIT_PROMPT,
@@ -1075,63 +1018,47 @@ class CreateMode(build_loop.LoopLimits, Mode):
             acceptance="package",
             defaults={name: knob.default for name, knob in self.declare().items()},
             values=self.values(),
-            emit_reads=CREATE_EMIT_READS,
-            # Create's front has no pitfalls step.
+            emit_reads=emit_reads,
             pitfalls=False,
             review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
                           "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
                                           + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),
-            # A merged plan's code spec, corrected with the design (C49, TEMPORARY).
             codespec=True,
         )
 
-        # The builder reads the switch its graph-op guidance shows on (`GRAPH_OP_GUIDANCE`).
         emit = graph.nodes["emit"]
         graph.nodes["emit"] = replace(emit, knobs=(*emit.knobs, STRUCTURE_VIA_OPERATORS))
 
-        # The design-blind verifier is told to leave a merged plan's code spec alone too, in
-        # create only and only with one: its prompt is design mode's otherwise (C49).
-        verifier = graph.nodes["verifier"]
-        graph.nodes["verifier"] = replace(verifier,
-                                          prompt_template=verifier.prompt_template + CODESPEC_BLIND)
-
+        # ── edges ──
         graph.connect("prepare", "survey")
-        graph.connect("survey", "research_director")
-        graph.connect("research_director", "record_findings")
-        graph.connect("record_findings", "gate_research")
-        graph.connect("gate_research", "research_director", condition="reloop")
+        graph.connect("survey", RESEARCH)
+        # wire_front_end wired: research → record_findings → gate_research,
+        # gate_research → research (reloop), design → check_design_claims →
+        # gate_design_review → gate_strategy (proceed), gate_strategy → classify_reloop
+        # → scope_reloop, scope_reloop → research (research).
         graph.connect("gate_research", "route_perspectives", condition="proceed")
-        graph.connect("route_perspectives", "route_plan", condition="proceed")
+        graph.connect("route_perspectives", PERSPECTIVES, condition="proceed")
+        graph.connect("record_perspectives", "route_plan")
         graph.connect("route_perspectives", "route_plan", condition="skip")
-        graph.connect("route_plan", "synthesize_strategy", condition="proceed")
+        graph.connect("route_plan", STRATEGY, condition="proceed")
         graph.connect("route_plan", "plan", condition="merged")
-        graph.connect("synthesize_strategy", "review")
+        graph.connect(STRATEGY, "review")
         graph.connect("plan", "check_codespec")
         graph.connect("check_codespec", "review")
         graph.connect("review", "route_plan", condition="reloop")
         graph.connect("review", "repair_strategy", condition="repair")
         graph.connect("repair_strategy", "review")
         graph.connect("review", "route_design", condition="proceed")
-        graph.connect("route_design", "design", condition="proceed")
-        # The merged plan wrote the design with the strategy: on to the design's checks.
+        graph.connect("route_design", DESIGN_STEP, condition="proceed")
         graph.connect("route_design", "check_design_claims", condition="merged")
-        graph.connect("design", "check_design_claims")
-        graph.connect("check_design_claims", "gate_design_review")
         graph.connect("gate_design_review", "route_redesign", condition="reloop")
-        graph.connect("gate_design_review", "gate_strategy", condition="proceed")
-        graph.connect("route_redesign", "design", condition="proceed")
+        graph.connect("route_redesign", DESIGN_STEP, condition="proceed")
         graph.connect("route_redesign", "plan", condition="merged")
-        graph.connect("gate_strategy", "classify_reloop", condition="reloop")
-        graph.connect("classify_reloop", "scope_reloop")
         graph.connect("scope_reloop", "route_redesign", condition="document")
         graph.connect("scope_reloop", "route_plan", condition="approach")
-        graph.connect("scope_reloop", "research_director", condition="research")
-        # The approval joins the build loop where every send-back to the builder does
-        # (`build_loop.ENTRY`, pick_corrections): a correction given at the approval is
-        # applied to design.md before the builder's first round.
-        graph.connect("gate_strategy", build_loop.ENTRY, condition="proceed")
+        graph.connect(APPROVAL, build_loop.ENTRY, condition="proceed")
         return graph
 
 
@@ -1170,13 +1097,9 @@ class CreateConfig:
     #: Verdicts for gates a person answers. `gate_strategy` is one, so a walker
     #: run stops at it; a headless DSH run stops and prints the steer and resume commands.
     verdicts: dict[str, str] = field(default_factory=dict)
-    fast: bool = False
-    repair_attempts: int = 2
-    check: str = ""
-    check_timeout_s: int = 60
     resource_limits: dict[str, Any] | None = None
     #: The run's knobs as its flags gave them (`run_flags.knobs`), applied last, as
-    #: `refactory ceo` applies its own: the same flags configure the same run.
+    #: `refactory run` applies its own: the same flags configure the same run.
     knobs: list[str] = field(default_factory=list)
 
 
@@ -1232,16 +1155,9 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(CREATION_DIRECTIVE)
     if not 1 <= config.smoke_timeout_s <= 86400:
         raise CreateError("smoke_timeout_s must be between 1 and 86400 seconds")
-    from refactory_dsh.fast import CreateFastMode
-
-    mode = CreateFastMode() if config.fast else CreateMode()
+    mode = CreateMode()
     state = mode.state_dict()
-    if config.fast:
-        state["knobs"]["repair_attempts"]["value"] = int(config.repair_attempts)
-        state["knobs"]["check"]["value"] = config.check
-        state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
-    else:
-        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
+    state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["single_shot"]["value"] = bool(config.single_shot)
@@ -1258,7 +1174,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
 
     workdir = Path(config.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    mode_name = "create_fast" if config.fast else "create"
+    mode_name = "create"
     from refactory_dsh.run_ownership import ownership
     from refactory_dsh.nn.executor import GateStop, HaltStop
 
@@ -1279,7 +1195,6 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
                 runtime="walker",
                 command=f"python -m refactory_dsh.create",
                 resume_command=f"python -m refactory_dsh.create --resume {workdir}",
-                fast=config.fast,
                 worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
                 project=project,
                 knobs=list(config.knobs),
@@ -1291,7 +1206,6 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
             ledger = steering.Ledger(workdir)
             for gate, value in config.verdicts.items():
                 ledger.verdict(gate, value, approval=True)
-
             run = mode.run(
                 workdir,
                 model=client,
@@ -1316,6 +1230,10 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
         raise CreateError(f"creating {config.name!r} failed: {run.error}")
 
     name = str(run.facts.get("name") or config.name)
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+    if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+        return RunResult(exit_ok=False, workdir=workdir, facts=run.facts,
+                         iterations=run.iterations, duration_s=run.duration_s)
     package = registry.load(name, project)
     return CreateResult(
         package=name,
@@ -1340,7 +1258,7 @@ def result_from_run(run: RunResult) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.create --name <n> --brief <text> [--extends <mode>]``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134).
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134).
     """
     import argparse
     import sys
@@ -1354,7 +1272,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--brief", required=False, default="", help="what the package should do")
     parser.add_argument("--extends", default="", help="a <package>/<mode> to use as a reference")
-    parser.add_argument("--fast", action="store_true", help="use the inspectable create_fast graph with focused QA")
     run_flags.add_arguments(parser)
     # The two creation directives, reachable from the shell. One of them is required:
     # a Task names the class of work, and naming one implies the data node.
@@ -1412,9 +1329,9 @@ def main(argv: list[str] | None = None) -> int:
         problem = check_name(args.name)
         if problem:
             parser.error(problem)
-        mode_id = "default_pack/create_fast" if args.fast else "default_pack/create"
+        mode_id = "default_pack/create"
         problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER,
-                                    label="create --fast" if args.fast else "create")
+                                    label="create")
         if problem:
             parser.error(problem)
 
@@ -1436,8 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
         # learns its graph only from the run, so its node routes are checked as ``worker``.
         roles, pins = None, None
         if not args.resume:
-            from refactory_dsh.fast import CreateFastMode
-            run_mode = (CreateFastMode if args.fast else CreateMode)()
+            run_mode = CreateMode()
             roles, pins = agent_roles(run_mode.state_dict()), run_mode.claude_code_versions()
         claude_code_preflight(client, roles=roles, pins=pins)
     except ValueError as exc:
@@ -1445,14 +1361,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.resume:
         workdir = Path(args.resume)
-        from refactory_dsh.fast import CreateFastMode
         from refactory_dsh.run_preparation import resume_walked
 
         from refactory_dsh import ending, narration
 
         try:
             with narration.follow(workdir):
-                mode_class, run = resume_walked(workdir, "create", (CreateMode, CreateFastMode), model=client,
+                mode_class, run = resume_walked(workdir, "create", CreateMode, model=client,
                                                 max_steps=200, acknowledge_failure=args.acknowledge_failure,
                                                 resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
@@ -1476,6 +1391,9 @@ def main(argv: list[str] | None = None) -> int:
                       ("name", "files", "package_path", "smoke_score", "validation")},
         }, indent=2, default=str))
         ending.say(workdir)
+        from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+        if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+            return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
     from refactory_dsh import ending, narration
@@ -1497,10 +1415,9 @@ def main(argv: list[str] | None = None) -> int:
                     model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
                     smoke_timeout_s=int(args.smoke_timeout_s),
                     verdicts=parse_verdicts(args.verdict),
-                    fast=args.fast,
                     resource_limits=run_flags.resource_limits(args),
                     # The attempts, the check and every other knob the flags set travel as
-                    # the knobs `refactory ceo` gives the spine.
+                    # the knobs `refactory run` gives the spine.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name),
                 ),
                 client=client,
@@ -1514,13 +1431,17 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, RunResult):
         if result.gate_stop:
             from refactory_dsh.run_preparation import print_gate_stop
-            from refactory_dsh.fast import CreateFastMode
-            print_gate_stop(result.gate_stop, workdir, graph=(CreateFastMode if args.fast else CreateMode)().build())
+            print_gate_stop(result.gate_stop, workdir, graph=CreateMode().build())
             return 2
         if result.halted:
             print(json.dumps({"halted": True, "error": result.error}), file=sys.stderr)
             ending.say(workdir)
             return 2
+        from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+        if str(result.facts.get("install_result")) == DELIVERED_DRAFT:
+            print(json.dumps(result.facts, indent=2, default=str))
+            ending.say(workdir)
+            return EXIT_DELIVERED_DRAFT
     print(json.dumps(result.describe(), indent=2, default=str))
     ending.say(workdir)
     return 0

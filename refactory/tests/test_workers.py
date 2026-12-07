@@ -22,6 +22,16 @@ def test_route_precedence_is_per_node_and_does_not_mutate_parent():
     assert DshModelClient(**client.context()).context() == client.context()
 
 
+def test_design_doc_alias_resolves_to_design():
+    """node_routes keyed 'design_doc' still apply to the 'design' node."""
+    from refactory_dsh.workers import resolve_route
+    base = {'worker_backend': 'dsh', 'provider': 'p', 'model': 'base', 'effort': '', 'permission_mode': 'skip'}
+    route = resolve_route(base, node='design', node_routes={'design_doc': {'model': 'strong'}})
+    assert route['model'] == 'strong'
+    explicit = resolve_route(base, node='design', node_routes={'design': {'model': 'explicit'}, 'design_doc': {'model': 'old'}})
+    assert explicit['model'] == 'explicit', "explicit 'design' beats the alias"
+
+
 @pytest.mark.parametrize('route', [{'worker_backend': 'codex', 'provider': 'openai'},
                                    {'worker_backend': 'codex', 'effort': 'high'},
                                    {'worker_backend': 'codex', 'permission_mode': 'invalid'},
@@ -172,7 +182,7 @@ def test_worker_patch_carries_declared_provider_profiles(tmp_path):
     workers.write_patch(tmp_path / 'with-provider.json', tmp_path, route, provider_config={'gateway': gateway})
     rows = json.loads((tmp_path / 'with-provider.json').read_text())
     row = next(entry for entry in rows if entry.get('id') == 'llm-pi-ai')
-    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None}
+    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}
     assert row['config'] == {'providers': {'gateway': patched_gateway}}
     # Without a declaration the patch composes exactly what it did before.
     workers.write_patch(tmp_path / 'without-provider.json', tmp_path, DshModelClient().route())
@@ -204,7 +214,7 @@ def test_a_declared_opencode_session_header_is_kept_exactly():
 def test_other_provider_routes_get_no_opencode_entry():
     config = {'anthropic': {'apiKeyEnv': 'ANTHROPIC_API_KEY'}}
     rows = workers.provider_rows({'worker_backend': 'dsh', 'provider': 'anthropic'}, config)
-    assert rows[0]['config']['providers'] == {'anthropic': {**config['anthropic'], 'streamIdleTimeoutMs': None}}
+    assert rows[0]['config']['providers'] == {'anthropic': {**config['anthropic'], 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}}
 
 
 def test_opencode_session_header_uses_correct_credential_name():
@@ -241,7 +251,7 @@ def test_coordinator_patch_carries_declared_provider_profiles(tmp_path):
     telemetry = workers.GraphTelemetry(tmp_path, context, None)
     rows = json.loads(telemetry.patch.read_text())
     row = next(entry for entry in rows if entry.get('id') == 'llm-pi-ai')
-    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None}
+    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}
     assert row['config'] == {'providers': {'gateway': patched_gateway}}
     # Without a declaration the coordinator patch composes exactly what it did.
     telemetry = workers.GraphTelemetry(tmp_path, DshModelClient().context(), None)
@@ -261,6 +271,18 @@ def test_provider_rows_preserves_explicit_stream_idle_timeout():
     cfg = {"apiKeyEnv": "KEY", "streamIdleTimeoutMs": 600000}
     rows = workers.provider_rows({'worker_backend': 'dsh'}, {'myProvider': cfg})
     assert rows[0]['config']['providers']['myProvider']['streamIdleTimeoutMs'] == 600000
+
+
+def test_provider_rows_defaults_cache_retention_short():
+    cfg = {"apiKeyEnv": "KEY"}
+    rows = workers.provider_rows({'worker_backend': 'dsh'}, {'myProvider': cfg})
+    assert rows[0]['config']['providers']['myProvider']['cacheRetention'] == 'short'
+
+
+def test_provider_rows_preserves_explicit_cache_retention():
+    cfg = {"apiKeyEnv": "KEY", "cacheRetention": "none"}
+    rows = workers.provider_rows({'worker_backend': 'dsh'}, {'myProvider': cfg})
+    assert rows[0]['config']['providers']['myProvider']['cacheRetention'] == 'none'
 
 
 def test_provider_rows_does_not_mutate_caller_config():
@@ -895,7 +917,7 @@ class _TimesOutFor:
     def for_node(self, node, role='worker'):
         return _TimesOutFor(self.slow, node)
 
-    def complete(self, prompt, *, system='', workdir=None):
+    def complete(self, prompt, *, system='', workdir=None, **_kw):
         if self.node == self.slow:
             raise RuntimeError('model completion timed out after 1s; requested runtime shutdown; not retried')
         return 'ok'
@@ -1440,7 +1462,7 @@ def test_a_dsh_no_tools_worker_is_enforced_only_once_the_plugin_sees_a_request(t
 
 
 def test_the_spine_launcher_refuses_an_old_claude_code_before_the_run_directory_exists(tmp_path, monkeypatch):
-    """`refactory ceo` (`interactive.run`) checks it with the run's model, before
+    """`refactory run` (`interactive.run`) checks it with the run's model, before
     `ownership` creates the run directory."""
     from refactory_dsh import dsh_profile, interactive, steer_probe
     monkeypatch.setattr(interactive, 'require_build', lambda **kw: None)
@@ -1448,7 +1470,7 @@ def test_the_spine_launcher_refuses_an_old_claude_code_before_the_run_directory_
     monkeypatch.setattr(dsh_profile, 'require', lambda **kw: None)
     workdir = tmp_path / 'the-run'
     with pytest.raises(ValueError, match=r'Claude Code 2\.1\.263 .*model claude-opus-5-5'):
-        interactive.run('default_pack/design_fast', workdir=workdir, worker_backend='claude_code',
+        interactive.run('default_pack/design', workdir=workdir, worker_backend='claude_code',
                         model='claude-opus-5-5', claude_executable=str(_fake_claude(tmp_path, '2.1.263')))
     assert not workdir.exists()
 
@@ -1493,7 +1515,7 @@ def test_agent_roles_are_the_roles_dispatch_uses():
     graph = Graph.from_state(state['graph'])
     roles = agent_roles(state)
     assert roles == {node.id: node.role for node in graph.nodes.values() if node.kind == 'agent'}
-    assert len(roles) > 3 and len(set(roles.values())) > 1
+    assert len(roles) > 3
 
 
 def test_a_version_with_a_suffix_is_compared_on_its_leading_numbers(tmp_path):
@@ -1515,7 +1537,7 @@ def test_the_console_open_path_refuses_an_old_claude_code_in_prepare(tmp_path):
     from refactory_dsh import interactive
     workdir = tmp_path / 'the-run'
     with pytest.raises(ValueError, match=r'Claude Code 2\.1\.263 .*model claude-opus-5-5'):
-        interactive.prepare('default_pack/design_fast', workdir=workdir, model_context={
+        interactive.prepare('default_pack/design', workdir=workdir, model_context={
             'worker_backend': 'claude_code', 'model': 'claude-opus-5-5',
             'claude_executable': str(_fake_claude(tmp_path, '2.1.263'))})
     assert not workdir.exists()

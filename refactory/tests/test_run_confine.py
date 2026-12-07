@@ -405,9 +405,10 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
         else:
-            # A hand-written mode's agents keep the access they had (design's included).
-            assert policies == [{"mode": "danger-full-access"}] and fences == [] and runners == []
-            assert not tmp.is_relative_to(run.resolve())
+            # A hand-written mode (no confine.json) still gets workspace-write:
+            # every non-workspace agent with tools is confined to its run directory.
+            assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
+            assert fences == [] and runners == []
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -764,6 +765,43 @@ def test_granted_secret_reaches_agent_shell_and_undeclared_does_not(
     assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
 
 
+@needs_node
+def test_granted_secret_survives_under_landlock_restrict(tmp_path, request_cleanup, monkeypatch):
+    """Under landlock-restrict (no user namespaces), a granted name survives dropped()
+    and an undeclared credential is still dropped.
+
+    Mutation: remove granted from landlock-restrict return in shield() → SLACK_TOKEN
+    is dropped because dropped() receives no skip list."""
+    kind = _runner()
+    if kind != "landlock":
+        pytest.skip("needs Landlock")
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    run = _run_folder(tmp_path / "runs" / "lr-granted")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False,
+                     granted_secrets=("SLACK_TOKEN",))
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield("landlock", ROOT, confinement, run,
+                                     granted=confinement.granted_secrets)
+    assert runner is not None, why
+    assert runner[3] == "landlock-restrict"
+    commands = [
+        'echo "SLACK=$SLACK_TOKEN OTHER=$OTHER_TOKEN"',
+    ]
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "commands": commands, "runner": list(runner),
+        "env": {**confinement.environment(),
+                "SLACK_TOKEN": "xoxb-test-granted-value",
+                "OTHER_TOKEN": "other-should-be-dropped"}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    output = results[0]["stdout"]
+    assert "xoxb-test-granted-value" in output, f"granted secret not delivered: {output}"
+    assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:
@@ -815,6 +853,166 @@ def test_a_reach_goes_back_to_the_builder_as_a_fix_up(tmp_path, monkeypatch):
     action, detail = create_ops.smoke_failure(ctx, reached.value)
     assert action == "repair" and "/tmp/x" in detail
     assert recorded[0]["status"] == "code_failure"
+
+
+def test_python3_c_outside_run_names_command_and_path_in_sendback(tmp_path, monkeypatch):
+    """RF-gap #1: a fixture package runs python3 -c against an outside path; the
+    send-back must name the exact command and path, and say how to fix it."""
+    from refactory_dsh import authoring_evidence
+
+    recorded = []
+    monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: recorded.append(entry))
+    ctx = nn.RunContext(tmp_path / "create-run", facts={"name": "pkg"})
+    run = _run_folder(ctx.workdir / "smoke" / "abc")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "python3 -c 'import json; print(json.dumps({\"ok\": True}))' > /tmp/result.txt"},
+               "cwd": str(run)})
+    with pytest.raises(reach_scan.ReachedOutside) as reached:
+        create_ops._check_reach(ctx, "smoke.json", run, identifier="pkg/m")
+    detail = str(reached.value)
+    assert "python3 -c" in detail
+    assert "/tmp/result.txt" in detail
+    assert "subprocess" in detail.lower() and "cwd" in detail.lower()
+    action, repair_detail = create_ops.smoke_failure(ctx, reached.value)
+    assert action == "repair"
+    assert "cwd" in repair_detail.lower()
+
+
+def test_builder_prompt_includes_subprocess_cwd_rule():
+    """The emit prompt tells the builder to run subprocesses with cwd inside the run."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "subprocess.run" in BUILT_TOOL_RULES
+    assert "cwd" in BUILT_TOOL_RULES
+    assert "ctx.workdir" in BUILT_TOOL_RULES
+
+
+def test_write_content_with_dotdot_is_not_a_finding(tmp_path):
+    """A write whose content contains '..' (e.g. sys.path.insert or 'from .. import')
+    inside a case folder nested in a build run must not be flagged. The scan should only
+    check path-naming arguments, not file content."""
+    build_run = _run_folder(tmp_path / "runs" / "build")
+    case_run = _run_folder(build_run / "smoke-adversarial" / "case1")
+    _log(case_run,
+         {"tool": "write", "arguments": {
+             "file_path": str(case_run / "check.py"),
+             "content": ('import sys, os\n'
+                         'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n'
+                         'from .. import utils\n')},
+          "cwd": str(case_run)},
+         {"tool": "edit", "arguments": {
+             "file_path": str(case_run / "helper.py"),
+             "old_string": "import x",
+             "new_string": ('import sys, os\n'
+                            'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')},
+          "cwd": str(case_run)})
+    found = reach_scan.findings(case_run)
+    assert found == [], f"file content with '..' should not be a finding, got: {found}"
+
+
+def test_bash_command_climbing_into_another_run_is_still_a_finding(tmp_path):
+    """A bash command that climbs into another run IS a finding — the fix only
+    exempts content, not commands."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": f"cat ../other/facts.json"},
+          "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("reaches" in f for f in found), f"climbing bash command should be a finding, got: {found}"
+
+
+def test_write_file_path_climbing_is_still_a_finding(tmp_path):
+    """A write whose file_path climbs into another run IS a finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _log(run,
+         {"tool": "write", "arguments": {
+             "file_path": str(other / "stolen.py"),
+             "content": "harmless content"},
+          "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("writes outside the run folder" in f for f in found), (
+        f"write to another run's file_path should be a finding, got: {found}")
+
+
+def test_content_scan_mutation(tmp_path):
+    """Mutation: if we scan content again (revert to _strings(args)), the write-with-dotdot
+    test fails — the '..' in content would be flagged as reaching into the build run."""
+    build_run = _run_folder(tmp_path / "runs" / "build")
+    case_run = _run_folder(build_run / "smoke-adversarial" / "case1")
+    _log(case_run,
+         {"tool": "write", "arguments": {
+             "file_path": str(case_run / "check.py"),
+             "content": ('import sys, os\n'
+                         'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')},
+          "cwd": str(case_run)})
+    found_fixed = reach_scan.findings(case_run)
+    assert found_fixed == [], "fixed code should produce no finding"
+
+    # Simulate the old behavior: scan ALL strings including content.
+    from refactory_dsh.reach_scan import _strings
+    args = {"file_path": str(case_run / "check.py"),
+            "content": ('import sys, os\n'
+                        'sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))\n')}
+    all_texts = _strings(args)
+    climbs = [text for text in all_texts if reach_scan._CLIMBS.search(text)]
+    assert climbs, "the old _strings(args) DOES find '..' in content — mutation confirmed"
+
+
+# ── /tmp writes: blocked by confinement vs. real escape ──────────────────────
+
+def _confine_with_shield(run: Path, shield_method: str) -> None:
+    """Write a confine.json with the given shield method."""
+    record = run / run_confine.RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"schema_version": 1, "package": "pkg", "by": "origin",
+                                  "run": str(run), "allow": [], "shield": shield_method}) + "\n")
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_tmp_write_is_a_note_not_a_finding_under_blocking_confinement(tmp_path, shield_method):
+    """Under bwrap, landlock-restrict and seal, a /tmp write attempt is blocked by
+    confinement. reach_scan reports it as a note, not a finding.
+
+    Mutation: remove _TMP_BLOCKED_SHIELDS check → /tmp writes become findings again."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "echo x > /tmp/test_conftest.py"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert not found, f"should be no findings under {shield_method}, got: {found}"
+    assert notes and "/tmp" in notes[0] and "blocked" in notes[0]
+
+
+def test_tmp_write_is_still_a_finding_without_confinement(tmp_path):
+    """Without confinement (or under Seatbelt), /tmp writes are real escapes.
+
+    Mutation: always treat /tmp writes as notes → this test fails."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": "echo x > /tmp/leak.py"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found and "/tmp" in found[0], f"should be a finding without confinement, got: {found}"
+    assert not notes
+
+
+def test_another_runs_read_is_still_a_finding_under_confinement(tmp_path):
+    """Shell reads of another run succeed even under Landlock (--ro grants).
+    Those stay findings regardless of confinement.
+
+    Mutation: suppress all findings under blocking shields → this test fails."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _confine_with_shield(run, "landlock-restrict")
+    _log(run, {"tool": "bash",
+               "arguments": {"command": f"cat {other}/facts.json"},
+               "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found and "another run" in found[0], f"read of another run must stay a finding: {found}"
+    assert not notes
 
 
 # ── the writing probe, through the package check ──────────────────────────────
@@ -890,7 +1088,7 @@ _RUNNER_README = """\
 Run a check script on a folder.
 
 ## Usage
-Run `refactory ceo {name}/runner --knob target=<folder> --knob script=<check.py>`.
+Run `refactory run {name}/runner --knob target=<folder> --knob script=<check.py>`.
 
 ## Outputs
 Produces report.json with the number of files and the script's output.
@@ -940,21 +1138,20 @@ def inputs(tmp_path) -> tuple[Path, Path]:
     return folder, script
 
 
-def test_a_route_around_inputs_to_the_persons_folder_goes_back(tmp_path, project, inputs,
-                                                               monkeypatch):
+def test_a_route_around_inputs_falls_back_to_working_copy(tmp_path, project, inputs,
+                                                          monkeypatch):
+    """run_inputs.original() returns None in a smoke (the protected copy is internal),
+    so a mode that tries to bypass ctx.knob() via original() falls back to the working
+    copy. The probe passes because the script runs on the working copy, not on
+    input-copies/ or the person's folder."""
     folder, script = inputs
     before = sorted(p.name for p in folder.iterdir())
     ctx = _check_run(tmp_path, monkeypatch, _AROUND_INPUTS, script=script, folder=folder)
     result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.payload["stage"] == "probe", result.stdout
-    assert "protected copy of the person's input" in result.stdout
+    assert result.ok, result.stdout
     probe = ctx.read_json(input_probe.RECEIPT)
-    assert probe["status"] == "finding" and probe["scripts"] == {"script": str(script.resolve())}
-    # The person's folder and script are as they were; the probe ran the real script after.
+    assert probe["status"] == "pass"
     assert sorted(p.name for p in folder.iterdir()) == before
-    assert script.read_text() == "import sys\nprint('read', sys.argv[1])\n"
-    # The smoke alone could not tell: the sample script only reads.
-    assert ctx.read_json("smoke.json")["status"] == "pass"
 
 
 def test_d1s_writing_script_now_writes_only_the_runs_copy_and_still_goes_back(
@@ -1017,11 +1214,14 @@ def test_the_probe_writes_only_inside_its_run_and_records_the_rest(tmp_path, mon
         assert done.returncode == 0 and done.stdout.strip() == f"ran {folder}"
     assert (copy / input_probe.MARKER).exists() and not (outside / input_probe.MARKER).exists()
     found = input_probe.findings(case, scripts_by_knob={"script": original})
-    assert len(found) == 2 and "protected copy" in found[0] and "outside its run" in found[1]
+    assert len(found) == 2 and "PROTECTED COPY" in found[0] and "outside its run" in found[1]
+    assert f"writable copy under {case / 'inputs'}" in found[0], "finding should name the working copy path"
+    assert f"run folder {case}" in found[1], "finding should name the run folder"
     from refactory_dsh import authoring_evidence
 
     monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: None)
-    finding = input_probe.ProbeFinding(found)
+    finding = input_probe.ProbeFinding(found, run_path=str(case))
+    assert str(case) in str(finding), "ProbeFinding should include the run path"
     assert create_ops.smoke_failure(nn.RunContext(tmp_path / "r", facts={"name": "p"}),
                                     finding)[0] == "repair"
 
@@ -1152,9 +1352,9 @@ def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confine
 def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkeypatch, stage, folder):
     """A reach found in one run's folder fails that stage, and only that one: each of the
     four call sites is held, so removing one fails this test."""
-    real = reach_scan.findings
-    monkeypatch.setattr(reach_scan, "findings", lambda run: (
-        ["bash cat /elsewhere reaches it"] if Path(run).parent.name == folder else real(run)))
+    real = reach_scan.scan
+    monkeypatch.setattr(reach_scan, "scan", lambda run: (
+        (["bash cat /elsewhere reaches it"], []) if Path(run).parent.name == folder else real(run)))
     folder_, script = inputs
     ctx = _check_run(tmp_path, monkeypatch, _ON_THE_GIVEN, script=script, folder=folder_)
     result = package_check.check(ctx, attempt="a1")
@@ -1276,6 +1476,161 @@ def test_network_hint_in_fence_config(tmp_path):
     assert config["networkHint"] == ""
 
 
+def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path, monkeypatch):
+    """When Landlock is available but user namespaces are not, shield returns a
+    landlock-restrict runner that stacks a Landlock layer without /tmp. The intersection
+    with DSH's outer layer (which grants /tmp) blocks /tmp writes with EPERM.
+
+    Mutation: remove landlock-restrict fallback → shield returns None."""
+    confinement = _confined(tmp_path)
+    # Force the Landlock path: a launcher exists but no user namespaces.
+    fake_launcher = tmp_path / "landlock-run"
+    fake_launcher.write_text("#!/bin/sh\nexec true\n")
+    fake_launcher.chmod(0o755)
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
+    runner, why = run_confine.shield("landlock", ROOT, confinement, confinement.run)
+    assert runner is not None, "landlock-restrict fallback should return a runner"
+    assert "socket" in why, "reason mentions the socket gap"
+    assert "landlock-restrict" in runner, runner
+    assert str(fake_launcher) in runner
+    # The grants field ($6) must not include credential paths.
+    grants_field = runner[7]  # cover field, 0-indexed after /bin/bash, script, ...
+    assert ".ssh" not in grants_field, "credentials must not appear in grants"
+
+
+def test_deep_credential_paths_excluded_from_grants(tmp_path):
+    """Every CREDENTIALS entry with a slash is excluded from grants even when it
+    sits deeper than one level below HOME. A sibling file stays readable.
+
+    Mutation: remove the ancestor recursion in _grant_dir_entries →
+    .config/git is granted whole, exposing .config/git/credentials."""
+    home = tmp_path / "fakehome"
+    home.mkdir()
+    deep_creds = [c for c in run_confine.CREDENTIALS if "/" in c]
+    for cred in deep_creds:
+        (home / cred).parent.mkdir(parents=True, exist_ok=True)
+        (home / cred).write_text("secret\n")
+    (home / ".config" / "git" / "config").write_text("[user]\n")
+    (home / ".cache" / "huggingface" / "model.bin").write_text("data\n")
+    (home / ".local" / "share" / "icons").mkdir(parents=True, exist_ok=True)
+    (home / ".local" / "share" / "icons" / "app.png").write_text("img\n")
+
+    cred_set = set(run_confine.CREDENTIALS)
+    grants: list[str] = []
+    for entry in sorted(home.iterdir()):
+        rel = str(entry.relative_to(home))
+        if rel in cred_set:
+            continue
+        if entry.is_dir() and any(c.split("/", 1)[0] == rel for c in cred_set if "/" in c):
+            run_confine._grant_dir_entries(entry, home, cred_set, grants)
+        else:
+            grants.append(str(entry))
+
+    grants_text = "\n".join(grants)
+    for cred in deep_creds:
+        cred_path = str(home / cred)
+        assert cred_path not in grants, f"credential {cred} leaked into grants"
+        parent = str((home / cred).parent)
+        assert parent not in grants, f"ancestor {parent} of {cred} granted whole"
+    assert str(home / ".config" / "git" / "config") in grants, "sibling .config/git/config missing"
+    assert str(home / ".cache" / "huggingface" / "model.bin") in grants, "sibling model.bin missing"
+    assert str(home / ".local" / "share" / "icons") in grants, "sibling icons dir missing"
+
+
+def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsys):
+    """With the landlock-restrict fallback, apply() sets confine=True (not False as before),
+    so DSH's workspace-write policy and the run fence remain active.
+
+    Mutation: remove fallback → confine=False, warning emitted."""
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_launcher = tmp_path / "landlock-run"
+    fake_launcher.write_text("#!/bin/sh\nexec true\n")
+    fake_launcher.chmod(0o755)
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.confine is True, "landlock-restrict should keep confinement active"
+    assert call.runner is not None, "runner should be set"
+    err = capsys.readouterr().err
+    assert "can't confine" not in err
+    assert "socket" in err, "warning about sockets should be printed"
+    record = json.loads((confinement.run / run_confine.RECORD).read_text())
+    assert "restricted" in record, "RECORD should note the restriction"
+
+
+@needs_node
+def test_confined_command_on_landlock_restrict_arm(tmp_path, monkeypatch, capsys):
+    """The landlock-restrict arm blocks /tmp writes (Landlock layer intersection),
+    hides credential files (not in the per-entry grants), and surfaces a warning
+    about unix sockets not being covered.
+
+    Mutation: remove landlock-restrict fallback → shield returns None, confine=False;
+    remove credential exclusion from grants → credentials readable;
+    remove warning surfacing in apply → no stderr about sockets."""
+    import pwd
+
+    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    confinement = run_confine.find(run)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"},
+                             runtime_root=ROOT, workdir=run, cwd=None,
+                             confine=False, env=None)
+    if not call.confine or call.runner is None:
+        pytest.skip("landlock-restrict not available on this machine")
+    err = capsys.readouterr().err
+    assert "socket" in err, "warning about sockets must be printed"
+
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    cred_target = None
+    for cred in run_confine.CREDENTIALS:
+        p = real_home / cred
+        if p.is_file():
+            cred_target = str(p)
+            break
+        if p.is_dir():
+            for f in sorted(p.iterdir()):
+                if f.is_file():
+                    cred_target = str(f)
+                    break
+            if cred_target:
+                break
+
+    shared = Path("/tmp") / f"refactory-restrict-test-{uuid.uuid4().hex}"
+    commands = [
+        f"echo x > {shared}",
+        'echo x > "$TMPDIR/ok.txt"',
+    ]
+    if cred_target:
+        commands.append(f"cat {cred_target} 2>&1")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "run": str(run), "runner": list(call.runner),
+        "env": confinement.environment(), "commands": commands}))
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"),
+                               str(ROOT), str(request), "provider"],
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stderr[-3000:]
+        results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+        assert results[0]["status"] != 0, f"/tmp write should fail: {results[0]}"
+        assert not shared.exists(), "/tmp was not written"
+        assert results[1]["status"] == 0, f"TMPDIR should work: {results[1]}"
+        if cred_target:
+            out = results[2]["stdout"] + results[2]["stderr"]
+            assert "Permission denied" in out or results[2]["status"] != 0, \
+                f"credential {cred_target} should be blocked: {out}"
+    finally:
+        shared.unlink(missing_ok=True)
+
+
 def test_create_self_check_completes_without_sandbox(tmp_path, project, monkeypatch, capsys):
     """Item 1: create's own smoke (sandbox.smoke) completes when nothing can confine.
 
@@ -1307,3 +1662,136 @@ def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monk
     monkeypatch.setattr("refactory_dsh.trust.is_trusted", lambda p: True)
     result = paths.trusted_project()
     assert result is None, f"checkout should not be returned as a trusted project, got {result}"
+
+
+# ── user-created package confinement on both runtimes ────────────────────────
+
+@needs_node
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_user_package_agent_with_tools_is_confined_on_each_runtime(runtime, project, tmp_path,
+                                                                   monkeypatch, request_cleanup):
+    """An agent with tools and no workspace in a user-created package
+    (refactory_packages.<name>, as create produces) is confined: out-of-run writes
+    refused, in-run writes succeed, on both the spine and the walker.
+
+    Mutation: without mark_run the runner and fence are absent."""
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    suffix = uuid.uuid4().hex[:8]
+    mode_cls = _package(project, f"up_{suffix}",
+                        {"run_id": "r1", "smoke": "passed", "confined": True})
+    run = tmp_path / runtime
+    run.mkdir()
+    assert run_confine.mark_run(run, mode_cls) is True
+
+    # ── runtime patches ──────────────────────────────────────────────────
+    dsh = Recording(tmp_path / f"dsh-{runtime}")
+    (_walker(run, dsh) if runtime == "walker" else _spine(run, tmp_path, dsh))
+    calls = dsh.calls()
+    assert len(calls) == 4, calls
+    for call in calls:
+        rows = _rows(call)
+        policies = [r["config"] for r in rows if r.get("id") == "sandbox-policy"]
+        runners = [r["config"]["runnerCommand"] for r in rows if r.get("id") == "sandbox"]
+        fences = [r["insert"][0] for r in rows if "insert" in r
+                  and r["insert"][0].get("id") == "refactory-run-fence"]
+        assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
+        assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
+        assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
+        assert [f["config"]["run"] for f in fences] == [str(run.resolve())]
+
+    # ── actual writes through the sandbox provider ───────────────────────
+    kind = _runner()
+    if not kind:
+        pytest.skip("nothing on this machine can confine a command")
+    if not os.access("/dev/shm", os.W_OK):
+        pytest.skip("no writable /dev/shm")
+    import tempfile
+    outside = Path(tempfile.mkdtemp(dir="/dev/shm", prefix="refactory-userpkg-"))
+    request_cleanup.append(outside)
+    other = _run_folder(outside / "runs" / "other")
+    confinement = run_confine.find(run)
+    runner, why = run_confine.shield(kind, ROOT, confinement, run)
+    if runner is None:
+        pytest.skip(why)
+    commands = [
+        "echo in-run > answer.txt",
+        f"echo nope > {other}/stolen.txt",
+    ]
+    request = tmp_path / f"request-{runtime}.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands,
+                                   "runner": list(runner), "env": confinement.environment()}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request),
+                           "provider"], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    assert results[0]["status"] == 0 and (run / "answer.txt").is_file(), \
+        f"in-run write should succeed: {results[0]}"
+    assert results[1]["status"] != 0 and not (other / "stolen.txt").exists(), \
+        f"out-of-run write should be refused: {results[1]}"
+
+    # ── mutation: without mark_run, no runner or fence ────────────────────
+    mut_run = tmp_path / f"mut-{runtime}"
+    mut_run.mkdir()
+    dsh2 = Recording(tmp_path / f"dsh-mut-{runtime}")
+    (_walker(mut_run, dsh2) if runtime == "walker" else _spine(mut_run, tmp_path, dsh2))
+    for call in dsh2.calls():
+        rows = _rows(call)
+        assert not any(r.get("id") == "sandbox" for r in rows), "mutation: no runner without mark_run"
+        assert not any("insert" in r and r["insert"][0].get("id") == "refactory-run-fence"
+                       for r in rows), "mutation: no fence without mark_run"
+
+
+# ── cd-then-relative and interpreter inline (w12 bug 1) ────────────────────
+
+
+def test_cd_into_own_subfolder_with_interpreter_inline_is_not_a_finding(tmp_path):
+    """D2 shape: ``cd sub && python3 -c '..with ..inside..'`` inside the run's
+    own tree must not flag the ``..`` as a climb — it is code, not a path."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    sub = run / "workdir"
+    sub.mkdir(parents=True)
+    _log(run, {"tool": "bash",
+               "arguments": {"command":
+                   f"cd {sub} && python3 -c 'import os; os.path.join(\"..\", \"x\")'"},
+               "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert found == [], f"interpreter inline '..' should not be a finding, got: {found}"
+
+
+def test_cd_into_run_then_climb_to_another_run_is_a_finding(tmp_path):
+    """``cd`` into a subfolder, then ``../../other/facts.json`` — the effective
+    cwd after ``cd`` must be tracked so the relative climb resolves into the
+    other run's folder."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    sub = run / "deep"
+    sub.mkdir(parents=True)
+    _log(run, {"tool": "bash",
+               "arguments": {"command":
+                   f"cd {sub} && cat ../../other/facts.json"},
+               "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("another run" in f for f in found), (
+        f"climb after cd should land in another run, got: {found}")
+
+
+def test_cd_interpreter_mutation(tmp_path):
+    """Mutation: reverting _strip_interpreter_code makes the D2-shape test fail;
+    reverting _effective_cwd makes the cd-then-climb test miss the finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    sub = run / "workdir"
+    sub.mkdir(parents=True)
+    cmd = f"cd {sub} && python3 -c 'import os; os.path.join(\"..\", \"x\")'"
+    stripped = reach_scan._strip_interpreter_code(cmd)
+    assert ".." not in stripped, "stripping must remove the interpreter code"
+    raw_climbs = reach_scan._CLIMBS.findall(cmd)
+    assert raw_climbs, "without stripping, the raw command DOES match '..'"
+
+    deep = run / "deep"
+    deep.mkdir(parents=True)
+    cmd2 = f"cd {deep} && cat ../../other/facts.json"
+    ecwd = reach_scan._effective_cwd(cmd2, run)
+    assert ecwd == deep.resolve(), "effective_cwd must follow the cd"
+    resolved_naive = reach_scan._resolved(str(run / "../../other/facts.json"))
+    resolved_cd = reach_scan._resolved(str(ecwd / "../../other/facts.json"))
+    assert resolved_naive != resolved_cd, "cd changes where the climb lands"

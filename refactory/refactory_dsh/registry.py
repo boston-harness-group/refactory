@@ -16,7 +16,7 @@ from typing import Any
 import structlog
 
 from refactory_dsh.nn.package import Package, PackageError, mode_id, split
-from refactory_dsh.paths import project_for_nodes, project_root
+from refactory_dsh.paths import person_project, project_for_nodes, project_root
 
 log = structlog.get_logger()
 
@@ -96,6 +96,26 @@ def install_workspace(project: Path, *, project_override: Path | None = None) ->
             importlib.invalidate_caches()
             return override_root
     return root
+
+
+def uninstall_workspace(project: Path, *, project_override: Path | None = None) -> None:
+    """Remove workspace paths added by `install_workspace` from `refactory_packages.__path__`.
+
+    A project that extends the distribution's path must undo it when the project
+    is closed, so a later import scan of the distribution does not walk into a
+    directory that belongs to a finished run.
+    """
+    import refactory_packages
+
+    for p in (project, project_override):
+        if p is None:
+            continue
+        resolved = str(workspace_root(p).resolve())
+        try:
+            refactory_packages.__path__.remove(resolved)
+        except ValueError:
+            pass
+    importlib.invalidate_caches()
 
 
 def _after_installed(distribution: Any) -> int:
@@ -211,14 +231,25 @@ def _declared_import_hint(name: str, project: Path | None, exc: ImportError) -> 
     missing = getattr(exc, "name", None) or ""
     if not isinstance(exc, ModuleNotFoundError) or not missing:
         return ""
+    if _is_own_or_stdlib(missing, name):
+        return ""
     for root in ([workspace_root(project)] if project is not None else []) + [packages_root()]:
         if package_env.requirements_file(root / name) is not None:
-            # A module's name need not be its distribution's (sklearn, scikit-learn): say
-            # it of any missing module of a package that declares libraries.
             return (f" (if {missing!r} is one of the package's own libraries, from its "
                     f"{package_env.REQUIREMENTS}: import it in the steps that use it, "
                     "never in mode.py or __init__.py, which refactory reads itself)")
-    return ""
+    return (f". {missing!r} is not installed for this package; declare it in "
+            f"`{name}/{package_env.REQUIREMENTS}` (pip format, e.g. `numpy>=1.26`). "
+            "Refactory builds the package's own environment from that file before the check")
+
+
+def _is_own_or_stdlib(module: str, package: str) -> bool:
+    """True when the missing module is stdlib, refactory itself, or the package."""
+    import sys
+    top = module.split(".")[0]
+    if top in getattr(sys, "stdlib_module_names", ()):
+        return True
+    return top in (package, ROOT_PACKAGE, "refactory_dsh")
 
 
 def _evict_workspace(name: str, project: Path) -> None:
@@ -534,7 +565,31 @@ def render_catalogue(project: Path) -> str:
     return "\n".join(lines) + "\n" if lines else "no packages installed\n"
 
 
-SMOKE_ITEMS = 2
+SMOKE_ITEMS = 3
+
+
+def _smoke_receipt(name: str, project: Path | None = None) -> dict[str, Any]:
+    """The internal smoke's receipt from ``.origin.json``, recorded at delivery."""
+    path = _origin_file(name, project)
+    if path is None:
+        return {}
+    try:
+        origin = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return {}
+    return origin.get("smoke_receipt") or {} if isinstance(origin, dict) else {}
+
+
+def _mode_smoke_items(mode: Any, receipt: dict[str, Any] | None = None) -> int:
+    """The item count the internal smoke used, from the recorded receipt when present,
+    else the mode's declared ``smoke_items`` knob, else the module default."""
+    if receipt and receipt.get("smoke_items") is not None:
+        return int(receipt["smoke_items"])
+    knobs = (mode.state_dict().get("knobs") or {})
+    entry = knobs.get("smoke_items")
+    if isinstance(entry, dict) and "value" in entry:
+        return int(entry["value"])
+    return SMOKE_ITEMS
 
 
 def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = None) -> dict[str, Any]:
@@ -545,8 +600,12 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     caller already settled its route; otherwise one is built on the stored choice.
 
     When ``model`` is true, :func:`~refactory_dsh.sandbox.smoke_sample` limits each
-    data node to :data:`SMOKE_ITEMS` items so the smoke checks the package works
-    without running the whole dataset.
+    data node to the mode's ``smoke_items`` knob value so the smoke checks the
+    package works without running the whole dataset.
+
+    When the package's ``.origin.json`` carries a ``smoke_receipt`` (recorded at
+    delivery), the external smoke reuses the internal smoke's item count and split
+    parameters so the two exercise exactly the same items.
     """
     import sys
     import tempfile
@@ -560,8 +619,14 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
 
         client = DshModelClient()
 
+    receipt = _smoke_receipt(package.name, Path(project))
+    split = receipt.get("split") or {}
+    holdout = split.get("holdout") if split else None
+    parts_manifest = split.get("parts_manifest") if split else None
+
     on_item = None
     sample: dict[str, Any] = {}
+    item_scores: dict[str, float] = {}
     if model:
         route = client.route() if callable(getattr(client, "route", None)) else {}
         provider = route.get("provider", "")
@@ -576,21 +641,36 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
             elif event == "finish":
                 ok = kw.get("ok", True)
                 tag = "ok" if ok else "failed"
-                print(f"  item {index + 1}/{total} ({item_id}) {tag}",
+                score = kw.get("score")
+                if score is not None:
+                    item_scores[item_id] = score
+                print(f"  item {index + 1}/{total} ({item_id}) {tag}"
+                      + (f" score={score}" if score is not None else ""),
                       file=sys.stderr, flush=True)
 
+    smoke_items = _mode_smoke_items(mode, receipt)
+    no_receipt = not receipt
     with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
-        if model:
+        if model or receipt:
             from refactory_dsh.sandbox import smoke_sample
 
-            sample = smoke_sample(mode, Path(tmp), SMOKE_ITEMS)
+            sample = smoke_sample(mode, Path(tmp), smoke_items,
+                                  holdout=holdout, parts_manifest=parts_manifest)
         result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
+        if result.exit_ok and not item_scores:
+            for record in getattr(result, "item_records", None) or []:
+                if isinstance(record, dict) and record.get("id") and record.get("score") is not None:
+                    item_scores[str(record["id"])] = record["score"]
+            if not item_scores:
+                _collect_item_scores(Path(tmp), item_scores)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
     if result.exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
         root = where(package.name, Path(project))
         if root is not None and (root / ORIGIN).is_file():
             record_smoke(root, SMOKE_PASSED)
+    sampled_ids = sorted({item_id for ids in (sample.get("per_node") or {}).values()
+                          for item_id in ids}) if sample else []
     return {
         "mode": identifier,
         "package": package.name,
@@ -603,7 +683,28 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         "iterations": result.iterations,
         **({"smoke_sample": f"{len(sample.get('items', []))} items (limit {sample['item_limit']})"}
            if sample else {}),
+        **({"item_ids": sampled_ids} if sample and sampled_ids else {}),
+        **({"item_scores": item_scores} if sample and item_scores else {}),
+        **({"note": "no smoke receipt on this package; using default split"}
+           if no_receipt and model else {}),
     }
+
+
+def _collect_item_scores(workdir: Path, item_scores: dict[str, float]) -> None:
+    """Read per-item scores from the run's item_records.json when the on_item callback
+    did not capture them (deterministic runs without a model client)."""
+    path = workdir / "item_records.json"
+    if not path.is_file():
+        return
+    try:
+        records = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(records, list):
+        return
+    for record in records:
+        if isinstance(record, dict) and record.get("id") and record.get("score") is not None:
+            item_scores[str(record["id"])] = record["score"]
 
 
 # ── the lifecycle ──────────────────────────────────────────────────────────
@@ -910,7 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="?", default="list",
     )
     parser.add_argument("target", nargs="?", help="a <package>/<name> mode, or a package")
-    parser.add_argument("--project", default=str(project_root()))
+    parser.add_argument("--project", default=str(person_project()))
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--model", action="store_true",

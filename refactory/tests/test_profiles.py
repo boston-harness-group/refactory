@@ -327,7 +327,7 @@ def test_proposer_uses_shared_budget_and_owned_directory(tmp_path, monkeypatch):
             client = copy.copy(self)
             client._budget = budget
             return client
-        def complete(self, prompt, *, system="", workdir=None):
+        def complete(self, prompt, *, system="", workdir=None, **_kw):
             assert workdir == tmp_path / "proposer"
             self._budget.record_usage("proposal", 3)
             return '{"proposals": []}'

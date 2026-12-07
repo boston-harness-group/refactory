@@ -12,7 +12,7 @@ that is not text stops the run with an error, since the scan could not read it.
 
 From the project folder, or any folder inside it (refactory finds the package in the
 project's `.factory/packages/`):
-`refactory ceo input_report/report --knob target=<folder> --knob pattern=<regex> --knob question=<what to say>`
+`refactory run input_report/report --knob target=<folder> --knob pattern=<regex> --knob question=<what to say>`
 
 - `target`: the folder to read. It is only read: the run works in its own copy.
 - `pattern`: a regular expression for the lines to report, e.g. `TODO`.

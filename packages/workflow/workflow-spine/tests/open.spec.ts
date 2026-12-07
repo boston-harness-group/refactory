@@ -1041,7 +1041,7 @@ describe('run warnings a completed node printed', () => {
 })
 
 describe('run warnings on a configured graph', () => {
-  // `refactory ceo`, live or headless, runs the configured graph: no `wf_open`, and
+  // `refactory run`, live or headless, runs the configured graph: no `wf_open`, and
   // one `wf_next` drains every deterministic node without naming any under `ran`.
   // Its warnings must reach the CEO and the run's final report all the same.
   it('travel on the wf_next view, named by node, while the routine notice stays in the log', async () => {

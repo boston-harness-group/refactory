@@ -7,7 +7,7 @@ design design.md, and the person's approval, the build and the install go as bef
 arms: without a code spec; with one; with one and every send-back a run can take before the
 build (the review's, the person's "document" one, then an approval with a correction); and
 an edit with one. The walker runs each through ``python -m refactory_dsh.create`` (or
-``.edit``); the spine through ``refactory ceo``. Both drive the same scripted agents
+``.edit``); the spine through ``refactory run``. Both drive the same scripted agents
 (`parity_dsh.py`).
 """
 from __future__ import annotations
@@ -127,10 +127,10 @@ def _walker(world: World, arm: dict[str, Any]) -> None:
 
 def _spine(world: World, arm: dict[str, Any]) -> None:
     if arm.get("edit"):
-        argv = [REFACTORY, "ceo", EDIT_BRIEF, "--mode", "edit", "--revise", f"{NAME}/counter",
+        argv = [REFACTORY, "run", EDIT_BRIEF, "--mode", "edit", "--revise", f"{NAME}/counter",
                 "--headless", "--name", NAME, "--workdir", str(world.run), "--omit-steering"]
     else:
-        argv = [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)]
+        argv = [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)]
     done = world.call([*argv, *arm["knobs"]])
     if arm.get("may_halt"):
         status = json.loads((world.run / ".refactory/spine-status.json").read_text())["status"]
@@ -215,7 +215,7 @@ def test_without_the_switch_the_builder_is_told_of_no_spec(worlds, runtime):
     assert "## The code spec" not in _prompts(world, "emit")[0]
     assert not _facts(world).get("codespec_card")
     assert "Code spec" not in str(_facts(world).get("design_card") or "")
-    assert "Do not read `codespec/`" not in _prompts(world, "verifier")[0]
+    assert not _prompts(world, "verifier"), "verifier removed from design mode"
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -230,10 +230,9 @@ def test_with_a_spec_the_card_names_it_and_the_builder_starts_from_it(worlds, ru
     emit = _prompts(world, "emit")[0]
     assert "## The code spec" in emit and "Copy its files into your workspace" in emit
     assert "the design names `modes/counter.py`, which the spec does not draft" in emit
-    # The reviewers are told it is not evidence; the verifier never to read it.
-    for node in ("health_checker", "code_reviewer", "qa_director"):
+    # The reviewers are told it is not evidence.
+    for node in ("code_reviewer", "qa_director"):
         assert "It is neither a requirement nor evidence" in _prompts(world, node)[0], node
-    assert "Do not read `codespec/` either" in _prompts(world, "verifier")[0]
     assert (world.run / CODESPEC / "ops.py").read_text() == FILES["ops.py"]
 
 

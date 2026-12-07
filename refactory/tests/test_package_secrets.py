@@ -669,3 +669,42 @@ def test_secrets_without_network_warns(tmp_path, capsys):
     warning = secrets.check_network(pkg, ("SLACK_TOKEN",))
     assert warning is not None
     assert "NETWORK" in warning
+
+
+# ── expected_unreachable in op execution ──────────────────────────────────
+
+def test_expected_unreachable_for_declared_secret_passes(tmp_path, monkeypatch):
+    """An op that raises Unreachable for a declared secret in dummy mode is treated
+    as ok by the walker's op child, not as an error."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "refactory_packages" / "mypkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.setenv("REFACTORY_SECRETS_DUMMY", "1")
+    exc = Unreachable("SLACK_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is True
+
+
+def test_expected_unreachable_for_undeclared_name_fails(tmp_path, monkeypatch):
+    """An Unreachable for an undeclared secret is not expected, even in dummy mode."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "refactory_packages" / "mypkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.setenv("REFACTORY_SECRETS_DUMMY", "1")
+    exc = Unreachable("OTHER_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is False
+
+
+def test_expected_unreachable_outside_dummy_mode_fails(tmp_path, monkeypatch):
+    """An Unreachable is not expected when dummy mode is off."""
+    from refactory_dsh.outcomes import Unreachable
+    pkg = tmp_path / "refactory_packages" / "mypkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        'PACKAGE = "x"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    monkeypatch.delenv("REFACTORY_SECRETS_DUMMY", raising=False)
+    exc = Unreachable("SLACK_TOKEN")
+    assert secrets.expected_unreachable(exc, pkg) is False

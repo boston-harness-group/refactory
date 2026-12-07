@@ -14,9 +14,9 @@ and documentation identities. These APIs read shipped product docs; no shell,
 source-code search or web access is needed for product discovery.
 
 Create and Edit produce reusable mode packages. Design produces a software
-artifact. Canonical validation precedes QA and final intent review. Fast variants retain
-focused QA and bounded repair. Edit allow_regression skips original execution and
-comparison, while revised validation remains mandatory. Run uses a mode
+artifact. Canonical validation precedes QA and final intent review. Edit
+allow_regression skips original execution and comparison, while revised
+validation remains mandatory. Run uses a mode
 once; Optimize (`start`) searches a scored mode. Read the mode's ports, required
 inputs and user gates before choosing. When a person is present, use `wf_open`
 with the mode, knobs, intent and a fresh absolute workdir. Continue with the

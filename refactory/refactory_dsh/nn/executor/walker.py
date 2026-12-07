@@ -1481,10 +1481,25 @@ class Executor:
         if self.ctx.budget is not None and not callable(getattr(client, "with_budget", None)):
             self.ctx.budget.require_usage_capability(False)
 
+        # A non-workspace agent with tools is confined to the run directory.
+        _confine_to_run = (not tool_policies.no_effect(tool_policy)
+                           and not node.workspace)
+        if _confine_to_run:
+            _run_tmp = Path(self.ctx.workdir) / ".refactory" / "agent" / "tmp"
+            _run_tmp.mkdir(parents=True, exist_ok=True)
+            _run_env: dict[str, str | None] | None = {
+                "TMPDIR": str(_run_tmp), "TMP": str(_run_tmp), "TEMP": str(_run_tmp)}
+        else:
+            _run_env = None
+
         def ask(attempt: Any, sent: str, place: Any) -> str:
             self.model_calls += 1
             if place is None:
-                response = _ask_model(attempt, sent, system=system, workdir=self.ctx.workdir)
+                if _confine_to_run:
+                    response = _ask_model(attempt, sent, system=system, workdir=self.ctx.workdir,
+                                          confine=True, cwd=self.ctx.workdir, env=_run_env)
+                else:
+                    response = _ask_model(attempt, sent, system=system, workdir=self.ctx.workdir)
             else:
                 response = workspaces.ask(place, attempt, sent, workdir=self.ctx.workdir, system=system)
             # Exchange-counting rule: one exchange per completed agent call.
@@ -1533,6 +1548,8 @@ class Executor:
                     # Binary/directory delivery has no textual fact to substitute.
                     pass
             self.ctx.set_fact(node.produces[0], value)
+        if node.kind == "agent" and output:
+            self.ctx._internal_fact(f"{node.id}_reply", output)
 
     def _answered_verdict(self, node: Node) -> str:
         """The verdict for a gate a person or an agent answers.

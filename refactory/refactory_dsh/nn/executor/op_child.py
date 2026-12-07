@@ -86,7 +86,9 @@ def _ensure_forkserver_preload(graph: Graph) -> None:
         _forkserver_ctx.set_forkserver_preload(sorted(_forkserver_modules))
 
 
-def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
+def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path,
+               confine: bool = False, cwd: Path | None = None,
+               env: dict[str, str | None] | None = None) -> str:
     """One completion, telling the client where the node's artifacts belong.
 
     ``workdir`` is not part of the vendored ``ModelClient`` protocol — the optimizer
@@ -95,6 +97,9 @@ def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
     relative paths, and a completion run from the checkout writes a node's artifacts
     into the repository. The reviewing nodes did exactly that, leaving the run's own
     `reviews/` empty while the QA synthesis read nothing.
+
+    ``confine``, ``cwd`` and ``env`` confine a non-workspace agent to the run directory
+    (`workers.permission_patch`).
     """
     import inspect
 
@@ -105,7 +110,28 @@ def _ask_model(model: Any, prompt: str, *, system: str, workdir: Path) -> str:
         parameters = {}
     if "workdir" in parameters:
         kwargs["workdir"] = workdir
+    if confine and "confine" in parameters:
+        kwargs["confine"] = True
+    if cwd is not None and "cwd" in parameters:
+        kwargs["cwd"] = cwd
+    if env is not None and "env" in parameters:
+        kwargs["env"] = env
     return str(model.complete(prompt, **kwargs))
+
+
+def _package_root_for(callable_target: str) -> Path | None:
+    """The package root for a callable target like ``refactory_packages.pkg.ops:fn``."""
+    module = callable_target.partition(":")[0] if ":" in callable_target else callable_target.rpartition(".")[0]
+    parts = module.split(".")
+    if len(parts) >= 2 and parts[0] == "refactory_packages":
+        try:
+            pkg = importlib.import_module(f"{parts[0]}.{parts[1]}")
+            init = getattr(pkg, "__file__", None)
+            if init:
+                return Path(init).resolve().parent
+        except Exception:
+            pass
+    return None
 
 
 def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
@@ -209,6 +235,13 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             sys.stdout = _capture_stdout
             try:
                 result = fn(ctx)
+            except BaseException as op_exc:
+                from refactory_dsh.secrets import expected_unreachable
+                _pkg_root = _package_root_for(args_dict.get("callable_target", ""))
+                if expected_unreachable(op_exc, _pkg_root):
+                    result = None
+                else:
+                    raise
             finally:
                 sys.stderr = _old_stderr
                 sys.stdout = _old_stdout

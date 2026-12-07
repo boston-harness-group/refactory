@@ -251,18 +251,6 @@ def test_check_gate_envelope_covers_each_command_phase():
         )
 
 
-def test_focused_check_op_gets_check_envelope():
-    from refactory_dsh.model import NODE_DISPATCH_OVERHEAD_S
-    from refactory_dsh.sandbox import COMMAND_BACKSTOP_S
-
-    timeout = 60
-    state = _check_op_state(check_timeout_s=timeout)
-    workflow = lowering.to_workflow(state, name="design_fast")
-    lowered = workflow.nodes["focused_check"]
-    expected = lowering.CHECK_COMMAND_PHASES * COMMAND_BACKSTOP_S + NODE_DISPATCH_OVERHEAD_S
-    assert lowered.command_timeout_s == expected
-    assert lowered.command_timeout_s > timeout
-
 
 def test_fix_pack_check_gate_gets_check_envelope():
     from refactory_dsh.model import NODE_DISPATCH_OVERHEAD_S
@@ -292,7 +280,6 @@ def test_check_timeout_s_out_of_range_is_refused():
 @pytest.mark.parametrize("mode_cls, check_node_id", [
     ("design", "check"),
     ("design", "prepare_check"),
-    ("design_fast", "focused_check"),
     ("make_pass", "check"),
 ])
 def test_real_modes_get_check_envelope(mode_cls, check_node_id):
@@ -303,14 +290,13 @@ def test_real_modes_get_check_envelope(mode_cls, check_node_id):
     the facts or knobs the predicate needs.
     """
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.model import NODE_DISPATCH_OVERHEAD_S
     from refactory_dsh.sandbox import COMMAND_BACKSTOP_S
     from refactory_packages.fix_pack.mode import MakePass  # noqa: F811
 
     expected = lowering.CHECK_COMMAND_PHASES * COMMAND_BACKSTOP_S + NODE_DISPATCH_OVERHEAD_S
 
-    classes = {"design": DesignMode, "design_fast": DesignFastMode, "make_pass": MakePass}
+    classes = {"design": DesignMode, "make_pass": MakePass}
     mode = classes[mode_cls]()
     state = mode.state_dict()
     workflow = lowering.to_workflow(state, name=mode_cls)
@@ -331,7 +317,7 @@ def test_real_modes_get_check_envelope(mode_cls, check_node_id):
 def test_op_without_check_produces_keeps_default_timeout():
     """An op without CHECK_PRODUCES gets the default timeout, not the check envelope."""
     graph = Graph()
-    graph.add(Node("work", "op", call="refactory_dsh.fast_ops:focused_check",
+    graph.add(Node("work", "op", call="refactory_dsh.create_ops:report_created",
                     produces=("focused_check", "output_path"),
                     writes=("focused-check.json",)))
     state = {
@@ -609,7 +595,7 @@ def test_fork_branch_prompt_reading_a_siblings_fact_refused(nested):
 def test_design_lowers_the_sizer_and_widening():
     """The change sizer, its fork and the widening gate lower for the spine as the walker runs
     them: an optional sizer with no tool policy or retry, ops with no required reads, and a
-    gate whose one reloop goes back to research_director."""
+    gate whose one reloop goes back to prepare_research."""
     from refactory_dsh.design import DesignMode
     from refactory_dsh.ir import GateNode
 
@@ -621,7 +607,7 @@ def test_design_lowers_the_sizer_and_widening():
     assert widen.max_iterations == 1
     assert state["graph"]["nodes"]["widen_research"]["on_exhausted"] == "continue"
     assert {(e.target, e.condition) for e in workflow.edges if e.source == "widen_research"} == {
-        ("research_director", "reloop"), ("pitfalls_researcher", "proceed")}
+        ("prepare_research", "reloop"), ("route_strategy", "proceed")}
     sizer = workflow.nodes["size_change"]
     assert sizer.tool_policy is None and sizer.retry is None and sizer.timeout == 600
     declared = lowering.node_declarations(state)

@@ -647,13 +647,42 @@ def test_step_tokens_sums_workers_by_node_id(tmp_path):
         'worker_id': 'w3', 'node_id': 'strategy',
         'usage': {'status': 'measured', 'tokens': 2000},
     }))
-    spine = {'status': 'executing', 'nodes': ['design_doc'],
+    spine = {'status': 'executing', 'nodes': ['design'],
              'completed': ['research_director', 'strategy']}
     (directory / 'spine-status.json').write_text(json.dumps(spine))
     authoring = console._authoring(tmp_path, spine)
     assert authoring['step_tokens']['research_director'] == 10000
     assert authoring['step_tokens']['strategy'] == 2000
     assert authoring['total_tokens'] == 12000
+
+
+def test_step_token_breakdown_records_cache_split(tmp_path):
+    """Worker receipts with breakdown fields sum per node."""
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'research_director',
+        'usage': {'status': 'measured', 'tokens': 6000,
+                  'input_tokens': 3000, 'output_tokens': 1000,
+                  'cache_read_tokens': 1500, 'cache_write_tokens': 500},
+    }))
+    (workers_dir / 'w2.json').write_text(json.dumps({
+        'worker_id': 'w2', 'node_id': 'research_director',
+        'usage': {'status': 'measured', 'tokens': 4000,
+                  'input_tokens': 2000, 'output_tokens': 800,
+                  'cache_read_tokens': 1000, 'cache_write_tokens': 200},
+    }))
+    spine = {'status': 'executing', 'nodes': ['design'],
+             'completed': ['research_director']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    authoring = console._authoring(tmp_path, spine)
+    bd = authoring['step_token_breakdown']['research_director']
+    assert bd['input_tokens'] == 5000
+    assert bd['output_tokens'] == 1800
+    assert bd['cache_read_tokens'] == 2500
+    assert bd['cache_write_tokens'] == 700
 
 
 def test_step_tokens_is_none_when_no_workers(tmp_path):
@@ -1522,3 +1551,166 @@ def test_a_trailing_partial_write_costs_one_publish_then_nothing(tmp_path, monke
         handle.write(b'"}\n')
     assert live.summary(tmp_path)['total'] == 2
     assert live.events(tmp_path)[1] == 2
+
+
+# ── Issue 2: status Next equals what resume would accept ──────────────────
+
+
+def _spine_run(tmp_path, *, status='halted', owner_pid=99999999, pending=False, fingerprints=None):
+    """Set up a spine run directory at the given status with a dead owner."""
+    d = tmp_path / '.refactory'
+    d.mkdir(exist_ok=True)
+    (d / 'spine-status.json').write_text(json.dumps({'status': status, 'nodes': []}))
+    checkpoint = {'status': status, 'owner_pid': owner_pid,
+                  'run_id': str(tmp_path.resolve()), 'graph': {'name': 'demo-run'},
+                  'file_fingerprints': fingerprints or {}}
+    (d / 'spine-checkpoint.json').write_text(json.dumps(checkpoint))
+    if pending:
+        p = d / 'agent-delivery/pending'
+        p.mkdir(parents=True, exist_ok=True)
+        (p / 'worker.json').write_text('{}')
+    return tmp_path
+
+
+def test_status_next_says_acknowledge_when_worker_outcome_is_unknown(tmp_path):
+    root = _spine_run(tmp_path, status='ready', pending=True)
+    payload = console.status(root)
+    assert payload['state'] == 'died'
+    payload['text'] = readable.format_status(payload)
+    assert 'acknowledge' in payload['text']
+
+
+def test_status_next_says_acknowledge_for_executing_checkpoint(tmp_path):
+    root = _spine_run(tmp_path, status='executing')
+    payload = console.status(root)
+    assert payload['state'] == 'died'
+    payload['text'] = readable.format_status(payload)
+    assert 'Next: refactory graph-control acknowledge' in payload['text']
+
+
+def test_status_next_says_plain_resume_for_ready_checkpoint(tmp_path):
+    root = _spine_run(tmp_path, status='ready')
+    payload = console.status(root)
+    assert payload['state'] == 'died'
+    payload['text'] = readable.format_status(payload)
+    assert f'Next: refactory graph-control resume --run {root.resolve()}' in payload['text']
+    assert 'acknowledge' not in payload['text']
+
+
+def test_status_next_matches_what_resume_accepts(tmp_path):
+    """The Next command uses the same preconditions as resume; they never disagree."""
+    from refactory_dsh import recovery
+
+    root = _spine_run(tmp_path, status='ready', pending=True)
+    payload = console.status(root)
+    assert payload['state'] == 'died'
+    payload['text'] = readable.format_status(payload)
+    next_line = [line for line in payload['text'].splitlines() if line.startswith('Next:')][0]
+    next_cmd = next_line.split('Next: ', 1)[1].strip()
+    assert 'acknowledge' in next_cmd, 'pending markers take priority'
+    with pytest.raises(ValueError, match='dispatched worker outcome is unknown'):
+        recovery.prepare(root.resolve(), 'demo-run')
+
+
+# ── Issue 1: resume follows the run in the foreground ─────────────────────
+
+
+def test_started_owner_detects_pid_in_payload():
+    from refactory_dsh.console import _started_owner
+    assert _started_owner({'pid': 42}) is True
+    assert _started_owner({'owner': {'pid': 42}}) is True
+    assert _started_owner({'status': 'queued'}) is False
+    assert _started_owner(None) is False
+
+
+def test_follow_resumed_run_returns_on_terminal_status(tmp_path):
+    """_follow_resumed_run exits when the spine reaches a terminal status."""
+    from refactory_dsh.console import _follow_resumed_run
+
+    d = tmp_path / '.refactory'
+    d.mkdir()
+    (d / 'spine-status.json').write_text(json.dumps({'status': 'done'}))
+    _follow_resumed_run(tmp_path)
+
+
+def test_graph_control_resume_follows_run(monkeypatch, tmp_path, capsys):
+    """graph-control resume prints the payload then follows the run."""
+    from refactory_dsh import recovery
+
+    d = tmp_path / '.refactory'
+    d.mkdir()
+    (d / 'run-config.json').write_text(json.dumps({'mode': 'demo/run', 'project': str(tmp_path)}))
+    (d / 'invocation.json').write_text(json.dumps({'id': 'inv1'}))
+    (d / 'spine-checkpoint.json').write_text(json.dumps({'status': 'halted'}))
+    (d / 'spine-status.json').write_text(json.dumps({'status': 'done'}))
+    monkeypatch.setattr(recovery, 'prepare', lambda *a, **k: None)
+    monkeypatch.setattr('subprocess.Popen', lambda *a, **k: SimpleNamespace(pid=4242))
+    code = console.main(['graph-control', 'resume', '--run', str(tmp_path)])
+    assert code == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert payload.get('pid') == 4242 or payload.get('owner', {}).get('pid') == 4242
+
+
+# ── w12 bug 4: write_token_summary persists breakdown ──────────────────────
+
+
+def test_write_token_summary_persists_breakdown(tmp_path):
+    """write_token_summary writes step_tokens and step_token_breakdown to
+    run-summary.json, merging with existing content."""
+    from refactory_dsh.interactive import _write_token_summary as write_token_summary
+    from refactory_dsh.workers import RUN_SUMMARY
+
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'research',
+        'usage': {'status': 'measured', 'tokens': 5000,
+                  'input_tokens': 2500, 'output_tokens': 1000,
+                  'cache_read_tokens': 1000, 'cache_write_tokens': 500},
+    }))
+    spine = {'status': 'done', 'completed': ['research']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    summary_path = tmp_path / RUN_SUMMARY
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps({"existing_key": "kept"}) + "\n")
+    write_token_summary(tmp_path)
+    result = json.loads(summary_path.read_text())
+    assert result["existing_key"] == "kept"
+    assert result["step_tokens"]["research"] == 5000
+    assert result["step_token_breakdown"]["research"]["input_tokens"] == 2500
+    assert result["total_tokens"] == 5000
+
+
+def test_write_token_summary_noop_without_workers(tmp_path):
+    """No workers → write_token_summary does not create run-summary.json."""
+    from refactory_dsh.interactive import _write_token_summary as write_token_summary
+    from refactory_dsh.workers import RUN_SUMMARY
+
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    spine = {'status': 'done', 'completed': []}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    write_token_summary(tmp_path)
+    assert not (tmp_path / RUN_SUMMARY).exists()
+
+
+def test_write_token_summary_mutation(tmp_path):
+    """Mutation: removing write_token_summary call leaves run-summary.json without
+    step_tokens — the data exists in _authoring but is never persisted."""
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'step_a',
+        'usage': {'status': 'measured', 'tokens': 3000},
+    }))
+    spine = {'status': 'done', 'completed': ['step_a']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    authoring = console._authoring(tmp_path, spine)
+    assert authoring['step_tokens']['step_a'] == 3000, "data IS in _authoring"
+    assert not (tmp_path / '.refactory' / 'run-summary.json').exists(), (
+        "without write_token_summary the data is not persisted")

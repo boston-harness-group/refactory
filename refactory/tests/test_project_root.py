@@ -49,11 +49,16 @@ def test_every_cli_defaults_to_the_same_project(module):
     match = (re.search(r'"--project",\s*default=(.+)$', source, re.MULTILINE)
              or re.search(r'set_defaults\(project=(.+)$', source, re.MULTILINE))
     assert match is not None, f"{module} declares no --project default"
-    # `project_root` rather than the exact call form: what matters is that the
-    # default is derived from the shared root and not from the working directory.
-    assert "project_root" in match.group(1), (
-        f"{module} defaults --project to {match.group(1).strip()}, which is not the "
-        "shared project_root(); the workspace would depend on the working directory"
+    # The default must resolve through the shared root, not through an arbitrary cwd.
+    # `person_project` (used by the registry, the person-facing entry point) is
+    # acceptable: it checks REFACTORY_PROJECT first, then the trusted project, then
+    # REPO_ROOT — the same chain `list` and `ceo` use. `project_root` is the
+    # non-person variant (the loop, node commands).
+    default = match.group(1).strip()
+    assert "project_root" in default or "person_project" in default, (
+        f"{module} defaults --project to {default}, which is not derived from "
+        "project_root() or person_project(); the workspace would depend on the "
+        "working directory"
     )
 
 

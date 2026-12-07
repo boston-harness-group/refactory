@@ -354,6 +354,150 @@ def test_the_literal_scan_names_case_text_the_code_holds_unless_the_brief_does(t
                                        allowed="say when it cannot be reproduced") == []
 
 
+# ── expected answers beside the sample ────────────────────────────────────────────────
+
+
+def test_expected_answers_reach_the_author_when_the_brief_names_them(tmp_path, monkeypatch, stub):
+    """Fix 1: a brief whose sample has answers beside the inputs copies them read-only
+    into the author's workspace, and the case is written (both runtimes)."""
+    # A sample folder: inputs/ and answers.csv beside it, the brief names answers.csv.
+    sample_dir = tmp_path / "fixtures" / "sample"
+    _folder(sample_dir / "inputs", CALLS)
+    (sample_dir / "answers.csv").write_text("file,expected\napp.py,call_new\n")
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    answer_case = {
+        **case_files("check-answers", ALIASED, ALIASED_DONE),
+        "cases/check-answers/case.json": json.dumps({
+            "id": "check-answers", "output": "changes_code", "family": "expected_answer",
+            "brief_quote": "every call is migrated, verified against answers.csv",
+            "form": "the unchanged sample with the brief's answers",
+            "knobs": {"repo": "input/repo"}, "subject": "patched_input",
+            "validate": [{"subject": "input/repo", "expect": "fail"},
+                         {"subject": "refs/expected/repo", "expect": "pass"}]}),
+    }
+    stub.write_text(json.dumps([answer_case]))
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": "pkg"},
+                        knobs={"sample_knobs": json.dumps([f"repo={sample_dir / 'inputs'}"])})
+    ctx.write_json("brief.json", {
+        "brief": "migrate every call; the sample is in fixtures/sample: inputs/ has the "
+                 "code and answers.csv has the expected results"})
+    ctx.write_text("design.md", "# Migrate\n\n## Summary\nIt migrates.\n" + SECTION)
+    assert success_author.start(ctx) == {"success_author": "started"}
+    folder = success_author.root(ctx.workdir)
+    assert _wait(folder)["state"] == "done"
+    # The expected answers are in the workspace and the prompt mentions them.
+    assert (folder / "workspace" / "expected_answers" / "answers.csv").is_file()
+    prompt_text = (folder / "stub-0").read_text()
+    assert "expected_answers/answers.csv" in prompt_text
+    assert "expected_answer" in prompt_text
+
+
+def test_no_expected_answers_when_brief_does_not_name_siblings(tmp_path, monkeypatch, stub):
+    """A brief that does not mention any sibling of the sample copies nothing extra."""
+    sample_dir = tmp_path / "fixtures" / "sample"
+    _folder(sample_dir / "inputs", CALLS)
+    (sample_dir / "unmentioned.dat").write_text("data\n")
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    stub.write_text(json.dumps([case_files("a", ALIASED, ALIASED_DONE)]))
+    ctx = nn.RunContext(tmp_path / "run", facts={"name": "pkg"},
+                        knobs={"sample_knobs": json.dumps([f"repo={sample_dir / 'inputs'}"])})
+    ctx.write_json("brief.json", {"brief": "migrate every call"})
+    ctx.write_text("design.md", "# Migrate\n\n## Summary\nIt migrates.\n" + SECTION)
+    assert success_author.start(ctx) == {"success_author": "started"}
+    folder = success_author.root(ctx.workdir)
+    assert _wait(folder)["state"] == "done"
+    assert not (folder / "workspace" / "expected_answers").exists()
+    prompt_text = (folder / "stub-0").read_text()
+    assert "expected_answers" not in prompt_text
+
+
+#: An oracle that also checks for a ``# migrated`` marker the MIGRATOR never adds,
+#: so the case *fails* even when call_old is replaced.  Used to test the fix-up path
+#: for expected-answer cases.
+STRICT_ORACLE = '''\
+import os
+import sys
+
+subject = os.environ["CASE_SUBJECT"]
+app = open(os.path.join(subject, "app.py")).read()
+if "call_old" in app:
+    print("missing: app.py still uses call_old")
+    sys.exit(1)
+if "# migrated" not in app:
+    print("missing: app.py line 1 should have # migrated comment")
+    sys.exit(1)
+sys.exit(0)
+'''
+
+CALLS_MIGRATED = {**CALLS, "app.py": '# migrated\n"""The app."""\nfrom legacy import call_new\n'
+                                      '\n\ndef run():\n    return call_new(2)\n'}
+
+
+def test_expected_answer_miss_is_a_fixup_not_advisory(tmp_path, monkeypatch, stub):
+    """The platform detects the expected-answer case by content (unchanged sample input),
+    not by the author's family label.  A wrong label still binds; the fix-up text carries
+    the oracle's output naming the missing rows."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    ea_files = case_files("ea", CALLS, CALLS_MIGRATED, oracle=STRICT_ORACLE,
+                          form="the unchanged sample")
+    ea_spec = json.loads(ea_files["cases/ea/case.json"])
+    ea_spec["family"] = "contract"
+    ea_files["cases/ea/case.json"] = json.dumps(ea_spec)
+    folder = _authored(ctx, {**ea_files, **case_files("syn", MODULE, MODULE_DONE)})
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    stub.write_text(json.dumps([]))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, "expected-answer miss should be a fix-up, not advisory"
+    receipt = ctx.read_json(success_author.RECEIPT)
+    assert not receipt["advisory"]
+    rows = {row["id"]: row for row in receipt["cases"]}
+    assert rows["ea"]["status"] == "finding"
+    assert rows["syn"]["status"] == "pass"
+    assert "missing" in rows["ea"]["reason"]
+
+
+def test_expected_answer_b_variant_stays_advisory(tmp_path, monkeypatch, stub):
+    """A -b re-instance has modified input (not the unchanged sample), so its finding
+    stays advisory even when expected_answers/ exists."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    folder = _authored(ctx, case_files("ea-b", ALIASED, ALIASED_DONE))
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    stub.write_text(json.dumps([]))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, "a -b variant's finding should stay advisory"
+    receipt = ctx.read_json(success_author.RECEIPT)
+    assert receipt["advisory"]
+    rows = {row["id"]: row for row in receipt["cases"]}
+    assert rows["ea-b"]["status"] == "finding"
+
+
+def test_correct_tool_passes_expected_answer_case(tmp_path, monkeypatch, stub):
+    """A correct tool passes the expected-answer case (unchanged sample, expected_answers
+    present) without a fix-up."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    folder = _authored(ctx, case_files("ea", CALLS, MODULE_DONE))
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    stub.write_text(json.dumps([]))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(success_author.RECEIPT)
+    assert receipt["advisory"]
+    rows = {row["id"]: row for row in receipt["cases"]}
+    assert rows["ea"]["status"] == "pass"
+
+
 @pytest.mark.parametrize("acceptance, present", [("package", True), ("tests", False)])
 def test_the_author_starts_before_the_first_build_of_a_package_only(acceptance, present):
     from refactory_dsh.create import CreateMode

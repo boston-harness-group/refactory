@@ -608,20 +608,6 @@ def test_a_workspace_nodes_contract_names_its_workspace_and_how_its_work_is_take
     assert f"never change the target at {found.target}" in prompt
 
 
-def test_the_builders_answers_to_the_verifier_are_read_from_their_own_file(tmp_path):
-    from refactory_dsh import create_ops
-
-    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
-    ctx.enforce_writes = False
-    (tmp_path / "emit.txt").write_text("===FILE: a.py===\nx = 'fixed in a block'\n")
-    (tmp_path / create_ops.VERIFIER_RESPONSE_FILE).write_text(
-        "Done.\n\n- tool.py:3: the parser drops a flag: fixed\n- the docs: rebutted: out of scope README.md:1\n")
-    assert create_ops.verifier_rebuttals(ctx) == ["- tool.py:3: the parser drops a flag: fixed",
-                                                  "- the docs: rebutted: out of scope README.md:1"]
-    # A builder that still writes its own emission answers in its ## Verifier findings section.
-    (tmp_path / create_ops.VERIFIER_RESPONSE_FILE).unlink()
-    (tmp_path / "emit.txt").write_text("## Verifier findings\n- x: fixed\n===FILE: a.py===\nfixed = 1\n")
-    assert create_ops.verifier_rebuttals(ctx) == ["- x: fixed"]
 
 
 # ── a pending merge ───────────────────────────────────────────────────────────

@@ -15,7 +15,7 @@ on today's code ends the run as "not reproducible" too, never as a reproduction.
 
 From the project folder, or any folder inside it (refactory finds the package in the
 project's `.factory/packages/`):
-`refactory ceo repro_test/write_test --knob target=<repository> --knob bug=<what is wrong>`
+`refactory run repro_test/write_test --knob target=<repository> --knob bug=<what is wrong>`
 
 - `target`: the repository or plain folder with the bug. It is only read: the run works in
   its own copy.

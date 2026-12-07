@@ -276,7 +276,7 @@ def test_a_pinned_step_runs_only_on_its_claude_code(tmp_path):
 
 
 def test_running_spreadsheetbench_once_refuses_another_claude_code(tmp_path, monkeypatch):
-    """`refactory run` / `refactory ceo` and the console's open (`interactive.run`,
+    """`refactory run` / `refactory run` and the console's open (`interactive.run`,
     `interactive.prepare`) check the mode's pin too, before the run directory exists."""
     from refactory_dsh import dsh_profile, interactive, steer_probe
 

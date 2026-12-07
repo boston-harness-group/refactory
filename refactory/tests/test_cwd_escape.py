@@ -90,15 +90,14 @@ def test_check_record_carries_cwd_escaped(tmp_path, monkeypatch):
     """Drives the real ``check_artifact`` and ``focused_check`` in a real worktree.
 
     A command that ``cd``s to ``/tmp`` must produce ``cwd_escaped`` in the
-    recorded runtime evidence (Part A — ``design_ops.check_artifact``) and in
-    ``focused-check.json`` (Part B — ``fast_ops.focused_check``).
+    recorded runtime evidence (``design_ops.check_artifact``).
 
     This test fails if ``apply_cwd_escaped`` is removed from ``check_artifact``
-    or ``focused_check``, or if ``repo_change`` stops passing ``worktree_root``
+    or if ``repo_change`` stops passing ``worktree_root``
     to ``sandbox.run_command``.
     """
     import json as _json
-    from refactory_dsh import design_ops, fast_ops, worktree
+    from refactory_dsh import design_ops, worktree
     from tests_support import git_repo
 
     repo = git_repo(tmp_path / "repo")
@@ -160,7 +159,6 @@ def test_check_record_carries_cwd_escaped(tmp_path, monkeypatch):
         lambda *a, **kw: None,
     )
 
-    # ── Part A: design_ops.check_artifact ─────────────────────────────
     run_a = tmp_path / "run_a"
     run_a.mkdir()
     found_a = worktree.create(repo, "HEAD", "cwdesca001", run_a)
@@ -179,23 +177,3 @@ def test_check_record_carries_cwd_escaped(tmp_path, monkeypatch):
     assert "cwd_escaped" in captured[-1], \
         f"cwd_escaped missing from recorded evidence: {sorted(captured[-1])}"
     assert "/tmp" in captured[-1]["cwd_escaped"]
-
-    # ── Part B: fast_ops.focused_check ────────────────────────────────
-    run_b = tmp_path / "run_b"
-    run_b.mkdir()
-    found_b = worktree.create(repo, "HEAD", "cwdescb002", run_b)
-
-    ctx_b = Ctx(run_b)
-    ctx_b.facts.update({
-        "check": "cd /tmp && true",
-        "commit": found_b.head,
-        "artifact": found_b.path,
-        "name": "test_cwd_check",
-    })
-
-    fast_ops.focused_check(ctx_b)
-    payload = ctx_b.read_json("focused-check.json")
-    assert payload is not None, "focused-check.json was not written"
-    assert "cwd_escaped" in payload, \
-        f"cwd_escaped missing from focused-check.json: {sorted(payload)}"
-    assert "/tmp" in payload["cwd_escaped"]

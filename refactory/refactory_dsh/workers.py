@@ -127,12 +127,22 @@ def validate_route(route: dict[str, Any]) -> dict[str, Any]:
     return route
 
 
+_NODE_ALIASES: dict[str, str] = {"design_doc": "design"}
+
+
 def resolve_route(base: dict[str, Any], *, role: str = 'worker', node: str = '',
                   role_routes: dict[str, Any] | None = None,
                   node_routes: dict[str, Any] | None = None) -> dict[str, Any]:
     """Explicit node overrides role overrides run; runtime supplies empty fields."""
     route = dict(base)
-    for override in ((role_routes or {}).get(role, {}), (node_routes or {}).get(node, {})):
+    node_map = node_routes or {}
+    node_override = node_map.get(node, {})
+    if not node_override and node:
+        for old_name, new_name in _NODE_ALIASES.items():
+            if node == new_name and old_name in node_map:
+                node_override = node_map[old_name]
+                break
+    for override in ((role_routes or {}).get(role, {}), node_override):
         if not isinstance(override, dict):
             raise ValueError('role/node worker route overrides must be objects')
         # A backend switch must not inherit a different product's route.
@@ -549,6 +559,7 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
         # Agent-node completions can think for minutes before streaming
         # tokens; disable the idle timeout so long reasoning isn't killed.
         cfg.setdefault('streamIdleTimeoutMs', None)
+        cfg.setdefault('cacheRetention', 'short')
         providers[name] = cfg
     if providers:
         return [{'id': 'llm-pi-ai', 'config': {'providers': providers}}]
@@ -606,10 +617,27 @@ def resumable(client: Any, workdir: Path, node: str, facts: dict[str, Any]) -> A
     """``client``, set to continue ``node``'s last session when the run's facts ask for it
     (`RESUME_FACT` names ``node``) and the client can (``with_resume``); otherwise
     unchanged, and the node runs a fresh session. Both runtimes' dispatch calls it."""
-    if str(facts.get(RESUME_FACT) or "") != node or not callable(getattr(client, "with_resume", None)):
+    target = str(facts.get(RESUME_FACT) or "")
+    if target != node:
+        return client
+    if not callable(getattr(client, "with_resume", None)):
+        _log_resume(workdir, node, "client has no with_resume (non-dsh backend)")
         return client
     receipt = last_session(workdir, node)
-    return client if receipt is None else client.with_resume(receipt)
+    if receipt is None:
+        _log_resume(workdir, node, "no completed session receipt found")
+        return client
+    return client.with_resume(receipt)
+
+
+def _log_resume(workdir: Path, node: str, reason: str) -> None:
+    """Record why session resume was requested but could not happen."""
+    path = Path(workdir) / ".refactory" / "resume.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    import datetime
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    with open(path, "a") as f:
+        f.write(f"{ts} {node}: resume skipped: {reason}\n")
 
 
 def session_store_rows(store: Path | None) -> list[dict[str, Any]]:
@@ -1074,6 +1102,9 @@ class GraphTelemetry:
         finish(self.path, state, error=error)
 
 
+RUN_SUMMARY = '.refactory/run-summary.json'
+
+
 def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any],
                       timeout: float | None = None, env: dict[str, str] | None = None,
                       stop_condition: Any | None = None,
@@ -1113,29 +1144,23 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
                 telemetry.checkpoint()
                 if deadline is not None and time.monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(argv, timeout)
-                # dm-93: poll stop_condition; when terminal, wait the grace
-                # period and re-check before acting.  A transient failed ->
-                # executing transition (a node retry) must not end the owner.
                 if stop_condition is not None:
                     try:
                         should_stop = stop_condition()
                     except Exception:
                         should_stop = False
                     if should_stop:
-                        # Wait grace period; the process may exit on its own
                         try:
                             code = process.wait(timeout=STOP_CONDITION_GRACE_S)
                             break
                         except subprocess.TimeoutExpired:
                             pass
-                        # Re-check: only stop if condition still holds after grace
                         try:
                             still_stopped = stop_condition()
                         except Exception:
                             still_stopped = False
                         if not still_stopped:
-                            continue  # no longer terminal; keep polling
-                        # Still terminal — close stdin and terminate
+                            continue
                         if process.stdin is not None:
                             try:
                                 process.stdin.close()
@@ -1145,7 +1170,10 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
                             code = process.wait(timeout=5)
                             break
                         except subprocess.TimeoutExpired:
-                            shutdown(process, label='graph runtime')
+                            try:
+                                shutdown(process, label='graph runtime')
+                            except RuntimeError:
+                                pass
                             telemetry.finish('stopped', 'stop condition (terminal status)')
                             return subprocess.CompletedProcess(argv, process.returncode or 1)
                 try:

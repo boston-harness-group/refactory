@@ -49,7 +49,7 @@ the CEO-subagent route (`workers.lower_workflow` with no worker model context): 
 there could give the node a workspace or collect from it. The spine only passes the
 declaration through.
 
-Design mode's builder (`emit`, in design and design_fast) works in a clone of the
+Design mode's builder (`emit`) works in a clone of the
 last attempt and collects its diff: it edits the repository there, runs only the tests of
 the code it touched (the test files of the modules it changed) and its new tests, and the
 brief's own example or CLI path, and stops (`build_loop.TEST_SCOPE`, create's builder too).
@@ -72,7 +72,7 @@ A builder's
 timeout retry keeps its workspace (`keep_workspace`); before it does, any process running inside
 the node's workspace is ended (`attempt_processes`). Materialise,
 the check, the reviews and the target guard read the derived `emit.txt` as they read
-an emitted one. create, edit and create_fast/edit_fast have the same workspace builder:
+an emitted one. create and edit have the same workspace builder:
 its clone is of the run's own scratch repository, whose root is the package's root
 (`package_delivery`).
 
@@ -115,8 +115,7 @@ after it (the probe rerun, a QA re-run, the QA judge and the overwatch) another,
 `gate_check` and checked at `gate_overwatch`; each resolves the person's inputs as the
 smoke does, from the mode's description (`create_ops.guarded_inputs`). An edit is also held to keeping the
 README the package it revises has (`package_check.kept_problems`). create and edit set
-this acceptance in their prepare (`create_ops.prepare_create`); create_fast and edit_fast
-run the same package check as their focused check (`fast_ops._package_focused_check`).
+this acceptance in their prepare (`create_ops.prepare_create`).
 
 - **Prepared once per run.** The clone (`clones.prepare`, the product's half,
   reached through the `refactory.workspace_clone` entry point) shares the target's
@@ -185,7 +184,7 @@ The emit prompt's "do not apply or test your change anywhere", which the emissio
 builders carried, existed because direct edits to the worktree bypass materialise and
 the check; every shipped builder now works in a workspace. The builder probe gave design's builder a safe way to test
 before its workspace did; its prompt no longer names it. Since dm-133, the probe is
-also available to `design_doc` via `--command` (no `--emission`); the clone
+also available to `design` via `--command` (no `--emission`); the clone
 runs at the run's base with `emission=None`, and the same isolation guarantees
 apply:
 
@@ -750,7 +749,7 @@ serialized. Verified both ways — restoring the hardcoded `fn` fails the first.
 
 ## 10. Planning steps changed the person's git hooks (#347)
 
-**What happened.** In a design run, while `design_doc` ran, an install in the
+**What happened.** In a design run, while `design` ran, an install in the
 run's worktree re-ran the repository's `lefthook install` postinstall. The hooks
 in `.git/hooks/` (pre-commit, pre-merge-commit, pre-push) are shared by every
 worktree of the repository, so the person's checkout changed before anything was
@@ -770,7 +769,7 @@ reported the change only at materialise, 45 minutes later.
    the step.
 3. **Planning guard.** Design's `prepare_design` passes its planning steps
    (`research_director`, `pitfalls_researcher`, `strategy_director`,
-   `synthesize_strategy`, `design_doc`) to `repo_change.locate` as
+   `synthesize_strategy`, `design`) to `repo_change.locate` as
    `output_only`, which merges them
    with `OUTPUT_ONLY = ("emit",)` at `target_guard.record`. The watch/strayed
    bracket that catches emit editing the target now catches a planning step
@@ -1079,19 +1078,17 @@ unchanged.
 
 **What the issue is.** A post-build reviewer finding that cites only a run document (e.g. `design.md`) sends the run back to `emit`, which cannot change that file. The run produces an empty attempt, which `#369` refuses. The run must be stopped and replayed by hand. b24ar_hooks_refine's attempt 2 was blocked this way: all three reviews cited design.md's backtick-wrapped markers as their only finding, the code itself was complete.
 
-**The rule.** A finding blocks only when the step it is sent back to can fix it. Post-build gate evaluators classify each blocking finding by the structured form `<path>: <text>` at its start. When that path matches a file declared in a node's `writes` (from `.refactory/declarations.json`), the finding is about a run document and is downgraded to a non-blocking note naming the owning step. Every other finding — free-form text, or a path not in any node's `writes` — stays blocking. A finding like `BLOCKING: the change does not implement design.md's Rule 2` stays blocking because it does not start with a structured path; a finding like `BLOCKING: design.md: site markers are in backticks` is downgraded because `design.md` is declared in `design_doc`'s writes.
+**The rule.** A finding blocks only when the step it is sent back to can fix it. Post-build gate evaluators classify each blocking finding by the structured form `<path>: <text>` at its start. When that path matches a file declared in a node's `writes` (from `.refactory/declarations.json`), the finding is about a run document and is downgraded to a non-blocking note naming the owning step. Every other finding — free-form text, or a path not in any node's `writes` — stays blocking. A finding like `BLOCKING: the change does not implement design.md's Rule 2` stays blocking because it does not start with a structured path; a finding like `BLOCKING: design.md: site markers are in backticks` is downgraded because `design.md` is declared in `design`'s writes.
 
-**Owner derivation.** Owners are derived from the running graph's node `writes` declarations in `.refactory/declarations.json`, not from a hard-coded map. This holds for any graph: design, create, design_fast, edit, refine, and a user's own mode with its own documents. A path no node writes is not a run document. `_run_doc_owners()` in `create_ops.py` builds the mapping at gate time.
+**Owner derivation.** Owners are derived from the running graph's node `writes` declarations in `.refactory/declarations.json`, not from a hard-coded map. This holds for any graph: design, create, edit, refine, and a user's own mode with its own documents. A path no node writes is not a run document. `_run_doc_owners()` in `create_ops.py` builds the mapping at gate time.
 
 **Status (C36).** The filter (`scope_filter_findings`, `classify_finding`, `_run_doc_owners`) and the two gates that called it, `create_ops.gate_qa` and `create_ops.gate_overwatch`, were deleted with create's old build tail, together with the tests named below: create and edit now run design's build loop, whose QA judge and Overwatch read the reviews whole and never parse prose for blocking markers. The rest of this section is the record of what those gates did.
 
 **Which gates enforced this.**
 
 - **`gate_qa`** and **`gate_overwatch`** (both in `create_ops.py`, now deleted) enforced this. Both called `scope_filter_findings()` on the raw blocking findings before deciding whether to reloop.
-- **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design_doc` only when `design.md` has no `## Changes`.
+- **`gate_design_review`** (`design_ops.py`) does not need it — it reads no review prose, and reloops to `design` only when `design.md` has no `## Changes`.
 - **`check_artifact`** (`design_ops.py`) does not need it — its findings come from test runner output (assertion errors, test names), not from free-form review text parsed by `blocking_findings()`.
-- **`fast_ops.gate_qa`** (`fast_ops.py`) does not need it — it uses structured JSON checks from `focused-qa.json`, not `blocking_findings()` on review prose.
-- **`fast_ops.gate_emit`** (`fast_ops.py`) does not need it — it reloops on materialise refusals, not review findings.
 
 **Held by (until C36, tests deleted with the code).** `test_gate_stale_findings.py`: `test_classify_finding_structured_worktree_file_stays_blocking`, `test_classify_finding_structured_run_doc_downgraded`, `test_classify_finding_freeform_stays_blocking`, `test_classify_finding_no_path_stays_blocking`, `test_run_doc_owners_from_declarations`, `test_scope_filter_with_custom_graph_document`, `test_classify_finding_exact_path_match`, `test_scope_filter_mixed_findings`, `test_gate_qa_downgrades_design_md_finding`, `test_gate_qa_keeps_worktree_finding_blocking`, `test_gate_overwatch_downgrades_design_md_finding`.
 
@@ -1144,7 +1141,7 @@ stderr and the reason was at the head (dm-203).
 
 **`BuildLoopStop(ValueError)`** in `refactory_dsh.run`: the exception type
 all build-loop limit stops raise.  Eight existing `raise ValueError` in
-`create_ops.repair` (5) and `fast_ops._repair` (3) now raise
+`create_ops.repair` now raise
 `BuildLoopStop` with the same messages.
 
 **Exit code 3** in `refactory_dsh.run.main()`: `BuildLoopStop` exits 3 with
@@ -1181,7 +1178,7 @@ head+tail for non-refactory commands.
 - `test_build_loop_stop.py::test_a_short_message_with_a_test_id_comes_back_exactly_whole`
 - `test_build_loop_stop.py::test_a_design_check_limit_ends_the_walker_run_with_the_stop`: design mode runs its check beside the reviews; `gate_check` raises the check's limit as a `BuildLoopStop` again
 - `test_build_loop_stop.py::test_a_design_check_limit_exits_3_on_the_spine`: the same path through the node runner, one process per node, ending at exit 3
-- `test_build_loop_stop.py::test_every_limit_raise_in_the_build_loop_is_a_stop`: every `raise` in `create_ops.repair` and `fast_ops._repair` is a `BuildLoopStop`
+- `test_build_loop_stop.py::test_every_limit_raise_in_the_build_loop_is_a_stop`: every `raise` in `create_ops.repair` is a `BuildLoopStop`
 - `test_build_loop_stop.py::test_an_applied_emission_resets_the_refusal_count_across_processes`
 - `test_build_loop_stop.py::test_a_run_lowered_before_the_refusal_count_still_materialises`
 - `test_build_loop_stop.py::test_a_ceo_redo_keeps_the_refusal_count`
@@ -1231,8 +1228,6 @@ can no longer delete `app/i/page.ts`.
 
 Tests: `test_design_worktree.py::test_a_path_holding_a_control_or_format_character_is_refused_by_name`,
 `test_design_worktree.py::test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason`,
-`test_create.py::test_create_fast_mode_loops_back_on_malformed_header`,
-`test_create.py::test_create_fast_sends_a_path_it_cannot_place_back_to_emit` and
 `test_worktree.py::test_delete_bracket_path_does_not_glob_expand`.
 
 ## Judges decide QA in design mode (b37b, measure4-dm149, b39b)
@@ -1381,8 +1376,8 @@ tests.
   overwatch now has an answer captured into its report, `reviews/overwatch.md`, which
   its gate reads, where the spine used to put it in `intent-audit.json`.
 - **Reviewer prompts are unchanged.** The `BLOCKING` marker and the `[core]` tags decide
-  nothing in design mode. create and edit now run the same judges (`build_loop`); the
-  fast modes keep `fast_ops.gate_qa`. `create_ops.gate_qa` and `create_ops.gate_overwatch`
+  nothing in design mode. create and edit now run the same judges (`build_loop`).
+  `create_ops.gate_qa` and `create_ops.gate_overwatch`
   were deleted with create's old build tail (C36).
 
 ### Tests that hold it
@@ -1464,7 +1459,7 @@ named otherwise:
 
 **File-size limit raised.**  The check's `RLIMIT_FSIZE` was 64 MB (`DEFAULT_FILE_MB = 64`) while installs got 16 GB (`INSTALL_FILE_MB = 16384`).  A check that wrote a coverage database, build artifact, sqlite file or test fixture over 64 MB was killed by SIGXFSZ and misread as a code failure.  `DEFAULT_FILE_MB` is now 16384, matching `INSTALL_FILE_MB`, because a check runs the project's full test suite, which writes the same class of files an install does.
 
-**Truncation guard shared.**  Every materialiser now calls `refuse_truncated` from `repo_change.py` before writing a file: `repo_change.materialise` (every mode: design, create and edit through the build loop, and the fast modes via `fast_ops.materialise_artifact`; create's own `create_ops.materialise` was deleted with its old build tail, C36).  The function was renamed from `_refuse_truncated` to `refuse_truncated` when `create_ops` still imported it.
+**Truncation guard shared.**  Every materialiser now calls `refuse_truncated` from `repo_change.py` before writing a file: `repo_change.materialise` (every mode: design, create and edit through the build loop; create's own `create_ops.materialise` was deleted with its old build tail, C36).  The function was renamed from `_refuse_truncated` to `refuse_truncated` when `create_ops` still imported it.
 
 **Shell-wrapped signal classification.**  Shell-wrapped signal deaths (exit 128+N) for resource-limit signals are now classified by `check_failure_kind` in `authoring_evidence.py`:
 
@@ -1473,7 +1468,7 @@ named otherwise:
 
 This is an exit-code-only check with no text scanning.
 
-**Separate check and review counters.**  Check failures and review reloops are counted separately: `check_attempts_used` / `check_attempts`, `review_attempts_used` / `review_attempts`, under the existing `attempts_used` / `attempts` overall cap.  Fast modes keep one `repair_attempts` limit (default 1) but record which kind (`check_repairs_used`, `review_repairs_used`) spent it and name that kind in the stop message.  `refactory status` shows all counters.
+**Separate check and review counters.**  Check failures and review reloops are counted separately: `check_attempts_used` / `check_attempts`, `review_attempts_used` / `review_attempts`, under the existing `attempts_used` / `attempts` overall cap.    `refactory status` shows all counters.
 
 **Tests.** `tests/test_check_sandbox.py` has one test per fix: a 100 MB file write passes, exit 137/152/153 are classified as uncertain, exit 134/135/139 are code_failure, exit 1 is still code_failure, the create materialiser refuses truncated text, review reloops do not consume check attempts, and each limit's stop message names itself.
 
@@ -1767,7 +1762,7 @@ runner completed fully (excusal_blocker returns None on the recorded check outpu
 not the feedback text).  The extension stops the first time the set does not
 strictly shrink.  Hard cap: at most 8 check attempts in total (counting the regular
 ones), controlled by the `check_attempt_cap` knob (default 8, declared on design,
-design_fast, create, edit and their fast variants).  Setting it to 0 or to a value
+create and edit).  Setting it to 0 or to a value
 at or below the regular check attempts disables the extension.  An empty failure set
 is not progress.  The overall `attempts` cap does not refuse an attempt this rule
 granted: granted attempts are counted separately via `convergence_extras_used`.
@@ -1786,10 +1781,6 @@ sites with their reasons, telling the builder not to change them but to fix the
 tests or callers instead; (b) broken guarantees — tests that fail on the attempt,
 are absent from the base's failure set, live in files the attempt did not change,
 and the base completed fully.
-
-In fast modes, the [left] sites and broken guarantees are stored in the
-`focused-check.json` payload's `robustness_notes` field by `focused_check`, and
-prepended to the builder's feedback by `gate_qa`.
 
 ## 15. Independent verification step (dm-84, #400)
 
@@ -1817,7 +1808,7 @@ fix_pack has no reviewers, so in those the verifier applies all seven.
 The verifier is given the brief, the diff and the repository — never
 design.md. It runs in parallel with the reviews as an optional branch of
 the review fork, bounded at `DESIGN_VERIFIER_TIMEOUT_S` (1,200 s) in design mode and
-`VERIFIER_TIMEOUT_S` (600 s) in design_fast, on both runtimes: the node declares
+on both runtimes: the node declares
 `timeout_s`, the spine gives its dispatched session that wall (`node_wall_s`) plus the
 usual dispatch overhead, and the walker gives its model client the same wall. Its
 prompt asks it to finish in about seven minutes and to write each finding as it finds
@@ -1844,7 +1835,7 @@ files. Before, a created mode reported done over a verifier that had named the d
 (`verification.UNVERIFIED_EXIT_CODE`), not 0, and its ending says so; `refactory status`
 gives it the state `finished_unverified` (`finished` stays true) with `verified: false`
 and the unresolved findings; on the walker `RunResult.verified` is false and
-`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory ceo`, the console's `run` and
+`RunResult.outcome` is `"done, unverified"`. `--unverified-ok` (on `refactory run`, the console's `run` and
 `python -m refactory_dsh.interactive`) keeps exit 0 for a script that only asks whether
 the run finished. The console maps exit 5 to `ok: true`, `outcome: "done, unverified"`,
 `unverified: true` and the ending's one line (`unverified_note`), not all of stderr; the
@@ -1882,8 +1873,7 @@ file:line). Otherwise `gate_qa` writes them, with any rebuttal, to
 not a declared input, because on the spine a declared input must exist, and it does
 not in a run whose verifier found nothing) and makes a finding
 that breaks an ask or existing behaviour, unrebutted, its own core finding, which
-sends the build back; the pull request lists the rest. In the fast modes, with no
-Overwatch, the pull request lists them. A round with no verifier finding empties the
+sends the build back; the pull request lists the rest. A round with no verifier finding empties the
 file, so an earlier round's findings are never reported as current.
 
 This replaced an advisory builder round (#475) that the verifier took whenever the
@@ -1908,11 +1898,6 @@ Full mode (the check runs beside the reviews; see "The check beside the reviews"
 prepare_check →(proceed) fork_qa → [health_checker, code_reviewer, qa_director, verifier, check] → join_qa → gate_check →(proceed) synthesize_qa → qa_judge → gate_qa
 ```
 
-Fast mode (design_fast):
-```
-focused_check → gate_check →(proceed) fork_qa → [focused_qa, verifier] → join_qa → gate_qa
-```
-
 ### Measurement
 
 The replay harness (`python -m refactory_dsh.replay_harness`) scores the
@@ -1929,7 +1914,7 @@ parameter. When given, it wraps the command in a shell that installs an EXIT tra
 comparing the final `$PWD` with the worktree root (both realpath'd, prefix check).
 The trap writes to a sentinel file, not stdout or stderr, so the command's output
 is unchanged. `SandboxResult.cwd_outside` carries the escaped directory, which
-`design_ops` and `fast_ops` record as `cwd_escaped` in the check outcome.
+`design_ops` records as `cwd_escaped` in the check outcome.
 
 **What it does not catch.** An intermediate `cd` that returns before the command
 ends. A subshell that `cd`s. A symlink whose target resolves outside the worktree
@@ -2109,7 +2094,7 @@ Two things that were on this list have moved off it, which is the point of keepi
 ## 25. Per-correction audit (#431)
 
 **How it works.** `correction_audit_problems()` in `authoring_evidence.py` runs
-at the fast modes' post-build gate (`fast_ops.gate_qa`). In design, create and edit it runs as an op of its own before the overwatch and blocks
+as an op of its own before the overwatch in design, create and edit, and blocks
 nothing; a site the change deletes is `removed`, and one it leaves as the base has it is
 `unchanged`, measured as not met for the overwatch to decide; see "Judges decide QA in
 design mode". For each correction or constraint in the ledger it reads the overwatch's
@@ -2202,7 +2187,6 @@ an existing file whose revert fails its test. Without one it is advisory.
 `test_correction_audit_no_base_does_not_block`,
 `test_large_ledger_past_the_cap_proceeds_with_an_advisory` (full design, through
 `gate_overwatch` and the pull-request text),
-`test_design_fast_past_the_cap_proceeds_with_an_advisory`,
 `test_a_measured_miss_still_blocks_beside_unmeasured_pairs`,
 `test_a_comment_only_site_needs_no_test`,
 `test_a_doc_clause_on_a_changed_code_file_is_advisory`,
@@ -2310,15 +2294,13 @@ constraint, or a regression) or `[non-core]`; `create_ops.SEVERITY_RULE` is the 
 instruction every post-build reviewer prompt carries, and `create_ops.is_non_core`
 the one parser. An untagged or doubly tagged finding is core, and so is one whose tag
 sits on a continuation line: a reviewer that writes an unmet ask and then a
-`- docs also missing [non-core]` line has written a core finding. `fast_ops.gate_qa`
-splits findings with `split_core` (create's and edit's old `create_ops.gate_qa` and
-`create_ops.gate_overwatch` did too, until they were deleted in C36; create and edit now
-run design's judges):
+`- docs also missing [non-core]` line has written a core finding. Create's and edit's old `create_ops.gate_qa` and
+`create_ops.gate_overwatch` split findings with `split_core` too, until they were deleted in C36; create and edit now
+run design's judges:
 
 - core findings send the build back as before, with the non-core ones riding along;
 - non-core findings alone never cost a round, never spend a review attempt, and
-  never stop a run;
-- in the fast modes, a failed check whose name ends with the tag is non-core too.
+  never stop a run.
 
 What a gate proceeds with is recorded by `record_follow_ups` and reaches the pull
 request through `delivery._body`.
@@ -2522,7 +2504,7 @@ In `prepare_check` the pre-pass is now part of the self-check (b41a, below): the
 `prepare_check` has one test-running path. A test that failed in the last check
 and still fails now gets up to `self_check_fixups` (2) fix-ups, spending no
 attempt, before the early stop spends one; before, it spent one at once. The
-pre-pass's other callers, `check_artifact` and design_fast's `focused_check`,
+pre-pass's other callers, such as `check_artifact`,
 pass no selection and are unchanged.
 
 **Early stop**: the pre-pass stops early — skipping the full check — only
@@ -2664,8 +2646,7 @@ check beside the reviews alike (`base_check.design_comparison`, b48a): a failure
 unchanged base fails too is the base's, whatever file the attempt touched and whatever
 design.md says, unless the brief or an approved correction names the test, by its id,
 its name or its file, as a whole word or path (`base_check.names_test`: `test_a` is not
-named by `test_all_paths`). A test the run exists to fix goes back while it fails. The
-fast modes keep the three-condition rule (`base_check.compare_failures`). Every failure
+named by `test_all_paths`). A test the run exists to fix goes back while it fails. Every failure
 whose file is on the base is looked up there (`base_check.targeted_base_failures`):
 the check's cached base result when there is one; otherwise only those tests run in
 the base worktree base_check prepares,
@@ -2822,7 +2803,7 @@ nothing and a base whose generate fails let nothing be inherited; the base's own
 HOME; knowledge from another base not reused; the base prepared once), the cut
 with real chunks (a slow file at the limit, a module that does not import), an
 inconclusive self-check, a docs-only emission, the spine across node processes,
-the run cap, the amendment path, design_fast and `check_artifact` unchanged, the
+the run cap, the amendment path, `check_artifact` unchanged, the
 selection's order, and b39a's and b39b's attempt-1 changes as fixtures.
 
 
@@ -2912,11 +2893,7 @@ When a change-caused preparation failure is detected:
 3. In design mode, the failure goes to `repair()` directly, skipping
    `filter_check`, the unbuilt diagnosis, the digest, stuck detection and
    design-contract augmentation.
-4. In fast mode, the failure goes to `focused-check.json` with
-   `prep_triage=True` and the formatted error as `digest`.
-   `gate_verification` routes it to `_repair()` with the same text as
-   design mode, skipping the "requested runtime check failed" wrapping.
-5. A failed preparation is never reported as "unbuilt packages" because
+4. A failed preparation is never reported as "unbuilt packages" because
    the early return fires before the unbuilt diagnosis.
 
 Cross-references: #432 (infrastructure failure handling), #453 (convergence
@@ -2931,9 +2908,8 @@ triage runs identically under `run.run_node` and the walker because the
 callables (`check_artifact` and `focused_check`) are the same Python
 functions.
 
-**Scope**: design and design_fast only.  create_fast / edit_fast /
-fix_pack's check gate and package check keep today's behaviour.  They become
-a follow-up, filed separately.
+**Scope**: design only.  fix_pack's check gate and package check keep
+today's behaviour.  They become a follow-up, filed separately.
 
 **New optional fields in `check-record.json`**:
 
@@ -3246,9 +3222,9 @@ and in both of the CLI's prints when a run stops at a user gate.
 A design-mode refine (`--refine <PR>`) follows up an open pull request.  The
 `route_refine_design` gate skips the
 research, pitfalls and strategy phases and goes from `prepare` straight to
-`design_doc`.  The gate writes sentinel facts and files — research, pitfalls,
+`design`.  The gate writes sentinel facts and files — research, pitfalls,
 strategy_plan, strategy — so every downstream node finds its declared inputs on
-disk on the spine, and gives `design_doc` the pull request as `refine_context`:
+disk on the spine, and gives `design` the pull request as `refine_context`:
 its description, framed as other people's words and capped at 6,000
 characters, and its diff stat and changed files from where its head left its
 base branch, with the base read from GitHub by URL (never from a
@@ -3269,7 +3245,7 @@ reached.
 
 If the person reloops at `gate_strategy`, the existing reloop edge goes to
 `synthesize_strategy`, which gets the pull request block as its
-`strategy_plan` along with the person's note.  The run reaches `design_doc`,
+`strategy_plan` along with the person's note.  The run reaches `design`,
 which still gets `refine_context`, and the gate again, without running
 research, pitfalls or `strategy_director`.
 
@@ -3361,7 +3337,7 @@ fact that is not a mapping is read as no draft, with a run warning
 ### Who sets it (b45a)
 
 Design mode's limit stops, in its own gate functions (`design_ops`), and
-nowhere create, edit or the fast modes run: `create_ops.repair` and
+nowhere create or edit run: `create_ops.repair` and
 `repo_change._count_refusal` still raise `BuildLoopStop` there. When the run
 has an applied commit whose check evidence is current, `_draft_for_stop` sets
 the fact and the stop takes its own way to the report:
@@ -3493,11 +3469,11 @@ build-loop limit and ended with nothing delivered:
 On full runs b39a, b39b, b40a and b41a (2026-10-24/25) the design phase took 81–87
 minutes, against a target of about 35–40 (and under 10–15 for a small change).
 
-- `design_doc` was written three or four times, about 32–35 minutes. `check_design_claims`
+- `design` was written three or four times, about 32–35 minutes. `check_design_claims`
   sent it back for a line that had drifted ("quote not found near line 940 … found at
   line 944"), for a quote with "…" in it, and for an ambiguous bare file name
   ("run.py is ambiguous"): 13–33 minutes per run.
-- The design-review agent took 9–23 minutes per round, and the `design_doc` rewrite its
+- The design-review agent took 9–23 minutes per round, and the `design` rewrite its
   BLOCKING findings triggered made it 38–54 minutes per full run. It still missed what
   the person at the gate had to correct.
 
@@ -3507,11 +3483,11 @@ Design mode's design phase now runs the same pattern: research, strategy and
 design go straight to the person's gate, and that gate is the design check.
 
 - **No design reviewer.** The `design_review` agent node and the `route_design_review`
-  gate are removed, not renamed: `design_doc → check_design_claims → gate_design_review →
+  gate are removed, not renamed: `design → check_design_claims → gate_design_review →
   gate_strategy` at every scale. A reviewer that cost 9–23 minutes a round and still
   missed what the person corrected was not earning its place before a person who reads
   the design anyway.
-- **A light template.** `design_doc` must write `## Summary`, `## Changes` (one bullet
+- **A light template.** `design` must write `## Summary`, `## Changes` (one bullet
   per file and what changes) and `## Tests` (repo-relative ids and what each proves);
   `apply_corrections` adds `## Corrections at approval`. Every other section is optional,
   and every consumer of one treats its absence as a design without it
@@ -3584,7 +3560,7 @@ The gates and the claims check are Python on both runtimes; the spine runs each 
 `python -m refactory_dsh.run`. Each node declares the facts it sets: `claims_check` and
 `claims_check_feedback` (`check_design_claims`), `research_advisory` and
 `pitfalls_advisory` (the two research gates). The design probe still reaches
-`design_doc`: `steering.design_probe_steps` finds the writer whose output a person's gate
+`design`: `steering.design_probe_steps` finds the writer whose output a person's gate
 reads and a check between it and its reloop gate reads too, so it needs no reviewer.
 The probe's call-site review line (`design_probe_review`) went with the reviewer.
 
@@ -3668,7 +3644,7 @@ generator rewrites tracked files. The target guard's own snapshot is unchanged.
   walker (`python -m refactory_dsh.design` and the outer loop) that is the driver. On
   the spine, a pinned run's worker re-executes under the pin's Python
   (`worker_node.main`), so it is the pin.
-- **The run's record.** `refactory ceo` records the driver in
+- **The run's record.** `refactory run` records the driver in
   `.refactory/run-config.json` (`pin.record_driver`), and a pinned resume adds
   `pin_checkout` (`pin.resolve_pin`). The pin is watched when the run is pinned, the
   driver otherwise.
@@ -3854,10 +3830,12 @@ why, so the finding was neither fixed nor listed.
   itself, one or two live runs (`QA_LIVE_RUN`), and reads the self-check's smoke,
   empty-input and adversarial outputs instead of redoing them. Its scope is bounded by the
   number of runs, never by time.
-- **The verifier is advisory** (`VERIFIER_ADVISORY_NOTE`, `design_ops._probe_items`): a
-  failing probe never sends the build back by itself. It is a follow-up unless the judge
-  keeps it, or the runtime confirmed it on the run's own copies
-  (`confirmed_on_run_copies`, builder L's C50) and the judge set it aside without a re-run.
+- **The verifier and probe pipeline are removed.** Over 51 runs the verifier produced 20
+  dismissed findings and 0 unique catches the other reviewers missed. Its node
+  (`verifier`), the probe rerun (`rerun_probes`), probe gate (`gate_probes`) and probe
+  repair (`repair_probes`) are dropped from create, design and
+  edit. The fix_pack verifier is unchanged. There is no knob to bring it
+  back.
 - **No early asks judge.** `gate_check` routes on the binding check alone, as before.
 - **One judge** (`overwatch`): the QA judge's duties (what holds the change back, with the
   form rule and the re-test rule of section 33) and the overwatch's (acceptance, the
@@ -3873,7 +3851,7 @@ why, so the finding was neither fixed nor listed.
   once (`read_overwatch`, the `judge_rereads` knob, no builder round); still unaccounted for,
   it goes to the builder as must-fix (`design_ops._kept_findings`). The binding check needs
   no account: a failing check never reaches the judge (`gate_check`).
-- **Agent calls a round:** 7 → 4 (two reviewers, the verifier, the judge), plus the check.
+- **Agent calls a round:** 7 → 3 (two reviewers, the judge), plus the check.
 
 **Tests that hold it.** `test_one_judge.py` (the ids, the accounting, the reread and the
 must-fix after it, the advisory verifier, on the walker), `test_qa_judge.py`,

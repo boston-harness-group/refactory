@@ -554,7 +554,7 @@ with `"this node takes no text; drop --text"`.
 A run whose cursor empties before reaching a graph sink — for example after
 a redo that dropped the work due, or a skip that bypassed the remaining
 path — halts with the names of the unreached sinks. The halt is visible in
-`refactory status` (state `halted`, finished) and makes `refactory ceo`
+`refactory status` (state `halted`, finished) and makes `refactory run`
 exit non-zero. A sink is a node the scheduler has nowhere to go after: not a
 node with an outgoing edge, not a fork branch or a director's child (they
 continue at the join or the director's successor), and not a data node's
@@ -736,7 +736,7 @@ Release checks exercised live CLI observation and native gate answers, pause/res
 
 ## Target selection and uncommitted changes
 
-The GUI lets a person pick a run's target repository or project from the registered projects list (the same registry as `refactory projects`). The `target` knob names the repository; an empty value starts a new project. A target `<select>` appears in the **Configure a run** section of `RefactoryBody` when registered projects exist and the chosen mode declares the `target` parameter (design and design_fast; not create or edit).
+The GUI lets a person pick a run's target repository or project from the registered projects list (the same registry as `refactory projects`). The `target` knob names the repository; an empty value starts a new project. A target `<select>` appears in the **Configure a run** section of `RefactoryBody` when registered projects exist and the chosen mode declares the `target` parameter (design; not create or edit).
 
 The `include_uncommitted` knob (off by default) opts a run into starting from the person's uncommitted changes. When set, modified tracked files, staged files, untracked unignored files and deleted tracked files are copied into the worktree and committed as the run's base. The run records each file with its kind and content hash. The PR's Verification says "The base included uncommitted changes from the working tree." The person's checkout is never changed.
 
@@ -746,6 +746,6 @@ When a check's command changes its working directory outside the run's worktree,
 
 ## Worktree and staging isolation
 
-Design and design_fast modes use a git worktree of the target repository, on a branch `refactory/run-<id>`. Create, create_fast, edit and edit_fast modes build their package in the run's own scratch repository (`<run>/package-repo`), so two parallel runs never collide. Only the reviewed commit is installed, copied atomically (rename the old aside, rename the new in, then delete the old) to the shared `.factory/packages/<name>/`. If the shared package's state differs from what prepare recorded — including when it now exists but did not before — the install refuses, naming the other run (read from `.origin.json`). After a successful install the origin stamp in `.origin.json` identifies the installing run so a reloop does not refuse itself. Modes that only write into their run directory (loop, optimize) need no isolation.
+Design uses a git worktree of the target repository, on a branch `refactory/run-<id>`. Create and edit build their package in the run's own scratch repository (`<run>/package-repo`), so two parallel runs never collide. Only the reviewed commit is installed, copied atomically (rename the old aside, rename the new in, then delete the old) to the shared `.factory/packages/<name>/`. If the shared package's state differs from what prepare recorded — including when it now exists but did not before — the install refuses, naming the other run (read from `.origin.json`). After a successful install the origin stamp in `.origin.json` identifies the installing run so a reloop does not refuse itself. Modes that only write into their run directory (loop, optimize) need no isolation.
 
-[Profiles and candidate evidence](optimization-profiles.md) · [Fast modes and resource recovery](budgets-fast-modes.md) · [Worker capabilities](models.md#model-provider-versus-coding-agent)
+[Profiles and candidate evidence](optimization-profiles.md) · [Worker capabilities](models.md#model-provider-versus-coding-agent)

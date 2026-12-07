@@ -96,15 +96,24 @@ class ProbeFinding(ValueError):
     """The mode ran the person's script on what stands for their own folder: a repairable
     code finding, typed so its text (paths the mode chose) is never classified by words."""
 
-    def __init__(self, findings: list[str], receipt: dict[str, Any] | None = None):
+    def __init__(self, findings: list[str], receipt: dict[str, Any] | None = None,
+                 run_path: str = ""):
         self.findings = list(findings)
         self.receipt = receipt or {}
         super().__init__(
             "the mode ran the person's script on their own folder, not on the run's copy: "
             + "; ".join(self.findings[:4])
             + (f" (and {len(self.findings) - 4} more)" if len(self.findings) > 4 else "")
-            + ". A script the person gives may write: run it only on the run's own copy (the "
-            "snapshot, clone or worktree inside the run), never on a path the person named")
+            + ".\n\n"
+            "How the input layout works:\n"
+            "  - ctx.knob('<input>') already points at a WRITABLE COPY of the person's "
+            "folder inside the run (under inputs/). Use it directly.\n"
+            "  - input-copies/ is an internal PROTECTED COPY the platform uses for "
+            "verification — never access it from your code.\n"
+            "  - To fix: use Path(ctx.knob('<input>')) as the argument to the script"
+            + (f" (the run's working copy is under {run_path}/inputs/)" if run_path else "")
+            + ". Do not construct a path to input-copies/ or use "
+            "a path the person named.")
 
 
 def scripts(samples: dict[str, str], declared: tuple[str, ...], project: Path) -> dict[str, Path]:
@@ -154,14 +163,19 @@ def findings(case: Path, *, scripts_by_knob: dict[str, Path]) -> list[str]:
     case = Path(case).resolve()
     copies = case / "input-copies"
     names = ", ".join(sorted(scripts_by_knob))
+    working = case / "inputs"
     found: list[str] = []
     for folder in seen(case):
         if folder == copies or copies in folder.parents:
-            found.append(f"it ran the script it was given as {names} on {folder}, its protected "
-                         "copy of the person's input: in real use that is the person's own folder")
+            found.append(
+                f"it ran the script ({names}) on {folder}, which is the internal "
+                f"PROTECTED COPY (input-copies/). Use ctx.knob('<input>') which "
+                f"already points at the run's writable copy under {working}")
         elif folder != case and case not in folder.parents:
-            found.append(f"it ran the script it was given as {names} on {folder}, outside its "
-                         "run folder")
+            found.append(
+                f"it ran the script ({names}) on {folder}, outside its run folder {case}. "
+                f"Use ctx.knob('<input>') which points at the run's writable copy "
+                f"under {working}")
     return found
 
 
@@ -216,6 +230,7 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     knob_overrides, source_overrides = input_guard.copy(inputs, copies, run_dir=case)
     for node_id, override in source_overrides.items():
         write_source(case, node_id=node_id, **override)
+    working_knobs = create_ops._smoke_working_copies(knob_overrides, case)
     before = input_guard.snapshot_copies(copies)
     context = create_ops._model_context(ctx)
     budget = getattr(ctx, "budget", None)
@@ -227,7 +242,7 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     model = bool(agent_nodes if agent_nodes is not None else create_ops._agent_nodes(name, project))
     result = sandbox.smoke(
         identifier, case, project=project, model=model,
-        knobs={**probe_samples, **knob_overrides}, model_context=context, timeout_s=timeout_s,
+        knobs={**probe_samples, **working_knobs}, model_context=context, timeout_s=timeout_s,
         smoke_items=int(ctx.knob("smoke_items", 3)), **split)
     receipt: dict[str, Any] = {
         "mode": identifier, "workdir": str(case),
@@ -242,12 +257,14 @@ def run_probe(ctx: Any, *, project: Path | None = None, guard: Path | None = Non
     if probe_findings:
         receipt.update(status="finding", findings=probe_findings)
         ctx.write_json(RECEIPT, receipt)
-        raise ProbeFinding(probe_findings, receipt)
+        raise ProbeFinding(probe_findings, receipt, run_path=str(case))
     if written:
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(RECEIPT, receipt)
         raise input_guard.InputCopyChanged(written)
-    reached = reach_scan.findings(case)
+    reached, notes = reach_scan.scan(case)
+    if notes:
+        receipt["reach_notes"] = notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
         ctx.write_json(RECEIPT, receipt)

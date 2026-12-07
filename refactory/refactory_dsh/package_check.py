@@ -98,10 +98,11 @@ SELF_CHECK_PASS = "self-check-pass.json"
 #: The receipts a reused smoke, empty-input run and adversarial cases stand for.
 REUSED_RECEIPTS = ("smoke.json", "empty-input.json", "revision.json", "adversarial.json",
                    "probe.json", "claim-check.json")
+
 #: What the self-check is, in its record.
-SELF_CHECK_SAYS = ("the package check: its structure, then the mode run on the brief's "
-                   "samples, with its input empty, on its adversarial cases and with its input "
-                   "scripts probed, at once")
+SELF_CHECK_SAYS = ("the package check: its structure, then one sample as a fail-fast gate, "
+                   "then the mode run on the brief's samples, with its input empty, on its "
+                   "adversarial cases and with its input scripts probed, at once")
 #: What the self-check found, by the stage of the package check that failed (`check`).
 STAGE_SAYS = {
     "structure": "the package check found problems in its structure",
@@ -115,7 +116,76 @@ STAGE_SAYS = {
     "platform": ("the mode reported a false success on one of the platform's own cases: "
                  "its input's code crashing, an unrelated failing test, or its own result "
                  "run again"),
+    "authored": ("the tool's result differs from the person's expected answers beside "
+                 "the sample"),
 }
+
+
+def _cases_says(receipt: dict[str, Any]) -> str:
+    """Format findings from a receipt whose cases are in a ``cases`` list."""
+    findings = [case for case in (receipt.get("cases") or [])
+                if case.get("status") == "finding"]
+    if not findings:
+        return ""
+    parts: list[str] = []
+    for case in findings:
+        name = str(case.get("name") or case.get("family") or "a case")
+        reason = str(case.get("reason") or "")
+        elapsed = case.get("elapsed_s")
+        evidence: list[str] = []
+        if elapsed is not None:
+            evidence.append(f"{int(elapsed)}s")
+        if case.get("timed_out"):
+            evidence.append("timed out")
+        calls = case.get("model_calls")
+        if calls:
+            evidence.append(f"{calls} model call{'s' if calls != 1 else ''}")
+        ev = f" ({', '.join(evidence)})" if evidence else ""
+        parts.append(f"case {name!r}{ev}: {reason}")
+    return "; ".join(parts)
+
+
+def stage_says(ctx: Any, stage: str) -> str:
+    """A specific fix-up message for a stage, generated from its receipt."""
+    fallback = STAGE_SAYS.get(stage, f"the package check failed at {stage}")
+    receipt_name = _RECEIPTS.get(stage)
+    if not receipt_name:
+        return fallback
+    receipt = ctx.read_json(receipt_name, {}) or {}
+    if not receipt:
+        return fallback
+
+    if receipt.get("status") == "reached_outside":
+        found = receipt.get("findings") or []
+        shown = "; ".join(found[:2])
+        more = f" (and {len(found) - 2} more)" if len(found) > 2 else ""
+        return f"the mode's agent reached outside its run folder: {shown}{more}"
+
+    if receipt.get("status") == "finding" and receipt.get("findings"):
+        found = receipt.get("findings") or []
+        shown = "; ".join(found[:2])
+        more = f" (and {len(found) - 2} more)" if len(found) > 2 else ""
+        return f"{fallback}: {shown}{more}"
+
+    if stage in ("adversarial", "platform"):
+        specific = _cases_says(receipt)
+        if specific:
+            return specific
+
+    reason = receipt.get("reason")
+    if reason:
+        return str(reason)
+
+    error = receipt.get("error")
+    if error:
+        return f"{fallback}: {error}"
+
+    return fallback
+
+
+def adversarial_stage_says(ctx: Any) -> str:
+    """A specific message for an adversarial stage failure, with case name and evidence."""
+    return stage_says(ctx, "adversarial")
 
 
 def build_view(root: Path, name: str, *, project: Path, repo: Path | None = None,
@@ -252,6 +322,86 @@ def kept_problems(root: Path, keep: list[str] | tuple[str, ...]) -> list[str]:
             "the brief asks for" for name in keep if not (Path(root) / name).is_file()]
 
 
+def scope_advisory(ctx: Any, root: Path) -> list[str]:
+    """Advisory listing symbols an edit changed that the brief does not mention.
+
+    Compares the base commit's Python files against the current ones (using ``ast``),
+    then checks whether each changed symbol appears in the brief text.  Returns one
+    advisory line per out-of-scope symbol.  Silently returns ``[]`` for new packages
+    or when the base is unavailable.
+    """
+    import ast as _ast
+    from refactory_dsh import worktree
+
+    revision = str(ctx.facts.get("revision_of") or "").strip()
+    if not revision:
+        return []
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return []
+    brief_text = str(ctx.read_json("brief.json", {}).get("brief") or "").lower()
+    if not brief_text:
+        return []
+
+    def _symbols(source: str) -> dict[str, str]:
+        try:
+            tree = _ast.parse(source)
+        except SyntaxError:
+            return {}
+        out: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                out[node.name] = _ast.dump(node)
+            elif isinstance(node, _ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        out[f"{node.name}.{item.name}"] = _ast.dump(item)
+                    elif isinstance(item, (_ast.Assign, _ast.AnnAssign)):
+                        targets = item.targets if isinstance(item, _ast.Assign) else [item.target]
+                        for t in targets:
+                            if isinstance(t, _ast.Name):
+                                out[f"{node.name}.{t.id}"] = _ast.dump(item)
+            elif isinstance(node, (_ast.Assign, _ast.AnnAssign)):
+                targets = node.targets if isinstance(node, _ast.Assign) else [node.target]
+                for t in targets:
+                    if isinstance(t, _ast.Name):
+                        out[t.id] = _ast.dump(node)
+        return out
+
+    advisories: list[str] = []
+    root = Path(root)
+    repo_root = Path(found.path)
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            repo_rel = path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            continue
+        try:
+            current_source = path.read_text()
+        except OSError:
+            continue
+        try:
+            base_source = worktree.git(
+                repo_root, "show", f"{found.base}:{repo_rel}",
+            )
+        except (ValueError, Exception):
+            continue
+        base_syms = _symbols(base_source)
+        curr_syms = _symbols(current_source)
+        for name in sorted(set(base_syms) | set(curr_syms)):
+            if base_syms.get(name) == curr_syms.get(name):
+                continue
+            bare = name.split(".")[-1].lower()
+            if bare in brief_text:
+                continue
+            kind = "removed" if name not in curr_syms else "new" if name not in base_syms else "changed"
+            advisories.append(
+                f"edit scope: {rel}:{name} ({kind}) is not mentioned in the brief"
+            )
+    return advisories
+
+
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
@@ -272,6 +422,7 @@ def structural(ctx: Any, view: Path) -> list[str]:
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
             requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+        advice.extend(scope_advisory(ctx, root))
         from refactory_dsh import hygiene
         hygiene.advise(ctx, advice)
         return problems
@@ -291,14 +442,54 @@ def problems_text(problems: list[str]) -> str:
             + "\n".join(f"- {problem}" for problem in problems))
 
 
+def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
+    """Smoke on one sample as a fail-fast gate before the full check.
+
+    Returns ``None`` when the smoke passed or could not run (the full check
+    handles infrastructure issues), or the exception when the mode itself
+    failed (``smoke.json`` written with ``sandboxed=True, ok=False``).
+    """
+    import shutil
+    from refactory_dsh import create_ops
+    from refactory_dsh.budgets import BudgetExhausted
+
+    saved = ctx.knobs.get("smoke_items")
+    ctx.knobs["smoke_items"] = 1
+    smoke_dir = ctx.workdir / "smoke"
+    before = set(smoke_dir.iterdir()) if smoke_dir.is_dir() else set()
+    try:
+        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke",
+                         check_input=False)
+        for d in (smoke_dir.iterdir() if smoke_dir.is_dir() else ()):
+            if d not in before:
+                shutil.rmtree(d, ignore_errors=True)
+        return None
+    except BudgetExhausted:
+        raise
+    except Exception as exc:
+        receipt = ctx.read_json("smoke.json", {}) or {}
+        if receipt.get("ok") is False and receipt.get("sandboxed"):
+            return exc
+        return None
+    finally:
+        if saved is not None:
+            ctx.knobs["smoke_items"] = saved
+        else:
+            ctx.knobs.pop("smoke_items", None)
+
+
 def check(ctx: Any, *, attempt: str = "") -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
-    The structural check first; then, only when it passed, the smoke, the empty-input run
-    and the adversarial cases at once, each in its own input-guard window (`_run_stages`).
-    Beside the reviews, a passing self-check of the same tree stands for them
-    (`_reusable`), and only a case it did not judge runs. See the module's docstring for
-    what passes, what goes back to the builder, and what is raised.
+    The structural check first; then, for a self-check, a fail-fast prepass: the smoke on
+    one sample (`_prepass_smoke`), which catches a crash in seconds instead of after the
+    full 20-minute check.  Only when the prepass passes does the full check run.
+
+    The full check runs the smoke, the empty-input run and the adversarial cases at once,
+    each in its own input-guard window (`_run_stages`).  Beside the reviews, a passing
+    self-check of the same tree stands for them (`_reusable`), and only a case it did not
+    judge runs. See the module's docstring for what passes, what goes back to the builder,
+    and what is raised.
     """
     from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
@@ -322,9 +513,25 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     problems = structural(ctx, view)
     if problems:
         return result(False, problems_text(problems), stage="structure", problems=problems)
+    from refactory_dsh import package_env, registry
+    name = str(ctx.facts["name"])
+    package_env.ensure(registry.workspace_root(view) / name)
     literal = literal_advice(ctx, view)
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
+    # Fail-fast prepass: a self-check runs the smoke on one sample first. A crash here
+    # returns the fix-up in seconds, before the full check would spend minutes on every
+    # stage. The full check re-runs the smoke with all samples when the prepass passes.
+    if self_check:
+        prepass_exc = _prepass_smoke(ctx, view, guard)
+        if prepass_exc is not None:
+            prepass_elapsed = round(time.monotonic() - started, 3)
+            action, detail = create_ops.smoke_failure(ctx, prepass_exc,
+                                                      guard=guard / "prepass-smoke")
+            if action == "halt":
+                raise BuildLoopStop(detail) from prepass_exc
+            return result(False, detail, stage="smoke",
+                          prepass=True, prepass_elapsed_s=prepass_elapsed)
     reused = None if self_check else _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
@@ -339,8 +546,20 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         kept = [case for case in judged if case.get("ran", True) and case.get("status")]
         only = _declared_cases(ctx, view) - {str(case.get("name")) for case in kept}
     reuse = {"reused_from": reused["attempt"]} if reused is not None else {}
-    stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                  kept=kept, advice=not self_check)
+    from refactory_dsh import secrets as _secrets
+    _pkg_root = registry.workspace_root(view) / str(ctx.facts["name"])
+    _has_secrets = bool(_secrets.declared(_pkg_root))
+    _had_dummy = os.environ.get(_secrets.DUMMY_ENV)
+    if _has_secrets:
+        os.environ[_secrets.DUMMY_ENV] = "1"
+    try:
+        stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
+                                      kept=kept, advice=not self_check)
+    finally:
+        if _had_dummy is None:
+            os.environ.pop(_secrets.DUMMY_ENV, None)
+        else:
+            os.environ[_secrets.DUMMY_ENV] = _had_dummy
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
@@ -354,10 +573,16 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     probe = ctx.read_json("probe.json", {}) or {}
     platform = ctx.read_json("platform-cases.json", {}) or {}
     authored = ctx.read_json("authored-cases.json", {}) or {}
+    adversarial_detail = cases.get("status") or "none declared"
+    if cases.get("status") == "inconclusive":
+        inconclusive_cases = [c for c in cases.get("cases", []) if c.get("status") == "inconclusive"]
+        if inconclusive_cases:
+            names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in inconclusive_cases)
+            adversarial_detail = f"inconclusive ({names})"
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
-              f"{cases.get('status') or 'none declared'}; the input probe: "
+              f"{adversarial_detail}; the input probe: "
               f"{probe.get('status') or 'not run'}; the platform's cases: "
               f"{platform.get('status') or 'not run'}"
               + (f"; the success author's cases (advice for the person): "
@@ -497,8 +722,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
                 described=about, only=only, check_input=False, agent_nodes=agent_nodes)
         if advice and authored:
-            # The success author's cases (C55, advisory), once its cases are ready: never a
-            # fix-up, a warning and a receipt for the person.
+            # The success author's cases (C55), once its cases are ready: synthetic cases
+            # are advisory; expected-answer cases (the brief's own answers) are a fix-up.
             jobs["authored"] = lambda: success_author.run_cases(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes)
@@ -589,10 +814,11 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
     hits = adversarial.literal_matches(root, cases=[root / adversarial.FILE, root / "fixtures"],
                                        allowed="\n".join(allowed))
     if hits:
-        target_guard.warn("advisory: the package's code holds text of its own adversarial "
+        target_guard.warn("the package's code holds text of its own adversarial "
                           "cases word for word, which a tool that answers its cases by "
                           "their words would: " + "; ".join(hits[:5]))
     return hits
+
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:
@@ -756,7 +982,7 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
 #: there: the check's own (``smoke``, ``empty-input``, ``adversarial``), the review round (``reviews``: the three reviews, the
 #: verifier and the early asks judge, opened by ``prepare_check`` and closed by
 #: ``gate_check``), and the judging after it (``judging``: the probe rerun, the QA judge and
-#: the overwatch, opened by ``gate_check`` and closed by ``gate_judges``); a fast mode's focused QA has a ``reviews`` window too. Each is what
+#: the overwatch, opened by ``gate_check`` and closed by ``gate_judges``). Each is what
 #: its step is told, for the builder.
 WINDOWS = {
     "smoke": "the smoke run",
@@ -879,7 +1105,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
-    project, the clone, and what the package is held to, read from the run's brief.
+    project, the clone, and what the package is held to.
     """
     from refactory_dsh import create_ops
     from refactory_dsh.paths import project_for_nodes
@@ -896,8 +1122,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "requires_input": [str(name) for name in brief.get("requires_input") or ()],
         "is_new": not str(facts.get("revision_of") or "").strip(),
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
-        # The design's success check as the person's corrections left it (C57).
         "requires_success": create_ops.adopt_success_check(workdir),
+        "revision_of": str(facts.get("revision_of") or ""),
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN

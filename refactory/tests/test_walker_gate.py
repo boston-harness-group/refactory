@@ -53,7 +53,7 @@ class _FakeModel:
         self.answers = list(answers)
         self.prompts = []
 
-    def complete(self, prompt, *, system="", workdir=None):
+    def complete(self, prompt, *, system="", workdir=None, **_kw):
         self.prompts.append(prompt)
         return self.answers.pop(0) if self.answers else ""
 

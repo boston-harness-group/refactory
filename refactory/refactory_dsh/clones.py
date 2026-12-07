@@ -165,15 +165,16 @@ def prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comman
     """Bring the node's clone at ``root`` to this dispatch; what `workspace.prepare` needs of it.
 
     The agent also gets ``refactory-targeted-tests`` on its PATH (`targeted_tests.install`),
-    and, on a run that builds a package (``acceptance`` ``package``),
-    ``refactory-package-check`` (`package_check.install`). See `_prepare` for what is
-    returned.
+    ``refactory-self-check`` (`self_check_command.install`), and, on a run that builds a
+    package (``acceptance`` ``package``), ``refactory-package-check``
+    (`package_check.install`). See `_prepare` for what is returned.
     """
-    from refactory_dsh import package_check, targeted_tests
+    from refactory_dsh import package_check, self_check_command, targeted_tests
 
     prepared = _prepare(workdir, root, of, facts=facts, command_timeout_s=command_timeout_s,
                         budget=budget)
     targeted_tests.install(workdir, root, prepared, facts)
+    self_check_command.install(workdir, root, prepared, facts)
     if str(facts.get("acceptance") or "") == package_check.PACKAGE:
         package_check.install(workdir, root, prepared, facts)
     return prepared
@@ -305,8 +306,7 @@ def is_workspace_clone(path: Path) -> bool:
 
     A seeded clone (`_prepare_detached`, a run without a worktree) has no target and is
     not one. No package-building run gets one: `create_ops.prepare_create` opens the run's
-    worktree with ``in_worktree=True`` always (for create, edit and their fast variants,
-    whose prepare is `fast_ops.prepare_package` over it), and `package_delivery._kept`
+    worktree with ``in_worktree=True`` always (for create and edit), and `package_delivery._kept`
     refuses an install without a worktree (`worktree.require_current`)."""
     path = Path(path)
     return (path.name == "repo" and (path / ".git").exists()

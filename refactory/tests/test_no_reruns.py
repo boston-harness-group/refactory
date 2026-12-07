@@ -179,7 +179,9 @@ def test_the_attempts_chain_runs_once_and_its_steps_come_from_that_run(tmp_path)
     assert "___REFACTORY_STEP_" not in result.stdout
     filtered = base_check.filter_check(fx.ctx, result, CHAIN, 120, named_text="")
     assert filtered.all_excused and filtered.inherited == {OLD}
-    assert len(fx.suites("copy")) == 2 and len(fx.suites("base")) == 2
+    assert len(fx.suites("copy")) == 2
+    # Per-step targeting probes only the failing step by ID (not a full suite)
+    assert len(fx.sessions("base")) == 1
 
 
 def test_a_failing_step_still_gives_correct_per_step_results_and_decisions(tmp_path):
@@ -206,8 +208,7 @@ def test_a_failing_step_still_gives_correct_per_step_results_and_decisions(tmp_p
     ("set -e; true || false; false", 1),
     ("false && true", 1),
     ("false; true", 0),
-    ("set -e; set +e; false; true", 0),
-])
+    ("set -e; set +e; false; true", 0)])
 def test_the_marker_script_exits_as_the_command_would(tmp_path, command, status):
     """errexit kept by the script itself: the chain's status is the command's own."""
     plain = subprocess.run(["sh", "-c", command], cwd=tmp_path).returncode
@@ -341,8 +342,7 @@ def test_xdist_lines_are_read_per_worker():
 @pytest.mark.parametrize("command, added", [
     (f"{PYTEST} -q tests", " -o verbosity_test_cases=1"),
     (f"{PYTEST} tests", " -o verbosity_test_cases=1"),
-    (f"{PYTEST} -v tests", ""),
-])
+    (f"{PYTEST} -v tests", "")])
 def test_the_chunk_prints_a_line_per_test(command, added):
     assert failfast._with_test_lines(command) == command + added
 
@@ -421,6 +421,119 @@ def test_a_timed_out_run_that_named_failures_is_not_kept(tmp_path, monkeypatch):
     assert not (fx.ctx.workdir / base_check.GUARDEDNESS_CACHE_FILE).exists()
 
 
+def test_mixed_guarding_and_non_guarding_reports_each_test(tmp_path):
+    """A file with 3 tests, 1 guarding (fails on base) and 2 non-guarding (pass on base),
+    reports all 3 individually with correct on_base outcome."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_mix.py": ("import tool\n\n"
+                                        "def test_guards():\n    assert tool.V == 2\n\n"
+                                        "def test_passes_a():\n    assert True\n\n"
+                                        "def test_passes_b():\n    assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] == 1
+    assert s["not_guarding"] == 2
+    assert s["total_new_tests"] == 3
+    entry = record["results"][0]
+    by_name = {t["name"]: t for t in entry["tests"]}
+    assert by_name["tests/test_mix.py::test_guards"]["guarding"] is True
+    assert by_name["tests/test_mix.py::test_guards"]["on_base"] == "fail"
+    assert by_name["tests/test_mix.py::test_passes_a"]["guarding"] is False
+    assert by_name["tests/test_mix.py::test_passes_a"]["on_base"] == "pass"
+    assert by_name["tests/test_mix.py::test_passes_b"]["guarding"] is False
+
+
+def test_all_non_guarding_file_still_works(tmp_path):
+    """A file where every test passes on the base reports all tests as non-guarding."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tests/test_pass.py": ("def test_a():\n    assert True\n\n"
+                                         "def test_b():\n    assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] == 0
+    assert s["not_guarding"] == 2
+    assert s["total_new_tests"] == 2
+    entry = record["results"][0]
+    assert all(not t["guarding"] for t in entry["tests"])
+    assert all(t["on_base"] == "pass" for t in entry["tests"])
+
+
+def test_nested_class_test_gets_full_class_path(tmp_path):
+    """A test inside a nested class gets the full Outer::Inner::test_x id, not just Inner::test_x."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_nested.py": (
+                      "import tool\n\n"
+                      "class TestOuter:\n"
+                      "    class TestInner:\n"
+                      "        def test_deep(self):\n"
+                      "            assert tool.V == 2\n\n"
+                      "    def test_shallow(self):\n"
+                      "        assert True\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    entry = record["results"][0]
+    by_name = {t["name"]: t for t in entry["tests"]}
+    assert "tests/test_nested.py::TestOuter::TestInner::test_deep" in by_name, \
+        f"expected full class path, got {list(by_name)}"
+    assert by_name["tests/test_nested.py::TestOuter::TestInner::test_deep"]["guarding"] is True
+    assert "tests/test_nested.py::TestOuter::test_shallow" in by_name
+    assert "tests/test_nested.py::TestInner::test_deep" not in by_name, \
+        "inner-only class path should not appear"
+
+
+def test_existing_file_counts_only_new_tests(tmp_path):
+    """A file already on base with 3 tests gains 1 new test: only the new one is counted."""
+    check = f"{PYTEST} -q tests"
+    existing = ("def test_old_a():\n    assert True\n\n"
+                "def test_old_b():\n    assert True\n\n"
+                "def test_old_c():\n    assert True\n")
+    modified = existing + "\ndef test_new_one():\n    assert True\n"
+    fx = Fixture(tmp_path,
+                 {"tests/test_exist.py": existing},
+                 {"tests/test_exist.py": modified},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["total_new_tests"] == 1, f"expected 1 new test, got {s['total_new_tests']}"
+    assert s["not_guarding"] == 1
+    assert s["guarding"] == 0
+    entry = record["results"][0]
+    names = [t["name"] for t in entry["tests"]]
+    assert names == ["tests/test_exist.py::test_new_one"], f"unexpected tests: {names}"
+
+
+def test_parametrized_test_counted_correctly(tmp_path):
+    """A parametrized test that partially fails on base counts each param instance."""
+    check = f"{PYTEST} -q tests"
+    fx = Fixture(tmp_path,
+                 {"tool.py": "V = 1\n", "tests/test_g.py": "def test_g():\n    pass\n"},
+                 {"tool.py": "V = 2\n",
+                  "tests/test_param.py": (
+                      "import pytest, tool\n\n"
+                      "@pytest.mark.parametrize('x', [1, 2])\n"
+                      "def test_check(x):\n"
+                      "    assert x == tool.V\n")},
+                 check=check)
+    record = base_check.compute_test_guardedness(fx.ctx, check, 120)
+    s = record["summary"]
+    assert s["guarding"] >= 1
+    entry = record["results"][0]
+    names = [t["name"] for t in entry["tests"]]
+    assert any("[" in n for n in names), f"parametrized ids should have brackets, got {names}"
+    assert not any(n == "tests/test_param.py::test_check" for n in names), \
+        "bare function name should not appear alongside parametrized instances"
+
+
 # ── 5. the check copy is prepared once per commit ─────────────────────────────
 
 def test_the_check_copy_is_prepared_once_for_the_check_and_its_targeted_reruns(tmp_path):
@@ -482,8 +595,9 @@ def _emissions() -> tuple[str, str]:
 
 
 def _assert_counts(log: Path) -> None:
-    """The base's suite ran once; the attempt's full check once per QA pass, in the check
-    copy; test_pin, which the self-check passed on attempt 1's commit, not again in that
+    """The base's failures are resolved by targeted runs (no full suite);
+    the attempt's full check once per QA pass, in the check copy;
+    test_pin, which the self-check passed on attempt 1's commit, not again in that
     commit's full check."""
     lines = log.read_text().splitlines()
 
@@ -495,7 +609,7 @@ def _assert_counts(log: Path) -> None:
     suites = [(side(line.split()[1]), line.split(" ", 2)[2]) for line in lines
               if line.startswith("S ")]
     full = [(where, args) for where, args in suites if "tests" in args.split()]
-    assert sum(where == "base" for where, _ in full) == 1, suites
+    assert sum(where == "base" for where, _ in full) == 0, suites
     assert sum(where == "copy" for where, _ in full) == 2, suites
     pin_runs = [side(line.split()[1]) for line in lines
                 if line.startswith("T ") and line.split()[2] == PIN]
@@ -523,7 +637,7 @@ def test_suite_runs_across_two_passes_on_the_walker(tmp_path):
 
     repo, log = _graph_target(tmp_path)
     first, fixed = _emissions()
-    reviews = [*T.REVIEW_ANSWERS[:2], T.VERIFICATION_ANSWER, T.REVIEW_ANSWERS[2]]
+    reviews = [*T.REVIEW_ANSWERS[:2], T.REVIEW_ANSWERS[2]]
     model = FakeModel([*T._answers(first), fixed, *reviews])
     result = T._design(tmp_path / "run", model, repo)
     assert result.exit_ok, result.error
@@ -659,8 +773,7 @@ def test_a_base_changed_behind_the_marker_is_not_taken_for_prepared(tmp_path):
     "false; [ $? -eq 1 ] && true",
     "sh -c 'exit 3' && true || [ $? -eq 3 ]",
     "set -e; sh -c 'exit 2' || [ $? -eq 2 ]; true",
-    "set -e; sh -c 'exit 3'; [ $? -eq 3 ]",
-])
+    "set -e; sh -c 'exit 3'; [ $? -eq 3 ]"])
 @pytest.mark.parametrize("shell", ["/bin/sh", "/bin/bash", "/bin/dash"])
 def test_each_step_sees_the_status_the_shell_would_give_it(tmp_path, command, shell):
     """M1: ``$?`` in a step is the chain's status so far, as in the shell itself, under each

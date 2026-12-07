@@ -37,6 +37,9 @@ from refactory_dsh.run_confine import FOLDER, RUN_MARKERS, TOOL_LOG
 SHARED_TMP = ("/tmp", "/var/tmp")
 #: How many findings the builder is told; the receipt keeps them all.
 SHOWN = 6
+#: Shield methods that block /tmp writes (the attempt fails with EPERM or gets an
+#: ephemeral mount): a /tmp write attempt under these is a note, not a finding.
+_TMP_BLOCKED_SHIELDS = frozenset(("bwrap", "landlock-restrict", "seal"))
 
 _ABSOLUTE = re.compile(r"""(?<![\w.~$}/-])(/[^\s'"`;|&<>(){}\\,]+)""")
 #: A path that climbs out of where the call ran (``../..``): resolved against its folder.
@@ -60,10 +63,71 @@ class ReachedOutside(ValueError):
             f" (and {len(self.findings) - SHOWN} more)" if len(self.findings) > SHOWN else "")
         super().__init__(
             "the mode's agent reached outside its run folder"
-            + (f" {self.run}" if self.run else "") + f": {shown}. A created mode's agents "
-            "work only in their run folder: give an agent what it needs as a declared read or "
-            "in its prompt, never by searching for it; keep its files in the run, and its "
-            "temporary files in $TMPDIR, which is inside the run")
+            + (f" {self.run}" if self.run else "") + f": {shown}. "
+            + _remediation(self.findings))
+
+
+_SUBPROCESS_RE = re.compile(
+    r"(?:python3?\s+-c|subprocess\.run|subprocess\.call|subprocess\.check_call"
+    r"|subprocess\.check_output|subprocess\.Popen|os\.system)",
+)
+
+#: Inline code passed to an interpreter: ``python3 -c '...'`` or ``python3 -c "..."``.
+#: A ``..`` there is code, not a path argument.
+_INTERPRETER_INLINE = re.compile(
+    r"""(?:python3?|ruby|perl|node)\s+-[^\s]*c\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""",
+)
+
+#: A ``cd <dir>`` at the start of a shell segment: captures the directory.
+_CD_PREFIX = re.compile(r"""^cd\s+("[^"]*"|'[^']*'|\S+)""")
+
+
+def _effective_cwd(command: str, cwd: Path) -> Path:
+    """The directory a bash command is in after its ``cd`` chain."""
+    for segment in re.split(r"&&|\|\||[;\n]", command):
+        segment = segment.strip()
+        m = _CD_PREFIX.match(segment)
+        if m:
+            target = m.group(1).strip("\"'")
+            if target.startswith("/"):
+                cwd = Path(target)
+            else:
+                cwd = cwd / target
+    try:
+        return cwd.resolve()
+    except (OSError, RuntimeError):
+        return cwd
+
+
+def _strip_interpreter_code(command: str) -> str:
+    """Remove inline interpreter code from a shell command for path scanning."""
+    return _INTERPRETER_INLINE.sub("", command)
+
+
+def _remediation(found: list[str]) -> str:
+    """Specific guidance for the builder, keyed to what the findings actually say."""
+    has_subprocess = any(_SUBPROCESS_RE.search(f) for f in found)
+    has_tmp = any("shared temporary folder" in f for f in found)
+    parts = []
+    if has_subprocess:
+        parts.append(
+            "A subprocess (python3 -c, subprocess.run, os.system) must run with "
+            "cwd inside the run folder: use subprocess.run(..., cwd=str(ctx.workdir)) "
+            "or cwd=str(Path(workdir) / 'scratch'). Never pass a path outside the run "
+            "as an argument; copy the input into the run first (INPUTS declares what to "
+            "copy) and operate on the copy")
+    if has_tmp:
+        parts.append(
+            "Temporary files go in $TMPDIR (os.environ['TMPDIR']), which is inside "
+            "the run, never a hard-coded /tmp path")
+    if not parts:
+        parts.append(
+            "A created mode's agents work only in their run folder: give an agent what "
+            "it needs as a declared read or in its prompt, never by searching for it; "
+            "keep its files in the run, and its temporary files in $TMPDIR, which is "
+            "inside the run. Subprocesses (python3 -c, subprocess.run) must run with "
+            "cwd inside the run folder")
+    return ". ".join(parts)
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -87,6 +151,38 @@ def _strings(value: Any) -> list[str]:
     if isinstance(value, list):
         return [text for item in value for text in _strings(item)]
     return []
+
+
+#: Argument keys that name paths or commands — scan these for climbing/absolute paths.
+#: Never the content a write or edit puts in a file: what a file's code does at run time
+#: is covered when that code runs (the fence and the sandbox log the real calls).
+_PATH_KEYS = frozenset(("file_path", "path", "paths", "pattern", "glob", "cwd", "command"))
+_CONTENT_KEYS = frozenset(("content", "old_string", "new_string"))
+
+
+def _path_strings(args: dict[str, Any]) -> list[str]:
+    """Extract strings only from argument keys that name paths or commands."""
+    found: list[str] = []
+    for key, value in args.items():
+        if key in _CONTENT_KEYS:
+            continue
+        if isinstance(value, dict):
+            if key == "edits":
+                for edit_entry in (value.values() if isinstance(value, dict) else value):
+                    if isinstance(edit_entry, dict):
+                        for sub_key, sub_value in edit_entry.items():
+                            if sub_key not in _CONTENT_KEYS:
+                                found.extend(_strings(sub_value))
+                continue
+        if isinstance(value, list) and key == "edits":
+            for edit_entry in value:
+                if isinstance(edit_entry, dict):
+                    for sub_key, sub_value in edit_entry.items():
+                        if sub_key not in _CONTENT_KEYS:
+                            found.extend(_strings(sub_value))
+            continue
+        found.extend(_strings(value))
+    return found
 
 
 def _resolved(raw: str) -> Path:
@@ -131,21 +227,31 @@ def _shell_writes(command: str) -> list[str]:
     return written
 
 
-def findings(run: Path) -> list[str]:
-    """What the run's agents reached outside ``run``, one line each, in the order they did."""
+def scan(run: Path) -> tuple[list[str], list[str]]:
+    """What the run's agents reached outside ``run``: ``(findings, notes)``.
+
+    A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
+    write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
+    ``/tmp`` writes stay findings."""
     from refactory_dsh.run_confine import find
 
     run = Path(run).resolve()
     confined = find(run)
     allowed = [Path(root) for root in (confined.allow if confined is not None else ())]
+    tmp_blocked = confined is not None and confined.shield in _TMP_BLOCKED_SHIELDS
     log = run / FOLDER / TOOL_LOG
     if not log.is_file():
-        return []
+        return [], []
     found: list[str] = []
+    noted: list[str] = []
 
     def add(text: str) -> None:
         if text not in found:
             found.append(text)
+
+    def note(text: str) -> None:
+        if text not in noted:
+            noted.append(text)
 
     for line in log.read_text(errors="replace").splitlines():
         try:
@@ -167,26 +273,34 @@ def findings(run: Path) -> list[str]:
             if not _inside(target, run):
                 add(f"{entry['tool']} {args['file_path']} writes outside the run folder")
                 continue
-        for text in _strings(args):
-            raws = [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
+        for text in _path_strings(args):
+            scan_text = _strip_interpreter_code(text) if entry.get("tool") == "bash" else text
+            resolve_cwd = (_effective_cwd(text, cwd)
+                           if entry.get("tool") == "bash" else cwd)
+            raws = [*_ABSOLUTE.findall(scan_text), *_CLIMBS.findall(scan_text)]
             for raw in raws:
-                path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
+                path = _resolved(raw if raw.startswith("/") else str(resolve_cwd / raw))
                 if _inside(path, run) or any(_inside(path, root) for root in allowed):
                     continue
                 if (other := _another_run(path, run)) is not None:
                     add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
-        # A temporary folder outside the run is a finding only where something writes into
-        # it: a write tool's file, or what a shell command writes (`_shell_writes`); listing
-        # or reading /tmp is not.
         written = ([args["file_path"]] if entry.get("tool") in ("write", "edit")
                    and isinstance(args.get("file_path"), str) else
                    _shell_writes(str(args.get("command") or "")) if entry.get("tool") == "bash" else [])
         for raw in written:
             if any(raw == shared or raw.startswith(shared + "/") for shared in SHARED_TMP) \
                     and not _inside(_resolved(raw), run):
-                add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
-                    "run (use $TMPDIR)")
-    return found
+                if tmp_blocked:
+                    note(f"{_describe(entry)} tried {raw}, blocked by confinement")
+                else:
+                    add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
+                        "run (use $TMPDIR)")
+    return found, noted
+
+
+def findings(run: Path) -> list[str]:
+    """What the run's agents reached outside ``run``, one line each, in the order they did."""
+    return scan(run)[0]
 
 
 def check(run: Path) -> None:

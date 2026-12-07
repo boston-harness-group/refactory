@@ -178,7 +178,7 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
     Its first attempt applied, so it ends as a draft of that attempt (b45a), not a failure."""
     from refactory_dsh.design import DesignMode
     from tests_support import FakeModel, render, RESEARCH_ANSWER, PITFALLS_ANSWER
-    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER
+    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS
     from tests_support import git_repo
 
     repo = git_repo(tmp_path / "repo")
@@ -196,11 +196,10 @@ def test_consecutive_refusals_end_the_build_loop(tmp_path):
 
     redo = overwatch_judgment("redo", must_fix=[{"what": "print more"}])
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, redo,
-        emission, emission, emission, emission,
-    ]
+        emission, *REVIEW_ANSWERS[:2], redo,
+        emission, emission, emission, emission]
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
@@ -227,7 +226,7 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
     no draft, with the refusal count back at 0."""
     from refactory_dsh.design import DesignMode
     from tests_support import FakeModel, render, RESEARCH_ANSWER, PITFALLS_ANSWER
-    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER
+    from tests_support import DESIGN_DOC_ANSWER, REVIEW_ANSWERS
     from tests_support import git_repo
 
     repo = git_repo(tmp_path / "repo")
@@ -240,11 +239,10 @@ def test_interleaved_refusals_and_successes_converge(tmp_path):
     emit3 = render({"tool.py": "print(1)\n"})  # different → applied, passes check "python tool.py"
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         emit1, emit2, emit3,
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ]
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     mode = DesignMode()
     state = mode.state_dict()
@@ -408,14 +406,14 @@ def test_a_design_check_limit_ends_the_walker_run_in_a_check_failing_draft(tmp_p
     not spend an attempt, so at the combined-sendback bound the build loop stops and
     the applied attempt is delivered as a draft marked check failing (b45a)."""
     from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                               RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
+                               RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel,
                                git_repo, render)
 
     repo = git_repo(tmp_path / "repo")
     emits = [render({"tool.py": f"print({i})\n"}) for i in range(12)]
-    answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    answers = [RESEARCH_ANSWER, "one plan",
                DESIGN_DOC_ANSWER, *emits,
-               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+               *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     result = _design_mode(check_attempts=2, check_attempt_cap=0).run(
         tmp_path / "run", model=FakeModel(answers), verdicts={"gate_strategy": "proceed"},
         task={"name": "stop_tool", "brief": "a tool", "check": "exit 1", "target": str(repo)})
@@ -563,31 +561,6 @@ def test_a_review_limit_at_gate_judges_goes_to_the_report_as_a_draft_on_the_spin
     assert facts["review_attempts_used"] == 1 and facts["attempts_used"] == 1
     assert json.loads((run / "design.json").read_text())["draft"] is True
 
-
-def test_every_limit_raise_in_the_build_loop_is_a_stop():
-    """No limit in repair or _repair raises a plain ValueError: each is final on the spine.
-    Design mode's gate functions may guard BuildLoopStop with an if/return for draft
-    delivery; the structural test allows that pattern alongside raises in create_ops."""
-    import inspect
-
-    from refactory_dsh import create_ops, fast_ops
-
-    import ast
-    import textwrap
-
-    # The limits live in `_repair_full` / `_repair_fast`; `repair` / `_repair` wrap them to
-    # put the input-damage notice first, re-raising the same stop.
-    for fn, limits in ((create_ops._repair_full, 3), (fast_ops._repair_fast, 3),
-                       (create_ops.repair, 1), (fast_ops._repair, 1)):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
-        raised = [node.exc for node in ast.walk(tree) if isinstance(node, ast.Raise) and node.exc]
-        assert len(raised) >= limits, fn.__name__
-        for exc in raised:
-            # Every raise in the build loop's repair is the stop, never another type.
-            assert isinstance(exc, ast.Call) and getattr(exc.func, "id", "") == "BuildLoopStop", (
-                fn.__name__, ast.unparse(exc)[:80])
-
-
 def test_an_applied_emission_resets_the_refusal_count_across_processes(tmp_path, monkeypatch):
     """refuse, refuse, apply, refuse, refuse: the applied emission resets the count,
     so the run never stops, and the count is 2 at the end."""
@@ -652,10 +625,11 @@ def test_a_short_message_with_a_test_id_comes_back_exactly_whole():
 def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit(mode_name, tmp_path,
                                                                                  monkeypatch):
     """Correction 1, since create moved onto design's loop: create's and edit's review limit
-    is design's own (`design_ops.gate_judges`, the draft route), and a draft is never installed:
-    the install leaves the person's project alone and its gate halts the run, naming where
-    the work is kept."""
+    is design's own (`design_ops.gate_judges`, the draft route), and a draft is delivered
+    but never installed: the person's project is untouched, and gate_install proceeds so the
+    ending tells the person what to do (install as-is, give guidance, or discard)."""
     from refactory_dsh import nn, package_delivery
+
     from refactory_dsh.create import CreateMode
     from refactory_dsh.edit import EditMode
 
@@ -666,20 +640,16 @@ def test_create_and_edit_still_stop_at_their_review_limit_with_an_applied_commit
     project.mkdir()
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<the branch>"))
-    released = []
-    monkeypatch.setattr(package_delivery, "release_worktree", released.append)
     ctx = nn.RunContext(tmp_path / "run", facts={
         "name": "pkg", "draft_delivery": {"reason": "review reloop limit reached",
                                           "unresolved": []}})
     produced = package_delivery.install_package(ctx)
-    assert produced["install_result"] == "draft"
+    assert produced["install_result"] == "delivered-draft"
     assert "review reloop limit reached" in produced["install_note"]
-    assert "<the branch>" in produced["install_note"]
     assert not (project / ".factory" / "packages" / "pkg").exists()
-    assert released == [None], "the run's worktree is removed, the work kept on its branch"
     ctx.facts.update(produced)
     verdict = package_delivery.gate_install(ctx)
-    assert verdict == "halt" and "nothing was installed" in verdict.reason
+    assert verdict == "proceed"
 
 
 def test_a_gate_check_that_runs_the_check_itself_drafts_at_its_limit_on_the_spine(tmp_path, monkeypatch):

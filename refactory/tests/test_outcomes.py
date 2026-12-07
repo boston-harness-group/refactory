@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from refactory_dsh import activity, outcomes
-from refactory_dsh.outcomes import run_script, run_tests
+from refactory_dsh.outcomes import _strip_pytest_prefix, run_script, run_tests
 
 
 def _project(tmp_path: Path, **files: str) -> Path:
@@ -237,42 +237,6 @@ def test_a_failure_is_classified_whatever_traceback_style_is_asked_for(tmp_path)
     outcome = run_tests(["test_t.py", "--tb=no"], cwd=repo)
     assert [(t.outcome, t.error_type) for t in outcome.tests] == [
         ("failed", "AssertionError"), ("crashed", "NameError")]
-
-
-@pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
-def test_every_builder_is_told_to_use_it_and_every_reviewer_to_flag_a_hand_rolled_verdict(name):
-    """The builders' rules (`BUILT_TOOL_RULES`, shared by create, edit and their fast
-    variants) show the helper, and only attributes it has; the reviewers' half flags a
-    verdict taken from an exit code or parsed output."""
-    import re
-
-    from refactory_dsh import build_loop, fast
-    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, CreateMode
-    from refactory_dsh.edit import EditMode
-
-    mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
-                  "edit_fast": fast.EditFastMode}[name]
-    nodes = mode_class().build().nodes
-    emit = nodes["emit"].prompt_template
-    assert "from refactory_dsh.outcomes import run_tests, run_script" in emit
-    # The new test judged by its node id, on the target's Python; others do not count, and
-    # other runners keep their exit code.
-    assert 'python=py, judge=["tests/test_new.py::test_new"]' in emit
-    assert "Only judged tests count. `py` is the target's Python." in emit
-    assert "Other runners: use the exit code" in emit
-    example = BUILT_TOOL_RULES.split("```python\n", 1)[1].split("```", 1)[0]
-    named = [attribute for line in example.splitlines() if "#" in line
-             for attribute in re.findall(r"\.(\w+)", line.split("#", 1)[1])]
-    assert named
-    for attribute in named:
-        assert hasattr(outcomes.TestOutcome, attribute) or hasattr(
-            outcomes.ScriptOutcome, attribute), attribute
-    assert "refactory_dsh.outcomes" in BUILT_TOOL_REVIEW
-    reviewers = build_loop.REVIEWERS if not name.endswith("_fast") else ("focused_qa",)
-    for reviewer in reviewers:
-        assert ("verdict read from an exit code a crash could also give, not from "
-                "`refactory_dsh.outcomes`, is a finding") in nodes[reviewer].prompt_template
-
 
 # ── C41 review: judged tests, node ids, script crashes, cleanup ─────────────────────
 
@@ -530,3 +494,52 @@ def test_an_abnormal_pytest_exit_is_a_crash(tmp_path):
     fake.chmod(0o755)
     outcome = run_tests(["test_p.py"], cwd=repo, python=str(fake))
     assert "Exit7" in [c["type"] for c in outcome.crashed]
+
+
+# ── _strip_pytest_prefix: a full test command passed to run_tests (D1 wave 8) ───────
+
+
+@pytest.mark.parametrize("args, expected", [
+    # prefix at position 0
+    (["python", "-m", "pytest", "tests/", "-v"], ["tests/", "-v"]),
+    (["python3.11", "-m", "pytest", "tests/"], ["tests/"]),
+    (["/usr/bin/python", "-m", "pytest", "tests/"], ["tests/"]),
+    (["/venv/bin/python3", "-m", "pytest", "-x"], ["-x"]),
+    (["python", "-m", "pytest"], []),
+    # prefix after leading flags (D1's exact shape: [*QUIET, *shlex.split("python -m pytest tests/ -v")])
+    (["-q", "--tb=no", "python", "-m", "pytest", "tests/", "-v"],
+     ["-q", "--tb=no", "tests/", "-v"]),
+    (["-p", "no:cacheprovider", "python3", "-m", "pytest", "tests/"],
+     ["-p", "no:cacheprovider", "tests/"]),
+    # bare pytest / py.test
+    (["pytest", "tests/", "-v"], ["tests/", "-v"]),
+    (["py.test", "tests/"], ["tests/"]),
+    (["/usr/bin/pytest", "-x"], ["-x"]),
+    (["-q", "pytest", "tests/"], ["-q", "tests/"]),
+    # no prefix to strip
+    (["tests/", "-v"], ["tests/", "-v"]),
+    (["-p", "no:cacheprovider", "tests/"], ["-p", "no:cacheprovider", "tests/"]),
+    (["python", "-v"], ["python", "-v"]),
+    (["python", "-m", "unittest"], ["python", "-m", "unittest"]),
+])
+def test_strip_pytest_prefix_removes_python_m_pytest_and_nothing_else(args, expected):
+    assert _strip_pytest_prefix(args) == expected
+
+
+def test_a_full_test_command_passed_to_run_tests_still_works(tmp_path):
+    """D1 wave 8: the builder passed the person's full test command to run_tests, causing
+    pytest to treat 'python' as a path argument. run_tests now strips that prefix."""
+    repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
+    outcome = run_tests(["python", "-m", "pytest", "test_a.py"], cwd=repo)
+    assert outcome.all_passed, outcome.summary
+
+
+def test_d1_exact_call_shape_quiet_flags_before_full_command(tmp_path):
+    """D1's mode called run_tests([*QUIET, *shlex.split(test_cmd)]) where test_cmd was
+    'python -m pytest tests/ -v'. The QUIET flags precede the python -m pytest triple."""
+    import shlex
+    QUIET = ["-q", "--tb=no"]
+    test_cmd = "python -m pytest test_a.py -v"
+    repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
+    outcome = run_tests([*QUIET, *shlex.split(test_cmd)], cwd=repo)
+    assert outcome.all_passed, outcome.summary

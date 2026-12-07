@@ -153,7 +153,57 @@ def knob_advice(root: Path, knob_use: dict[str, Any]) -> list[str]:
                     f"{identifier}: gate {node_id!r} compares a retry counter with a number in "
                     "its code and reads no knob: check its limit is a knob (ctx.knob(...), "
                     "with ctx.attempt counting this visit from 1)")
+    advice.extend(_unfrozen_speed_knob_advice(sources))
     return advice
+
+
+import re as _re
+
+_SPEED_WORDS = _re.compile(r"timeout|parallel|concurrency|retry", _re.IGNORECASE)
+
+
+def _unfrozen_speed_knob_advice(sources: dict[Path, ast.AST | None]) -> list[str]:
+    """Check (a): an unfrozen knob whose name or description mentions a speed word."""
+    hits: list[str] = []
+    for path, tree in sources.items():
+        if tree is None:
+            continue
+        knob_names: dict[int, str] = {}
+        for stmt in ast.walk(tree):
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target = stmt.targets[0]
+                if isinstance(target, ast.Name) and isinstance(stmt.value, ast.Call):
+                    knob_names[id(stmt.value)] = target.id
+            if isinstance(stmt, ast.Dict):
+                for key, val in zip(stmt.keys, stmt.values):
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(val, ast.Call):
+                        knob_names[id(val)] = key.value
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_knob = (isinstance(func, ast.Attribute) and func.attr == "Knob") or (
+                isinstance(func, ast.Name) and func.id == "Knob"
+            )
+            if not is_knob:
+                continue
+            kw = {k.arg: k.value for k in node.keywords if k.arg}
+            frozen_node = kw.get("frozen")
+            if isinstance(frozen_node, ast.Constant) and frozen_node.value:
+                continue
+            name_str = knob_names.get(id(node), "")
+            desc_str = ""
+            desc_node = kw.get("description")
+            if isinstance(desc_node, ast.Constant) and isinstance(desc_node.value, str):
+                desc_str = desc_node.value
+            if _SPEED_WORDS.search(name_str) or _SPEED_WORDS.search(desc_str):
+                line = getattr(node, "lineno", 0)
+                hits.append(
+                    f"{path.name}:{line}: knob {name_str!r} governs a speed/retry parameter "
+                    "and is not frozen: consider freezing it so the outer loop does not "
+                    "tune infrastructure settings"
+                )
+    return hits
 
 
 def _parse(path: Path) -> ast.AST | None:

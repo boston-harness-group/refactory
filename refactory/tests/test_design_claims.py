@@ -29,6 +29,7 @@ _CONTRACT_DESIGN = (
     "- `file.py:1` — **[changed]**\n\n"
     "## Docs\n\n"
     "- docs/models.md\n\n"
+    "## What the tool needs\n\nnone.\n\n"
     "## Changes\n\n"
     "- file.py\n\n"
     "## Tests\n\n"
@@ -85,8 +86,7 @@ def test_misplaced_quote_within_the_window_is_a_note(tmp_path):
         "w = 4",
         "v = 5",
         "def gamma():",
-        "    pass",
-    ]
+        "    pass"]
     (tmp_path / "sample.py").write_text("\n".join(lines) + "\n")
     ctx = nn.RunContext(tmp_path)
     ctx.facts.update({
@@ -279,8 +279,7 @@ _STORE = (
     # Parts that name nothing would match any parenthesised line.
     ("`sample.py:4`: `(\u2026)`",
      "line 4 is `self.data = read(path)`; the part before its first ellipsis names nothing "
-     "(`(`), so it would match almost any line; begin the quote with a word"),
-], ids=["load-paired-with-close", "three-methods", "only-punctuation"])
+     "(`(`), so it would match almost any line; begin the quote with a word")], ids=["load-paired-with-close", "three-methods", "only-punctuation"])
 def test_an_ellipsis_quote_does_not_pair_unrelated_code(tmp_path, claim, why):
     (tmp_path / "sample.py").write_text(_STORE)
     ctx = nn.RunContext(tmp_path)
@@ -377,8 +376,7 @@ _OPS = (
     "`ops.py:12`: `def helper(\u2026):`",
     "`ops.py:13`: `return Verdict(\u2026)`",
     '`ops.py:13`: `return Verdict("proceed", \u2026)`',
-    "`ops.py:15-21`: `def run(\u2026) -> int:`",
-], ids=["dict-elision", "f-string-tail", "decorator", "def-colon", "call", "call-with-argument",
+    "`ops.py:15-21`: `def run(\u2026) -> int:`"], ids=["dict-elision", "f-string-tail", "decorator", "def-colon", "call", "call-with-argument",
         "seven-line-signature-by-its-range"])
 def test_an_ellipsis_quote_may_end_in_punctuation(tmp_path, claim):
     (tmp_path / "ops.py").write_text(_OPS)
@@ -409,8 +407,7 @@ _WORKERS_249 = [
     "        node.dispatch_command = f'{sys.executable} -m refactory_dsh.worker_node ' + "
     "shlex.quote(str(spec))",
     "        node.command_timeout_s = command_timeout_s",
-    "    return result",
-]
+    "    return result"]
 _DESIGN_OPS_724 = [
     "    result = repo_change.run_check(ctx, command, check_timeout)",
     '    detail = "\\n".join((result.problem(), result.stdout or "", result.stderr or "")).strip()',
@@ -420,8 +417,7 @@ _DESIGN_OPS_724 = [
     '        "timed_out": result.timed_out, "elapsed_s": result.elapsed_s,',
     '        "check_mode": "full",',
     '        "targeted_command": prepass.targeted_command if prepass.ran else None}',
-    "    apply_cwd_escaped(result, outcome)",
-]
+    "    apply_cwd_escaped(result, outcome)"]
 
 
 def test_the_ellipsis_claims_from_design_runs_against_their_real_lines(tmp_path):
@@ -693,7 +689,7 @@ def test_status_shows_review_status(tmp_path):
     (refactory_dir / "spine-status.json").write_text(json.dumps({
         "status": "refused",
         "nodes": ["gate_strategy"],
-        "completed": ["prepare", "design_doc"],
+        "completed": ["prepare", "design"],
     }))
     graphs_dir = run_root / "graphs"
     graphs_dir.mkdir()
@@ -707,8 +703,7 @@ def test_status_shows_review_status(tmp_path):
         },
         "edges": [
             {"source": "gate_strategy", "target": "emit", "condition": "proceed"},
-            {"source": "gate_strategy", "target": "design_doc", "condition": "reloop"},
-        ],
+            {"source": "gate_strategy", "target": "design", "condition": "reloop"}],
     }))
     from refactory_dsh import console, readable
     st = console.status(run_root)
@@ -792,8 +787,7 @@ def test_walker_gate_stop_prints_design_review_status(tmp_path, monkeypatch, cap
     rc = design.main([
         "--name", "my_tool", "--brief", "a tool",
         "--check", "true",
-        "--workdir", str(tmp_path / "run"),
-    ])
+        "--workdir", str(tmp_path / "run")])
 
     captured = capsys.readouterr()
     assert rc == 2
@@ -816,7 +810,6 @@ def test_unverified_claims_reach_the_card_through_graph(tmp_path):
         PITFALLS_ANSWER,
         RESEARCH_ANSWER,
         REVIEW_ANSWERS,
-        VERIFICATION_ANSWER,
         render,
     )
 
@@ -844,12 +837,11 @@ def test_unverified_claims_reach_the_card_through_graph(tmp_path):
 
     answers = [
         RESEARCH_ANSWER,                               # research_director
-        PITFALLS_ANSWER,                               # pitfalls_researcher
         "one plan",                                    # synthesize_strategy
-        _BAD_DESIGN,                                   # design_doc (once)
+        _BAD_DESIGN,                                   # design (once)
         render({"tool.py": "print('built')\n"}),       # emit
         *REVIEW_ANSWERS[:2],                           # code, qa
-        VERIFICATION_ANSWER,                           # verifier
+        # verifier
         REVIEW_ANSWERS[2],                             # overwatch
     ]
     model = FakeModel(answers)

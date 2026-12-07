@@ -550,11 +550,11 @@ def render(project: Path | None = None) -> str:
             "the same step on the runtime that ships: a real DSH run, its artifacts on disk",
             ".venv/bin/python -m refactory_dsh.interactive counting_pack/fixed_step \\\n"
             '  --intent "count up to five"',
+            'refactory: counting_pack/fixed_step finished\n\n'
+            '// .refactory/run-summary.json (machine-readable, not printed)\n'
             '{\n  "mode": "counting_pack-fixed_step",\n  "session_id": "session-a48dee17-…",\n'
             '  "workdir": "<checkout>/.factory/interactive/counting_pack-fixed_step",\n'
-            '  "final": "The workflow graph is already at **done** — all four nodes\n'
-            '            (`start`, `step`, `check`, `finish`) completed, with the\n'
-            '            `check` gate retrying twice and then proceeding."\n}\n\n'
+            '  "final": "…"\n}\n\n'
             '// .factory/interactive/counting_pack-fixed_step/result.json\n'
             '{\n  "final_count": 6,\n  "steps_taken": 3,\n  "closeness": 0.5\n}\n'
             "// plus facts.json, trace.json, state.json, intent-ledger.md and graphs/",
@@ -713,10 +713,10 @@ TEMPLATE = """<!DOCTYPE html>
         <thead><tr><th>step</th><th>command</th><th>what you have at the end</th></tr></thead>
         <tbody>
           <tr><td><strong>create</strong></td>
-              <td><code>uv run refactory ceo "&lt;what it does&gt;" --mode create --name my_pack</code></td>
+              <td><code>uv run refactory run "&lt;what it does&gt;" --mode create --name my_pack</code></td>
               <td>a package on disk, registered, its mode smoke-scored</td></tr>
           <tr><td><strong>use it</strong></td>
-              <td><code>uv run refactory ceo my_pack/&lt;mode&gt; --intent "&lt;what you want&gt;"</code></td>
+              <td><code>uv run refactory run my_pack/&lt;mode&gt; --intent "&lt;what you want&gt;"</code></td>
               <td>the mode ran on DSH, with its artifacts, and a person answered any gate</td></tr>
           <tr><td><strong>optimize it</strong></td>
               <td><code>uv run refactory optimize my_pack/&lt;mode&gt; --epochs 4 --batch-size 6 --optimizer random --seed 5</code></td>
@@ -807,7 +807,7 @@ TEMPLATE = """<!DOCTYPE html>
       <h2>design-v2</h2>
       <p class="lede"><code>default_pack/design</code> is design-v2: the same v2 head — research, strategy, a
       person's approval — but its output is a checked <strong>artifact</strong> rather than a package. The
-      <code>design_doc</code> node writes the design the code is then written from, and the check gate runs
+      <code>design</code> node writes the design the code is then written from, and the check gate runs
       <em>your</em> command to decide whether the artifact works.</p>
       <h3>The pipeline</h3>
       {design_pipeline}
@@ -924,9 +924,8 @@ TEMPLATE = """<!DOCTYPE html>
       knobs first. The installed profile composes the Modes panel and the console it reads.</p>
       <p>Attach an exact run directory to stream durable graph/worker activity, see pending questions and
       use boundary controls. Reading a saved run does not execute it; recovery requires explicit resume.
-      See <a href="interfaces.md">Terminal and GUI</a> for controls and
-      <a href="../../docs/archive/refactory-docs/release-validation-20260926.md">release validation</a> for the remaining fast-mode acceptance
-      gap. New workers default to <a href="models.md#model-provider-versus-coding-agent">full native permission
+      See <a href="interfaces.md">Terminal and GUI</a> for controls.
+      New workers default to <a href="models.md#model-provider-versus-coding-agent">full native permission
       bypass</a>; saved policies are retained.</p>
 
       <div class="callout warn">
@@ -1013,7 +1012,7 @@ TEMPLATE = """<!DOCTYPE html>
       agent node's prompt, and read back when the run is judged.</p>
       <figure class="example">
         <figcaption>steering is a console verb, so the CEO does the same thing when you ask in words</figcaption>
-        <div class="cmd"><pre><code>uv run refactory ceo blurb/writer --intent "a blurb about teapots"
+        <div class="cmd"><pre><code>uv run refactory run blurb/writer --intent "a blurb about teapots"
 uv run refactory steer --run &lt;id&gt; --note "keep the step small" --kind constraint
 uv run refactory steer --run &lt;id&gt; --verdict gate_strategy=proceed</code></pre>
         <button class="copy" type="button" data-copy>copy</button></div>

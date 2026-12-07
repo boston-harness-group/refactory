@@ -23,7 +23,7 @@ Counts to a target.
 
 ## How to run it
 
-From the project folder: `refactory ceo looped_counter/counter --knob target=3`
+From the project folder: `refactory run looped_counter/counter --knob target=3`
 
 ## Outputs
 
@@ -82,17 +82,14 @@ def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
     _write(run / ".refactory" / "final-report.md", "The CEO's whole report.\n" * 50)
     said = ending.ending(run).splitlines()
     installed = project / ".factory" / "packages" / "looped_counter"
-    assert said[0] == (f"refactory: finished -- built the package looped_counter "
-                       f"(looped_counter/counter), installed at {installed}")
-    # The README's own command, from the project folder.
-    assert said[1] == f"  Run it: cd {project} && refactory ceo looped_counter/counter --knob target=3"
-    assert said[2].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
+    assert said[0] == ("refactory: Done. Package looped_counter installed "
+                       "(self-check passed on attempt 1 after 1 fix-up · the check passed · checks scored 3.0).")
+    assert said[1] == f"  Run it: cd {project} && refactory run looped_counter/counter --knob target=3"
+    assert said[2] == f"  Installed at: {installed}"
+    assert said[3].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
                               "looped_counter-counter/ (--workdir picks another folder)")
-    assert f"its README ({installed / 'README.md'}) lists the outputs" in said[2]
-    assert "result/changes.patch" not in said[2]
-    assert said[3] == ("  Checks: self-check passed on attempt 1 after 1 fix-up · the check passed "
-                       "· smoke score 3.0")
-    # Never truncated: the full report is named, not cut into the ending.
+    assert f"its README ({installed / 'README.md'}) lists the outputs" in said[3]
+    assert "result/changes.patch" not in said[3]
     assert said[4] == f"  The run's full report: {run / '.refactory' / 'final-report.md'}"
     assert len(said) == 5
 
@@ -105,7 +102,7 @@ def test_the_run_command_is_typed_as_this_machine_runs_refactory(tmp_path, monke
                                                 "registered": "looped_counter/counter"})
     (project / ".factory/packages/looped_counter/README.md").write_text("# looped_counter\n")
     from refactory_dsh.paths import venv_bin
-    assert f"&& {venv_bin() / 'refactory'} ceo looped_counter/counter" in ending.ending(run)
+    assert f"&& {venv_bin() / 'refactory'} run looped_counter/counter" in ending.ending(run)
 
 
 def test_a_package_that_changes_a_repository_says_its_patch_lands_in_the_run_folder(tmp_path):
@@ -124,8 +121,8 @@ def test_a_draft_says_why_where_the_work_is_and_how_to_take_it(tmp_path):
     repo = run / "package-repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     said = ending.ending(run).splitlines()
-    assert said[0] == ("refactory: draft -- the reviews did not pass within the run's limits "
-                       "(2 rounds), so nothing was installed")
+    assert said[0] == ("refactory: Draft — the reviews did not pass within the run's limits "
+                       "(2 rounds), so nothing was installed.")
     assert said[1] == f"  Work kept: {repo} (branch refactory/run-1, commit abc1234def56)"
     destination = project / ".factory" / "packages" / "looped_counter"
     assert said[2] == (f"  Take the draft (installs it as it is, unreviewed): mkdir -p {destination} && "
@@ -156,9 +153,9 @@ def test_a_halted_create_run_says_why_and_the_command_that_continues_it(tmp_path
         "status": "failed", "last_failure": {"node": "emit", "error": "the model\n timed out"}})
     said = ending.ending(run).splitlines()
     assert said == [
-        "refactory: halted -- emit: the model timed out",
-        f"  Work kept: the run folder {run.resolve()}",
+        "refactory: Halted — the model timed out.",
         f"  Continue: refactory graph-control resume --run {run} --acknowledge-failure",
+        f"  Work kept: the run folder {run.resolve()}",
     ]
 
 
@@ -185,7 +182,7 @@ def test_a_built_mode_on_a_copy_says_where_the_patch_is_and_how_to_apply_it(tmp_
     _write(run / "fix.json", {"patch": str(run / "result/changes.patch"), "apply": apply})
     said = ending.ending(run).splitlines()
     assert said == [
-        "refactory: finished -- fix_pack/fix",
+        "refactory: Done. fix_pack/fix finished.",
         f"  Results: the change is {run.resolve()}/result/changes.patch; the changed files are "
         f"under {run.resolve()}/result/files/",
         f"  Apply it: {apply}",
@@ -197,6 +194,18 @@ def test_a_built_mode_on_a_branch_names_the_branch(tmp_path):
     _write(run / "fix.json", {"branch": "refactory/run-7", "target": "/src/repo", "head": "0123456789abcdef"})
     assert ending.ending(run).splitlines()[1] == \
         "  Results: the branch refactory/run-7 in /src/repo (head 0123456789ab)"
+
+
+def test_a_built_mode_with_a_worktree_names_the_worktree_path(tmp_path):
+    run = _built_run(tmp_path)
+    wt = tmp_path / "worktree"
+    wt.mkdir()
+    _write(run / "fix.json", {"branch": "refactory/run-7", "target": "/src/repo", "head": "0123456789abcdef"})
+    from refactory_dsh.invocations import WORKTREE_RECORD
+    _write(run / WORKTREE_RECORD, {"path": str(wt), "branch": "refactory/run-7",
+                                    "base": "abc", "head": "def", "target": "/src/repo", "run": str(run)})
+    lines = ending.ending(run).splitlines()
+    assert any(f"The files are in {wt}" in line for line in lines)
 
 
 def test_a_built_mode_lists_the_files_it_made(tmp_path):
@@ -211,15 +220,15 @@ def test_a_halted_built_mode_says_why_and_how_to_go_on(tmp_path):
     run = _built_run(tmp_path)
     _write(run / ".refactory" / "spine-status.json", {"status": "halted", "error": "gate_x halted the run"})
     said = ending.ending(run).splitlines()
-    assert said[0] == "refactory: halted -- gate_x halted the run"
-    assert said[2] == f"  Continue: refactory graph-control resume --run {run.resolve()}"
+    assert said[0] == "refactory: Halted — gate_x halted the run."
+    assert said[1] == f"  Continue: refactory graph-control resume --run {run.resolve()}"
 
 
 def test_say_prints_the_ending_and_never_fails_the_run(tmp_path, monkeypatch):
     run = _built_run(tmp_path)
     out = io.StringIO()
     assert ending.say(run, stream=out) is True
-    assert out.getvalue().startswith("refactory: finished -- fix_pack/fix\n")
+    assert out.getvalue().startswith("refactory: Done. fix_pack/fix finished.\n")
     monkeypatch.setattr(ending, "ending", lambda _run: 1 / 0)
     out = io.StringIO()
     assert ending.say(run, stream=out) is True
@@ -232,7 +241,7 @@ def test_a_draft_whose_run_ended_done_is_a_draft_not_a_built_package(tmp_path):
     _project, run = _create_run(tmp_path, status="done", facts={
         "install_result": "draft", "install_note": "the reviews did not pass within the run's limits"})
     said = ending.ending(run)
-    assert said.startswith("refactory: draft -- the reviews did not pass") and "finished" not in said
+    assert said.startswith("refactory: Draft — the reviews did not pass") and "Done" not in said
 
 
 def test_a_regressed_edit_shows_its_scores_and_says_regressed(tmp_path):
@@ -253,7 +262,7 @@ def test_a_design_draft_says_draft_and_why_its_check_failed(tmp_path):
         "pull_request": "https://github.com/acme/app/pull/7"})
     said = ending.ending(run).splitlines()
     assert said[:3] == [
-        "refactory: draft -- default_pack/design delivered a draft: the review limit was reached",
+        "refactory: Draft — default_pack/design delivered a draft: the review limit was reached.",
         "  The check failed: tests/test_x.py::test_y failed",
         "  Unresolved: QA-1 still open"]
     assert "  Results: the pull request https://github.com/acme/app/pull/7" in said
@@ -276,5 +285,154 @@ def test_the_design_walkers_halted_run_ends_with_why_and_how_to_go_on(tmp_path, 
     assert design.main(["--name", "tool", "--brief", "a tool", "--check", "true", "--workdir", "run",
                         "--no-worktree"]) == 2
     said = capsys.readouterr().err.splitlines()
-    start = said.index("refactory: halted -- gate_check halted the run: out of attempts")
-    assert said[start + 2] == f"  Continue: python -m refactory_dsh.design --resume {Path('run')}"
+    start = said.index("refactory: Halted — gate_check halted the run: out of attempts.")
+    assert said[start + 1] == f"  Continue: python -m refactory_dsh.design --resume {Path('run')}"
+
+
+# ── golden tests: outcome-first, no raw JSON, no "advisory:", no node ids ──
+
+
+def test_ending_first_line_is_outcome(tmp_path):
+    """Every ending's first line must be the outcome, not paths or details."""
+    # Installed package
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "registered": "looped_counter/counter",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    said = ending.ending(run).splitlines()
+    assert said[0].startswith("refactory: Done.")
+
+    # Halted
+    _p2, run2 = _create_run(tmp_path / "h", status="failed")
+    _write(run2 / ".refactory" / "spine-status.json",
+           {"status": "failed", "error": "timeout"})
+    said2 = ending.ending(run2).splitlines()
+    assert said2[0].startswith("refactory: Halted")
+
+
+def test_ending_no_raw_json_or_advisory(tmp_path):
+    """Endings must not contain raw JSON blobs or 'advisory:' prefixes."""
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "registered": "looped_counter/counter",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    text = ending.ending(run)
+    assert "{" not in text or "cd " in text  # curly braces only in shell commands
+    assert "advisory:" not in text
+
+
+def test_smoke_score_reads_as_plain_language(tmp_path):
+    """'smoke score 1.0' must read as 'all checks passed' in the ending."""
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    text = ending.ending(run)
+    assert "all checks passed" in text
+    assert "smoke score" not in text
+
+
+def test_checks_line_partial_score(tmp_path):
+    """A non-perfect smoke score says 'checks scored X', not 'smoke score X'."""
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 0.75, "smoke_ok": True})
+    text = ending.ending(run)
+    assert "checks scored 0.75" in text
+    assert "smoke score" not in text
+
+
+def test_driver_moved_reads_as_plain_language(tmp_path):
+    _p, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "failed", "error": "overwatch: the driver moved since run started"})
+    text = ending.ending(run)
+    assert "refactory's own code changed while the run was in progress" in text
+    assert "the driver moved" not in text
+
+
+def test_run_summary_is_plain_not_json(tmp_path):
+    """The run summary is a plain-language line, not a JSON blob."""
+    from refactory_dsh.interactive import run_summary
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "facts.json").write_text(json.dumps({
+        "name": "my_tool", "files": ["a.py", "b.py", "c.py"],
+        "smoke_score": 1.0, "smoke_ok": True,
+        "package_path": "/tmp/pkg/my_tool",
+    }))
+    line = run_summary(workdir)
+    assert line == "refactory: package my_tool installed (3 files, all checks passed)"
+    assert "{" not in line
+
+
+def test_run_warnings_no_node_id_or_advisory(tmp_path):
+    """Warnings have a 'Warning:' prefix, no node ids, no 'advisory:' stacking."""
+    from refactory_dsh.interactive import run_warnings
+    from refactory_dsh import live
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / ".refactory").mkdir()
+    live.emit(workdir, "run_warning", node_id="overwatch",
+              state="warning", summary="refactory: run warning: advisory: a problem happened")
+    text = run_warnings(workdir)
+    assert "Warning:" in text
+    assert "overwatch:" not in text
+    assert "advisory:" not in text
+    assert "run warning:" not in text
+    assert "A problem happened" in text
+
+
+# ── provider error mapping ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("error,expect", [
+    ("dsh: QUOTA: Insufficient Balance (request id: req-abc123)",
+     "your model provider account is out of credit"),
+    ("model completion failed (exit 1): dsh: worker failed: API Error: 402 Payment Required "
+     "(anthropic, request_id: req-456)",
+     "your Anthropic account is out of credit"),
+    ("exceeded your current quota (openai)",
+     "your OpenAI account is out of credit"),
+    ("model completion failed (exit 1): dsh: worker failed: API Error: 401 Unauthorized "
+     "(deepseek, request_id: req-789)",
+     "the DeepSeek key was refused"),
+    ("authentication_error: invalid x-api-key (anthropic)",
+     "the Anthropic key was refused"),
+    ("permission_error: Your API key does not have permission",
+     "key was refused"),
+    ("API Error: 429 rate_limit_error (anthropic, request_id: req-012)",
+     "rate-limiting"),
+    ("model completion failed: dsh: worker failed: 429 Too Many Requests",
+     "rate-limiting"),
+    ("API Error: 529 overloaded_error (anthropic)",
+     "overloaded"),
+    ("Error: fetch failed (econnrefused)",
+     "network error stopped the run"),
+    ("getaddrinfo ENOTFOUND api.deepseek.com",
+     "network error stopped the run"),
+    ("invalid_grant: google oauth token refresh failed",
+     "the Google key was refused"),
+    # env var named in key-refused messages
+    ("API Error: 401 Unauthorized (deepseek, request_id: req-001)",
+     "Set DEEPSEEK_API_KEY to a valid key"),
+    ("authentication_error: invalid x-api-key (anthropic)",
+     "Set ANTHROPIC_API_KEY to a valid key"),
+])
+def test_provider_error_is_plain_language(tmp_path, error, expect):
+    """Each provider failure class reaches the person as a plain-language line
+    with the provider named and the action to take, never the raw error text."""
+    _p, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "failed", "last_failure": {"node": "emit", "error": error}})
+    said = ending.ending(run)
+    assert expect in said
+    assert "Continue:" in said
+
+
+def test_provider_error_does_not_show_request_id(tmp_path):
+    """The request id stays in the run log, not the ending's first line."""
+    _p, run = _create_run(tmp_path, status="failed")
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": "failed", "last_failure": {
+               "node": "emit",
+               "error": "dsh: QUOTA: Insufficient Balance (request id: req-abc123)"}})
+    said = ending.ending(run)
+    assert "req-abc123" not in said

@@ -22,7 +22,7 @@ import delivery_fakes
 from refactory_dsh import cli, console, delivery, nn, projects, worktree
 from refactory_dsh.design import DesignMode
 from refactory_dsh.projects import projects_dir
-from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, VERIFICATION_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, render, stub
+from tests_support import DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel, git, git_repo, overwatch_judgment, render, stub
 
 NAME = "delivered_tool"
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
@@ -183,9 +183,9 @@ def _answers(*emits: str) -> list[str]:
     is empty (no ledger or no corrections), pick_corrections returns "skip"
     and apply_corrections does not run — no model answer consumed.
     """
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -201,9 +201,8 @@ def _mode(**knobs) -> DesignMode:
 def _design(workdir: Path, emit: dict[str, str] | None = None, *, mode: DesignMode | None = None,
             check: str = "python tool.py", **task: str):
     emitted = render(emit or {"tool.py": "print('built')\n"})
-    # A refine designs straight from the pull request: no research, pitfalls or
-    # strategy answers.
-    answers = (_answers(emitted)[3:] if "refine" in task else _answers(emitted))
+    # A refine designs straight from the pull request: no research or strategy answers.
+    answers = (_answers(emitted)[2:] if "refine" in task else _answers(emitted))
     model = FakeModel(answers)
     used_mode = mode or DesignMode()
     return used_mode.run(
@@ -250,16 +249,16 @@ OVERWATCH_JUDGE_MARK = "Write `overwatch-verdict.json`"
 
 
 def _attempt(emission: str, *, overwatch: str | None = None) -> list[str]:
-    """One attempt's answers: the emission, the reviews and the verifier beside the check,
+    """One attempt's answers: the emission, the reviews beside the check,
     then the overwatch's verdict (C62: single judge)."""
-    return [emission, *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER,
+    return [emission, *REVIEW_ANSWERS[:2],
             *([overwatch] if overwatch else [])]
 
 
 def _limited(run: Path, *attempts: list[str], check: str = "python tool.py",
              **knobs: int) -> tuple[nn.RunResult, FakeModel]:
     """A new project's design run through ``attempts``, with ``knobs`` set."""
-    model = FakeModel([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    model = FakeModel([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        *(answer for attempt in attempts for answer in attempt)])
     result = _mode(**knobs).run(run, model=model, verdicts={"gate_strategy": "proceed"},
                                 task={"name": NAME, "brief": "Build a tool\nthat prints built.",
@@ -566,7 +565,7 @@ def _opened(github: Path, tmp_path: Path) -> tuple[Path, str, dict]:
 
 # ── every route that starts a design run says how it is delivered ──────────
 def _launched(monkeypatch) -> list[list[str]]:
-    """What a `refactory ceo` run would have handed DSH; nothing is launched."""
+    """What a `refactory run` run would have handed DSH; nothing is launched."""
     from refactory_dsh import workers, interactive, dsh_profile
 
     class _Run:

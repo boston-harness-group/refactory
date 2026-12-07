@@ -420,13 +420,13 @@ def test_correction_audit_scripted_design_run(tmp_path):
     assert isinstance(audit_data, list) and len(audit_data) > 0
 
 
-def test_correction_audit_scripted_design_fast_run(tmp_path):
-    """Items 1-3 design_fast integration: exercises the fast path with a real git_repo target.
+def test_correction_audit_scripted_design_run(tmp_path):
+    """Items 1-3 integration: exercises the path with a real git_repo target.
 
     Uses the same three correction scenarios as the design run test,
-    going through focused_check → focused_qa → gate_qa → correction_audit_problems.
+    going through the check → QA → gate → correction_audit_problems.
     The direct integration test calls correction_audit_problems with a manually
-    constructed context, verifying the same three scenarios in the fast path.
+    constructed context, verifying the same three scenarios.
     """
     from refactory_dsh import authoring_evidence as ae
 
@@ -959,18 +959,15 @@ def _gate_run(tmp_path):
     return ctx, SimpleNamespace(path=str(repo), base=base, head=head, branch="run-branch")
 
 
-def _deliver_overwatch(ctx, sites_by_text, kinds=None, *, worker="overwatch"):
+def _deliver_overwatch(ctx, sites_by_text, kinds=None):
     """Current evidence, and an overwatch pass citing *sites_by_text* for each correction.
 
-    With ``worker="focused_qa"`` the design_fast reviewer delivers the audit instead,
-    with a passing focused-qa.json.
     """
-    from refactory_dsh import fast_ops
     from refactory_dsh.agent_delivery import begin, finish
 
     evidence.record(ctx, {"status": "pass", "command": "true", "stdout": "ok"})
-    report = "reviews/overwatch.md" if worker == "overwatch" else "focused-qa.json"
-    begin(ctx.workdir, worker, "Audit each ask", [report, evidence.AUDIT])
+    report = "reviews/overwatch.md"
+    begin(ctx.workdir, "overwatch", "Audit each ask", [report, evidence.AUDIT])
     rows = []
     for item in ctx.read_json(evidence.EVIDENCE)["requirements"]:
         row = {"id": item["id"], "requirement": item.get("text", ""), "status": "pass",
@@ -983,17 +980,8 @@ def _deliver_overwatch(ctx, sites_by_text, kinds=None, *, worker="overwatch"):
             row["clauses"] = [clause]
         rows.append(row)
     ctx.write_json(evidence.AUDIT, {"requirements": rows})
-    if worker == "overwatch":
-        ctx.write_text("reviews/overwatch.md", "VERDICT: PASS")
-    else:
-        art = ctx.facts["artifact"]
-        ctx.write_json("focused-qa.json", {
-            "status": "pass", "findings": [], "not_run": [],
-            "checks": [{"name": "answer", "command": "cat a.txt", "status": "pass",
-                        "evidence": "read 42"}]})
-        ctx.write_json("focused-source.json", {
-            "root": art, "files": fast_ops._checked_files(Path(art))})
-    finish(ctx.workdir, worker)
+    ctx.write_text("reviews/overwatch.md", "VERDICT: PASS")
+    finish(ctx.workdir, "overwatch")
 
 
 _CAUGHT = [{"site": "calc.py:3", "tests": ["test_calc.py::test_validate"], "scope": "local"}]
@@ -1171,28 +1159,6 @@ def test_a_hash_line_added_inside_a_string_is_reverted_like_code(tmp_path):
     problems = evidence.correction_audit_problems(ctx)
     assert any("site calc.py:2 not reached by any test" in p for p in problems), problems
     assert any("site calc.py:2 has no tests" in p for p in problems), problems
-
-
-def test_design_fast_past_the_cap_proceeds_with_an_advisory(tmp_path, monkeypatch):
-    """design_fast's gate_qa runs the same audit: a capped 25-correction ledger proceeds,
-    and fast-report.json carries the unmeasured pairs."""
-    from refactory_dsh import base_check, fast_ops
-
-    ctx, _ = _gate_run(tmp_path)
-    ctx.knobs["repair_attempts"] = 3
-    texts = [f"Correction {n}" for n in range(1, 26)]
-    for text in texts:
-        Ledger(ctx.workdir).note("correction", text)
-    _deliver_overwatch(ctx, {text: _CAUGHT for text in texts}, worker="focused_qa")
-
-    monkeypatch.setattr(base_check, "SITE_REVERT_TOTAL_S", -1)
-    assert fast_ops.gate_qa(ctx) == "proceed", ctx.facts.get("repair_feedback")
-    report = json.dumps(ctx.read_json("fast-report.json"))
-    assert evidence.ADVISORY_CORRECTION_AUDIT in report
-    assert report.count("revert not run (time cap reached)") == 25
-    # The completed report, which design.json carries, keeps them.
-    assert any(evidence.ADVISORY_CORRECTION_AUDIT in a for a in fast_ops._advisories(ctx))
-
 
 # ── review #476: measured misses beside unmeasured results ───────────────
 

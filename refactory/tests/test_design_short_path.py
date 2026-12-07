@@ -16,7 +16,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.design_ops import SCOPED_STRATEGY_PLAN, gate_design_review, route_strategy
 from test_design_contract_extensions import FakeCtx, _make_design
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, SCOPED_RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                           RESEARCH_ANSWER, SCOPED_RESEARCH_ANSWER,
                            FakeModel, git_repo, render)
 
 STRATEGY_DIRECTOR = "You are the strategy director."
@@ -37,13 +37,15 @@ def test_the_design_graph_routes_on_the_scale():
     # The code explorer sits between the graph build and the sizer (moved on purpose).
     assert ("build_code_graph", "await_code_graph", None) in edges
     assert ("record_graph_context", "clear_sizing", None) in edges
-    assert ("route_refine_design", "design_doc", "light") in edges
-    assert ("gate_research", "classify_scale", "proceed") in edges
-    # Moved on purpose: the widening gate sits between classify_scale and the pitfalls.
+    assert ("route_refine_design", "design", "light") in edges
+    assert ("gate_research", "record_pitfalls", "proceed") in edges
+    assert ("record_pitfalls", "gate_pitfalls", None) in edges
+    assert ("gate_pitfalls", "classify_scale", "proceed") in edges
+    assert ("gate_pitfalls", "prepare_research", "reloop") in edges
     assert ("classify_scale", "widen_research", None) in edges
-    assert ("widen_research", "pitfalls_researcher", "proceed") in edges
-    assert ("gate_pitfalls", "route_strategy", "proceed") in edges
-    assert ("route_strategy", "synthesize_strategy", "proceed") in edges
+    assert ("widen_research", "route_strategy", "proceed") in edges
+    assert ("route_strategy", "write_perspectives", "proceed") in edges
+    assert ("record_perspectives", "synthesize_strategy", None) in edges
     assert ("route_strategy", "synthesize_strategy", "scoped") in edges
     # The same design path at every scale: no reviewer between the design and the person.
     assert ("check_design_claims", "gate_design_review", None) in edges
@@ -64,7 +66,10 @@ def test_the_spine_gets_the_same_routes():
     assert ("route_refine_design", "build_code_graph", "proceed") in lowered
     assert ("build_code_graph", "await_code_graph", None) in lowered
     assert ("record_graph_context", "clear_sizing", None) in lowered
-    assert ("route_refine_design", "design_doc", "light") in lowered
+    assert ("route_refine_design", "design", "light") in lowered
+    assert ("record_pitfalls", "gate_pitfalls", None) in lowered
+    assert ("gate_pitfalls", "classify_scale", "proceed") in lowered
+    assert ("gate_pitfalls", "prepare_research", "reloop") in lowered
     assert ("route_strategy", "synthesize_strategy", "scoped") in lowered
     assert ("check_design_claims", "gate_design_review", None) in lowered
     assert "design_review" not in workflow.nodes and "route_design_review" not in workflow.nodes
@@ -108,6 +113,28 @@ def test_the_gate_reads_no_review():
     assert ctx.facts["design_review_status"].startswith("Design review: FAIL, 1 unresolved")
 
 
+def test_gate_pitfalls_catches_false_absence_claim(tmp_path):
+    """A pitfall whose glob matches an existing file is reported as advisory."""
+    from refactory_dsh.design_ops import gate_pitfalls
+    from refactory_dsh.nn.executor import RunContext
+
+    source = tmp_path / "repo"
+    source.mkdir()
+    (source / "tests").mkdir()
+    (source / "tests" / "test_app.py").write_text("pass\n")
+    pitfalls = json.dumps([{
+        "id": "PIT-001", "risk": "high", "category": "pinning_tests",
+        "evidence": "absent: tests/test_*.py",
+        "prescription": "add tests",
+    }])
+    run = tmp_path / "run"
+    ctx = RunContext(run, facts={"source": str(source)})
+    (run / "pitfalls.json").write_text(pitfalls)
+    result = gate_pitfalls(ctx)
+    assert result == "proceed"
+    assert "false absence claim" in ctx.facts.get("pitfalls_advisory", "")
+
+
 def _design_run(tmp_path, brief, answers):
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(answers)
@@ -122,7 +149,7 @@ def _design_run(tmp_path, brief, answers):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+         "code review: ok", "qa: ok", "VERDICT: PASS"]
 
 
 def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
@@ -140,7 +167,7 @@ def test_a_scoped_change_runs_the_short_path_end_to_end(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent_delivery, "begin", strict_begin)
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD])
+        SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "scoped"
@@ -160,7 +187,7 @@ def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
     without_changes = re.sub(r"## Changes\n\n.*?\n\n(?=## )", "", DESIGN_DOC_ANSWER, flags=re.S)
     assert "## Changes" not in without_changes
     run, model = _design_run(tmp_path, "Make tool.py print built.", [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", without_changes,
+        SCOPED_RESEARCH_ANSWER, "one plan", without_changes,
         *BUILD])
 
     assert run.exit_ok, run.error
@@ -171,12 +198,12 @@ def test_a_scoped_design_missing_changes_is_advisory_since_c42(tmp_path):
 
 def test_a_full_design_keeps_both_steps(tmp_path):
     run, model = _design_run(tmp_path, "a tool", [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         *BUILD])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "full"
-    assert len([p for p in model.prompts if STRATEGY_DIRECTOR in p]) == 1
+    assert len([p for p in model.prompts if PLAN_STEP in p]) == 1
     assert run.facts["design_review_status"].startswith(
         "Design review: PASS\nScale: full \u2014 ")
 
@@ -193,10 +220,10 @@ SIZING_CHAIN = {
     ("clear_sizing", "fork_size", None),
     ("fork_size", "join_size", None),
     ("join_size", "presize_scale", None),
-    ("presize_scale", "research_director", None),
+    ("presize_scale", "prepare_research", None),
     ("classify_scale", "widen_research", None),
-    ("widen_research", "research_director", "reloop"),
-    ("widen_research", "pitfalls_researcher", "proceed"),
+    ("widen_research", "prepare_research", "reloop"),
+    ("widen_research", "route_strategy", "proceed"),
 }
 
 
@@ -207,15 +234,15 @@ def test_the_sizing_chain_sits_before_research():
     for edges in (_edges(graph), lowered):
         assert SIZING_CHAIN <= edges
         # The light route, the research gate and the strategy route are as they were.
-        assert ("route_refine_design", "design_doc", "light") in edges
+        assert ("route_refine_design", "design", "light") in edges
         assert {e for e in edges if e[0] == "route_refine_design"} == {
             ("route_refine_design", "build_code_graph", "proceed"),
-            ("route_refine_design", "design_doc", "light")}
+            ("route_refine_design", "design", "light")}
         assert {e for e in edges if e[0] == "gate_research"} == {
-            ("gate_research", "research_director", "reloop"),
-            ("gate_research", "classify_scale", "proceed")}
+            ("gate_research", "prepare_research", "reloop"),
+            ("gate_research", "record_pitfalls", "proceed")}
         assert {e for e in edges if e[0] == "route_strategy"} == {
-            ("route_strategy", "synthesize_strategy", "proceed"),
+            ("route_strategy", "write_perspectives", "proceed"),
             ("route_strategy", "synthesize_strategy", "scoped")}
         # The sizer is reached through its fork, not an edge.
         assert not {e for e in edges if "size_change" in e[:2] or "explore_code" in e[:2]}
@@ -225,13 +252,13 @@ def test_the_sizing_chain_sits_before_research():
 
 
 def test_every_design_path_passes_pitfalls():
-    """Every path from the route's proceed edge to the approval gate passes widen_research and
-    then pitfalls_researcher: no route skips the pitfalls."""
+    """Every path from the route's proceed edge to the approval gate passes record_pitfalls
+    and then widen_research: no route skips the pitfalls."""
     graph = DesignMode().build()
 
     def walk(node, seen, passed):
         if node == "gate_strategy":
-            assert passed == ["widen_research", "pitfalls_researcher"], seen
+            assert passed == ["record_pitfalls", "widen_research"], seen
             return 1
         targets = [e.target for e in graph.out_edges(node)]
         if graph.nodes[node].kind == "fork":
@@ -240,7 +267,7 @@ def test_every_design_path_passes_pitfalls():
         for target in targets:
             if target in seen:  # a reloop: the path goes on from the earlier visit
                 continue
-            step = passed + [target] if target in ("widen_research", "pitfalls_researcher") \
+            step = passed + [target] if target in ("record_pitfalls", "widen_research") \
                 and target not in passed else passed
             count += walk(target, seen | {target}, step)
         return count

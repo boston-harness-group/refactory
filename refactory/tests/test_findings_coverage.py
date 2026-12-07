@@ -21,7 +21,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
-    VERIFICATION_ANSWER,
     prompts_of,
     render,
     strategy_answer,
@@ -228,8 +227,7 @@ def test_full_id_equality_matching():
              '- FND-foo-10: addressed at `file.py:1`\n')
     findings = [
         {'id': 'FND-foo-1', 'source_file': 'research/foo.md', 'text': 'first'},
-        {'id': 'FND-foo-10', 'source_file': 'research/foo.md', 'text': 'tenth'},
-    ]
+        {'id': 'FND-foo-10', 'source_file': 'research/foo.md', 'text': 'tenth'}]
     addressed, _, missing = finding_coverage(design, findings)
     assert 'FND-foo-1' in missing
     assert 'FND-foo-10' in addressed
@@ -374,14 +372,12 @@ def test_scripted_design_run_dropped_finding(tmp_path):
 
     answers = [
         RESEARCH_ANSWER,
-        PITFALLS_ANSWER,
         "one plan",
         DESIGN_DOC_ANSWER,      # does not mention FND-extra-1
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     model._write_extra_research = True
 
@@ -394,10 +390,10 @@ def test_scripted_design_run_dropped_finding(tmp_path):
     assert result.exit_ok, result.error
 
     # One design round: the uncovered finding did not send the design back.
-    design_doc_prompts = [
+    design_prompts = [
         p for p in model.prompts if 'What the design checks found' in p
     ]
-    assert len(design_doc_prompts) == 1
+    assert len(design_prompts) == 1
     assert 'FND-extra-1: MISSING' in result.facts['finding_coverage']
     assert 'FND-extra-1' not in result.facts['design_review_advisory']
     assert result.facts['design_review_status'].startswith('Design review: PASS')
@@ -417,8 +413,7 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
         return json.dumps({
             "considered": [
                 {"approach": "count up", "why_not": ""},
-                {"approach": "compute", "why_not": "too complex"},
-            ],
+                {"approach": "compute", "why_not": "too complex"}],
             "chosen": "count up",
             "why": "simplest",
             "will_not": ["threads"],
@@ -437,14 +432,12 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
                  "max_iterations": 20},
                 {"id": "finish", "kind": "op", "call": f"{ops}:finish",
                  "reads": ["state.json"], "writes": ["best.json"],
-                 "produces": ["best"]},
-            ],
+                 "produces": ["best"]}],
             "edges": [
                 {"source": "start", "target": "step"},
                 {"source": "step", "target": "check"},
                 {"source": "check", "target": "step", "condition": "retry"},
-                {"source": "check", "target": "finish", "condition": "proceed"},
-            ],
+                {"source": "check", "target": "finish", "condition": "proceed"}],
             "start": "start",
             "score": "best",
             "findings": {
@@ -460,8 +453,7 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     answers = [
         RESEARCH_ANSWER,
         bad_strategy(name),   # the one strategy pass — drops FND-api-surface-1
-        DESIGN_ANSWER,
-    ]
+        DESIGN_ANSWER]
     model = FakeModel(answers)
 
     result = create(
@@ -542,8 +534,7 @@ def _card(facts: dict) -> list[str]:
 @pytest.mark.parametrize("findings", [
     {},                                                     # c1_1129_2130: none mapped
     {"FND-api-1": "the API is used as documented",          # d2_1130_0244: free text
-     "FND-simple-1": "we keep it simple"},
-])
+     "FND-simple-1": "we keep it simple"}])
 def test_create_review_lists_unmapped_findings_on_the_card_instead_of_relooping(
         tmp_path, findings):
     """C34: a strategy whose findings are unmapped, or mapped in free text rather than to a
@@ -753,8 +744,7 @@ def test_many_problems_and_findings_stay_short_on_the_card(tmp_path):
     (lambda s: s.update(start="nowhere"), "start node 'nowhere' does not exist"),
     (lambda s: s["nodes"].append({"id": "x", "kind": "banana"}), "unknown kind 'banana'"),
     (lambda s: s["edges"].append({"source": "nowhere", "target": "analyse"}),
-     "edge references unknown node 'nowhere'"),
-])
+     "edge references unknown node 'nowhere'")])
 def test_a_graph_that_does_not_build_is_sent_back_not_advised(tmp_path, change, problem):
     """C42 review: a plan whose graph does not build is a wiring problem, binding (sent
     back), never advice, though form problems are; nor is it a repair (C46)."""

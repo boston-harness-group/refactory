@@ -1,6 +1,6 @@
 """The steps a mode uses to change a repository: where it works, what lands, how it is checked.
 
-A mode that writes code into a repository -- design and design_fast, or one you write --
+A mode that writes code into a repository -- design, or one you write --
 attaches these rather than wiring its own (#351):
 
 - `knobs`, `knob_names` and `produces` are what the mode's prepare node declares, so a run
@@ -135,7 +135,7 @@ def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
 
     All frozen: they say what is being built, so no search may move them. ``clone_option``
     off leaves out `BRANCH_IN_TARGET`, for the modes whose prepare always works in the
-    target repository (design, design_fast: `locate`'s ``clone_git_target``).
+    target repository (design: `locate`'s ``clone_git_target``).
     """
     option = {BRANCH_IN_TARGET: Knob(
         False, "bool", frozen=True,
@@ -494,7 +494,11 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                 "===DELETE: <relative path>=== on its own, to remove a file.\n"
                 "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
                 "did not mean to. Never copy the read tool's line numbers, or a note such as "
-                "'(line truncated to 2000 chars)', into a block."
+                "'(line truncated to 2000 chars)', into a block.\n"
+                "Scripts are run as `python <path>` from the repo root, so "
+                "sys.path[0] is the script's own directory, not the repo root; "
+                "a script in a subdirectory that imports a repo-root module "
+                "must add the root to sys.path explicitly."
                 + snapshot_scope
             )}
 
@@ -593,7 +597,7 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
     else:
         probe_instruction = ""
 
-    # Design probe instruction: for the design writer (design_doc)
+    # Design probe instruction: for the design writer (design)
     if in_worktree and located.get("worktree") and located["worktree"] != NO_WORKTREE:
         design_probe_instruction = (
             "\n## Design probe\n\n"
@@ -859,7 +863,7 @@ def materialise(ctx: Any, *, source: Path | None = None, files: tuple[str, ...] 
     deletions. ``changes.diff`` holds the branch's diff from its base, which is what the
     reviewers judge. A run without a worktree writes the artifact directory, as it always
     has: from the emitted files alone, or, given ``source``, from its ``files`` with the
-    emitted files over them (design_fast's `source_project`). An emission that cannot be
+    emitted files over them (`source_project`). An emission that cannot be
     applied -- a malformed block, an edit whose text is not in its file, text copied from a
     truncated read, or an emission that changes nothing because every file and edit is
     already in the last attempt -- does not end the run: it is recorded as
@@ -1377,6 +1381,24 @@ def prepare_attempt(ctx: Any, timeout: float) -> list[str]:
 CHECK_COPY_PREFIX = "check-"
 
 
+def _seed_node_modules(source: Path, dest: Path) -> None:
+    """Hard-link node_modules from source into dest so pnpm install is a fast validation.
+
+    The check copy and the run's worktree are at the same commit with the same lockfile,
+    so the installed packages are identical. Hard-linking reuses the content without
+    copying; pnpm install --frozen-lockfile then validates the existing tree in seconds
+    instead of recreating it from the global store (~20 min on a cold worktree).
+    """
+    src = source / "node_modules"
+    dst = dest / "node_modules"
+    if not src.is_dir() or dst.exists():
+        return
+    try:
+        shutil.copytree(src, dst, copy_function=os.link, symlinks=True)
+    except OSError:
+        shutil.rmtree(dst, ignore_errors=True)
+
+
 def _check_copy_path(target: Path, run_id: str) -> Path:
     return worktree.slot(target) / f"{CHECK_COPY_PREFIX}{run_id}"
 
@@ -1418,6 +1440,7 @@ def _check_copy(ctx: Any, found: worktree.Worktree, timeout: float
     if not path.exists():
         worktree.git(target, *worktree.NO_HOOKS, "worktree", "add", "-q", "--detach",
                      str(path), found.head)
+        _seed_node_modules(Path(found.path), path)
     worktree._isolate_hooks(target, path)
     copy, env, problems, prep_fail = prepare_check_environment(
         copy, ctx.facts, amend=False, commit_lockfiles=False, run=ctx.workdir, home=home,
@@ -1425,6 +1448,24 @@ def _check_copy(ctx: Any, found: worktree.Worktree, timeout: float
     if not problems:
         base_check.mark_prepared(path, key, base_check.worktree_state(copy))
     return copy, env, home, problems, prep_fail
+
+
+def prepare_check_copy(ctx: Any, timeout: float) -> None:
+    """Create and prepare the check copy's environment in the background.
+
+    Called from a background thread inside ``_prepare_attempt``, in parallel with the
+    self-check's model calls and targeted tests.  The check copy's worktree is created,
+    its ``node_modules`` seeded from the run's worktree (hard-link copy, so ``pnpm install
+    --frozen-lockfile --prefer-offline`` validates in seconds), and its environment
+    prepared.  When ``check_beside_reviews`` later calls ``_check_copy``, it finds the copy
+    already marked prepared and returns immediately.  A failure here is benign:
+    ``check_beside_reviews`` retries ``_check_copy`` and surfaces the failure as the
+    check's own.
+    """
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return
+    _check_copy(ctx, found, timeout)
 
 
 def remove_check_copy(target: Path, run_id: str) -> None:
@@ -1678,7 +1719,7 @@ def report(ctx: Any, name: str, payload: dict[str, Any], *, record: bool = True)
                   + target_snapshot.left_out_text(payload["skipped"]), file=sys.stderr)
         record = False
     ctx.write_json(name, payload)
-    # Record outcome only for runs that will NOT deliver (design_fast).
+    # Record outcome only for runs that will NOT deliver.
     # For runs with a delivery plan, delivery._delivered records "succeeded"
     # after a successful push, and _kept guards against recording it when
     # the merge check fails, the merge is abandoned, or there are conflicts.

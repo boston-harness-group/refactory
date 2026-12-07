@@ -224,6 +224,10 @@ _ALLOWED_ENV = (
     # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
     # HOME is its folder, so it is told the parent's cache rather than looking under it.
     "REFACTORY_PACKAGE_ENVS",
+    # HOME is overridden to workdir; without PYTHONUSERBASE the subprocess loses
+    # user-installed packages that the driver can import (e.g. structlog).
+    "PYTHONUSERBASE",
+    "PYTHONDONTWRITEBYTECODE",
 )
 
 
@@ -720,8 +724,13 @@ def run_sandboxed(
         from refactory_dsh.package_env import envs_root
 
         child_env["REFACTORY_PACKAGE_ENVS"] = str(envs_root())  # resolved with the real HOME
+    if "PYTHONUSERBASE" not in child_env:
+        import site
+        child_env["PYTHONUSERBASE"] = os.environ.get("PYTHONUSERBASE") or site.USER_BASE
     child_env["HOME"] = str(workdir)
-    child_env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    refactory_root = str(Path(__file__).resolve().parent.parent)
+    existing_pp = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = f"{refactory_root}:{existing_pp}" if existing_pp else refactory_root
     _apply_forwarded(child_env, forwarded)
     kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
@@ -1601,6 +1610,7 @@ def verify_sandboxed(
     requires_input: tuple[str, ...] = (),
     is_new: bool = True,
     requires_success: dict[str, Any] | None = None,
+    env_site_packages: str | None = None,
     **kwargs: Any,
 ) -> SandboxResult:
     """Everything wrong with a package, checked without importing it here.
@@ -1624,32 +1634,36 @@ def verify_sandboxed(
         ref for ref in (*requires_task_refs, requires_task_ref) if ref
     ))
     _shared_str = str(shared_project) if shared_project else ""
+    _env_site = repr(env_site_packages) if env_site_packages else "None"
     code = (
         "import json\n"
         "import importlib\n"
+        "import sys\n"
         "from pathlib import Path\n"
-        "from refactory_dsh import registry\n"
+        f"_env_site = {_env_site}\n"
+        "if _env_site:\n"
+        "    import site; site.addsitedir(_env_site)\n"
+        "from refactory_dsh import package_env, registry\n"
+        "package_env.BUILD_ALLOWED = False\n"
         "from refactory_dsh.nn import validate_state\n"
-        # When a shared project is given alongside a staging project, install
-        # the shared workspace first and the staging workspace at
-        # position 0 so the staged package wins for its own name while every
-        # other workspace package still resolves.
         f"_shared = {_shared_str!r}\n"
         "if _shared:\n"
         f"    registry.install_workspace(Path(_shared), project_override=Path({str(project)!r}))\n"
         "problems = []\n"
         "warnings = []\n"
-        # Each constructed mode's knobs, for the checks made outside the sandbox (the
-        # README's run command, the adversarial cases: `create_ops.check_package`).
         "modes = {}\n"
-        # Per mode, what reads a knob outside the ops' code (a field binding, a prompt's
-        # slot) and which gates loop back, for the hygiene check outside (C59, `hygiene`).
         "knob_use = {}\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
         f"required_success = {dict(requires_success or {})!r}\n"
-        f"package = registry.load({name!r}, Path({str(project)!r}))\n"
+        "try:\n"
+        f"    package = registry.load({name!r}, Path({str(project)!r}))\n"
+        "except Exception as _load_exc:\n"
+        "    problems.append(str(_load_exc))\n"
+        "    print(json.dumps({'problems': problems, 'warnings': warnings,"
+        " 'modes': modes, 'knob_use': knob_use}))\n"
+        "    raise SystemExit(0)\n"
         f"expected = {name!r}\n"
         # Concatenation, not a nested f-string: `{name!r}` inside one would insert
         # the quotes too and break the enclosing literal.
@@ -1661,8 +1675,16 @@ def verify_sandboxed(
         "    try:\n"
         "        importlib.import_module(ops_module)\n"
         "    except Exception as exc:\n"
+        "        _hint = ''\n"
+        "        if isinstance(exc, ModuleNotFoundError):\n"
+        "            _miss = getattr(exc, 'name', '') or ''\n"
+        "            _top = _miss.split('.')[0] if _miss else ''\n"
+        "            if _top and _top not in getattr(sys, 'stdlib_module_names', ())"
+        f" and _top not in ({name!r}, 'refactory_packages', 'refactory_dsh'):\n"
+        f"                _hint = ('; declare ' + repr(_miss) + ' in `{name}/requirements.txt`"
+        " (pip format, e.g. `numpy>=1.26`)')\n"
         "        problems.append(f'the declared ops module {ops_module!r} does not import:"
-        " {type(exc).__name__}: {exc}')\n"
+        " {type(exc).__name__}: {exc}' + _hint)\n"
         "for mode_class in package.modes:\n"
         "    identifier = f'{package.name}/{mode_class.name}'\n"
         "    try:\n"

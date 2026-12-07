@@ -22,14 +22,14 @@ from refactory_dsh.create import CreateConfig, CreateMode
 from refactory_dsh.edit import EditConfig, EditMode
 from refactory_dsh.paths import project_for_nodes
 from tests_support import (DESIGN_ANSWER, OVERWATCH_PASS, RESEARCH_ANSWER,
-                           VERIFICATION_ANSWER, FakeModel, good_files, render, strategy_answer)
+                           FakeModel, good_files, render, strategy_answer)
 
 NAME = "looped_pkg"
 BUILDER = "Write the package `"
 
 #: What the three reviews and the verifier answer on a passing round.
 PASSING_REVIEWS = ["code review: it matches the design",
-                   "qa: every criterion holds", VERIFICATION_ANSWER]
+                   "qa: every criterion holds"]
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +88,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     assert "refactory-package-check" in _builder_prompts(model)[0]
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
-    assert f"refactory ceo {NAME}/<mode> --knob" in _builder_prompts(model)[0]
+    assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
     assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
@@ -128,7 +128,7 @@ def test_a_failing_package_check_sends_one_fix_up_with_its_reason(tmp_path, proj
     from refactory_dsh import fix_tier
     assert fix_tier.FIX_MARK in builds[1] and BUILDER not in builds[1]
     # The fix-up ran no review: one review round, after the second build.
-    reviews = [i for i, prompt in enumerate(model.prompts) if "check three things" in prompt]
+    reviews = [i for i, prompt in enumerate(model.prompts) if "check two things" in prompt]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     assert (registry.workspace_root(project) / NAME / "README.md").read_text() == readme
 
@@ -332,8 +332,7 @@ def test_a_write_into_the_persons_input_after_the_reviews_is_caught(tmp_path, pr
     ({"score": 3.0, "ok": True}, {"revision_of": "src/m", "before_score": 2.0, "after_score": 3.0,
                                   "regressed": False, "note": ""},
      {"smoke_score": 3.0, "smoke_ok": True, "before_score": 2.0, "after_score": 3.0,
-      "regressed": False, "revision_note": "compared with src/m: 2.0 → 3.0"}),
-], ids=["passed", "failed-with-a-model", "an-edit"])
+      "regressed": False, "revision_note": "compared with src/m: 2.0 → 3.0"})], ids=["passed", "failed-with-a-model", "an-edit"])
 def test_the_installs_smoke_facts_come_from_the_receipts(tmp_path, smoke, revision, expected):
     """Review round 1, M11: the facts the smoke gate set, read back from the receipts of the
     check that passed (`package_delivery.smoke_facts`)."""
@@ -358,7 +357,7 @@ def test_creates_design_has_designs_layout_in_a_packages_words(mode):
 
     prompt = mode().build().nodes["design"].prompt_template
     assert design_contract.prompt_contract(design_contract.PACKAGE_WORDING) in prompt
-    for section in ("`## Summary`", "`## Changes`", "`## Tests`"):
+    for section in ("`## Summary`", "`## What the tool needs`", "`## Changes`", "`## Tests`"):
         assert section in prompt
     assert "relative to the package's root" in prompt
     assert "## Failure trace" not in prompt and "## Runtime coverage" not in prompt
@@ -370,7 +369,6 @@ def test_the_install_restores_a_design_a_correction_broke(tmp_path, project, mon
     from refactory_dsh import nn
 
     monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<kept>"))
-    monkeypatch.setattr(package_delivery, "release_worktree", lambda found: None)
     ctx = nn.RunContext(tmp_path / "run", facts={"name": NAME, "draft_delivery": {
         "reason": "limit", "unresolved": []}})
     approved = "# Count\n\n## Summary\n\nCounts.\n\n## Changes\n\n- `ops.py` — the steps\n"
@@ -388,15 +386,13 @@ def test_refactorys_own_rules_never_reach_a_packages_reviewers(mode):
     from refactory_dsh.verification import RUNTIMES_SWEEP
 
     nodes = mode().build().nodes
-    for node in ("code_reviewer", "qa_director",
-                 "verifier", "overwatch"):
+    for node in ("code_reviewer", "qa_director", "overwatch"):
         prompt = nodes[node].prompt_template
         for word in ("walker", "spine", "CI time budget"):
             assert word not in prompt, (node, word)
     design = DesignMode().build().nodes
     assert build_loop.TEST_REVIEW_RULES in design["code_reviewer"].prompt_template
     assert build_loop.RUNTIME_CLAUSE in design["overwatch"].prompt_template
-    assert RUNTIMES_SWEEP in design["verifier"].prompt_template
 
 
 class _QaJudgeWritesInput(_ReviewerWritesInput):
@@ -536,15 +532,15 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    # The builder is told the run runs its mode on the samples as soon as it stops.
-    assert "the run itself runs the mode on the brief's samples" in builds[0]
+    # The builder is told to run its mode on a sample and that the run checks all of them.
+    assert "all samples" in builds[0]
     told = _told(builds[1])
     assert "the mode failed when run on the brief's samples" in told
     assert "is not a git repository" in told
     # It also wrote into its copy of the sample (C33): the builder is told both at once.
     assert "wrote into its copy of the input" in told and "touched.txt" in told
     # The fix-up ran no review; the one review round followed the fixed build.
-    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check two things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
@@ -574,7 +570,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     assert BUILT_TOOL_RULES in emit
     for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
                  "(c) What it produces", "(d) It never writes into its inputs",
-                 "adversarial_samples.json", "refactory ceo {{name}}/<mode> --knob"):
+                 "adversarial_samples.json", "refactory run {{name}}/<mode> --knob"):
         assert rule in emit, rule
     for reviewer in build_loop.REVIEWERS:
         assert BUILT_TOOL_REVIEW in nodes[reviewer].prompt_template, reviewer
@@ -584,34 +580,14 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     assert "a change to either breaks rule (d) below" in qa
     assert qa.count("Checksum (`sha256`)") == 1
 
-
-@pytest.mark.parametrize("name", ["create_fast", "edit_fast"])
-def test_the_built_tool_rules_reach_the_fast_builder_and_its_qa(name):
-    from refactory_dsh import fast
-    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES
-
-    mode_class = {"create_fast": fast.CreateFastMode, "edit_fast": fast.EditFastMode}[name]
-    nodes = mode_class().build().nodes
-    assert BUILT_TOOL_RULES in nodes["emit"].prompt_template
-    assert BUILT_TOOL_REVIEW in nodes["focused_qa"].prompt_template
-
-
-@pytest.mark.parametrize("name", ["create", "edit", "create_fast", "edit_fast"])
+@pytest.mark.parametrize("name", ["create", "edit"])
 def test_each_builder_is_told_when_its_adversarial_cases_run(name):
-    """The full loop's self-check runs the cases before any review; a fast mode's focused
-    check runs them before its focused QA. Each builder is told its own."""
-    from refactory_dsh import fast
-    from refactory_dsh.create import PACKAGE_SELF_CHECK, PACKAGE_SELF_CHECK_FAST
+    from refactory_dsh.create import PACKAGE_SELF_CHECK
 
-    mode_class = {"create": CreateMode, "edit": EditMode, "create_fast": fast.CreateFastMode,
-                  "edit_fast": fast.EditFastMode}[name]
+    mode_class = {"create": CreateMode, "edit": EditMode}[name]
     emit = mode_class().build().nodes["emit"].prompt_template
-    if name.endswith("_fast"):
-        assert PACKAGE_SELF_CHECK_FAST in emit and PACKAGE_SELF_CHECK not in emit
-        assert "during the review" not in emit and "before the focused QA" in emit
-    else:
-        assert PACKAGE_SELF_CHECK in emit and PACKAGE_SELF_CHECK_FAST not in emit
-        assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
+    assert PACKAGE_SELF_CHECK in emit
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
 
 
 def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
@@ -637,7 +613,7 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
     told = _told(builds[1])
     assert "the case 'a folder with no plate CSV', declared to fail" in told
-    reviews = [i for i, p in enumerate(model.prompts) if "check three things" in p]
+    reviews = [i for i, p in enumerate(model.prompts) if "check two things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
@@ -649,3 +625,108 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
     assert json.loads((run / "adversarial.json").read_text())["status"] == "pass"
     assert json.loads((run / "create.json").read_text())["installed"] is True
     assert sorted(p.name for p in plates.iterdir()) == ["p1.csv"]
+
+
+# ── edit bounds: edits stay within the request's scope ──────────────────────────
+
+
+def test_edit_builder_prompt_carries_bounds_rule():
+    """The edit builder prompt tells the builder not to touch score(), unscored_reason,
+    adversarial_samples.json, __init__.py, or ops imports unless the brief requires it."""
+    for mode_class in (EditMode,):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        assert "do NOT touch: `score()`" in emit, f"{mode_class.name} missing bounds rule"
+        assert "adversarial_samples.json" in emit
+        assert "__init__.py" in emit
+
+
+def test_new_package_only_guidance_absent_from_edit_prompts():
+    """New-package-only guidance (item_scores declaration, data_parallelism, score() MUST
+    be mean) does not appear in edit prompts when rendered for an edit."""
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    for mode_class in (EditMode,):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "yes"})
+        assert "score()` MUST be the mean" not in rendered
+        assert "data_parallelism" not in rendered
+        assert "MUST declare `produces=(\"item_scores\",)" not in rendered
+
+    # But a NEW package's prompt still has them.
+    rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "yes"})
+    assert "A new package declares" in rendered_new or "do NOT touch" not in rendered_new
+
+
+def test_edit_adversarial_guidance_keeps_not_updates():
+    """An edit's builder prompt says to keep existing adversarial cases, not to
+    regenerate or update them."""
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    for mode_class in (EditMode,):
+        emit = mode_class().build().nodes["emit"].prompt_template
+        rendered = _render_conditionals(emit, {"revision_of": "pkg/m", "data_node": "no"})
+        assert "keeps its package's existing `adversarial_samples.json`" in rendered
+        assert "Do not regenerate" in rendered
+        assert "A new package declares" not in rendered
+
+    rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "no"})
+    assert "A new package declares" in rendered_new
+
+
+def test_scope_advisory_lists_out_of_scope_changes(tmp_path):
+    """The scope advisory reports symbols changed outside the brief's apparent scope."""
+    import subprocess
+    import unittest.mock as mock
+    from refactory_dsh.package_check import scope_advisory
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    brief = {"brief": "change the render function"}
+    (run_dir / "brief.json").write_text(json.dumps(brief))
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    pkg = repo / "pkg"
+    pkg.mkdir()
+    base_ops = "def render(ctx):\n    pass\n\ndef score(run):\n    return 1.0\n"
+    edited_ops = "def render(ctx):\n    return 42\n\ndef score(run):\n    return 2.0\n"
+
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"],
+                   check=True, capture_output=True)
+    (pkg / "ops.py").write_text(base_ops)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"],
+                   check=True, capture_output=True)
+    base_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    (pkg / "ops.py").write_text(edited_ops)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "edit"],
+                   check=True, capture_output=True)
+
+    class FakeWorktreeRecord:
+        def __init__(self, path, base):
+            self.path = path
+            self.base = base
+
+    class FakeCtx:
+        def __init__(self):
+            self.workdir = run_dir
+            self.facts = {"revision_of": "pkg/m"}
+
+        def read_json(self, name, default=None):
+            path = run_dir / name
+            if path.exists():
+                return json.loads(path.read_text())
+            return default
+
+    ctx = FakeCtx()
+    record = FakeWorktreeRecord(str(repo), base_sha)
+    with mock.patch("refactory_dsh.worktree.recorded", return_value=record):
+        advisories = scope_advisory(ctx, pkg)
+
+    assert any("score" in a and "not mentioned in the brief" in a for a in advisories), advisories
+    assert not any("render" in a for a in advisories), advisories

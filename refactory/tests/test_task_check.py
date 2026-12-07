@@ -952,7 +952,7 @@ def test_ceo_resolves_relative_card_path(tmp_path, monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     code = cli.main([
-        "ceo", "count things", "--mode", "create", "--name", "x",
+        "run", "count things", "--mode", "create", "--name", "x",
         "--task", "my_task.toml",
     ])
     assert code == 0

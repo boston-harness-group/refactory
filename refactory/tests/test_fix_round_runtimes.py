@@ -25,7 +25,7 @@ import pytest
 from refactory_dsh import finish, open_items
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, git, git_repo, graph_profile,
+                           git, git_repo, graph_profile,
                            model_home_with_a_key, stub)
 
 HERE = Path(__file__).resolve().parent
@@ -83,18 +83,19 @@ SCRIPT: dict[str, list[Any]] = {
                                   "footprint": {"existing_functions": ["tool.py:1 VERSION"],
                                                 "new_items": [], "shared_engine": []},
                                   "cross_cutting": []}])],
-    "research_director": [LEAN_RESEARCH],
-    "pitfalls_researcher": [{"text": PITFALLS_ANSWER,
-                             "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "synthesize_strategy": [{"text": "one plan", "files": {
+    "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "design_doc": [DESIGN_DOC_ANSWER],
+    "synthesize_strategy": ["one plan"],
+    "design": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER],
     "emit": [GOOD_EMIT_1, GOOD_EMIT_2],
     "code_reviewer": [CODE_OK, CODE_OK],
     "qa_director": [QA_FAIL, QA_FAIL],
-    "verifier": [VERIFICATION_ANSWER, VERIFICATION_ANSWER],
     "overwatch": [{"text": QA_REDO, "judge": "intent_audit"},
                   {"text": QA_REDO, "judge": "intent_audit"}],
 }
@@ -190,7 +191,7 @@ def _walker(world: World) -> subprocess.CompletedProcess[str]:
 
 def _spine(world: World) -> subprocess.CompletedProcess[str]:
     (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
-    return world.call([REFACTORY, "ceo", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
+    return world.call([REFACTORY, "run", BRIEF, "--target", str(world.app), "--workdir", str(world.run),
                        "--headless", *FLAGS])
 
 
@@ -225,13 +226,14 @@ def _pull(world: World) -> dict[str, Any]:
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_fix_round_budget_delivers_draft_with_open_items(worlds, runtime):
-    """A design run where the QA judge always says redo stops after one fix
-    round (fix_rounds=1, the default) and delivers a draft PR with Open items."""
+    """A design run where the QA judge always says redo with the same findings
+    stops after one repair round (no progress) and delivers a draft PR with
+    Open items."""
     world = worlds[runtime]
     facts = _facts(world, runtime)
     dd = facts.get("draft_delivery")
     assert dd is not None, f"expected draft_delivery fact; facts keys: {sorted(facts)}"
-    assert finish.FIX_ROUND_SPENT in dd["reason"], dd["reason"]
+    assert "no progress" in dd["reason"], dd["reason"]
     assert facts["finish_rounds"] >= 1
 
     nodes = world.nodes()

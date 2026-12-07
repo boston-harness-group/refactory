@@ -18,7 +18,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
-    VERIFICATION_ANSWER,
     render,
 )
 
@@ -240,31 +239,29 @@ def test_gate_design_review_skips_without_pitfalls_step(tmp_path):
 
 def test_design_graph_has_pitfalls_nodes():
     graph = DesignMode().build()
-    assert "pitfalls_researcher" in graph.nodes
-    assert "gate_pitfalls" in graph.nodes
-    # Wiring: gate_research → classify_scale → widen_research → pitfalls_researcher →
-    # gate_pitfalls → route_strategy, which goes on to synthesize_strategy for a full design.
-    # (widen_research moved in on purpose: a lean research is widened before the pitfalls.)
+    assert "record_pitfalls" in graph.nodes
+    # Wiring: gate_research → record_pitfalls → gate_pitfalls → classify_scale →
+    # widen_research → route_strategy → synthesize_strategy for a full design.
+    # Pitfalls are folded into the research director's output and published by record_pitfalls.
     proceed_edges = graph.out_edges("gate_research", condition="proceed")
     assert len(proceed_edges) == 1
-    assert proceed_edges[0].target == "classify_scale"
+    assert proceed_edges[0].target == "record_pitfalls"
+    rp_edges = graph.out_edges("record_pitfalls")
+    assert rp_edges[0].target == "gate_pitfalls"
+    gp_edges = graph.out_edges("gate_pitfalls", condition="proceed")
+    assert gp_edges[0].target == "classify_scale"
     cs_edges = graph.out_edges("classify_scale")
     assert cs_edges[0].target == "widen_research"
     assert [e.target for e in graph.out_edges("widen_research", condition="proceed")] == [
-        "pitfalls_researcher"]
-    pit_edges = graph.out_edges("pitfalls_researcher")
-    assert pit_edges[0].target == "gate_pitfalls"
-    gp_proceed = graph.out_edges("gate_pitfalls", condition="proceed")
-    assert gp_proceed[0].target == "route_strategy"
-    assert graph.out_edges("route_strategy", condition="proceed")[0].target == "synthesize_strategy"
-    gp_reloop = graph.out_edges("gate_pitfalls", condition="reloop")
-    assert gp_reloop[0].target == "pitfalls_researcher"
+        "route_strategy"]
+    assert graph.out_edges("route_strategy", condition="proceed")[0].target == "write_perspectives"
+    assert graph.out_edges("record_perspectives")[0].target == "synthesize_strategy"
 
 
 def test_design_prompts_contain_pitfalls():
     """The strategy and design prompts contain {{pitfalls}}."""
     graph = DesignMode().build()
-    for node_id in ("synthesize_strategy", "design_doc",
+    for node_id in ("write_perspectives", "synthesize_strategy", "design",
                     "code_reviewer"):
         assert "{{pitfalls}}" in graph.nodes[node_id].prompt_template, (
             f"{node_id} prompt must contain {{{{pitfalls}}}}"
@@ -389,8 +386,7 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
             "category": "pinning_tests",
             "evidence": "brief.json",
             "prescription": "the brief asks for tests but none exist yet",
-        },
-    ])
+        }])
     design_doc = (
         "# Do the thing\n\n"
         "## Summary\n\nFix it properly.\n\n"
@@ -417,14 +413,12 @@ def test_new_project_design_run_passes_pitfalls_gate(tmp_path):
     )
     answers = [
         RESEARCH_ANSWER,
-        new_project_pitfalls,
         "one plan",
         design_doc,
         render({"tool.py": "print('built')\n"}),
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
     result = DesignMode().run(
         tmp_path / "run",
         model=FakeModel(answers),

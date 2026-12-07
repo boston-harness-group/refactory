@@ -60,13 +60,16 @@ export function apply(ctx) {
   let lastDelta = null
   function usage() {
     const known = calls.reduce((sum, call) => sum + call.tokens, 0)
-    // Every journal record used to carry the whole call log, so each new record
-    // repeated every earlier one and the journal grew quadratically. A count is
-    // the fact a reader needs; the log itself stays in this observer's memory.
+    const inputTokens = calls.reduce((sum, call) => sum + (call.input_tokens ?? 0), 0)
+    const outputTokens = calls.reduce((sum, call) => sum + (call.output_tokens ?? 0), 0)
+    const cacheReadTokens = calls.reduce((sum, call) => sum + (call.cache_read_tokens ?? 0), 0)
+    const cacheWriteTokens = calls.reduce((sum, call) => sum + (call.cache_write_tokens ?? 0), 0)
+    const breakdown = { input_tokens: inputTokens, output_tokens: outputTokens,
+      cache_read_tokens: cacheReadTokens, cache_write_tokens: cacheWriteTokens }
     return incompleteNestedUsage
       ? { status: 'unavailable', tokens: null, known_tokens: known, tokens_delta: lastDelta, calls: calls.length,
-        incomplete_nested_usage: true, reason: 'A delegated runtime has incomplete nested token coverage.' }
-      : { status: 'measured', tokens: known, tokens_delta: lastDelta, calls: calls.length }
+        ...breakdown, incomplete_nested_usage: true, reason: 'A delegated runtime has incomplete nested token coverage.' }
+      : { status: 'measured', tokens: known, tokens_delta: lastDelta, calls: calls.length, ...breakdown }
   }
   function save(patch, state, summary) {
     const receipt = { ...JSON.parse(readFileSync(path, 'utf8')), ...patch }
@@ -179,7 +182,9 @@ export function apply(ctx) {
       return
     }
     lastDelta = total
-    calls.push({ session_id: agent.session.id, tokens: total })
+    calls.push({ session_id: agent.session.id, tokens: total,
+      input_tokens: measured.inputTokens ?? 0, output_tokens: measured.outputTokens ?? 0,
+      cache_read_tokens: measured.cacheReadTokens ?? 0, cache_write_tokens: measured.cacheWriteTokens ?? 0 })
     save(totals(usage()),
       'usage', `Measured ${total} tokens`)
     lastDelta = null

@@ -92,8 +92,7 @@ def test_all_guarding_proceeds():
         "summary": {"total_new_tests": 2, "guarding": 2, "not_guarding": 0},
         "results": [
             {"file": "test_a.py", "guarding": True},
-            {"file": "test_b.py", "guarding": True},
-        ],
+            {"file": "test_b.py", "guarding": True}],
     }
     ctx = FakeCtx(
         files={"test-guardedness.json": json.dumps(guardedness)}
@@ -127,8 +126,7 @@ def test_cannot_run_on_base_not_blocked():
                      "cannot_run_on_base": 1},
         "results": [
             {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"},
-            {"file": "test_trivial.py", "guarding": False, "file_level": "pass"},
-        ],
+            {"file": "test_trivial.py", "guarding": False, "file_level": "pass"}],
     }
     ctx = FakeCtx(
         files={
@@ -147,8 +145,7 @@ def test_cannot_run_on_base_alone_proceeds():
         "summary": {"total_new_tests": 1, "guarding": 0, "not_guarding": 0,
                      "cannot_run_on_base": 1},
         "results": [
-            {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"},
-        ],
+            {"file": "test_new.py", "guarding": False, "file_level": "cannot_run_on_base"}],
     }
     ctx = FakeCtx(
         files={
@@ -166,8 +163,7 @@ def test_reloop_message_names_tests():
         "summary": {"total_new_tests": 2, "guarding": 0, "not_guarding": 2},
         "results": [
             {"file": "test_a.py", "guarding": False, "file_level": "pass"},
-            {"file": "test_b.py", "guarding": False, "file_level": "pass"},
-        ],
+            {"file": "test_b.py", "guarding": False, "file_level": "pass"}],
     }
     ctx = FakeCtx(
         files={
@@ -209,55 +205,6 @@ def test_reloop_message_does_not_mention_editing_design_md():
     assert "make them fail" in detail.lower()
 
 
-def test_focused_check_declares_check_txt_write():
-    """focused_check must declare check.txt in its writes for artifact mode."""
-    from refactory_dsh.fast import DesignFastMode
-    graph = DesignFastMode().build()
-    node = graph.nodes["focused_check"]
-    assert "check.txt" in node.writes
-
-
-def test_gate_check_fast_blocks_on_guardedness():
-    """gate_check in fast mode returns reloop when guardedness is blocked."""
-    from refactory_dsh.fast_ops import gate_check
-
-    ctx = FakeCtx(
-        files={
-            "focused-check.json": json.dumps({
-                "status": "pass",
-                "guardedness_blocked": True,
-            }),
-            "check.txt": "BLOCKING: these new tests pass without the change: test_foo.py",
-        }
-    )
-    ctx._knobs = {"repair_attempts": "2"}
-    result = gate_check(ctx)
-    assert isinstance(result, Verdict)
-    assert str(result) == "reloop"
-    assert "test_foo.py" in result.reason
-
-
-def test_gate_check_fast_handles_check_failure():
-    """gate_check in fast mode routes check failures to _repair."""
-    from refactory_dsh.fast_ops import gate_check
-
-    ctx = FakeCtx(
-        files={
-            "focused-check.json": json.dumps({
-                "status": "fail",
-                "returncode": 1,
-            }),
-            "check.txt": "requested runtime check failed (exit 1): assert False",
-        }
-    )
-    ctx._knobs = {"repair_attempts": "2"}
-    result = gate_check(ctx)
-    assert isinstance(result, Verdict)
-    assert str(result) == "reloop"
-    # Must carry the check failure, not the verifier noise.
-    assert "assert False" in result.reason or "check failed" in result.reason
-
-
 def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
     """Guardedness enforcement in full mode reloops through repair(kind='check').
 
@@ -268,8 +215,7 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
     """
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from tests_support import (DESIGN_DOC_ANSWER,
-                               PITFALLS_ANSWER, RESEARCH_ANSWER,
-                               VERIFICATION_ANSWER,
+                               RESEARCH_ANSWER,
                                REVIEW_ANSWERS, FakeModel, git_repo, render)
     from refactory_dsh.design import DesignMode
 
@@ -277,16 +223,15 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
 
     from tests_support import OVERWATCH_PASS
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         render({"tool.py": "print('v1')\n",
                 "test_foo.py": "def test_foo():\n    assert True\n"}),  # first emit: not guarding
         render({"tool.py": "print('v2')\n",
                 "test_foo.py": "def test_foo():\n    import tool\n    assert hasattr(tool, '__file__')\n"}),  # second emit: guarding
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        OVERWATCH_PASS,
-    ]
+
+        OVERWATCH_PASS]
     result = DesignMode().run(
         tmp_path / "run", model=FakeModel(answers),
         verdicts={"gate_strategy": "proceed"},
@@ -297,53 +242,3 @@ def test_guardedness_reloops_in_full_mode_integration(tmp_path, monkeypatch):
     # Guardedness was computed and the pipeline relooped at least once.
     tg = json.loads((tmp_path / "run" / "test-guardedness.json").read_text())
     assert tg.get("summary", {}).get("guarding", 0) >= 1, "guardedness must have passed"
-
-
-def test_guardedness_reloops_in_fast_mode_integration(tmp_path, monkeypatch):
-    """Guardedness enforcement in fast mode reloops through the real executor.
-
-    This exercises the full pipeline: focused_check detects non-guarding tests
-    through the real compute_test_guardedness (the check uses pytest so the
-    new tests can be run on the base), writes check.txt and sets
-    guardedness_blocked in focused-check.json, then gate_check reads the flag
-    and reloops to emit. On the second attempt guardedness passes and the run
-    completes.
-    """
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from tests_support import FakeModel, git_repo, render, VERIFICATION_ANSWER
-    from refactory_dsh.fast import DesignFastMode
-
-    repo = git_repo(tmp_path / "repo")
-    FAST_QA = json.dumps({
-        "status": "pass",
-        "checks": [{"name": "runs", "command": "python -m pytest -q",
-                     "status": "pass", "evidence": "exit 0"}],
-        "findings": [], "not_run": [],
-    })
-
-    answers = [
-        "Change only the requested file.",          # strategy
-        render({"tool.py": "print('v1')\n",
-                "test_foo.py": "def test_foo():\n    assert True\n"}),  # first emit: not guarding
-        # gate_check sees guardedness_blocked → reloops to emit
-        render({"tool.py": "print('v2')\n",
-                "test_foo.py": "def test_foo():\n    import tool\n    assert hasattr(tool, '__file__')\n"}),  # second emit: guarding
-        FAST_QA,                                     # focused QA (in fork_qa)
-        VERIFICATION_ANSWER,                         # verifier (in fork_qa)
-    ]
-
-    mode = DesignFastMode()
-    state = mode.state_dict()
-    state["knobs"]["repair_attempts"]["value"] = 2
-    mode.load_state_dict(state)
-    result = mode.run(
-        tmp_path / "run", model=FakeModel(answers),
-        task={"name": "guard_fast", "brief": "a tool", "check": "python -m pytest -q",
-              "target": str(repo)},
-    )
-    assert result.exit_ok, result.error
-    tg = json.loads((tmp_path / "run" / "test-guardedness.json").read_text())
-    assert tg.get("summary", {}).get("guarding", 0) >= 1, "guardedness must have passed"
-    assert int(result.facts.get("repairs_used", 0)) >= 1, (
-        "the pipeline must have relooped at least once for guardedness"
-    )

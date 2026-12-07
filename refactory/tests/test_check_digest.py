@@ -1,6 +1,6 @@
 """Tests for check_digest: failure digest parsing.
 
-Tests are driven through check_artifact (design) and focused_check (design_fast)
+Tests are driven through check_artifact (design)
 as the brief requires, with unit tests for node's test runner and formatting.
 """
 
@@ -115,55 +115,6 @@ def test_digest_from_pytest_output(tmp_path, monkeypatch):
     cr = json.loads((tmp_path / "run" / "check-record.json").read_text())
     assert cr["status"] == "fail"
     assert "test_addition" in cr.get("digest", "")
-
-
-def test_digest_from_vitest_output(tmp_path, monkeypatch):
-    """Digest from vitest output via focused_check, source-map noise stripped."""
-    from refactory_dsh import fast_ops
-    vitest_output = (
-        "Sourcemap for foo.js points to missing source files\n"
-        " FAIL  src/foo.test.ts > math > should add\n"
-        "   AssertionError: expected 3 to be 4\n"
-        "   ❯ src/foo.test.ts:5:10\n"
-        " ✓ src/foo.test.ts > math > should subtract\n"
-        "\n"
-        " Test Files  1 failed\n"
-    )
-    from refactory_dsh.sandbox import SandboxResult
-    fake_result = SandboxResult(ok=False, returncode=1, elapsed_s=1.0,
-                                 stdout=vitest_output, stderr="")
-    monkeypatch.setattr(repo_change, "run_check", lambda ctx, cmd, timeout: fake_result)
-
-    # Stub out base_check and authoring evidence
-    from refactory_dsh import base_check, authoring_evidence
-    monkeypatch.setattr(base_check, "compute_test_guardedness", lambda *a, **k: None)
-    monkeypatch.setattr(authoring_evidence, "record", lambda *a, **k: None)
-    monkeypatch.setattr(authoring_evidence, "stop_unrepairable", lambda *a, **k: None)
-
-    run = tmp_path / "run"
-    run.mkdir(parents=True)
-    (run / ".refactory").mkdir()
-    (run / "emit.txt").write_text("===FILE: answer.py===\nprint(1)\n")
-    (run / "focused-check.json").write_text("{}")
-    (run / "focused-source.json").write_text("{}")
-    (run / "authoring-evidence.json").write_text("{}")
-
-    ctx = nn.RunContext(run, facts={"check": "npx vitest run", "name": "test", "brief": "test",
-                                    "artifact": str(run)},
-                        knobs={"check_timeout_s": 60, "repair_attempts": 1})
-    ctx._declared = ("focused-check.json", "focused-source.json", "authoring-evidence.json",
-                     "check-record.json", "check.txt")
-    ctx._declared_facts = ("focused_check", "output_path", "review_files", "runtime_evidence",
-                          "inherited_failures")
-    ctx.enforce_writes = False
-
-    fast_ops.focused_check(ctx)
-    cr = json.loads((run / "check-record.json").read_text())
-    assert cr["status"] == "fail"
-    digest = cr.get("digest", "")
-    assert "Sourcemap" not in digest
-    assert "should add" in digest or "math" in digest
-
 
 def test_digest_from_node_test_runner():
     """Node test runner output is parsed, not raw-tail fallback."""

@@ -420,13 +420,10 @@ def test_source_manifest_from_paths(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# Test 9: _source_manifest re-export from fast_ops
+# Test 9: _source_manifest re-export
 # ---------------------------------------------------------------------------
 def test_source_manifest_reexport_from_fast_ops():
-    from refactory_dsh.fast_ops import _source_manifest as from_fo
     from refactory_dsh.paths import _source_manifest as from_paths
-
-    assert from_fo is from_paths
 
 
 # ---------------------------------------------------------------------------

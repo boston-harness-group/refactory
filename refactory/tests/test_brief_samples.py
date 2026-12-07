@@ -39,6 +39,15 @@ class _Ctx:
     def set_fact(self, name, value):
         self.facts[name] = value
 
+    def read_text(self, name):
+        return (self.workdir / name).read_text()
+
+    def write_text(self, name, text):
+        (self.workdir / name).write_text(text)
+
+    def exists(self, name):
+        return (self.workdir / name).exists()
+
 
 def _strategy(inputs, samples):
     return json.dumps({"chosen": "a", "inputs": inputs, "samples": samples})
@@ -91,6 +100,18 @@ def test_the_persons_sample_wins_over_the_briefs(tmp_path):
                knobs={"sample_knobs": json.dumps(["bug_report=/mine/B9.txt"])})
     assert create_ops._smoke_samples(ctx) == {"target": "/data/fixtures/c1/repo",
                                              "bug_report": "/mine/B9.txt"}
+
+
+def test_an_empty_knob_is_not_filled_from_facts(tmp_path):
+    """An empty-default knob must NOT be filled from ctx.facts: facts["target"] is the
+    package-repo scaffold, an empty directory. The smoke and model-run check use the
+    brief's samples, never the outer run's facts."""
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": BRIEF})
+    ctx.facts["target"] = "/scaffold/package-repo"
+    ctx.facts["check"] = "python -m pytest"
+    samples = create_ops._smoke_samples(ctx)
+    assert "target" not in samples, "facts must not leak into smoke samples"
+    assert "check" not in samples
 
 
 def _project_with_package(tmp_path: Path) -> Path:
@@ -250,7 +271,7 @@ def test_the_smoke_runs_on_a_copy_of_the_briefs_sample(tmp_path, monkeypatch):
 
     assert knobs_seen, "the smoke must run, not refuse an empty required input"
     copied = Path(knobs_seen[0]["input_path"])
-    assert copied != data_dir and "input-copies" in copied.parts
+    assert copied != data_dir and "inputs" in copied.parts
     assert (copied / "file.txt").read_text() == "original"
 
 
@@ -292,6 +313,54 @@ def test_the_plan_cannot_adopt_a_truncated_sample(tmp_path):
         ["target", "bug_report"],
         {"target": "/data/fixtures/c1/repo", "bug_report": "/data/r/B1"}))
     assert "samples" not in ctx.read_json("brief.json")
+
+
+def test_required_input_sample_adopted_even_when_not_named_in_brief(tmp_path):
+    """When the brief text does not contain the sample path but the input is
+    user-declared (--input), the strategy's proposed value is kept so the smoke
+    has a value instead of refusing with 'required input knob target is empty'."""
+    brief = "Bug B1 (from accounts)\nWhen we split a $100 dinner bill three ways."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
+                                   "requires_input": ["target"],
+                                   "requires_input_source": "--input"})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["target"], {"target": "./fixtures/sample"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted["samples"] == {"target": "./fixtures/sample"}
+
+def test_named_in_sample_still_preferred_over_fallback(tmp_path):
+    """When a --input-declared required input's sample IS named in the brief,
+    the named-in value wins (not duplicated or overwritten by the fallback loop)."""
+    brief = "the repo is /data/fixtures/c1/repo and needs a test."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief,
+                                   "requires_input": ["target"],
+                                   "requires_input_source": "--input"})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["target"], {"target": "/data/fixtures/c1/repo"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted["samples"] == {"target": "/data/fixtures/c1/repo"}
+
+
+def test_plan_sourced_subpath_of_brief_named_path_is_kept(tmp_path):
+    """When a plan declares a required input whose sample extends a brief-named
+    path with a subfolder (e.g. the brief says '...in /x/sample: inputs/ has
+    files' and the plan proposes '/x/sample/inputs/'), the sample is kept."""
+    brief = "the data is in /data/sample: inputs/ has 12 runs and labels.csv."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["input_dir"], {"input_dir": "/data/sample/inputs/"}))
+    adopted = ctx.read_json("brief.json")
+    assert adopted.get("samples") == {"input_dir": "/data/sample/inputs/"}
+
+
+def test_plan_sourced_invented_path_is_still_rejected(tmp_path):
+    """A plan cannot invent a path whose parent is not in the brief."""
+    brief = "the data is in /data/sample: inputs/ has 12 runs."
+    ctx = _Ctx(tmp_path / "run", {"name": "n", "brief": brief})
+    create_ops._adopt_strategy_inputs(ctx, _strategy(
+        ["input_dir"], {"input_dir": "/data/invented/stuff/"}))
+    adopted = ctx.read_json("brief.json")
+    assert "samples" not in adopted or "input_dir" not in adopted.get("samples", {})
 
 
 def test_a_small_folder_linking_to_a_big_one_is_not_taken_for_small(tmp_path, monkeypatch):
@@ -338,10 +407,11 @@ def test_a_linked_big_file_counts_at_its_target_size(tmp_path, monkeypatch):
                                run_root=tmp_path / "run") == []
 
 
-def test_smoke_infers_sample_from_target_fact_when_brief_has_none(tmp_path, monkeypatch):
+def test_smoke_does_not_use_facts_for_empty_knobs(tmp_path, monkeypatch):
     """When the brief declares no samples and the built mode has a required knob
-    with an empty default, the smoke fills it from the outer run's target fact
-    (c1_m8, d2_m8: 'target is missing or empty')."""
+    with an empty default, the smoke must NOT fill it from ctx.facts["target"]
+    (which is the package-repo scaffold). The brief's samples are the only source;
+    without them the knob stays empty. (Fix for c1_m8, d2_m8.)"""
     from refactory_dsh import authoring_evidence as evidence, empty_input as _ei, lowering
     from refactory_dsh import registry, sandbox
     from refactory_dsh.run import run_node
@@ -379,4 +449,5 @@ def test_smoke_infers_sample_from_target_fact_when_brief_has_none(tmp_path, monk
     monkeypatch.chdir(workdir)
     run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert knobs_seen, "the smoke should have run"
-    assert "target" in knobs_seen[0], "the target knob should be filled from the fact"
+    assert "target" not in knobs_seen[0], \
+        "the target knob must not be filled from ctx.facts (the package-repo scaffold)"

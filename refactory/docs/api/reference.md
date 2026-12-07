@@ -777,6 +777,7 @@ Discover, list and resolve packages of modes.
 | function | `survey` | `(attribute: 'str', project: 'Path \| None' = None) -> 'tuple[dict[str, tuple[type, Package]], dict[str, str], dict[str, str]]'` |
 | function | `tool_report` | `(project: 'Path \| None' = None, name: 'str \| None' = None) -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `tools` | `(name: 'str', project: 'Path \| None' = None)` |
+| function | `uninstall_workspace` | `(project: 'Path', *, project_override: 'Path \| None' = None) -> 'None'` |
 | function | `usable_packages` | `(project: 'Path \| None' = None) -> 'dict[str, Package]'` |
 | function | `verify` | `(project: 'Path', name: 'str \| None' = None) -> 'dict[str, list[str]]'` |
 | function | `where` | `(name: 'str', project: 'Path \| None' = None) -> 'Path \| None'` |
@@ -808,6 +809,7 @@ Discover, list and resolve packages of modes.
 - **`survey`** — What the usable packages contribute under ``attribute`` (``strategies`` or
 - **`tool_report`** — Every declared tool of every package, with its status on this machine.
 - **`tools`** — The tools a package declares, read without importing it.
+- **`uninstall_workspace`** — Remove workspace paths added by `install_workspace` from `refactory_packages.__path__`.
 - **`usable_packages`** — The packages a run may take a mode, strategy or optimizer from: the enabled ones
 - **`verify`** — Import every mode of a package and say what is wrong with it.
 - **`where`** — Which root a package lives in, or ``None`` if it is not there.
@@ -887,7 +889,7 @@ Running code we did not write.
 | function | `smoke_wall_s` | `(timeout_s: 'float') -> 'float'` |
 | function | `timeout_output` | `(result: 'SandboxResult', n: 'int' = 200) -> 'str'` |
 | function | `usage` | `() -> 'str'` |
-| function | `verify_sandboxed` | `(name: 'str', *, project: 'Path \| None' = None, shared_project: 'Path \| None' = None, requires_data_node: 'bool' = False, requires_task_ref: 'str' = '', requires_task_refs: 'tuple[str, ...]' = (), requires_input: 'tuple[str, ...]' = (), is_new: 'bool' = True, requires_success: 'dict[str, Any] \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
+| function | `verify_sandboxed` | `(name: 'str', *, project: 'Path \| None' = None, shared_project: 'Path \| None' = None, requires_data_node: 'bool' = False, requires_task_ref: 'str' = '', requires_task_refs: 'tuple[str, ...]' = (), requires_input: 'tuple[str, ...]' = (), is_new: 'bool' = True, requires_success: 'dict[str, Any] \| None' = None, env_site_packages: 'str \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
 
 - **`SampleRefused`** — A smoke's sample cannot be drawn: a Task-bound node has no train item to run.
 - **`SandboxError`** — A sandboxed run could not be carried out.
@@ -987,7 +989,7 @@ create-mode: a mode whose output is a whole package.
 
 | kind | name | signature |
 |---|---|---|
-| class | `CreateConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, fast: 'bool' = False, repair_attempts: 'int' = 2, check: 'str' = '', check_timeout_s: 'int' = 60, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>) -> None` |
+| class | `CreateConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>) -> None` |
 | class | `CreateError` | `` |
 | class | `CreateMode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `CreateResult` | `(package: 'str', mode: 'str', path: 'Path', files: 'list[str]' = <factory>, smoke_score: 'float \| None' = None, iterations: 'int' = 0, duration_s: 'float' = 0.0) -> None` |
@@ -1016,7 +1018,7 @@ Revise an existing mode from a brief.
 
 | kind | name | signature |
 |---|---|---|
-| class | `EditConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, fast: 'bool' = False, repair_attempts: 'int' = 2, check: 'str' = '', check_timeout_s: 'int' = 60, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>, mode: 'str' = '', allow_regression: 'bool' = False) -> None` |
+| class | `EditConfig` | `(name: 'str', brief: 'str', extends: 'str' = '', attempts: 'int' = 3, workdir: 'Path' = PosixPath('.factory/create'), max_steps: 'int' = 200, seed: 'int' = 0, model_timeout_s: 'int' = 1800, smoke_timeout_s: 'int' = 3600, task_ref: 'str' = '', requires_input: 'str' = '', samples: 'list[str]' = <factory>, data_node: 'bool' = False, single_shot: 'bool' = False, verdicts: 'dict[str, str]' = <factory>, resource_limits: 'dict[str, Any] \| None' = None, knobs: 'list[str]' = <factory>, mode: 'str' = '', allow_regression: 'bool' = False) -> None` |
 | class | `EditMode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `edit` | `(config: 'EditConfig', client: 'Any' = None, *, enable_recovery: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
@@ -1058,7 +1060,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
 | function | `narrow_reviews` | `(graph: 'Graph') -> 'None'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
-| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',), codespec: 'bool' = False) -> 'None'` |
+| function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'strategy.json', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',), codespec: 'bool' = False) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', runtime_rules: 'bool' = True) -> 'None'` |
 
 - **`LoopLimits`** — The build loop's limits that follow a run's knobs, for a `Mode` that calls
@@ -1068,7 +1070,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 - **`narrow_reviews`** — In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
 - **`prepare_check_iterations`** — prepare_check's iteration limit: one more than the most reloops its knobs allow.
 - **`wire_build_loop`** — Add the build loop to *graph*: its nodes, its edges and its review wiring.
-- **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: the probe rerun, the synthesis, the
+- **`wire_judged_qa`** — Add the QA-judging subgraph to *graph*: the synthesis, the correction audit,
 
 
 <a id="refactory_dsh-change_view"></a>
@@ -1102,6 +1104,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `materialise` | `(ctx: 'Any', *, source: 'Path \| None' = None, files: 'tuple[str, ...]' = ()) -> 'dict[str, Any]'` |
 | function | `materialise_node` | `(**fields: 'Any') -> 'Node'` |
 | function | `prepare_attempt` | `(ctx: 'Any', timeout: 'float') -> 'list[str]'` |
+| function | `prepare_check_copy` | `(ctx: 'Any', timeout: 'float') -> 'None'` |
 | function | `prepare_check_environment` | `(found: 'worktree.Worktree', facts: 'dict[str, Any]', *, amend: 'bool', commit_lockfiles: 'bool', run: 'Path', home: 'Path', timeout: 'float', budget: 'Any' = None, record: 'Path \| None' = None, snapshot: 'Callable[[], dict[str, str]] \| None' = None, generate_owned: 'dict[str, str] \| None' = None) -> 'tuple[worktree.Worktree, dict[str, str], list[str], dict[str, Any] \| None]'` |
 | function | `prepare_commands` | `(ctx: 'Any', found: 'worktree.Worktree', env: 'dict[str, str]', home: 'Path', timeout: 'float', budget: 'Any', *, amend: 'bool' = True, snapshot: 'Callable[[], dict[str, str]] \| None' = None, generate_owned: 'dict[str, str] \| None' = None) -> 'tuple[worktree.Worktree, list[str], dict[str, Any] \| None]'` |
 | function | `produces` | `() -> 'tuple[str, ...]'` |
@@ -1120,6 +1123,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 - **`materialise`** — Make the emitted files the run's artifact: a commit in its worktree, when it has one.
 - **`materialise_node`** — The op that applies ``emit.txt`` as the run's next attempt (`materialise`).
 - **`prepare_attempt`** — Bring the attempt to the commit its check and its reviewers both see, before either starts.
+- **`prepare_check_copy`** — Create and prepare the check copy's environment in the background.
 - **`prepare_check_environment`** — Install dependencies, build check environment, run generate/setup.
 - **`prepare_commands`** — Run the run's generate command, then its setup command, in a prepared worktree.
 - **`produces`** — The facts `locate` returns, for the prepare node's ``produces``.
@@ -1174,7 +1178,7 @@ The one command: `refactory`.
 - **`cmd_ceo`** — Describe what you want: an authoring mode, or a mode to run.
 - **`cmd_doctor`** — Whether this machine can run a mode, and what to do about anything missing.
 - **`cmd_list`** — What this checkout can do.
-- **`cmd_trust`** — Trust a project, so `ceo` and `list` run its packages (`trust`).
+- **`cmd_trust`** — Trust a project, so `run` and `list` run its packages (`trust`).
 - **`cmd_ui`** — The GUI, launched from this checkout (the panel and the tool both live here).
 - **`main`** — Dispatch one verb onto the module that owns it.
 

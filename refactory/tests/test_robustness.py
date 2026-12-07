@@ -20,12 +20,11 @@ from refactory_dsh import base_check, delivery, design_ops, nn, sandbox, worktre
 from refactory_dsh import authoring_evidence as evidence
 from refactory_dsh import design_contract
 from refactory_dsh.create_ops import repair
-from refactory_dsh.fast_ops import _repair as fast_repair
 from refactory_dsh.nn import Verdict
 from refactory_dsh.design import DesignMode
 from tests_support import (DESIGN_DOC_ANSWER,
                            PITFALLS_ANSWER, RESEARCH_ANSWER,
-                           REVIEW_ANSWERS, VERIFICATION_ANSWER,
+                           REVIEW_ANSWERS,
                            FakeModel as _FakeModel,
                            git_repo as _git_repo, render as _render)
 
@@ -160,9 +159,9 @@ def test_is_signal_crash_none_returncode():
 
 def _design_answers(*emits: str) -> list[str]:
     """Every answer a design run needs, in the order its graph asks."""
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _design_run(workdir, model, target):
@@ -647,8 +646,7 @@ def test_converging_run_gets_extra_attempt(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c", "tests/test_d.py::test_d",
              "tests/test_e.py::test_e"],
-            ["tests/test_a.py::test_a"],
-        ],
+            ["tests/test_a.py::test_a"]],
         "check_blocker_history": [None, None],
         "check_attempts_used": 2,
         "attempts_used": 2,
@@ -678,8 +676,7 @@ def test_non_converging_run_exhausts(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c"],
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
-             "tests/test_c.py::test_c"],
-        ],
+             "tests/test_c.py::test_c"]],
         "check_attempts_used": 2,
         "attempts_used": 2,
     }, knobs={"check_attempts": 3, "attempts": 3, "check_attempt_cap": 8})
@@ -841,8 +838,7 @@ def test_check_attempt_cap_knob_stops_at_4(tmp_path):
     ctx = _Ctx(run_dir, facts={
         "check": "python -m pytest -q tests/",
         "check_failures_history": [
-            all_tests[:5], all_tests[:5], all_tests[:4], all_tests[:3],
-        ],
+            all_tests[:5], all_tests[:5], all_tests[:4], all_tests[:3]],
         "check_blocker_history": [None, None, None, None],
         "check_attempts_used": 3,
         "attempts_used": 3,
@@ -869,8 +865,7 @@ def test_new_failure_is_never_granted(tmp_path):
             ["tests/test_a.py::test_a", "tests/test_b.py::test_b",
              "tests/test_c.py::test_c"],
             # Shrunk to 1, but it's a NEW test not in any prior set.
-            ["tests/test_NEW.py::test_NEW"],
-        ],
+            ["tests/test_NEW.py::test_NEW"]],
         "check_blocker_history": [None, None],
         "check_attempts_used": 2,
         "attempts_used": 2,
@@ -887,12 +882,11 @@ def test_new_failure_is_never_granted(tmp_path):
 
 
 def test_node_declarations_include_convergence_facts():
-    """The design, fast and create graph nodes declare the convergence and blocker facts.
+    """The design and create graph nodes declare the convergence and blocker facts.
 
     Structural check: verify the produces tuples contain the expected facts.
     """
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode, CreateFastMode
     from refactory_dsh.create import CreateMode
 
     # Design mode: check node.
@@ -903,31 +897,6 @@ def test_node_declarations_include_convergence_facts():
         assert fact in check_node.produces, f"design check node missing {fact}"
     assert "check_attempt_cap" in check_node.knobs, "design check node missing check_attempt_cap knob"
 
-    # Design fast mode: focused_check, gate_check and gate_qa nodes.
-    fast_graph = DesignFastMode().build()
-    fc_node = fast_graph.nodes["focused_check"]
-    for fact in ("check_failures_history", "check_blocker_history",
-                 "convergence_extras_used", "convergence_granted", "base_unavailable"):
-        assert fact in fc_node.produces, f"design_fast focused_check missing {fact}"
-    gc_node = fast_graph.nodes["gate_check"]
-    for fact in ("convergence_extras_used", "convergence_granted"):
-        assert fact in gc_node.produces, f"design_fast gate_check missing {fact}"
-    assert "check_attempt_cap" in gc_node.knobs, "design_fast gate_check missing check_attempt_cap knob"
-    qa_node = fast_graph.nodes["gate_qa"]
-    for fact in ("check_failures_history", "check_blocker_history",
-                 "convergence_extras_used", "convergence_granted"):
-        assert fact in qa_node.produces, f"design_fast gate_qa missing {fact}"
-    assert "check_attempt_cap" in qa_node.knobs, "design_fast gate_qa missing check_attempt_cap knob"
-
-    # Create fast mode: design_fast's pieces, its focused check being the package check.
-    cf_graph = CreateFastMode().build()
-    cf_check = cf_graph.nodes["focused_check"]
-    for fact in ("check_failures_history", "check_blocker_history",
-                 "convergence_extras_used", "convergence_granted"):
-        assert fact in cf_check.produces, f"create_fast focused_check missing {fact}"
-    for fact in ("convergence_extras_used", "convergence_granted"):
-        assert fact in cf_graph.nodes["gate_check"].produces, f"create_fast gate_check missing {fact}"
-
     # Create full mode: design's build loop, so design's check node.
     create_graph = CreateMode().build()
     assert create_graph.nodes["check"].produces == check_node.produces
@@ -936,8 +905,6 @@ def test_node_declarations_include_convergence_facts():
     # Knob declarations: check_attempt_cap must be declared on the modes.
     assert "check_attempt_cap" in DesignMode.declare(), "design mode missing check_attempt_cap knob"
     assert "check_attempt_cap" in CreateMode.declare(), "create mode missing check_attempt_cap knob"
-    assert "check_attempt_cap" in CreateFastMode.declare(), "create_fast mode missing check_attempt_cap knob"
-    assert "check_attempt_cap" in DesignFastMode.declare(), "design_fast mode missing check_attempt_cap knob"
 
 
 def test_node_declarations_enforced_by_executor(tmp_path):
@@ -1156,254 +1123,533 @@ def test_deliver_design_refuses_repointed_worktree(tmp_path):
     )
 
 
-# ── R6 convergence in fast_ops._repair ─────────────────────────────────────
+
+def test_adversarial_import_error_in_setup_is_finding_not_inconclusive():
+    """A package whose setup fails with an import error is a finding, not inconclusive."""
+    from refactory_dsh.adversarial import _package_code_error
+
+    assert _package_code_error("ModuleNotFoundError: No module named 'my_package.broken'")
+    assert _package_code_error("ImportError: cannot import name 'foo'")
+    assert _package_code_error("SyntaxError: invalid syntax")
+    assert not _package_code_error("ValueError: bad input")
+    assert not _package_code_error("RuntimeError: something went wrong")
 
 
-def test_fast_repair_convergence_grants_extra(tmp_path):
-    """fast_ops._repair grants an extra attempt when the failure set converges."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
+def test_adversarial_runtime_stop_is_still_pass():
+    """A mode that stops at runtime (not an import error) is still a pass."""
+    from refactory_dsh.adversarial import verdict
 
-    ctx = _Ctx(run_dir, facts={
-        "check": "python -m pytest -q tests/",
-        "check_failures_history": [
-            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a"],
-        ],
-        "check_blocker_history": [None, None],
-        "repairs_used": 1,
-        "check_repairs_used": 1,
-    }, knobs={"repair_attempts": 1, "check_attempt_cap": 8})
-
-    feedback_parts = ["FAILED tests/test_a.py::test_a\n= 1 failed in 0.5s ="]
-
-    result = fast_repair(ctx, feedback_parts, kind="check")
-    assert isinstance(result, Verdict)
-    assert str(result) == "reloop"
-    assert ctx.facts.get("convergence_granted") is True
-
-
-def test_fast_repair_non_convergence_raises(tmp_path):
-    """fast_ops._repair raises when the failure set does not converge."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-
-    ctx = _Ctx(run_dir, facts={
-        "check": "python -m pytest -q tests/",
-        "check_failures_history": [
-            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-        ],
-        "check_blocker_history": [None, None],
-        "repairs_used": 1,
-        "check_repairs_used": 1,
-    }, knobs={"repair_attempts": 1, "check_attempt_cap": 8})
-
-    feedback_parts = ["FAILED tests/test_a.py::test_a\nFAILED tests/test_b.py::test_b\n= 2 failed in 0.5s ="]
-
-    with pytest.raises(ValueError, match="unresolved"):
-        fast_repair(ctx, feedback_parts, kind="check")
-
-
-def test_fast_repair_rolling_convergence_hits_cap(tmp_path):
-    """fast_ops._repair stops at the check_attempt_cap (R6 rolling convergence)."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-
-    all_tests = [f"tests/test_{i}.py::test_{i}" for i in range(10)]
-    history = [all_tests[:10-i] for i in range(8)]
-    blocker_history = [None] * 8
-
-    ctx = _Ctx(run_dir, facts={
-        "check": "python -m pytest -q tests/",
-        "check_failures_history": history,
-        "check_blocker_history": blocker_history,
-        "repairs_used": 7,
-        "check_repairs_used": 8,
-        "convergence_extras_used": 5,
-    }, knobs={"repair_attempts": 3, "check_attempt_cap": 8})
-
-    feedback_lines = [f"FAILED {t}" for t in all_tests[:2]]
-    feedback_lines.append("= 2 failed in 0.5s =")
-    feedback = "\n".join(feedback_lines)
-
-    with pytest.raises(ValueError, match="check attempt cap"):
-        fast_repair(ctx, [feedback], kind="check")
-
-
-def test_fast_repair_blocks_when_fix_round_spent(tmp_path):
-    """fast_ops._repair raises when the fix-round budget is spent, even if
-    repair_attempts has room."""
-    from refactory_dsh import finish
-
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    ctx = _Ctx(run_dir, facts={"finish_rounds": 1},
-               knobs={"repair_attempts": 3, "fix_rounds": 1})
-    with pytest.raises(ValueError, match=finish.FIX_ROUND_SPENT):
-        fast_repair(ctx, ["FAILED tests/test_a.py::test_a"], kind="check")
-
-
-def test_fast_repair_counts_fix_round(tmp_path):
-    """fast_ops._repair counts a reloop against the fix-round budget."""
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    ctx = _Ctx(run_dir, facts={},
-               knobs={"repair_attempts": 3, "fix_rounds": 2})
-    result = fast_repair(ctx, ["FAILED tests/test_a.py::test_a"], kind="check")
-    assert str(result) == "reloop"
-    assert ctx.facts["finish_rounds"] == 1
-    result2 = fast_repair(ctx, ["FAILED tests/test_a.py::test_a"], kind="check")
-    assert str(result2) == "reloop"
-    assert ctx.facts["finish_rounds"] == 2
-    with pytest.raises(ValueError, match="fix round budget spent"):
-        fast_repair(ctx, ["FAILED tests/test_a.py::test_a"], kind="check")
-
-
-def test_fast_repair_convergence_blocked_by_fix_round(tmp_path):
-    """fast_ops._repair does not grant convergence when the fix-round budget is spent."""
-    from refactory_dsh import finish
-
-    run_dir = tmp_path / "run"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    ctx = _Ctx(run_dir, facts={
-        "check": "python -m pytest -q tests/",
-        "check_failures_history": [
-            ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
-            ["tests/test_a.py::test_a"],
-        ],
-        "check_blocker_history": [None, None],
-        "repairs_used": 1,
-        "check_repairs_used": 1,
-        "finish_rounds": 1,
-    }, knobs={"repair_attempts": 1, "check_attempt_cap": 8, "fix_rounds": 1})
-    with pytest.raises(ValueError):
-        fast_repair(ctx, ["FAILED tests/test_a.py::test_a\n= 1 failed ="], kind="check")
-    assert ctx.facts.get("convergence_granted") is not True
-
-
-# ── Correction 1: robustness_notes with "credentials" must not stop the run ──
-
-
-def test_design_fast_broken_guarantee_with_credentials_is_repaired(tmp_path, monkeypatch):
-    """A design_fast run whose broken test is named test_does_not_see_the_real_credentials_0
-    is repaired and passes, not stopped as 'unavailable' (correction 1).
-
-    Without the fix, gate_qa would word-scan the robustness_notes text — which
-    contains the target test ID with "credentials" — and failure_kind would
-    return 'unavailable', stopping the run.  With the fix, robustness_notes are
-    excluded from the text that failure_kind classifies.
-    """
-    from refactory_dsh.fast import DesignFastMode
-
-    repo = _git_repo(tmp_path / "repo")
-    # check.py: produces pytest-like FAILED output when flag.txt says 'bad'.
-    # On the base (no flag.txt), it passes.
-    (repo / "check.py").write_text(
-        "import sys, pathlib\n"
-        "if pathlib.Path('flag.txt').exists() and pathlib.Path('flag.txt').read_text().strip() == 'bad':\n"
-        "    print('FAILED test_creds.py::test_does_not_see_the_real_credentials_0')\n"
-        "    print('= 1 failed in 0.1s =')\n"
-        "    sys.exit(1)\n"
-        "print('= 1 passed in 0.1s =')\n"
+    status, reason = verdict(
+        {"name": "runtime_stop", "expect": "fail"},
+        ok=False, timed_out=False,
+        error="ValueError: bad input",
+        score=None, smoke_score=1.0, returncode=1,
     )
-    subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add check"],
-                   capture_output=True, check=True)
+    assert status == "pass", f"runtime stop should be pass, got {status}: {reason}"
 
-    FAST_PLAN = "Change only the requested file."
-    FAST_QA = json.dumps({"status": "pass",
-                          "checks": [{"name": "runs", "command": "python check.py",
-                                      "status": "pass", "evidence": "exit 0"}],
-                          "findings": [], "not_run": []})
 
-    # First emit: adds flag.txt='bad', causing check.py to fail with a FAILED
-    # line whose test ID contains "credentials".
-    bad_emit = _render({"flag.txt": "bad\n", "tool.py": "print('ok')\n"})
-    # Second emit: fixes flag.txt so check passes.
-    good_emit = _render({"flag.txt": "good\n", "tool.py": "print('ok')\n"})
+def test_adversarial_killed_case_is_inconclusive():
+    """A killed (-9) adversarial case is inconclusive, not a finding or a pass."""
+    from refactory_dsh.adversarial import verdict
 
-    model = _FakeModel([FAST_PLAN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
-    result = DesignFastMode().run(
-        tmp_path / "run", model=model,
-        task={"name": "creds_test", "brief": "a tool",
-              "check": "python check.py", "target": str(repo)},
+    status, reason = verdict(
+        {"name": "killed_case", "expect": "fail"},
+        ok=False, timed_out=False, error="killed by signal 9",
+        score=None, smoke_score=1.0, returncode=-9,
     )
-    assert result.exit_ok, (
-        f"run should repair and pass (not stop as unavailable): {result.error}"
+    assert status == "inconclusive", f"killed case should be inconclusive, got {status}: {reason}"
+    assert "killed" in reason
+
+
+def test_adversarial_backstop_is_finding():
+    """A case still actively working when the backstop fires is a finding: the
+    package kept running instead of stopping."""
+    from refactory_dsh.adversarial import verdict
+
+    status, reason = verdict(
+        {"name": "already_fixed", "expect": "fail"},
+        ok=False, timed_out=True, error="backstop", score=None, smoke_score=1.0,
+        timeout_kind="backstop", elapsed_s=1181.0, model_calls=32,
     )
+    assert status == "finding", f"backstop should be finding, got {status}: {reason}"
+    assert "'already_fixed'" in reason
+    assert "32 model calls" in reason
+    assert "1181s" in reason
+    assert "backstop" in reason
 
 
-# ── Correction 2: design_fast double base crash continues with note ──────────
+def test_adversarial_inactivity_is_inconclusive():
+    """A case stopped for true inactivity is inconclusive."""
+    from refactory_dsh.adversarial import verdict
 
-
-def test_design_fast_base_double_crash_continues_with_note(tmp_path, monkeypatch):
-    """A design_fast run whose base preparation crashes twice continues and
-    its check record carries the note (correction 2).
-
-    The stub uv crashes on calls 3-6 (the base install: two _try_base attempts,
-    each with run_command's retry).  Call 1 (the builder's workspace, prepared once)
-    and call 2 (attempt install) pass.  Calls 7+ (second attempt install) pass; the
-    workspace, its manifests unchanged, installs nothing the second time.  focused_check sets base_unavailable and
-    writes the note into check.txt, which the focused_check node now declares.
-    """
-    from refactory_dsh.fast import DesignFastMode
-
-    counter_dir = tempfile.mkdtemp(prefix="r2fast_")
-    counter_file = os.path.join(counter_dir, "counter")
-
-    repo = _git_repo(tmp_path / "repo")
-    (repo / "pyproject.toml").write_text("[project]\nname = 'app'\n")
-    subprocess.run(["git", "-C", str(repo), "add", "pyproject.toml"],
-                   capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "manifest"],
-                   capture_output=True, check=True)
-
-    # Stub uv: passes on call 1 (the builder's workspace) and call 2 (attempt install),
-    # crashes on calls 3-6 (base install: 2 calls per _try_base x 2 _try_base attempts =
-    # 4 calls), then passes on calls 7+ (second attempt install).
-    stub_bin = tmp_path / "stub_bin"
-    stub_bin.mkdir()
-    uv_script = stub_bin / "uv"
-    # The stub must symlink the real Python into .venv/bin so that the
-    # check command ``python tool.py`` actually executes tool.py.  A
-    # fake shell script that just echoes text would make every check
-    # pass, and the base comparison would never be triggered.
-    uv_script.write_text(
-        f"#!/bin/sh\n"
-        f'f="{counter_file}"\n'
-        f'n=0; [ -f "$f" ] && n=$(cat "$f")\n'
-        f'n=$((n + 1)); echo $n > "$f"\n'
-        f'if [ $n -ge 3 ] && [ $n -le 6 ]; then exit 134; fi\n'
-        f'mkdir -p .venv/bin\n'
-        f'ln -sf "{sys.executable}" .venv/bin/python\n'
+    status, reason = verdict(
+        {"name": "stuck_case", "expect": "fail"},
+        ok=False, timed_out=True, error="inactivity", score=None, smoke_score=1.0,
+        timeout_kind="inactivity",
     )
-    uv_script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{stub_bin}{os.pathsep}{os.environ['PATH']}")
+    assert status == "inconclusive", f"inactivity should be inconclusive, got {status}: {reason}"
+    assert "stopped before it ended" in reason
 
-    FAST_PLAN = "Change only the requested file."
-    FAST_QA = json.dumps({"status": "pass",
-                          "checks": [{"name": "runs", "command": "python tool.py",
-                                      "status": "pass", "evidence": "exit 0"}],
-                          "findings": [], "not_run": []})
 
-    # First emit: tool.py that fails → triggers base comparison (which crashes).
-    bad_emit = _render({"tool.py": "raise SystemExit(1)\n"})
-    # Second emit: tool.py that passes.
-    good_emit = _render({"tool.py": "print('ok')\n"})
+def test_adversarial_stage_says_names_case(tmp_path):
+    """The fix-up message for an adversarial finding names the case and includes
+    its evidence (elapsed seconds, timed-out status)."""
+    from types import SimpleNamespace
 
-    model = _FakeModel([FAST_PLAN, bad_emit, good_emit, FAST_QA, VERIFICATION_ANSWER])
-    result = DesignFastMode().run(
-        tmp_path / "run", model=model,
-        task={"name": "r2fast", "brief": "a tool",
-              "check": "python tool.py", "target": str(repo)},
+    from refactory_dsh import adversarial
+    from refactory_dsh.package_check import adversarial_stage_says
+
+    receipt = {"cases": [
+        {"name": "already_fixed", "status": "finding",
+         "reason": "the case 'already_fixed' ran until the backstop (32 model calls, 1181s)",
+         "elapsed_s": 1181.0, "timed_out": True}]}
+    receipt_path = tmp_path / adversarial.RECEIPT
+    receipt_path.write_text(json.dumps(receipt))
+
+    class FakeCtx:
+        def read_json(self, name, default=None):
+            path = tmp_path / name
+            if path.exists():
+                return json.loads(path.read_text())
+            return default
+
+    msg = adversarial_stage_says(FakeCtx())
+    assert "'already_fixed'" in msg
+    assert "1181s" in msg
+    assert "backstop" in msg
+
+
+class _ReceiptCtx:
+    """Minimal context that reads receipt JSON from a tmp_path."""
+
+    def __init__(self, tmp_path):
+        self._root = tmp_path
+
+    def read_json(self, name, default=None):
+        path = self._root / name
+        if path.exists():
+            return json.loads(path.read_text())
+        return default
+
+
+def test_claim_stage_says_names_claim_and_reason(tmp_path):
+    """The claim stage's fix-up extracts the reason from claim-check.json."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "claim": "bug.txt",
+               "reason": ("given a claim that already holds no longer, the mode must stop "
+                           "with the honest result, but it did not report 'not_reproducible'"),
+               "verdicts": ["pass"], "model_calls": 3}
+    (tmp_path / "claim-check.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "claim")
+    assert "not_reproducible" in msg
+    assert msg != pc.STAGE_SAYS["claim"]
+
+
+def test_smoke_stage_says_includes_reason(tmp_path):
+    """The smoke stage's fix-up extracts the reason from smoke.json when present."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "ok": False,
+               "reason": "the mode crashed with ImportError: No module named 'utils'"}
+    (tmp_path / "smoke.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "smoke")
+    assert "ImportError" in msg
+
+
+def test_platform_stage_says_names_family_and_reason(tmp_path):
+    """The platform stage's fix-up names the case family from platform-cases.json."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "finding", "advisory": True,
+               "cases": [{"family": "crash", "status": "finding",
+                          "reason": "the mode reported success when the input crashed"}],
+               "reason": "crash: the mode reported success when the input crashed"}
+    (tmp_path / "platform-cases.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "platform")
+    assert "'crash'" in msg
+    assert "reported success" in msg
+
+
+def test_stage_says_falls_back_to_generic(tmp_path):
+    """When the receipt has no specifics, stage_says returns STAGE_SAYS."""
+    from refactory_dsh import package_check as pc
+
+    (tmp_path / "smoke.json").write_text(json.dumps({"status": "pass"}))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "smoke")
+    assert msg == pc.STAGE_SAYS["smoke"]
+
+
+def test_stage_says_mutation_claim_reverts_to_generic(tmp_path):
+    """Mutation check: without the receipt, claim falls back to the generic text."""
+    from refactory_dsh import package_check as pc
+
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "claim")
+    assert msg == pc.STAGE_SAYS["claim"]
+
+
+# ── repair progress ids ──
+
+
+def test_same_where_different_text_is_progress():
+    """Two defects at the same where with different text get different content ids,
+    so the second round counts as progress."""
+    from refactory_dsh.repair_budget import content_id, has_progress
+
+    item_a = f"jdg:{content_id('tool.py:5:no test shows built is printed')}"
+    item_b = f"jdg:{content_id('tool.py:5:the greeting is never displayed')}"
+    assert item_a != item_b, "different text at the same where must give different ids"
+    assert has_progress({item_a}, {item_b})
+
+
+def test_same_failure_different_timings_is_stuck():
+    """The same failure with different timings counts as stuck: the normalized
+    first failure line strips durations, so repeated failures match."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    output_1 = "FAILED tests/test_a.py::test_a in 0.3s"
+    output_2 = "FAILED tests/test_a.py::test_a in 1.7s"
+    ids_1 = set(finding_ids_from_text(output_1, source="chk"))
+    ids_2 = set(finding_ids_from_text(output_2, source="chk"))
+    assert ids_1 == ids_2, "same test with different timing should produce identical ids"
+    assert not has_progress(ids_1, ids_2), "same failure = stuck"
+
+
+def test_one_fixed_plus_one_new_is_progress():
+    """One prior finding closed plus one new finding counts as progress."""
+    from refactory_dsh.repair_budget import has_progress
+
+    prior = {"chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"}
+    current = {"chk:tests/test_b.py::test_b", "chk:tests/test_c.py::test_c"}
+    assert has_progress(prior, current), "test_a was fixed, so progress"
+
+
+def test_only_new_findings_is_stuck():
+    """When no prior finding was closed but new ones appeared, that is stuck (churn)."""
+    from refactory_dsh.repair_budget import has_progress
+
+    prior = {"chk:tests/test_a.py::test_a"}
+    current = {"chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"}
+    assert not has_progress(prior, current), "new findings without closing old = stuck"
+
+
+def test_alternating_judge_and_check_same_ids_is_stuck(tmp_path):
+    """A judge round in between two check rounds must not cross-close check ids:
+    the same check findings coming back after a judge round is stuck."""
+    from refactory_dsh import finish, repair_budget
+    from refactory_dsh.nn.executor import RunContext
+
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
+
+    chk_ids_1 = ["chk:tests/test_a.py::test_a", "chk:tests/test_b.py::test_b"]
+    chk_ids_2 = ["chk:tests/test_a.py::test_a"]
+    jdg_ids = ["jdg:abc123"]
+
+    # Round 1: check fails with two tests
+    finish.sent_back(ctx, "reloop", chk_ids_1)
+    # Round 2: check fixes one test (progress)
+    assert finish.allows_round(ctx, chk_ids_2), "one test fixed = progress"
+    finish.sent_back(ctx, "reloop", chk_ids_2)
+
+    # Round 3: judge fails with different source
+    finish.sent_back(ctx, "reloop", jdg_ids)
+
+    # Round 4: same check ids as round 2 — stuck against check's own history,
+    # the intervening judge round must not cross-close the check ids
+    assert not finish.allows_round(ctx, chk_ids_2), \
+        "same check ids returning after a judge round = stuck"
+
+
+def test_combined_sendback_uses_test_ids_not_output_hash(tmp_path):
+    """_gate_check_combined_sendback drives finding_ids_from_text, which extracts
+    pytest node ids.  Two runs with the same failing test but different durations
+    must produce the same finding ids.  With no pytest ids, each distinct problem
+    line produces its own id."""
+    from refactory_dsh import finish, repair_budget
+    from refactory_dsh.nn.executor import RunContext
+
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
+
+    reason_1 = "FAILED tests/test_z.py::test_z in 0.5s\nassert x == 1\n= 1 failed in 0.5s ="
+    reason_2 = "FAILED tests/test_z.py::test_z in 2.1s\nassert x == 1\n= 1 failed in 2.1s ="
+    ids_1 = repair_budget.finding_ids_from_text(reason_1, source="chk")
+    ids_2 = repair_budget.finding_ids_from_text(reason_2, source="chk")
+    assert ids_1 == ids_2, "same test id regardless of timing"
+
+    # Package-check style: header is boilerplate, each "- problem" is a distinct id
+    pkg_round1 = ("the package check found these problems in the package, before running it:\n"
+                  "- missing __init__.py\n"
+                  "- no entry point defined")
+    pkg_round2 = ("the package check found these problems in the package, before running it:\n"
+                  "- syntax error in main.py\n"
+                  "- invalid import path")
+    pkg_ids_1 = repair_budget.finding_ids_from_text(pkg_round1, source="chk")
+    pkg_ids_2 = repair_budget.finding_ids_from_text(pkg_round2, source="chk")
+    assert len(pkg_ids_1) == 2, "one id per problem line"
+    assert len(pkg_ids_2) == 2
+    assert set(pkg_ids_1) != set(pkg_ids_2), "different problems → different ids"
+
+    # Same problems in both rounds → stuck
+    finish.sent_back(ctx, "reloop", pkg_ids_1)
+    assert not finish.allows_round(ctx, pkg_ids_1), "same package problems = stuck"
+    # Different problems in next round → progress
+    assert finish.allows_round(ctx, pkg_ids_2), "different package problems = progress"
+
+
+def test_package_check_different_problems_each_round_is_progress():
+    """Package check with completely different problem lines each round = progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = ("the package check found these problems in the package, before running it:\n"
+              "- missing __init__.py\n"
+              "- no entry point defined")
+    round2 = ("the package check found these problems in the package, before running it:\n"
+              "- syntax error in main.py\n"
+              "- invalid import path")
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert has_progress(ids1, ids2), "all old problems gone = progress"
+
+
+def test_package_check_same_problems_is_stuck():
+    """Package check with the same problem lines = stuck."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    problems = ("the package check found these problems in the package, before running it:\n"
+                "- missing __init__.py\n"
+                "- no entry point defined")
+    ids = set(finding_ids_from_text(problems, source="chk"))
+    assert not has_progress(ids, ids), "same problems = stuck"
+
+
+def test_two_different_script_asserts_is_progress():
+    """Two different script assertion errors = progress (old one fixed)."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = "AssertionError: expected 5 got 3"
+    round2 = "AssertionError: list index out of range"
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert has_progress(ids1, ids2), "different assertion = progress"
+
+
+def test_timing_only_change_is_stuck():
+    """A failure that differs only in timing/duration is stuck."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = "AssertionError: expected 5 got 3\nran in 0.5s"
+    round2 = "AssertionError: expected 5 got 3\nran in 2.1s"
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert not has_progress(ids1, ids2), "timing-only change = stuck"
+
+
+def test_judge_then_check_then_same_judge_is_stuck(tmp_path):
+    """Judge round, then check round, then the same judge finding coming back = stuck."""
+    from refactory_dsh import finish, repair_budget
+    from refactory_dsh.nn.executor import RunContext
+
+    ctx = RunContext(tmp_path, facts={}, knobs={"fix_rounds": 10})
+    ctx._declared = (repair_budget.OPEN_FINDINGS_FACT, repair_budget.ROUNDS_USED_FACT,
+                     finish.ROUNDS_FACT)
+
+    jdg_ids = ["jdg:must_fix_123"]
+    chk_ids = ["chk:tests/test_a.py::test_a"]
+
+    # Round 1: judge sends back
+    finish.sent_back(ctx, "reloop", jdg_ids)
+    # Round 2: check fails (different source)
+    finish.sent_back(ctx, "reloop", chk_ids)
+    # Round 3: same judge finding returns — stuck against judge's own history
+    assert not finish.allows_round(ctx, jdg_ids), \
+        "same judge finding returning after a check round = stuck"
+
+
+def test_inconclusive_adversarial_cases_appear_in_judge_prompt(tmp_path):
+    """Inconclusive adversarial cases with individual names and reasons must
+    appear in check.txt AND in the QA synthesis (the judge's prompt),
+    so the judge can account for them.
+
+    The validation fact carries the package check's full detail (including
+    adversarial info), which synthesize_qa includes in the judge's prompt."""
+    from refactory_dsh import design_ops
+    from refactory_dsh.nn.executor import RunContext
+
+    validation = (
+        "the package check passed: the structure is sound; the smoke of "
+        "test_mode finished (score 0.9); the empty-input check: pass; "
+        "the adversarial cases: inconclusive (bad_input: no model available; "
+        "edge_case: budget exhausted); the input probe: not run; "
+        "the platform's cases: not run"
     )
-    assert result.exit_ok, f"run should continue despite base crash: {result.error}"
+    ctx = RunContext(tmp_path, facts={"check": "refactory-package-check",
+                                       "validation": validation})
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "review: all good\n")
+    ctx.write_text("check-record.json", '{"status": "pass"}')
+    design_ops.synthesize_qa(ctx)
+    synthesis = ctx.read_text(design_ops.QA_SYNTHESIS)
+    assert "inconclusive" in synthesis, "inconclusive status must appear in judge prompt"
+    assert "bad_input" in synthesis, "individual case name must appear in judge prompt"
+    assert "edge_case" in synthesis, "individual case name must appear in judge prompt"
+    assert "no model available" in synthesis, "case reason must appear in judge prompt"
+    assert "check.txt" not in synthesis or "bad_input" in synthesis, \
+        "adversarial detail must be inline, not only in a file reference"
 
-    # check.txt should carry the base_unavailable note.
-    check_txt_path = tmp_path / "run" / "check.txt"
-    assert check_txt_path.exists(), "check.txt should exist"
-    check_txt = check_txt_path.read_text()
-    assert "base comparison unavailable" in check_txt or "without excusals" in check_txt, (
-        f"check.txt should carry the base_unavailable note: {check_txt}"
-    )
+
+# ── adversarial crash-vs-success: per-case IDs and actionable send-backs ────────────
+
+
+def test_adversarial_exit0_on_crash_produces_sendback_naming_case():
+    """A fixture mode that exits 0 on an import crash produces a send-back naming
+    the case and the required behaviour (use outcomes.crashed)."""
+    from refactory_dsh.adversarial import Finding, verdict
+
+    case = {"name": "crashes_on_import", "expect": "fail",
+            "why": "a check that errors must not be reported as success"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "'crashes_on_import'" in reason
+    assert "outcomes" in reason
+    assert "crashed" in reason
+
+    receipt = {"reason": reason, "cases": [{"status": "finding", "reason": reason,
+                                             "name": "crashes_on_import"}]}
+    finding = Finding(receipt)
+    text = str(finding)
+    assert "crashes_on_import" in text
+    assert "outcomes" in text
+
+
+def test_adversarial_success_score_on_crash_produces_actionable_sendback():
+    """A mode that scores > 0 on a crash case gets a send-back mentioning outcomes."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "crash_check", "expect": "no_success",
+            "why": "a crashing check is not a detected defect"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=1.0,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "'crash_check'" in reason
+    assert "outcomes" in reason
+    assert "crashed" in reason
+
+
+def test_adversarial_finding_includes_all_failing_cases():
+    """When both adversarial cases fail, the Finding's text includes both reasons."""
+    from refactory_dsh.adversarial import Finding
+
+    receipt = {"reason": "first reason", "cases": [
+        {"status": "finding", "reason": "case A failed", "name": "case_a"},
+        {"status": "finding", "reason": "case B failed", "name": "case_b"}]}
+    finding = Finding(receipt)
+    text = str(finding)
+    assert "case A failed" in text
+    assert "case B failed" in text
+
+
+def test_adversarial_finding_ids_are_per_case():
+    """Finding.finding_ids() returns one ID per failing case, keyed by name."""
+    from refactory_dsh.adversarial import Finding
+
+    receipt = {"reason": "first", "cases": [
+        {"status": "finding", "reason": "r1", "name": "crashes_on_import"},
+        {"status": "finding", "reason": "r2", "name": "crash_check"},
+        {"status": "pass", "reason": "ok", "name": "good_case"}]}
+    ids = Finding(receipt).finding_ids()
+    assert ids == ["adv:crashes_on_import", "adv:crash_check"]
+
+
+def test_finding_ids_from_text_extracts_adversarial_case_names():
+    """finding_ids_from_text picks up adversarial case names from verdict text."""
+    from refactory_dsh.repair_budget import finding_ids_from_text
+
+    text = ("adversarial case check:\n"
+            "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+            "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids = finding_ids_from_text(text, source="chk")
+    assert ids == ["chk:adv:crash_check", "chk:adv:crashes_on_import"]
+
+
+def test_adversarial_fixing_one_of_two_cases_is_progress():
+    """When both cases fail, then one is fixed, finding_ids change → progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    round1 = ("adversarial case check:\n"
+              "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+              "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    round2 = ("adversarial case check: "
+              "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids1 = set(finding_ids_from_text(round1, source="chk"))
+    ids2 = set(finding_ids_from_text(round2, source="chk"))
+    assert len(ids1) == 2
+    assert len(ids2) == 1
+    assert has_progress(ids1, ids2), "one case fixed = progress"
+
+
+def test_adversarial_same_cases_failing_is_stuck():
+    """When the same cases fail again after repair, no progress."""
+    from refactory_dsh.repair_budget import finding_ids_from_text, has_progress
+
+    text = ("adversarial case check:\n"
+            "the mode finished (exit 0) on the case 'crashes_on_import', declared to fail\n"
+            "the mode reported success (score 1.0) on the case 'crash_check', declared not to succeed")
+    ids = set(finding_ids_from_text(text, source="chk"))
+    assert not has_progress(ids, ids), "same cases = stuck"
+
+
+def test_builder_guidance_mentions_crash_semantics():
+    """BUILT_TOOL_RULES tells builders that a crash must never be reported as success."""
+    from refactory_dsh.create import BUILT_TOOL_RULES
+
+    assert "crashed" in BUILT_TOOL_RULES
+    assert "MUST raise an error" in BUILT_TOOL_RULES or "MUST" in BUILT_TOOL_RULES
+    assert "outcomes" in BUILT_TOOL_RULES
+    assert "t.crashed" in BUILT_TOOL_RULES or "s.crashed" in BUILT_TOOL_RULES
+
+
+def test_adversarial_already_fixed_case_names_not_reproducible():
+    """A case about a defect already fixed gets ``outcomes.not_reproducible`` advice,
+    not the crash-detection advice."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "defect_already_fixed", "expect": "fail",
+            "why": "a defect that is not reproducible must be reported as not reproducible"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "not_reproducible" in reason
+    assert "crashed" not in reason
+
+
+def test_adversarial_other_family_has_no_crash_advice():
+    """A case that is not about crashes or already-fixed defects gets no specific
+    API advice — only the ``why`` tail."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "wrong_format_accepted", "expect": "fail",
+            "why": "accepting malformed input is a false success"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "crashed" not in reason
+    assert "not_reproducible" not in reason
+    assert "malformed input" in reason
+
+
+def test_adversarial_case_fix_mutation():
+    """Mutation: reverting _case_fix to hardcoded crash advice makes the
+    already-fixed case mention 'crashed' and the other-family case mention 'crashed'."""
+    from refactory_dsh.adversarial import _case_fix
+
+    crash_case = {"name": "crashes_on_import", "why": "a crash is not success"}
+    fixed_case = {"name": "defect_already_fixed", "why": "not reproducible"}
+    other_case = {"name": "wrong_format", "why": "bad format"}
+    assert "crashed" in _case_fix(crash_case)
+    assert "not_reproducible" in _case_fix(fixed_case)
+    assert _case_fix(other_case) == ""

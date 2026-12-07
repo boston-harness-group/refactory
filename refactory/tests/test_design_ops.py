@@ -545,7 +545,7 @@ def test_on_the_walker_a_correction_given_during_the_reviews_is_built_before_del
     design.md, the builder builds it, and the pull request lists it."""
     import test_self_check as T
     from refactory_dsh.steering import Ledger
-    from tests_support import (DESIGN_DOC_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER,
+    from tests_support import (DESIGN_DOC_ANSWER, REVIEW_ANSWERS,
                                FakeModel, render)
 
     T._Chunks(monkeypatch, fails=set())
@@ -567,7 +567,7 @@ def test_on_the_walker_a_correction_given_during_the_reviews_is_built_before_del
     second = render({"tool.py": "VERSION = 1\nNAME = 'tool'\nreconnects = 0\n"})
     first = render({"tool.py": "VERSION = 1\nNAME = 'tool'\n"})
     model = Steered([*T._answers(first), corrected, second, *REVIEW_ANSWERS[:2],
-                     VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
+                     REVIEW_ANSWERS[2]])
     result = T._design(run, model, T._target(tmp_path / "repo", T.PINNED))
     assert result.exit_ok, result.error
     applied = [p for p in model.prompts if "corrections when approving the design, or since" in p]

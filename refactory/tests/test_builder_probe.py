@@ -1,7 +1,7 @@
 """Tests for builder_probe: sandboxed probe with isolation.
 
 Integration tests drive the probe through worker_node.execute for design
-and design_fast modes.  Isolation tests assert the target, worktree and
+mode.  Isolation tests assert the target, worktree and
 shared .git are unchanged after a probe that writes caches, hooks and worktrees.
 """
 
@@ -408,7 +408,7 @@ def test_probe_via_worker_node_execute_design(tmp_path, monkeypatch):
             pass
         def for_node(self, node, role="worker"):
             return self
-        def complete(self, prompt, *, system="", workdir=None):
+        def complete(self, prompt, *, system="", workdir=None, **kw):
             captured_prompt.append(prompt)
             # Write emit.txt
             p = Path(workdir) if workdir else run
@@ -441,72 +441,6 @@ def test_probe_via_worker_node_execute_design(tmp_path, monkeypatch):
     # The probe_instruction fact should be available
     facts = json.loads((run / "facts.json").read_text()) if (run / "facts.json").is_file() else {}
     # The prompt should have been rendered with filled feedback keys
-    assert captured_prompt, "the model should have been called"
-
-
-def test_probe_via_worker_node_execute_design_fast(tmp_path, monkeypatch):
-    """A real probe from the scripted builder inside worker_node.execute,
-    for design_fast mode.
-    """
-    from refactory_dsh import worker_node
-    from refactory_dsh.run import NODE_ENV
-    from refactory_dsh.fast import DesignFastMode
-
-    run, repo, found = _make_probe_run(tmp_path)
-    monkeypatch.chdir(run)
-    monkeypatch.setenv("REFACTORY_WORKDIR", str(run))
-
-    # Write declarations.json with the design_fast mode's emit node
-    mode = DesignFastMode()
-    from refactory_dsh.lowering import write_declarations
-    write_declarations(mode.state_dict(), run)
-
-    # Write the required input files
-    (run / "brief.json").write_text(json.dumps({"name": "test-probe", "brief": "test", "check": "echo ok"}))
-    (run / "source-manifest.json").write_text(json.dumps({"source_project": "", "files": {}}))
-    (run / "implementation-plan.txt").write_text("Plan: implement\n")
-    (run / "repair.txt").write_text("(initial implementation)\n")
-    (run / "check-record.json").write_text(json.dumps({"status": "not_run"}))
-    (run / "feedback-initial.json").write_text(json.dumps({
-        "repair_feedback": "(initial implementation)",
-    }))
-
-    captured_prompt = []
-
-    class FakeClient:
-        def __init__(self, **kwargs):
-            pass
-        def for_node(self, node, role="worker"):
-            return self
-        def complete(self, prompt, *, system="", workdir=None):
-            captured_prompt.append(prompt)
-            p = Path(workdir) if workdir else run
-            (p / "emit.txt").write_text("===FILE: answer.py===\nprint(1)\n")
-            return "done"
-        def context(self):
-            return {"provider": "test", "model": "test"}
-        def route(self):
-            return {"worker_backend": "dsh"}
-
-    spec = {
-        "schema_version": 1,
-        "node_id": "emit",
-        "prompt": "Build artifact",
-        "reads": ["brief.json", "source-manifest.json", "implementation-plan.txt", "repair.txt", "check-record.json"],
-        "writes": ["emit.txt"],
-        "model_context": {"provider": "test", "model": "test"},
-        "feedback_keys": ["repair_feedback"],
-    }
-
-    manifest = {"id": "emit", "type": "AgentNode", "command": "echo"}
-    monkeypatch.setenv(NODE_ENV, json.dumps(manifest))
-
-    with patch("refactory_dsh.model.DshModelClient", FakeClient):
-        with patch("refactory_dsh.agent_delivery.begin", return_value={"prompt": "test", "node": "emit", "status": "pending"}):
-            with patch("refactory_dsh.agent_delivery.finish", return_value={"node": "emit", "status": "delivered"}):
-                receipt = worker_node.execute(spec, run)
-
-    assert receipt["status"] == "delivered"
     assert captured_prompt, "the model should have been called"
 
 
@@ -1231,7 +1165,7 @@ def test_walker_design_run_that_ends_before_materialise_leaves_no_warm_clone(tmp
     _git(repo, "commit", "-q", "-m", "tests")
     check = f"{sys.executable} -m pytest -q"
     builder = _ProbingBuilder(
-        [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+        [RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
         end=end, facts={"check": check})
     run = tmp_path / "run"
     task = {"name": "probe_tool", "brief": "a tool", "check": check, "target": str(repo)}

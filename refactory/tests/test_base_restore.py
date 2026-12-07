@@ -539,81 +539,6 @@ def test_reset_failure_rebuilds_not_environment_failure(base_worktree_env, monke
     assert not (env.run_dir / base_check.CACHE_FILE).exists()
     assert not (env.run_dir / base_check.PREP_CACHE_FILE).exists()
 
-
-def test_fast_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
-    """fast_ops writes base_reset to check-record.json when ctx._base_reset is set."""
-    from refactory_dsh import fast_ops, repo_change
-    from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import unbuilt_check
-
-    env = base_worktree_env
-
-    # Set up ctx with necessary facts and declarations for focused_check.
-    env.ctx.facts["artifact"] = str(env.attempt_path)
-    env.ctx.facts["check"] = "python -m pytest -q"
-    env.ctx.facts["name"] = "test"
-    env.ctx.facts["brief"] = "test"
-    env.ctx.facts["files"] = []
-    env.ctx.knobs_dict["check_timeout_s"] = 60
-    env.ctx.knobs_dict["repair_attempts"] = 1
-    env.ctx._declared = (
-        "focused-check.json", "focused-source.json",
-        "authoring-evidence.json", "check-record.json",
-        "check.txt", "test-guardedness.json",
-    )
-    env.ctx._declared_facts = (
-        "focused_check", "output_path", "review_files",
-        "runtime_evidence", "inherited_failures", "base_unavailable",
-    )
-    env.ctx.enforce_writes = False
-
-    # Pre-set _base_reset to simulate dirty base repair from an earlier call.
-    env.ctx._base_reset = ["tests/test_math.py"]
-
-    # Provide required files.
-    (env.run_dir / "focused-check.json").write_text("{}")
-    (env.run_dir / "focused-source.json").write_text("{}")
-    (env.run_dir / "authoring-evidence.json").write_text("{}")
-
-    # Mock run_check to return a failing result.
-    fail_result = sandbox.SandboxResult(
-        ok=False, returncode=1,
-        stdout="FAILED tests/test_math.py::test_add\n1 failed in 0.1s\n",
-        stderr="",
-    )
-    monkeypatch.setattr(repo_change, "run_check", lambda *a, **kw: fail_result)
-
-    # Mock evidence functions.
-    monkeypatch.setattr(evidence, "record", lambda *a, **kw: None)
-    monkeypatch.setattr(evidence, "check_failure_kind", lambda *a, **kw: "code_failure")
-
-    # Mock filter_check to return new failures (not all excused).
-    filtered = base_check.FilteredCheckResult(
-        all_excused=False,
-        inherited=set(),
-        new_failures={"tests/test_math.py::test_add"},
-        new_failure_detail="FAILED tests/test_math.py::test_add",
-        inherited_detail="",
-        base_environment_failure=None,
-        guardedness=None,
-        base_failures=set(),
-        base_complete=True,
-    )
-    monkeypatch.setattr(base_check, "filter_check", lambda *a, **kw: filtered)
-    monkeypatch.setattr(base_check, "compute_test_guardedness", lambda *a, **kw: None)
-
-    # Mock unbuilt_check.
-    monkeypatch.setattr(unbuilt_check, "scan_unbuilt_packages", lambda *a, **kw: [])
-
-    fast_ops.focused_check(env.ctx)
-
-    # Check that check-record.json has base_reset.
-    cr = json.loads((env.run_dir / "check-record.json").read_text())
-    assert cr.get("base_reset") == ["tests/test_math.py"], (
-        f"check-record.json should have base_reset, got: {cr}"
-    )
-
-
 def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
     """design_ops writes base_reset to check-record.json when ctx._base_reset is set."""
     from refactory_dsh import design_ops, repo_change
@@ -903,8 +828,7 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
     from refactory_dsh.design import DesignMode
     from tests_support import (FakeModel, render, DESIGN_DOC_ANSWER,
-                               PITFALLS_ANSWER,
-                               RESEARCH_ANSWER, VERIFICATION_ANSWER,
+                               RESEARCH_ANSWER,
                                REVIEW_ANSWERS)
 
     repo = _make_e2e_repo(tmp_path)
@@ -935,13 +859,12 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     })
 
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
         # The first attempt's failing test goes back from the self-check, before any
         # review runs (b41a); the reviews run once, on the second emission.
         first_emit, second_emit,
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ]
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     # Allow enough answers for a two-attempt run
     answers = answers + [""] * 20
 
@@ -964,77 +887,6 @@ def test_e2e_design_survives_guarded_test(tmp_path, monkeypatch):
     )
 
     # The run must succeed (possibly after rework), NOT stop as environment failure
-    assert result.exit_ok is True, (
-        f"expected exit_ok, got error: {result.error}"
-    )
-
-
-def test_e2e_fast_survives_guarded_test(tmp_path, monkeypatch):
-    """DesignFastMode: same scenario — goes back to builder, not environment failure."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    from refactory_dsh.fast import DesignFastMode
-    from tests_support import (FakeModel, render, VERIFICATION_ANSWER)
-
-    repo = _make_e2e_repo(tmp_path)
-
-    FAST_QA = json.dumps({
-        "status": "pass",
-        "checks": [{"name": "runs", "command": "python -m pytest -q",
-                     "status": "pass", "evidence": "exit 0"}],
-        "findings": [], "not_run": [],
-    })
-
-    first_emit = render({
-        "tests/helpers/graph-shapes.ts": (
-            "export const square = (n: number) => n * n;\n"
-            "export const cube = (n: number) => n * n * n;\n"
-        ),
-        "tests/test_linked.py": (
-            "def test_linked():\n    assert True\n"
-            "def test_new():\n    raise SystemExit(1)\n"
-        ),
-        "app.py": "raise SystemExit(1)\n",
-    })
-    second_emit = render({
-        "tests/helpers/graph-shapes.ts": (
-            "export const square = (n: number) => n * n;\n"
-            "export const cube = (n: number) => n * n * n;\n"
-        ),
-        "tests/test_linked.py": (
-            "def test_linked():\n    assert True\n"
-            "def test_new():\n    assert 1 + 1 == 2\n"
-        ),
-        "app.py": "print('fixed')\n",
-    })
-
-    # Since #475 the verifier is a branch of the review fork, which runs only once
-    # the check passes: focused QA, then the verifier.
-    answers = [
-        "Change only the requested file.",   # strategy
-        first_emit,                          # first emit (the check fails)
-        second_emit,                         # second emit (the check passes)
-        FAST_QA,                             # focused QA
-        VERIFICATION_ANSWER,                 # verifier
-    ]
-    answers = answers + [""] * 20
-
-    mode = DesignFastMode()
-    state = mode.state_dict()
-    state["knobs"]["repair_attempts"]["value"] = 3
-    mode.load_state_dict(state)
-
-    result = mode.run(
-        tmp_path / "run",
-        model=FakeModel(answers),
-        task={
-            "name": "e2e_fast_restore",
-            "brief": "a tool that uses helpers",
-            "check": "python -m pytest -q",
-            "target": str(repo),
-            "generate": "sh generate.sh",
-        },
-    )
-
     assert result.exit_ok is True, (
         f"expected exit_ok, got error: {result.error}"
     )

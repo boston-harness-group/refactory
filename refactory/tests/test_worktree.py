@@ -1190,7 +1190,7 @@ def test_the_wrapper_runs_a_command_in_the_worktree_with_the_check_environment(r
 
 
 def test_a_check_outside_a_worktree_keeps_todays_environment(tmp_path, monkeypatch):
-    """Create, edit and design_fast checks are unchanged by #351: HOME is their directory, as before."""
+    """Create and edit checks are unchanged by #351: HOME is their directory, as before."""
     monkeypatch.setenv("PYTHONPATH", "/kept")
     result = sandbox.run_command('echo "$HOME"; echo "${PYTHONPATH-unset}"', workdir=tmp_path / "artifact")
     assert result.stdout.splitlines() == [str(tmp_path / "artifact"), "/kept"]

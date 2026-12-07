@@ -235,17 +235,15 @@ def test_run_warnings_lists_what_the_steps_warned_and_nothing_else(tmp_path):
          "summary": "refactory: run warning: tracked files under /work/repo were put back"},
     )
     assert interactive.run_warnings(tmp_path) == "\n".join([
-        "refactory: what the run warned about —",
-        f"  prepare: {UNCOMMITTED}",
-        "  materialise: refactory: run warning: tracked files under /work/repo were put back",
+        "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run",
+        "  Warning: Tracked files under /work/repo were put back",
     ])
 
 
 def test_run_warnings_lists_each_warning_once_however_often_a_reloop_repeated_it(tmp_path):
     warning = {"kind": "run_warning", "node_id": "check", "state": "warning", "summary": UNCOMMITTED}
     _journal(tmp_path, warning, warning, warning)
-    assert interactive.run_warnings(tmp_path) == "\n".join(["refactory: what the run warned about —",
-                                                           f"  check: {UNCOMMITTED}"])
+    assert interactive.run_warnings(tmp_path) == "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run"
 
 
 def test_run_warnings_says_nothing_when_no_step_warned(tmp_path):
@@ -255,8 +253,9 @@ def test_run_warnings_says_nothing_when_no_step_warned(tmp_path):
 
 
 def test_headless_prints_gate_commands_when_stopped_at_user_gate(monkeypatch, tmp_path, capsys):
-    """In headless mode, when a run stops at a user gate, print the one steer command
-    that answers it and resumes the run, plain and with a correction, from interactive.py.
+    """In headless mode, when a run stops at a user gate, the ending leads with
+    plain actionable lines: the plan path, approve/feedback/resume commands, and
+    accepted verdicts — all untruncated. The gate prompt follows after.
     """
     from refactory_dsh import workers
 
@@ -289,15 +288,14 @@ def test_headless_prints_gate_commands_when_stopped_at_user_gate(monkeypatch, tm
     )
     assert code == 1
     captured = capsys.readouterr()
-    assert "approve is waiting for a person" in captured.err
-    assert f"refactory steer --run {workdir} --verdict approve=" in captured.err
-    # One command answers the gate and resumes the run (C26): no separate resume step.
-    assert f"refactory steer --run {workdir} --verdict approve=proceed --resume\n" in captured.err
-    assert (f'refactory steer --run {workdir} --verdict approve=proceed --note "..." --resume\n'
-            in captured.err)
+    steer = f"refactory steer --run {workdir} --verdict approve="
+    # The ending leads with the actionable lines, not buried after JSON.
+    assert captured.err.startswith("Waiting for your approval of the plan:")
+    assert f"Approve:        {steer}proceed --resume\n" in captured.err
+    assert f"Give feedback:  {steer}reloop --note" in captured.err
+    assert "--resume" in captured.err
+    assert "Accepted verdicts:" in captured.err
     assert "refactory graph-control resume" not in captured.err
-    assert "Then continue the run" not in captured.err
-    assert "proceed" in captured.err or "halt" in captured.err
 
 
 def test_headless_gate_printout_falls_back_to_two_commands_without_steer_resume(
@@ -331,9 +329,12 @@ def test_headless_gate_printout_falls_back_to_two_commands_without_steer_resume(
     monkeypatch.setattr(workers, "run_graph_command", _graph)
     assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 1
     err = capsys.readouterr().err
-    assert f"    refactory steer --run {workdir} --verdict approve=<verdict>\n" in err
-    assert f"  Then continue the run:\n    {other}\n" in err
-    assert "--resume\n" not in err.split("Then continue the run")[0]
+    assert err.startswith("Waiting for your approval of the plan:")
+    steer = f"refactory steer --run {workdir} --verdict approve="
+    assert f"Approve:        {steer}proceed\n" in err
+    assert f"Give feedback:  {steer}reloop --note" in err
+    assert f"Then resume:    {other}\n" in err
+    assert "--resume" not in err.split("Then resume")[0]
 
 
 def test_note_recorded_as_correction_with_reloop(tmp_path):
@@ -377,7 +378,7 @@ def test_brief_echo_shortened_to_first_line(monkeypatch, capsys):
     long_brief = "First line of the brief\nSecond paragraph with details\nThird paragraph"
     # Mock _forward to avoid actually running anything
     monkeypatch.setattr(cli, "_forward", lambda *a, **k: 0)
-    assert cli.main(["ceo", long_brief, "--mode", "design", "--check", "echo ok"]) == 0
+    assert cli.main(["run", long_brief, "--mode", "design", "--check", "echo ok"]) == 0
     captured = capsys.readouterr()
     assert "First line of the brief" in captured.err
     assert "Second paragraph" not in captured.err
@@ -564,7 +565,7 @@ def test_interactive_run_refuses_when_the_profile_links_to_another_checkout(
 
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_a_cli_run_lists_its_warnings_when_it_ends(monkeypatch, tmp_path, capsys, returncode):
-    """`refactory ceo` runs the configured graph, where nobody is made to read `ran`.
+    """`refactory run` runs the configured graph, where nobody is made to read `ran`.
 
     The CEO is told to pass a warning on, but a headless run's turns go unread, so
     the run itself lists what its steps warned about, whether or not it succeeded.
@@ -595,4 +596,62 @@ def test_a_cli_run_lists_its_warnings_when_it_ends(monkeypatch, tmp_path, capsys
 
     monkeypatch.setattr(workers, "run_graph_command", _graph)
     assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == returncode
-    assert f"refactory: what the run warned about —\n  prepare: {UNCOMMITTED}\n" in capsys.readouterr().err
+    assert "  Warning: 2 uncommitted change(s) in /work/repo are not part of this run\n" in capsys.readouterr().err
+
+
+def test_a_done_spine_overrides_a_nonzero_process_exit(monkeypatch, tmp_path, capsys):
+    """When the spine says 'done' (the graph completed), the DSH process's exit
+    code is overridden to 0.  The model's last turn may be aborted after the
+    graph finishes, producing a non-zero exit from the DSH process."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    workdir = tmp_path / "run"
+
+    class _Run:
+        pass
+
+    def _graph(argv, **kwargs):
+        (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+        (workdir / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "done"}))
+        ran = _Run()
+        ran.returncode = 1
+        return ran
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 0
+
+
+def test_a_failed_spine_keeps_a_nonzero_process_exit(monkeypatch, tmp_path):
+    """A run whose spine says 'failed' keeps its non-zero exit code."""
+    from refactory_dsh import workers
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 ROOT / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    workdir = tmp_path / "run"
+
+    class _Run:
+        pass
+
+    def _graph(argv, **kwargs):
+        (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+        (workdir / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "failed", "error": "node emit failed"}))
+        ran = _Run()
+        ran.returncode = 1
+        return ran
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    assert interactive.run(WITH_A_GATE, workdir=workdir, project=ROOT, headless=True) == 1

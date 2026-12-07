@@ -1,10 +1,10 @@
 /**
  * The graph profile's spine, mounted headless with a scripted person: the owner a
- * `refactory ceo` run gets, without the CEO model.
+ * `refactory run` run gets, without the CEO model.
  *
  *   node graph-owner.mjs --script FILE -- <graph-startup arguments>
  *
- * The real `graph-startup` row parses the arguments `refactory ceo` passes to
+ * The real `graph-startup` row parses the arguments `refactory run` passes to
  * `dsh --profile graph run` and publishes the run's graph, work directory, command
  * environment and bridges; the spine row is then mounted with the config
  * `packages/bundle/graph/cordis.patch.yml` gives it. So every node runs as on a real

@@ -58,8 +58,8 @@
       "max_iterations": 8,
       "_type": "GateNode"
     },
-    "design_doc": {
-      "id": "design_doc",
+    "design": {
+      "id": "design",
       "role": "ceo",
       "max_iterations": 1,
       "_type": "AgentNode"
@@ -95,12 +95,9 @@
       "targets": [
         "code_reviewer",
         "qa_director",
-        "verifier",
         "check"
       ],
-      "optional_targets": [
-        "verifier"
-      ],
+      "optional_targets": [],
       "_type": "ForkNode"
     },
     "fork_size": {
@@ -134,13 +131,7 @@
     "gate_pitfalls": {
       "id": "gate_pitfalls",
       "evaluator_type": "fn",
-      "max_iterations": 8,
-      "_type": "GateNode"
-    },
-    "gate_probes": {
-      "id": "gate_probes",
-      "evaluator_type": "fn",
-      "max_iterations": 12,
+      "max_iterations": 2,
       "_type": "GateNode"
     },
     "gate_research": {
@@ -167,8 +158,7 @@
       "sources": [
         "check",
         "code_reviewer",
-        "qa_director",
-        "verifier"
+        "qa_director"
       ],
       "_type": "JoinNode"
     },
@@ -195,12 +185,6 @@
       "max_iterations": 2,
       "_type": "GateNode"
     },
-    "pitfalls_researcher": {
-      "id": "pitfalls_researcher",
-      "role": "ceo",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "prepare": {
       "id": "prepare",
       "_type": "FnNode"
@@ -210,6 +194,10 @@
       "evaluator_type": "fn",
       "max_iterations": 45,
       "_type": "GateNode"
+    },
+    "prepare_research": {
+      "id": "prepare_research",
+      "_type": "FnNode"
     },
     "presize_scale": {
       "id": "presize_scale",
@@ -235,18 +223,16 @@
       "id": "record_graph_context",
       "_type": "FnNode"
     },
-    "repair_probes": {
-      "id": "repair_probes",
-      "role": "code_reviewer",
-      "max_iterations": 1,
-      "_type": "AgentNode"
+    "record_perspectives": {
+      "id": "record_perspectives",
+      "_type": "FnNode"
+    },
+    "record_pitfalls": {
+      "id": "record_pitfalls",
+      "_type": "FnNode"
     },
     "report": {
       "id": "report",
-      "_type": "FnNode"
-    },
-    "rerun_probes": {
-      "id": "rerun_probes",
       "_type": "FnNode"
     },
     "research_director": {
@@ -289,17 +275,17 @@
       "max_iterations": 1,
       "_type": "AgentNode"
     },
-    "verifier": {
-      "id": "verifier",
-      "role": "code_reviewer",
-      "max_iterations": 1,
-      "_type": "AgentNode"
-    },
     "widen_research": {
       "id": "widen_research",
       "evaluator_type": "fn",
       "max_iterations": 1,
       "_type": "GateNode"
+    },
+    "write_perspectives": {
+      "id": "write_perspectives",
+      "role": "ceo",
+      "max_iterations": 1,
+      "_type": "AgentNode"
     }
   },
   "edges": [
@@ -359,7 +345,7 @@
       "condition": "reloop"
     },
     {
-      "source": "design_doc",
+      "source": "design",
       "target": "check_design_claims",
       "condition": null
     },
@@ -395,12 +381,12 @@
     },
     {
       "source": "gate_check",
-      "target": "rerun_probes",
+      "target": "synthesize_qa",
       "condition": "proceed"
     },
     {
       "source": "gate_design_review",
-      "target": "design_doc",
+      "target": "design",
       "condition": "reloop"
     },
     {
@@ -420,33 +406,23 @@
     },
     {
       "source": "gate_pitfalls",
-      "target": "pitfalls_researcher",
-      "condition": "reloop"
-    },
-    {
-      "source": "gate_pitfalls",
-      "target": "route_strategy",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_probes",
-      "target": "repair_probes",
-      "condition": "repair"
-    },
-    {
-      "source": "gate_probes",
-      "target": "synthesize_qa",
-      "condition": "proceed"
-    },
-    {
-      "source": "gate_research",
       "target": "classify_scale",
       "condition": "proceed"
     },
     {
-      "source": "gate_research",
-      "target": "research_director",
+      "source": "gate_pitfalls",
+      "target": "prepare_research",
       "condition": "reloop"
+    },
+    {
+      "source": "gate_research",
+      "target": "prepare_research",
+      "condition": "reloop"
+    },
+    {
+      "source": "gate_research",
+      "target": "record_pitfalls",
+      "condition": "proceed"
     },
     {
       "source": "gate_strategy",
@@ -494,11 +470,6 @@
       "condition": "skip"
     },
     {
-      "source": "pitfalls_researcher",
-      "target": "gate_pitfalls",
-      "condition": null
-    },
-    {
       "source": "prepare",
       "target": "route_refine_design",
       "condition": null
@@ -519,8 +490,13 @@
       "condition": "draft"
     },
     {
-      "source": "presize_scale",
+      "source": "prepare_research",
       "target": "research_director",
+      "condition": null
+    },
+    {
+      "source": "presize_scale",
+      "target": "prepare_research",
       "condition": null
     },
     {
@@ -544,18 +520,18 @@
       "condition": null
     },
     {
-      "source": "repair_probes",
-      "target": "rerun_probes",
+      "source": "record_perspectives",
+      "target": "synthesize_strategy",
+      "condition": null
+    },
+    {
+      "source": "record_pitfalls",
+      "target": "gate_pitfalls",
       "condition": null
     },
     {
       "source": "report",
       "target": "deliver",
-      "condition": null
-    },
-    {
-      "source": "rerun_probes",
-      "target": "gate_probes",
       "condition": null
     },
     {
@@ -570,13 +546,8 @@
     },
     {
       "source": "route_refine_design",
-      "target": "design_doc",
+      "target": "design",
       "condition": "light"
-    },
-    {
-      "source": "route_strategy",
-      "target": "synthesize_strategy",
-      "condition": "proceed"
     },
     {
       "source": "route_strategy",
@@ -584,9 +555,19 @@
       "condition": "scoped"
     },
     {
+      "source": "route_strategy",
+      "target": "write_perspectives",
+      "condition": "proceed"
+    },
+    {
       "source": "scope_reloop",
-      "target": "design_doc",
+      "target": "design",
       "condition": "document"
+    },
+    {
+      "source": "scope_reloop",
+      "target": "prepare_research",
+      "condition": "research"
     },
     {
       "source": "scope_reloop",
@@ -600,18 +581,23 @@
     },
     {
       "source": "synthesize_strategy",
-      "target": "design_doc",
+      "target": "design",
       "condition": null
     },
     {
       "source": "widen_research",
-      "target": "pitfalls_researcher",
-      "condition": "proceed"
+      "target": "prepare_research",
+      "condition": "reloop"
     },
     {
       "source": "widen_research",
-      "target": "research_director",
-      "condition": "reloop"
+      "target": "route_strategy",
+      "condition": "proceed"
+    },
+    {
+      "source": "write_perspectives",
+      "target": "record_perspectives",
+      "condition": null
     }
   ]
 }

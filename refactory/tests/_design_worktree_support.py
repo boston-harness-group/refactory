@@ -18,12 +18,12 @@ from refactory_dsh import (cli, console, design_ops, interactive, lowering, nn, 
 from refactory_dsh import run as node_runner
 from refactory_dsh.create import CreateMode as CreateModeForGraph
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.nn import Verdict
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.projects import projects_dir
-from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, VERIFICATION_ANSWER,
+from tests_support import (DESIGN_DOC_ANSWER,
+                           PITFALLS_ANSWER,
+                           RESEARCH_ANSWER,
                            REVIEW_ANSWERS, FakeModel,
                            StaleEmitModel, git, git_repo, render, stub)
 
@@ -49,9 +49,9 @@ def _answers(*emits: str) -> list[str]:
     corrections, pick_corrections returns "skip" and apply_corrections does
     not run.
     """
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -182,31 +182,6 @@ class _HookChangingModel(FakeModel):
             hooks.mkdir(parents=True, exist_ok=True)
             (hooks / 'pre-commit').write_text('#!/bin/sh\nexit 0\n')
         return answer
-
-
-# ── design_fast, on the same steps (`repo_change`) ─────────────────────────────
-#: What design_fast's strategist and focused QA answer; the coder's answers are each test's own.
-FAST_PLAN = "Change only the requested file."
-FAST_QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "python tool.py",
-                                                    "status": "pass", "evidence": "exit 0"}],
-                      "findings": [], "not_run": []})
-
-
-def _fast(workdir: Path, *emits: str, refused: int = 0, knobs: dict | None = None, **task: str):
-    """A design_fast run: the strategist, then each emission and, once one applies, its focused QA.
-
-    The first ``refused`` emissions are ones materialise cannot apply, so no QA follows them.
-    """
-    mode = DesignFastMode()
-    state = mode.state_dict()
-    for name, value in (knobs or {}).items():
-        state["knobs"][name]["value"] = value
-    mode.load_state_dict(state)
-    answers = [FAST_PLAN] + [answer for index, emit in enumerate(emits)
-                             for answer in ((emit,) if index < refused
-                                            else (emit, FAST_QA, VERIFICATION_ANSWER))]
-    return mode.run(workdir, model=FakeModel(answers),
-                    task={"name": NAME, "brief": "a tool", "check": "python tool.py", **task})
 
 
 def _self_checks(run: Path) -> list[dict]:

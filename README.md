@@ -35,7 +35,7 @@ Requires Git, [Node.js](https://nodejs.org/) `^22.19` or `>=24`, and [uv](https:
 ```bash
 git clone https://github.com/boston-harness-group/refactory.git ~/refactory
 cd ~/refactory
-./install.sh                 # about 1 minute
+./install.sh
 ```
 
 Then choose a model and save its key. With a DeepSeek key, for example:
@@ -50,28 +50,30 @@ That stored choice is the model every run uses. CLI runs choose their model with
 
 ## Quickstart
 
-**1. Build something that passes a check** (about 5–15 minutes; $0.10–0.35 on DeepSeek). Design plans the change, builds it on its own branch in a git worktree, and checks it:
+**1. Build something that passes a check** (about 30 minutes). Design researches the problem, plans the approach, builds it on its own branch in a git worktree, and reviews its own work:
 
 The target must be a git repository with at least one commit. On a machine where git has never been used, set your name first: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`.
 
 ```bash
 (mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
-uv run refactory ceo \
+uv run refactory run \
   "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
-  --mode design_fast --name wordcount --target ~/wordcount \
+  --mode design --name wordcount --target ~/wordcount \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
-Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. The run ends with a summary whose `artifact` field names the worktree with the result. To try what it built:
+The run researches, designs, builds, and reviews in sequence; each step is one model session.
+
+Each step prints one line as it finishes; a step that is waiting on the model can be quiet for a few minutes, which is normal. Watch progress in another terminal with `refactory status --follow` (when one run is going, `--run` is not needed). The run ends with a `Results:` line naming the branch and where the files are. To try what it built:
 
 ```bash
-cd <the artifact path from the summary>
+cd <the worktree path from the Results line>
 python wordcount.py sample.txt
 ```
 
-`design_fast` keeps its work on the run's branch. The full `design` mode opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
+An interactive run (a tty) pauses at the design card (`design.md` in the run folder) for approval. For unattended runs (scripts, CI, an agent), add `--approve gate_strategy=proceed` to the command. If a run already stopped at the gate, approve it with `refactory steer --run <workdir> --verdict gate_strategy=proceed --resume` (the exact command is printed when the run stops). `design` opens a pull request when the target has a GitHub remote and you have run `gh auth login`; without them, the work stays on the run's branch and `delivery.json` lists the commands that publish it.
 
-**2. Watch the outer loop work** (seconds, no model key needed): a small search over the settings of a shipped circle-packing harness.
+**2. Watch the outer loop work** (no model key needed): a small search over the settings of a shipped circle-packing harness.
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -102,22 +104,26 @@ uv run refactory optimize circle_packing/adaptive \
   --runs-root .factory/loop/model-search
 ```
 
+Each epoch proposes changes, evaluates candidates on the task, and keeps what scores better.
+
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 
-**4. Build a harness from a description** (about 35 minutes on DeepSeek), then **revise it** (about 30 minutes). Create writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
+**4. Build a harness from a description** (about 60 minutes), then **revise it**. Create researches the task, plans the approach, writes the code, then runs and reviews its own work. It writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
 
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
-uv run --project ~/refactory refactory ceo "A harness that solves Game of 24 puzzles" \
-  --mode create_fast --name game24_pack --task refactory_packages.game24.tasks:Game24Task
+uv run --project ~/refactory refactory run "A harness that solves Game of 24 puzzles" \
+  --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
-The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+The run researches the task, writes the harness code, runs the check, and reviews the package. Watch progress with `refactory status --follow`.
+
+Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
 
 ```bash
 cd ~/refactory-projects/game24_pack
-uv run --project ~/refactory refactory ceo "Also report how many puzzles were solved and the average time per puzzle" \
-  --mode edit_fast --revise game24_pack/solve --name game24_pack
+uv run --project ~/refactory refactory run "Also report how many puzzles were solved and the average time per puzzle" \
+  --mode edit --revise game24_pack/solve --name game24_pack
 uv run --project ~/refactory refactory list    # still one game24_pack
 ```
 
@@ -169,12 +175,12 @@ What the loop can change, how it proposes, and how it selects: [Outer-loop refer
 
 Measured with DeepSeek v4-pro as both the task model and the optimizer, on this release and its release candidates. Each line is one command you can rerun.
 
-| Task | Command | Start → result | Time |
-|---|---|---|---|
-| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | sum of radii 0.96 → **2.6175**, 99.3% of best known (leaderboard score 0.36 → 0.99); a second run reached 2.6224 within its first 5 candidates; the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii | about 80 min |
-| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points; the audited run showed no overfit flag); the model wrote a decision procedure for the look-alike intents | 49–123 min (DeepSeek speed varies) |
+| Task | Command | Start → result |
+|---|---|---|
+| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | sum of radii 0.96 → **2.6175**, 99.3% of best known (leaderboard score 0.36 → 0.99); a second run reached 2.6224 within its first 5 candidates; the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii |
+| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points; the audited run showed no overfit flag); the model wrote a decision procedure for the look-alike intents |
 
-The circle-packing task builds its sandboxed Python (numpy, scipy) on first use, about a minute.
+The circle-packing task builds its sandboxed Python (numpy, scipy) on first use.
 
 ## Build your own optimizer
 
@@ -189,7 +195,7 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
 
 ## Terminal and browser
 
-- **Terminal:** `refactory ceo` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
+- **Terminal:** `refactory run` to run any mode with approvals, `refactory optimize` to search, `status` / `steer` / `adopt` to watch and control runs.
 - **Browser:** start the UI, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`); if port 3081 is taken, pick another, such as `--port 3082`. The Modes panel runs and optimizes modes and shows the live graph.
 
   ```bash

@@ -5,8 +5,7 @@ Start with [Get started](getting-started.md) or [Terminal and GUI](interfaces.md
 
 Every command is `uv run refactory <verb>`. `uv run refactory <verb> --help` is the current truth for one verb.
 
-For `create_fast`, `edit_fast`, `design_fast`, focused QA, repair bounds and shared
-elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md). Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
+Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
 
 ## Create and build
 
@@ -16,10 +15,10 @@ elapsed/token controls, see [Fast modes and run budgets](budgets-fast-modes.md).
 | `refactory create "<what you want>" --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
 | `refactory create "<what you want>" --single` | the special case: a harness that runs once, for one input, with no Task binding. |
 | `refactory edit "<what you want>" --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
-| `refactory ceo <package>/<mode>` | run that mode instead of authoring anything. |
-| `refactory trust [<folder>]` | let `ceo` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
+| `refactory run <package>/<mode>` | run that mode instead of authoring anything. |
+| `refactory trust [<folder>]` | let `run` and `list` run the packages of a project found by standing in it (see [Use a mode](#use-a-mode)). |
 
-`refactory ceo --mode design|create|edit` is the older form and continues to work unchanged.
+`refactory run --mode design|create|edit` is the older form and continues to work unchanged.
 
 An edit inherits the source mode's Task and data-node requirements when no new
 `task_ref` or `single_shot` knob is supplied. The final `create.json` describes the
@@ -28,22 +27,21 @@ its legacy `task_ref` field is populated when there is exactly one distinct Task
 
 An empty or whitespace-only brief is refused before anything is provisioned.
 The positional `what` argument must contain at least one non-whitespace
-character for every authoring mode (design, create, edit and their fast
-variants). The refusal names which argument was empty.
+character for every authoring mode (design, create, edit). The refusal
+names which argument was empty.
 
 | option | what it does |
 |---|---|
-| `--mode <mode>` | `design` (the default), `create`, `edit`, `design_fast`, `create_fast`, `edit_fast`, or `<package>/<mode>`. |
+| `--mode <mode>` | `design` (the default), `create`, `edit`, or `<package>/<mode>`. |
 | `--name <name>` | the package or artifact name; without it your words become the name. |
-| `--check "<command>"` | run in the Design run's worktree, or its artifact directory; fast Create/Edit also accept a focused package check. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
-| `--repair-attempts <n>` | fast authoring repairs after the first implementation, from 0 to 3 (default 2); `--knob repair_attempts=<n>`, which the other modes refuse by name. |
-| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit, `repair_attempts` for their `_fast` variants. A named mode, which may declare none, refuses it. |
-| `--source-project <dir>` | fast Design: copy an existing directory into the artifact directory and apply the change there, instead of working in a worktree; it takes no `--target`, `--base`, `--setup` or `--generate`. |
-| `--target <repo>` | Design and fast Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
-| `--base <rev>` | Design and fast Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
-| `--setup "<command>"` | Design and fast Design: run in the worktree before each check, for example a build. |
-| `--generate "<command>"` | Design and fast Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
-| `--no-worktree` | Design and fast Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
+| `--check "<command>"` | run in the Design run's worktree, or its artifact directory. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
+| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit. A named mode, which may declare none, refuses it. |
+| `--source-project <dir>` | Design: copy this directory into the artifact directory and apply the change there, instead of working in a worktree. |
+| `--target <repo>` | Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
+| `--base <rev>` | Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
+| `--setup "<command>"` | Design: run in the worktree before each check, for example a build. |
+| `--generate "<command>"` | Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
+| `--no-worktree` | Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
 | `--no-graph` | Design: skip the code knowledge graph build. Also `REFACTORY_CODE_GRAPH=0` or `"code_graph": {"enabled": false}` in `refactory.workers.json`. The graph is on by default. Other modes refuse it. |
 | `--no-pr` | Design: keep the work on the run's local branch; the run still writes `pull-request.md` with the title and body, and `delivery.json` records the complete commands to finish opening a pull request by hand. Without it, a run whose reviews pass opens a pull request: into the target's branch its base came from on GitHub (`--base <branch>`, or the checkout's upstream; otherwise the default branch), or, for a new project, in a GitHub repository created for it then, private and under your gh account (`--knob repo_owner=<account>` and `--knob repo_visibility=public` change that). The approval gate shows which, in its question and in `delivery.md`; a run whose gate you answer up front with `--approve` says it when it starts, as `refactory: delivery — …`, and keeps to it. |
 | `--refine <PR>` | Design: follow up an open pull request, given by its URL or `owner/repo#number`, with what you want changed as the brief. A refine skips research and strategy and goes straight to the design, because the pull request already has a design and the refine's request is usually an exact list of fixes. The run starts from the pull request's branch in a worktree of its own, goes through the full review, and pushes onto that branch, after merging the base branch in when it has moved. It pushes nothing if the PR's own branch moved meanwhile, and never changes the pull request's title or description. Without `--target`, the clone to work in is found among `refactory projects`. |
@@ -79,6 +77,18 @@ run flags, and turn them into the same knobs, route and limits. A flag only for 
 named mode (`--intent`, `--source`, `--source-format`) is refused by an authoring run, which
 takes its brief as its intent; it used to be dropped.
 
+### Exit codes (create and edit)
+
+| code | meaning |
+|------|---------|
+| 0 | success: package installed |
+| 1 | argument or setup error |
+| 2 | run error: halted, gate stop, exception, or `exit_ok` false |
+| 4 | delivered a draft with known issues; nothing installed |
+| 5 | done, unverified (`--unverified-ok` overrides to 0) |
+
+Code 4 is returned when a build exhausts its review or repair attempts and delivers the best attempt as a draft. The person's project is untouched; the ending tells them how to install as-is, give guidance, or discard. Scripts and CI can distinguish a draft (4) from a hard failure (2).
+
 ### Finishing a pull request
 
 A design run gets one fix round and always delivers a pull request; what it leaves is a
@@ -102,8 +112,8 @@ An item's kind is `change_failure`, `unfinished_ask`, `qa_finding`, `judgment_ca
 item is a note. `[x]` marks an item resolved. You may tick a box or write anything in the
 block or around it: a finish changes nothing it did not decide.
 
-`refactory ceo "<brief>" --check "<command>" --refine <PR> --finish` finishes it, the way a
-person would after review. It is a light refine (no research or strategy), and design_doc
+`refactory run "<brief>" --check "<command>" --refine <PR> --finish` finishes it, the way a
+person would after review. It is a light refine (no research or strategy), and design
 is given a short fix plan for exactly the selected items: every open item that is not a
 `judgment_call`, or those `--items qa-1,cf-2` names. `--review-comments` adds the pull
 request's reviews as usual; `--no-pr` is refused.
@@ -140,8 +150,7 @@ stays on the run's branch, which its report names. Fast
 Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
 The CLI passes `--check` through the same declared `check` knob exposed in the
 native form; use `--knob check_timeout_s=45` to bound that command separately.
-These small graphs omit research and reviewer fan-out; [acceptance status](budgets-fast-modes.md#acceptance-status)
-remains separate from selecting and launching them.
+Required checks and repair limits still apply.
 
 The full create and design QA gate uses current `BLOCKING: <finding>` statements from
 all three review reports. `BLOCKING: none` and scoped empty verdicts such as
@@ -230,13 +239,13 @@ last is carried. The
 install appends those ops to `graph_ops` in the installed package's `.origin.json`, after
 any an earlier create or edit recorded that the delivered code still holds.
 A package folder that is the root of your own git repository is not a workspace: its
-ops go to its `.origin.json`. Create, edit and their
-fast variants tell their builder to use the command when the `structure_via_operators`
-knob is on (off by default; off, the builder's prompt is as it was).
+ops go to its `.origin.json`. Create and edit tell their builder to use the command
+when the `structure_via_operators` knob is on (off by default; off, the builder's
+prompt is as it was).
 
 ## Use a mode
 
-`refactory ceo <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `ceo` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `ceo` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory run <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `run` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `run` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
 **A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
 
@@ -261,9 +270,9 @@ When it ends, the run says what it made (`refactory_dsh.ending`). A finished cre
 
 ```text
 refactory: finished -- built the package wordcount (wordcount/count), installed at <project>/.factory/packages/wordcount
-  Run it: cd <project> && refactory ceo wordcount/count --knob path=<file>
+  Run it: cd <project> && refactory run wordcount/count --knob path=<file>
   Results: each run writes to <project>/.factory/interactive/wordcount-count/ (--workdir picks another folder); its README (...) lists the outputs
-  Checks: self-check passed on attempt 1 · the check passed · the verifier passed it · smoke score 1.0
+  Checks: self-check passed on attempt 1 · the check passed · smoke score 1.0
   The run's full report: <run>/.refactory/final-report.md
 ```
 
@@ -271,14 +280,14 @@ The run command is the package README's own, from the project folder. A halted r
 
 | command | what it does |
 |---|---|
-| `refactory ceo <package>/<mode> --intent "<what it is for>"` | run the mode on DSH with your terminal attached, so a gate reaches you. |
-| `refactory ceo <package>/<mode> --knob name=value` | set one of the mode's knobs for this run. |
-| `refactory ceo <package>/<mode> --source <dir>` | read the items from here instead of the source the mode declares. |
-| `refactory ceo <package>/<mode> --source-format directory\|jsonl\|csv` | how to read `--source` (default: a directory of one item per subdirectory). |
-| `refactory ceo <package>/<mode> --workdir <dir>` | where the run's evidence lands. |
-| `refactory ceo <package>/<mode> --timeout <seconds>` | how long to wait at a gate; `0` waits for you. |
-| `refactory ceo <package>/<mode> --model <id> --provider <route>` | the model this run uses. |
-| `refactory ceo <package>/<mode> --approve <gate>=<value>` | answer a gate before the run instead of at it, for a run nobody can ask. In live mode, a gate a person owns is shown at the terminal with its prompt and accepted verdicts; the person picks one. |
+| `refactory run <package>/<mode> --intent "<what it is for>"` | run the mode on DSH with your terminal attached, so a gate reaches you. |
+| `refactory run <package>/<mode> --knob name=value` | set one of the mode's knobs for this run. |
+| `refactory run <package>/<mode> --source <dir>` | read the items from here instead of the source the mode declares. |
+| `refactory run <package>/<mode> --source-format directory\|jsonl\|csv` | how to read `--source` (default: a directory of one item per subdirectory). |
+| `refactory run <package>/<mode> --workdir <dir>` | where the run's evidence lands. |
+| `refactory run <package>/<mode> --timeout <seconds>` | how long to wait at a gate; `0` waits for you. |
+| `refactory run <package>/<mode> --model <id> --provider <route>` | the model this run uses. |
+| `refactory run <package>/<mode> --approve <gate>=<value>` | answer a gate before the run instead of at it, for a run nobody can ask. In live mode, a gate a person owns is shown at the terminal with its prompt and accepted verdicts; the person picks one. |
 
 ## Optimization
 
@@ -434,7 +443,7 @@ The three are also persistent settings, read for design runs only: the project's
 
 Read [Models](models.md) for managed credentials, resolved routing, worker receipts and unsupported backend capabilities. A random seed does not make provider responses deterministic. Candidate counts, elapsed time and tokens have separate limits; repeated trials and final holdout measurements consume the shared resource allocation. Token enforcement occurs at usage boundaries and can overshoot during an in-flight request.
 
-For samples and resume on authoring APIs, use the documented Python Create/Edit/Design entry points and their `--help`; those flags are not all aliases on `refactory ceo`. [Authoring guide](tutorials/03-author-with-a-model.md).
+For samples and resume on authoring APIs, use the documented Python Create/Edit/Design entry points and their `--help`; those flags are not all aliases on `refactory run`. [Authoring guide](tutorials/03-author-with-a-model.md).
 
 ## Walker (direct Python execution)
 
@@ -448,7 +457,7 @@ python -m refactory_dsh.edit --mode <pkg>/<mode> --name <n>
 
 ### Common flags
 
-The walker's mains take `refactory ceo`'s run flags, spelled and parsed the same way
+The walker's mains take `refactory run`'s run flags, spelled and parsed the same way
 (`run_flags`): `--name`, `--check`, `--knob`, `--workdir`, `--target` and the other
 worktree and delivery flags, `--worker-backend`, `--effort`, `--setting-sources`, `--claude-executable`, `--permission-mode`,
 `--role-routes`, `--node-routes`, `--model-timeout`, the resource limits, `--provider`,
@@ -460,7 +469,7 @@ worktree and delivery flags, `--worker-backend`, `--effort`, `--setting-sources`
 | `--resume <dir>` | continue a stopped run; no other arguments needed, and any flag that would change the run is refused |
 | `--acknowledge-failure` | with `--resume`: go on from a failed boundary, or one whose last node's outcome is unknown, once you have inspected it; what it left that the run cannot vouch for is set aside first |
 | `--approve <gate>=<value>` | answer a user gate up front (repeatable); `--verdict` is an alias |
-| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` (design), `attempts` (create, edit), `repair_attempts` (the `_fast` modes) |
+| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` (design), `attempts` (create, edit) |
 
 The walker never waits at a gate, so it refuses `--timeout` and names `--max-elapsed-s`.
 An authoring run takes its brief as its intent, so both commands refuse `--intent` and
@@ -559,4 +568,4 @@ Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 
 | Command | Description |
 |---|---|
-| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory ceo`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |
+| `refactory replay-verifier --run <path> [--commit <hash>] [--provider <p> --model <m>] [--effort <e>]` | Replay the verifier on an existing run directory and a commit. Reads `brief.json` from the run directory and invokes the verifier's model session. When `--commit` is given, a temporary worktree of that commit is checked out, used, and removed. The model route resolves as for `refactory run`: the flags, then the environment, the project file and the stored choice; half a route is refused. `--run-dir` is a deprecated alias for `--run`. |

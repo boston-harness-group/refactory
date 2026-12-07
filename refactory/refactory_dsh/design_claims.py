@@ -1,7 +1,7 @@
 """Deterministic claims checker for design documents (dm-126).
 
 A design's claims about existing code — paths, quoted lines and named
-identifiers — are verified mechanically between design_doc and the design-review gate.
+identifiers — are verified mechanically between design and the design-review gate.
 A line that drifted, a quote with an ellipsis and a bare file name are resolved here
 rather than sent back; what still cannot be confirmed is listed for the person at the
 approval gate. The check never sends the design back (one design pass).

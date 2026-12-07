@@ -12,7 +12,7 @@ binding -- the full check, which always runs -- and narrows the rest:
 - **The self-check** is the one the change since the last self-check selects; for a package
   only its structure, because the full package check runs beside the reviews right after.
 - **The reviewers** re-review only the items they raised, against the fix diff
-  (``git diff {{fix_base}}..HEAD``); the others, the verifier and the early asks judge get a
+  (``git diff {{fix_base}}..HEAD``); the early asks judge gets a
   one-line prompt and stop. **The judges** confirm those items, and anything new the fix
   diff breaks.
 
@@ -161,9 +161,17 @@ def self_check_facts(lines: list[str]) -> dict[str, str]:
     return {"fix_now": text, "resume_session_of": BUILDER}
 
 
-def cleared() -> dict[str, str]:
-    """The facts of a full round: nothing narrowed."""
-    return {name: "" for name in FACTS}
+def cleared(*, resume: bool = False) -> dict[str, str]:
+    """The facts of a full round: nothing narrowed.
+
+    With ``resume=True`` (a send-back), the builder's session is resumed so it
+    sees its prior context and does not repeat the same mistake. Without it
+    (a proceed at the end of a successful run), everything is cleared.
+    """
+    facts = {name: "" for name in FACTS}
+    if resume:
+        facts["resume_session_of"] = BUILDER
+    return facts
 
 
 #: Which review file each reviewer writes, as an item's ``source`` may name it.
@@ -258,15 +266,6 @@ def reviewer_template(name: str, full: str, writes: str, fix_extra: str = "") ->
         "{% endif %}"
         "{% else %}" + full + "{% endif %}"
     )
-
-
-def idle_template(full: str, writes: str, line: str, who: str = "") -> str:
-    """A step that has nothing to do in a narrow round (the verifier, the early asks
-    judge): it writes ``line`` to ``writes`` and stops. ``who`` is the line that says which
-    step it is, kept so its prompt is still recognisably that step's."""
-    return ("{% if fix_round %}" + (who + "\n" if who else "") + "A fix round: nothing for "
-            "you to do. Write `" + writes + "` holding " + line + " and stop.\n{% else %}"
-            + full + "{% endif %}")
 
 
 # ── the judges' prompts in a narrow round ────────────────────────────────────────

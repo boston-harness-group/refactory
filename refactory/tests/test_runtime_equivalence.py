@@ -5,7 +5,7 @@ runtime's real entry point, and what each left behind is compared:
 
 - **the walker** through its main, `python -m refactory_dsh.design`, whose agents call
   `DshModelClient`;
-- **the spine** through `refactory ceo`, which lowers the graph, writes the worker specs and
+- **the spine** through `refactory run`, which lowers the graph, writes the worker specs and
   starts `dsh --profile graph run`. That launch is handed to `graph-owner.mjs`: the real
   graph-startup row and the real spine plugin, mounted as the graph profile mounts them,
   with a scripted person at the user gates instead of a CEO model. Commands run as the
@@ -61,8 +61,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run_state import is_alive
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS,
-                           VERIFICATION_ANSWER, git, git_repo, graph_profile, model_home_with_a_key,
-                           stub)
+                           git, git_repo, graph_profile, model_home_with_a_key, stub)
 
 HERE = Path(__file__).resolve().parent
 FAKE_DSH = HERE / "parity_dsh.py"
@@ -87,9 +86,9 @@ TARGET_FILES = {
     "tool.py": "VERSION = 1\n",
     "tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 1\n",
 }
-REVIEWERS = ("code_reviewer", "qa_director", "verifier")
-#: Each reviewer answers once all four have started, waiting at most 20 s: far above any
-#: one's preparation, and short enough that four run one after another (three waits)
+REVIEWERS = ("code_reviewer", "qa_director")
+#: Each reviewer answers once both have started, waiting at most 20 s: far above any
+#: one's preparation, and short enough that two run one after another (one wait)
 #: still finish inside the driver's timeout and fail the overlap check rather than hang.
 MEET = {"meet": list(REVIEWERS), "meet_timeout_s": 20}
 QA_PROCEED = json.dumps({"verdict": "proceed", "must_fix": [], "follow_ups": [], "dismissed": []})
@@ -119,25 +118,26 @@ SCRIPT: dict[str, list[Any]] = {
                                  "footprint": {"existing_functions": ["tool.py:1 VERSION"],
                                                "new_items": [], "shared_engine": []},
                                  "cross_cutting": []}])],
-    "research_director": [LEAN_RESEARCH],
-    "pitfalls_researcher": [{"text": PITFALLS_ANSWER, "files": {"pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "synthesize_strategy": [{"text": "one plan", "files": {
+    "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
-    "design_doc": [DESIGN_DOC_ANSWER],
+    "synthesize_strategy": ["one plan"],
+    "design": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER.replace("## Changes\n\n- tool.py\n",
                                                     "## Changes\n\n- tool.py, with a NAME constant\n")],
     # The first build breaks the pinning test; the self-check sends it back, and the
     # fix-up updates the test.
     "emit": [_files({"tool.py": "VERSION = 2\nNAME = 'tool'\n"}),
              _files({"tests/test_pin.py": "import tool\n\n\ndef test_pin():\n    assert tool.VERSION == 2\n    assert tool.NAME == 'tool'\n"})],
-    # Reviewers run at once overlap however long each one's preparation takes (the
-    # verifier's workspace is a clone, seconds on a machine with slow process spawns), and
+    # Reviewers run at once overlap however long each one's preparation takes, and
     # reviewers run one after another do not (`MEET`, `test_the_review_branches_run_at_once`).
     "code_reviewer": [{"text": REVIEW_ANSWERS[0], "repo_questions": True,
                        "correction_sites": True, **MEET}],
     "qa_director": [{"text": REVIEW_ANSWERS[1], "repo_questions": True, **MEET}],
-    "verifier": [{"text": VERIFICATION_ANSWER, **MEET}],
     "overwatch": [{"judge": "correction_overwatch"}],
 }
 
@@ -165,7 +165,7 @@ class World:
         return self.base / "github"
 
     def call(self, argv: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
-        """A command a person runs, from the checkout, as `refactory ceo` runs DSH."""
+        """A command a person runs, from the checkout, as `refactory run` runs DSH."""
         done = subprocess.run(argv, env=self.env, cwd=REPO_ROOT, capture_output=True, text=True,
                               timeout=timeout)
         with (self.base / "commands.log").open("a") as log:
@@ -243,7 +243,7 @@ def _walk(world: World) -> None:
 
 
 def _ceo(world: World) -> subprocess.CompletedProcess[str]:
-    return world.call([REFACTORY, "ceo", BRIEF, "--name", NAME, "--check", CHECK,
+    return world.call([REFACTORY, "run", BRIEF, "--name", NAME, "--check", CHECK,
                        "--target", str(world.base / "app"), "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
 
@@ -253,7 +253,7 @@ def _spine_status(world: World) -> str:
 
 
 def _spine_at_the_card(world: World) -> None:
-    """The spine: `refactory ceo`, the person answering the gate's question in place."""
+    """The spine: `refactory run`, the person answering the gate's question in place."""
     done = _ceo(world)
     assert done.returncode == 0 and _spine_status(world) == "done", done.stderr[-5000:]
 
@@ -263,7 +263,7 @@ def _spine_resumed(world: World) -> None:
     owner records it); the person steers, and `graph-control resume` goes on."""
     done = _ceo(world)
     assert done.returncode != 0 and _spine_status(world) == "refused", done.stderr[-5000:]
-    assert "gate_strategy is waiting for a person" in done.stderr, done.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in done.stderr, done.stderr[-3000:]
     _steer(world)
     resumed = world.call([REFACTORY, "graph-control", "resume", "--run", str(world.run), "--json"])
     assert resumed.returncode == 0, resumed.stdout[-2000:] + resumed.stderr[-3000:]
@@ -317,6 +317,7 @@ BOOKKEEPING = (
     ".refactory/prepare-", ".refactory/check-home/", ".refactory/base-check-home/",
     ".refactory/check-copy-home/", ".refactory/validation-history/", ".refactory/graph-control",
     ".refactory/code-graph/",
+    ".refactory/run-summary.json",
     ".refactory/set-aside/", "graphs/", "console.json", "recovery.log",
 )
 
@@ -333,6 +334,7 @@ class Normaliser:
     def __call__(self, text: str) -> str:
         for path, name in self.paths:
             text = text.replace(path, name)
+        text = text.replace(".venv/bin/python3", ".venv/bin/python")
         for pattern, name in (
             (r"run-[0-9a-f]{12}", "run-<ID>"), (r"app-[0-9a-f]{8}", "app-<H>"),
             (r"\b[0-9a-f]{64}\b", "<HASH>"), (r"\b[0-9a-f]{40}\b", "<SHA>"), (r"\b[0-9a-f]{32}\b", "<UUID>"),
@@ -505,7 +507,7 @@ def _config_identity(artifacts: dict[str, str], world: World, runtime: str, *,
     expected = ({"runtime": "walker", "command": command, "resume_command": resume.format(run=world.run),
                  "owner_argv": None}
                 if runtime == "walker" else
-                {"runtime": "spine", "command": "refactory ceo",
+                {"runtime": "spine", "command": "refactory run",
                  "resume_command": f"refactory graph-control resume --run {world.run}",
                  "owner_argv": ["-m", "refactory_dsh.interactive", mode_id]})
     assert {key: config.get(key) for key in expected} == expected, config
@@ -737,16 +739,15 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
     assert visits.count("research_director: completed") == 1, visits
     assert "synthesize_strategy: completed" in visits, visits
     calls = [json.loads(line) for line in (runs["worlds"][runtime].dsh / "calls.jsonl").read_text().splitlines()]
-    [strategy] = [call["prompt"] for call in calls if call["node"] == "synthesize_strategy"]
-    assert "Before research: scoped — touches 1 existing function(s)" in strategy
-    assert "A small, contained change usually needs few perspectives" in strategy
+    [perspectives] = [call["prompt"] for call in calls if call["node"] == "write_perspectives"]
+    assert "Before research: scoped — touches 1 existing function(s)" in perspectives
+    assert "A small, contained change usually needs few perspectives" in perspectives
     assert "NAME constant" in observed["artifacts"]["design.md"]
     [patch] = observed["commits"].values()
     assert "+VERSION = 2" in patch and "+NAME = 'tool'" in patch and "assert tool.VERSION == 2" in patch
     [pull] = json.loads(observed["delivery"]["pull requests"])
     assert pull["state"] == "OPEN" and not pull["draft"]
-    route = json.loads(observed["routes"]["verifier#0"])
-    assert route["env"]["REFACTORY_MODEL_ID"] == "fake-model" and route["patches"], route
+    assert "verifier#0" not in observed["routes"]
 
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
@@ -819,8 +820,8 @@ def test_parity_gap(runs, scenario, gap):
 
 @pytest.mark.parametrize("runtime", ["walker", "card", "resumed"])
 def test_the_review_branches_run_at_once(runs, runtime):
-    """The review fork's four agents run concurrently on each runtime: every one has started
-    before any has finished. Each answers only once all four have started (`meet`, bounded),
+    """The review fork's agents run concurrently on each runtime: every one has started
+    before any has finished. Each answers only once both have started (`meet`, bounded),
     so one after another would not overlap."""
     receipts = _receipts(runs["worlds"][runtime])
     reviews = [receipts[node][-1] for node in REVIEWERS]
@@ -853,10 +854,10 @@ def test_no_gap_explains_a_difference_it_was_not_written_for(runs):
         ("prompts", "emit#1", walker["prompts"]["emit#1"], walker["prompts"]["emit#1"] + "\nextra\n"),
         ("artifacts", "design.md", walker["artifacts"]["design.md"], None),
         ("prompts", "emit#1", walker["prompts"]["emit#1"], hidden),
-        ("routes", "verifier#0", walker["routes"]["verifier#0"].replace('"fake-model"', '"other-model"'),
-         spine["routes"]["verifier#0"]),
-        ("routes", "verifier#0", walker["routes"]["verifier#0"].replace('"code_reviewer"', '"worker"'),
-         spine["routes"]["verifier#0"]),
+        ("routes", "code_reviewer#0", walker["routes"]["code_reviewer#0"].replace('"fake-model"', '"other-model"'),
+         spine["routes"]["code_reviewer#0"]),
+        ("routes", "qa_director#0", walker["routes"]["qa_director#0"].replace('"fake-model"', '"changed-model"'),
+         spine["routes"]["qa_director#0"]),
         ("artifacts", ".refactory/spine-status.json",
          json.dumps({**status, "completed": [node for node in status["completed"] if node != "done"]},
                     indent=1, sort_keys=True),
@@ -911,7 +912,7 @@ _COMPLEX_SCRIPT: dict[str, list[Any]] = {
 
 
 def _write_complex_mode_package(project: Path) -> None:
-    """Write a Mode package for the complex scenario so `refactory ceo --mode` can run it."""
+    """Write a Mode package for the complex scenario so `refactory run --mode` can run it."""
     pkg = project / ".factory" / "packages" / "complex_test"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
@@ -1072,7 +1073,7 @@ def _complex_world(base: Path, gh_shim: Path, answers: list[Any]) -> World:
     # and the walker's main (`mode_walker`) are processes of their own that import the
     # test ops (`loop_ops`) and `mode_walker` by name.
     # REFACTORY_PROJECT points at the app directory so the registry finds the workspace
-    # package (complex_test) when `refactory ceo --mode` resolves it.
+    # package (complex_test) when `refactory run --mode` resolves it.
     env.update({
         "PATH": os.pathsep.join([str(base / "bin"), str(gh_shim), os.environ.get("PATH", "")]),
         "FAKE_GH_ROOT": str(github), "GH_CONFIG_DIR": str(base / "gh"),
@@ -1106,9 +1107,9 @@ COMPLEX_KNOBS = ["test_knob=hello", f"name={NAME}", f"brief={BRIEF}", "check=tru
 
 
 def _complex_ceo(world: World) -> subprocess.CompletedProcess[str]:
-    """Run the complex scenario on the spine via `refactory ceo --mode`."""
+    """Run the complex scenario on the spine via `refactory run --mode`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
-    return world.call([REFACTORY, "ceo", COMPLEX_MODE, *knobs, "--workdir", str(world.run),
+    return world.call([REFACTORY, "run", COMPLEX_MODE, *knobs, "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
 
 
@@ -1139,7 +1140,7 @@ def _complex_spine_resumed(world: World) -> None:
     assert done.returncode != 0 and status == "refused", (
         f"expected refused, got rc={done.returncode} status={status}\n"
         f"stderr={done.stderr[-3000:]}")
-    assert "gate_strategy is waiting for a person" in done.stderr, done.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in done.stderr, done.stderr[-3000:]
     _steer(world)
     status = _spine_resume(world)
     assert status == "done", (world.run / ".refactory/spine-status.json").read_text()
@@ -1175,7 +1176,7 @@ def test_complex_scenario_runtimes_agree(tmp_path, _real_gh_shim):
     stop + resume after the first gate round.
 
     Walker: `python -m mode_walker` (prepare_run, `DshModelClient`) → steer → `--resume`.
-    Spine: `refactory ceo complex_test/complex` → steer → `graph-control resume`.
+    Spine: `refactory run complex_test/complex` → steer → `graph-control resume`.
     Both runs' agents reach the same fake dsh. Everything `observe()` reads is compared
     -- visits, verdicts, facts, files, prompts, routes, commits, delivery -- through
     differences()/unexplained() with SCENARIO_GAPS["complex"] empty.
@@ -1222,7 +1223,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
     """Brief ask 3: a halt inside a fork branch is recorded as halted on both runtimes.
 
     Two-runtime equivalence test: drives a fork graph with a halt gate through both
-    the walker (execute) and the spine (refactory ceo → lowering → graph-owner.mjs).
+    the walker (execute) and the spine (refactory run → lowering → graph-owner.mjs).
     Both must record the run as halted.
     """
     from refactory_dsh.nn import Graph, Node
@@ -1254,7 +1255,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
         assert walker_status == "halted", f"Walker status file says {walker_status!r}"
 
     # ── Spine side ───────────────────────────────────────────────────
-    # Write the halt mode as a workspace package so `refactory ceo --mode` can run it.
+    # Write the halt mode as a workspace package so `refactory run --mode` can run it.
     shim = _real_gh_shim[0]
     spine_base = tmp_path / "spine"
     spine_base.mkdir(parents=True)
@@ -1337,7 +1338,7 @@ def test_halt_inside_fork_branch_both_runtimes(tmp_path, _real_gh_shim):
     )
 
     spine_world = World(spine_base, env)
-    done = spine_world.call([REFACTORY, "ceo", "halt_test/halt",
+    done = spine_world.call([REFACTORY, "run", "halt_test/halt",
                              "--workdir", str(spine_world.run),
                              "--headless", "--omit-steering"])
     spine_status = _spine_status(spine_world)
@@ -1372,12 +1373,12 @@ def _correction_walk(world: World) -> None:
 
 
 def _correction_spine(world: World) -> None:
-    """The spine: the same flow through `refactory ceo` and `graph-control resume`."""
+    """The spine: the same flow through `refactory run` and `graph-control resume`."""
     knobs = [part for knob in COMPLEX_KNOBS for part in ("--knob", knob)]
-    first = world.call([REFACTORY, "ceo", "complex_test/correction", *knobs, "--workdir", str(world.run),
+    first = world.call([REFACTORY, "run", "complex_test/correction", *knobs, "--workdir", str(world.run),
                         "--headless", "--omit-steering"])
     assert first.returncode != 0 and _spine_status(world) == "refused", first.stderr[-3000:]
-    assert "gate_strategy is waiting for a person" in first.stderr, first.stderr[-3000:]
+    assert "Waiting for your approval of the plan:" in first.stderr, first.stderr[-3000:]
     _steer(world)
     assert _spine_resume(world) == "refused"
     _stray_and_send_back(world)
@@ -1396,7 +1397,7 @@ def test_correction_via_steer_subprocess(tmp_path, _real_gh_shim):
     """A correction given with the approval through `refactory steer` reaches
     apply_corrections exactly once on both runtimes, and is not re-applied.
 
-    Each runtime goes through its real entry point (`mode_walker` / `refactory ceo`) and
+    Each runtime goes through its real entry point (`mode_walker` / `refactory run`) and
     `refactory steer` as a subprocess: stopped at gate_strategy, steered proceed with the
     correction, resumed to gate_build; then a stray `gate_strategy=proceed` with a note
     of its own, and gate_build sends the design back; a second resume redoes the design,

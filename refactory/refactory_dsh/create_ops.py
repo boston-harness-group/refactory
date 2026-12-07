@@ -127,13 +127,21 @@ must inspect the actual delivered output. Invariants are code outside the optimi
 notes and optimization intent alone are not enforceable constraints.
 
 Declare INPUTS beside PACKAGE: the knobs whose values are the person's own files or
-folders. A run copies each into its run folder and points the knob at the copy, so an op
+folders. A run points the knob at a writable copy inside the run, so an op
 never sees the person's original; a repo_change mode's `target` points at the run's
-snapshot or clone. Never read a path the person named by any other route.
+snapshot or clone. Never construct a path to input-copies/ or read a path the person named
+by any other route.
 
 An agent's shell commands have no network: declare NETWORK = True beside PACKAGE when an
 agent must install packages or fetch something (outbound only; the host's own services
 stay out of reach). The model calls themselves never need it.
+
+A package that calls an outside service declares the keys it needs as `SECRETS = ("NAME",)` beside PACKAGE. In the self-check the keys are dummies and the network is off, so a live call raises `outcomes.Unreachable`, which is expected there. The person's first real run is the live check.
+
+A package that needs libraries (numpy, scipy, torch, …) lists them in `requirements.txt`
+beside its `__init__.py`, in pip format. Refactory builds and manages the environment
+automatically; only ops and agents use the libraries (never import them in `mode.py` or
+`__init__.py`).
 
 An operation is a plain function of the run context:
 
@@ -147,6 +155,7 @@ The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 `ctx.read_text`, `ctx.exists`, `ctx.set_fact(name, value)`, `ctx.facts`,
 `ctx.task` (what the run was started with), `ctx.workdir`, `ctx.iteration` and
 `ctx.model`.
+After an agent node runs on a worker or walker (the default for `refactory run` and the GUI), `ctx.facts["{node_id}_reply"]` holds its conversational reply (set automatically; no declaration needed).
 
 Missing input is an error, never a reason to invent one. When the input a run is
 given is missing or empty -- an input folder with no files, an empty file, a Task item
@@ -191,8 +200,7 @@ which writes the report file `name`, from the report operation; add
 `verification.wire_verification(graph, check_node=..., proceed_target=..., output_kind=...,
 success_condition=...)`, with the plan's `output` kind and success condition, after
 the check and report edges are connected, to add the design-blind verifier between
-the check gate and the proceed target.  Full-mode and fast-mode graphs add the
-verifier directly to the review fork; only this custom form is used by packages.
+the check gate and the proceed target.  This custom form is used by packages.
 `refactory_packages.fix_pack` is a complete example. `target` may be a git repository or a
 plain folder: `repo_change.locate` clones a repository (with the person's uncommitted and
 untracked changes committed on top) or snapshots a plain folder into the run, never writes
@@ -254,7 +262,8 @@ API_FACT = (
     "`invariants()` (which protect required deliverables score() does not measure) and "
     "`insertable()`; operations as plain functions of the run context, and what the "
     "context offers; missing input as an error, never a reason to invent one; parsing an "
-    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; "
+    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
+    "libraries in `requirements.txt` (refactory builds and manages the environment); "
     "`repo_change`'s steps for a mode that changes a repository; the generated-package "
     "namespace; confined execution of model-written code; and the rules the validator "
     "enforces."
@@ -460,17 +469,76 @@ def _excerpt(text: str, limit: int = 200) -> str:
     return f"{flat[:limit]}{'…' if len(flat) > limit else ''}" if flat else "(empty)"
 
 
+def record_perspectives(ctx: Any) -> dict[str, Any]:
+    """Set the ``strategy_plan`` fact from the perspective plan the writer wrote.
+
+    The perspectives step writes ``strategy-plan.json`` and the perspective
+    files (``strategy/<slug>.md``).  This op reads the plan and formats it
+    into the fact that tells ``synthesize_strategy`` what to compile,
+    the same shape ``skip_perspectives`` sets when perspectives are off.
+
+    It also reads every perspective file and concatenates them into
+    ``perspectives_content`` so the synthesis prompt carries the full text
+    and the agent does not need file-read tool calls (which cause O(N²)
+    token growth in multi-turn runtimes).
+    """
+    raw = ctx.read_text("strategy-plan.json")
+    entries = _plan(raw)
+    if not entries:
+        return {
+            "strategy_plan": "(perspectives were written but their plan did not parse)",
+            "perspectives_content": "",
+        }
+    lines = []
+    content_parts: list[str] = []
+    for entry in entries:
+        slug = entry.get("slug") or entry.get("perspective") or ""
+        perspective = entry.get("perspective") or slug
+        ids = entry.get("ids") or []
+        lines.append(f"- **{perspective}** (`strategy/{slug}.md`): {', '.join(ids)}")
+        path = f"strategy/{slug}.md"
+        if ctx.exists(path):
+            content_parts.append(f"### {perspective} (`{path}`)\n\n{ctx.read_text(path)}")
+    return {
+        "strategy_plan": "\n".join(lines),
+        "perspectives_content": "\n\n---\n\n".join(content_parts),
+    }
+
+
+_RESEARCH_SOURCE_FILES = ("survey.md", "api.md", "reference.md", "graph-context.md")
+
+
+def prepare_research(ctx: Any) -> dict[str, Any]:
+    """Pre-read source files so the research agent gets them in the prompt.
+
+    Eliminates tool-call file reads that cause O(N²) token growth: the agent
+    answers from the prompt content instead of reading files one by one.
+    Create mode stages survey.md, api.md, reference.md; design mode stages
+    graph-context.md.  Files that do not exist are silently skipped.
+    """
+    parts: list[str] = []
+    for name in _RESEARCH_SOURCE_FILES:
+        if ctx.exists(name):
+            parts.append(f"## {name}\n\n{ctx.read_text(name)}")
+    return {"source_context": "\n\n---\n\n".join(parts) if parts else ""}
+
+
 def record_findings(ctx: Any) -> dict[str, Any]:
     """Put every direction's answer on disk, so the evidence exists before it is used.
 
-    The research director's subagents write `research/<slug>.md` themselves; this fills
+    The research director writes `research/<slug>.md` itself; this fills
     in a direction that has no note from the finding the plan carries. It is what makes
     the plan's `finding` field load-bearing rather than decorative, and it is why a
     walker run — where the agent's answer *is* the plan, and no subagent exists — leaves
     the same artifacts a DSH run does.
+
+    Also reads every research file and concatenates them into
+    ``research_content`` so downstream prompts carry the full text
+    and agents do not need file-read tool calls.
     """
     recorded: list[str] = []
-    for entry in _plan(ctx.read_text("research-plan.json")):
+    entries = _plan(ctx.read_text("research-plan.json"))
+    for entry in entries:
         slug = entry["slug"]
         if not slug or not RESEARCH_SLUG.fullmatch(slug):
             continue
@@ -480,7 +548,19 @@ def record_findings(ctx: Any) -> dict[str, Any]:
         fnd_id = f"FND-{slug}-1"
         ctx.write_text(path, f"### {fnd_id} \u2014 {entry['finding']}\n\n# {entry['focus']}\n\n{entry['finding']}\n")
         recorded.append(path)
-    return {"findings_recorded": recorded}
+    content_parts: list[str] = []
+    for entry in entries:
+        slug = entry.get("slug") or ""
+        if not slug or not RESEARCH_SLUG.fullmatch(slug):
+            continue
+        focus = entry.get("focus") or slug
+        path = f"research/{slug}.md"
+        if ctx.exists(path):
+            content_parts.append(f"### {focus} (`{path}`)\n\n{ctx.read_text(path)}")
+    return {
+        "findings_recorded": recorded,
+        "research_content": "\n\n---\n\n".join(content_parts),
+    }
 
 
 def research_problems(ctx: Any, raw: str, research_scope: str, *,
@@ -636,6 +716,7 @@ Write one JSON object and nothing else:
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
  "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
+ "needs": {"libraries": "<and why, or 'none'>", "programs": "<external programs, or 'none'>", "services": "<and keys, or 'none'>"},
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
             "success": "<when the mode's output counts as correct, in the brief's terms>"},
@@ -664,22 +745,22 @@ Rules:
   and last nodes of the per-item subgraph. Bind the requested `task_ref`, or use a
   runtime `source_path` and `source_format`; do not bake instances into the graph.
   It writes `current_item.json` before each pass; declare that write when consumed.
-  A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
+  {% if revision_of == '' %}A Task-bound data node MUST declare `produces=("item_scores",)` so the spine
   writes per-item scores to facts.json; without it, the run finishes but records
-  no results.
+  no results.{% endif %}
   The subgraph is entered through these fields, NOT through an ordinary edge.
   The data node has at most one outgoing edge, to the continuation AFTER all items;
   the per-item exit does not need an edge back to the data node or to that
   continuation. For example, `items` with subgraph_entry=`solve` and
   subgraph_exit=`publish` has per-item edges solve -> execute -> explain -> publish
   and one outer edge items -> finish. Do not add items -> solve or publish -> finish.
-  When the requested harness is Task-bound, its start node is the data node
+  {% if revision_of == '' %}When the requested harness is Task-bound, its start node is the data node
   and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
   (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
   For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
   `scores = [e["score"] for e in run.facts.get("item_scores", [])]` then
   `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom
-  `score()` unless the brief explicitly asks for one.
+  `score()` unless the brief explicitly asks for one.{% endif %}
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
@@ -733,7 +814,6 @@ CREATE_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
 #: What the emit and review prompts show for the review gates' verdicts before any
 #: gate has refused anything. A fact no gate has produced yet would otherwise reach
 #: the worker as a raw ``{{qa_gate}}``, which reads as text to act on, not as "none".
-#: Fast modes say instead that they run no such gate (``fast_ops.FAST_UNREFUSED``).
 UNREFUSED = {
     "qa_gate": "(no review has refused anything yet)",
     "overwatch_review": "(no audit has refused anything yet)",
@@ -1352,7 +1432,14 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
 
     A sample is kept only when the brief names it whole (`_named_in`), so a plan cannot
     invent or truncate one; the smoke then runs the mode on the person's sample (on protected
-    copies) rather than on a default the builder hardcoded to it (c1_1129_2130)."""
+    copies) rather than on a default the builder hardcoded to it (c1_1129_2130).
+
+    When a required input has no sample named in the brief text, the plan's proposed
+    value is kept as a fallback so the smoke has a value for
+    ``_check_empty_required_inputs`` instead of refusing before it starts.  For
+    plan-sourced inputs the fallback applies only when a parent path of the proposed
+    value IS named in the brief (the plan extended a known path with a subfolder the
+    brief mentions separately, e.g. ``sample: inputs/`` → ``sample/inputs/``)."""
     text = str(brief.get("brief") or "")
     raw = payload.get("samples")
     samples: dict[str, str] = {}
@@ -1361,6 +1448,20 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
             value = str(value).strip() if isinstance(value, (str, int, float)) else ""
             if name in inputs and value and _named_in(value, text):
                 samples[str(name)] = value
+    required = set(brief.get("requires_input") or ())
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
+            if name in inputs and name in required and value and name not in samples:
+                if source == "--input":
+                    samples[str(name)] = value
+                else:
+                    parent = str(Path(value).parent)
+                    while len(parent) > 1:
+                        if _named_in(parent, text):
+                            samples[str(name)] = value
+                            break
+                        parent = str(Path(parent).parent)
     if samples:
         brief["samples"] = samples
     else:
@@ -2006,7 +2107,7 @@ def readme_problems(root: Path) -> list[str]:
 
 
 #: How a README documents running a package's mode: the only form the CLI has.
-RUN_COMMAND_FORM = "refactory ceo {name}/<mode> --knob <name>=<value>"
+RUN_COMMAND_FORM = "refactory run {name}/<mode> --knob <name>=<value>"
 
 
 #: Where a documented command starts: after a ``$`` prompt, ``VAR=value`` settings and
@@ -2075,9 +2176,9 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
                             required: bool = False) -> list[str]:
     """Every documented run command in the package's README that is not a real refactory
     invocation of one of its modes (C33): parsed by the CLI's own parser, then a
-    ``refactory ceo <package>/<mode>`` (or ``optimize``) is held to this package, a mode
+    ``refactory run <package>/<mode>`` (or ``optimize``) is held to this package, a mode
     it has and knobs that mode declares. ``required`` (a new package): a README that shows
-    no ``refactory ceo {name}/<mode>`` command is refused too. ``modes`` maps each
+    no ``refactory run {name}/<mode>`` command is refused too. ``modes`` maps each
     ``<package>/<mode>`` to its knobs (the sandboxed check's); without it only the parse
     is checked."""
     import contextlib
@@ -2103,14 +2204,14 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
             said = errors.getvalue().strip().splitlines()
             if stopped.code == 0 or (said and "the following arguments are required" in said[-1]):
                 # `refactory --help`, or a verb named in prose without its target:
-                # `refactory ceo`, `refactory ceo --mode create`.
+                # `refactory run`, `refactory run --mode create`.
                 continue
             problems.append(f"the README's command `{command}` is not a refactory command"
                             f"{f' ({said[-1]})' if said else ''}; document running the mode "
                             f"as `{form}`")
             continue
         verb = getattr(args, "verb", "")
-        if verb == "ceo":
+        if verb == "run":
             target = next((t for t in (args.what, args.mode) if "/" in t and " " not in t), "")
         elif verb == "optimize":
             target = args.mode
@@ -2127,7 +2228,7 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
             problems.append(f"the README's command `{command}` runs {target}, which the package "
                             f"does not have: {', '.join(sorted(modes)) or '(no modes)'}")
             continue
-        if verb != "ceo":
+        if verb != "run":
             continue
         runs += 1
         for setting in getattr(args, "knob", None) or []:
@@ -2221,6 +2322,15 @@ def check_package(
         from refactory_dsh import target_guard
         target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
 
+    from refactory_dsh import package_env
+    env_site: str | None = None
+    try:
+        env_path = package_env.ensure(root)
+    except package_env.PackageEnvError as exc:
+        return [str(exc)]
+    if env_path is not None:
+        env_site = str(package_env.site_packages(env_path))
+
     checked = sandbox.verify_sandboxed(
         name,
         project=project,
@@ -2231,6 +2341,7 @@ def check_package(
         requires_input=requires_input,
         is_new=is_new,
         requires_success=requires_success,
+        env_site_packages=env_site,
     )
     problems.extend(checked.payload.get("problems") or [])
     from refactory_dsh import adversarial, hygiene
@@ -2252,7 +2363,8 @@ def check_package(
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
     if not checked.ok and not problems:
-        return [checked.problem() or "the structural check could not be run"]
+        tail = "\n".join(checked.stderr.strip().splitlines()[-15:]) if checked.stderr.strip() else ""
+        return [tail or checked.problem() or "the structural check could not be run"]
     return problems
 
 
@@ -2350,7 +2462,8 @@ def swap_in(source: Path, shared: Path) -> None:
     try:
         dest = temp / name
         # Links stay links: the staged package holds only links inside itself.
-        shutil.copytree(source, dest, symlinks=True)
+        shutil.copytree(source, dest, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         if shared.exists():
             old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
             shared.rename(old_aside)
@@ -2835,7 +2948,8 @@ def _check_empty_required_inputs(
         if not str(value or "").strip():
             raise ValueError(
                 f"required input knob {wanted!r} is empty; the brief must "
-                "provide a value or the mode must declare a default"
+                "provide a value or the mode must declare a default "
+                "(see the design's '## What the tool needs')"
             )
 
 
@@ -2928,6 +3042,46 @@ def smoke_failure_kind(ctx: Any, detail: str, *, workdir: Path | None = None,
         return "code_failure"
 
 
+def _smoke_working_copies(
+    knob_overrides: dict[str, str],
+    workdir: Path,
+) -> dict[str, str]:
+    """Writable copies of the protected inputs for the smoke's mode to work in.
+
+    The protected copies in ``input-copies/`` stay for the input guard's check;
+    the working copies in ``inputs/`` are what the mode's knobs point at, so
+    ``ctx.knob('target')`` returns a path the mode may write into.
+
+    A `run_inputs.RECORD` is written so that `run_inputs.rewrite()`, which runs
+    inside the smoke when the package declares ``INPUTS``, skips re-copying these
+    inputs (it would copy from ``inputs/`` to ``inputs/``, destroying them).
+    """
+    import json as _json
+
+    from refactory_dsh import input_guard, run_inputs
+
+    working_dir = Path(workdir) / run_inputs.FOLDER
+    working_dir.mkdir(parents=True, exist_ok=True)
+    result: dict[str, str] = {}
+    record: dict[str, Any] = {}
+    for name, copy_path in knob_overrides.items():
+        source = Path(copy_path)
+        dest = working_dir / name
+        if source.is_dir():
+            input_guard.copy_folder(source, dest, run_dir=workdir)
+            result[name] = str(dest)
+        elif source.is_file():
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest / source.name)
+            input_guard._make_writable(dest / source.name)
+            result[name] = str(dest / source.name)
+        record[name] = {"copy": result[name], "how": "copied"}
+    record_path = Path(workdir) / run_inputs.RECORD
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(_json.dumps(record, indent=2) + "\n")
+    return result
+
+
 def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
           described: Any = None, check_input: bool = True,
           agent_nodes: list[str] | None = None,
@@ -2984,17 +3138,6 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
 
     if described is None:
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
-    brief = ctx.read_json("brief.json", {}) or {}
-    if not brief.get("requires_input") and described is not None:
-        values = dict((described or {}).get("values") or {})
-        for knob_name, value in values.items():
-            if knob_name in samples:
-                continue
-            if str(value or "").strip():
-                continue
-            fact_value = str(ctx.facts.get(knob_name) or "").strip()
-            if fact_value:
-                samples[knob_name] = fact_value
     guard_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
                                   described=described)
     if guard is None:
@@ -3011,7 +3154,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     # The copies are checked too (C33): a write into them is a write the mode would make
     # into the person's folder in real use.
     copies_before = input_guard.snapshot_copies(copies_dir)
-    smoke_knobs = {**(samples or {}), **knob_overrides}
+    working_knobs = _smoke_working_copies(knob_overrides, workdir)
+    smoke_knobs = {**(samples or {}), **working_knobs}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),
         knobs=smoke_knobs or None, model_context=context, timeout_s=timeout_s,
@@ -3140,12 +3284,14 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                                                project=project)
         ctx.write_json("smoke.json", payload)
         raise
+    _has_model = getattr(ctx, "model", None) is not None
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
-        "is not a score to refuse a revision on" if agent_nodes else ""),
+        "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
-        package_dir=_checked_package(ctx, name, view))
+        package_dir=_checked_package(ctx, name, view),
+        model_calling=bool(agent_nodes))
     return {"smoke_score": score, "smoke_ok": True,
             **({"smoke_model": "used"} if agent_nodes else {}), **revised}
 
@@ -3271,10 +3417,15 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
     builder, as a write into the input's copy is (C33)."""
     from refactory_dsh import reach_scan
 
-    found = reach_scan.findings(workdir)
+    found, notes = reach_scan.scan(workdir)
+    existing = ctx.read_json(receipt, {}) or {}
+    if notes:
+        existing = {**existing, "reach_notes": notes}
     if not found:
+        if notes:
+            ctx.write_json(receipt, existing)
         return
-    ctx.write_json(receipt, {**(ctx.read_json(receipt, {}) or {}), "mode": identifier,
+    ctx.write_json(receipt, {**existing, "mode": identifier,
                              "ok": False, "status": "reached_outside", "findings": found,
                              **({"error": failed} if failed else {}),
                              "workdir": str(Path(workdir).resolve())})
@@ -3292,8 +3443,14 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, reach_scan
+    from refactory_dsh import hygiene, input_probe, reach_scan, success_author
 
+    if isinstance(exc, success_author.ExpectedAnswerFinding):
+        detail = str(exc)
+        evidence.record(ctx, {"status": "code_failure", "detail": detail,
+                              "smoke": ctx.read_json("smoke.json", {}),
+                              "revision": ctx.read_json("revision.json", None)})
+        return "repair", detail
     if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
                         hygiene.Finding, input_guard.InputCopyChanged,
                         reach_scan.ReachedOutside, input_probe.ProbeFinding)):
@@ -3605,22 +3762,34 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         input_guard.window_baseline(ctx.workdir, guard, persons)
 
     def run(entry: dict[str, Any]) -> dict[str, Any]:
+        from refactory_dsh.budgets import BudgetExhausted
+
         workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
-        knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
-                                                            run_dir=workdir)
-        for node_id, override in source_overrides.items():
-            write_source(workdir, node_id=node_id, **override)
-        if prepare is not None:
-            prepare(entry, knob_overrides)
+        try:
+            knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
+                                                                run_dir=workdir)
+            for node_id, override in source_overrides.items():
+                write_source(workdir, node_id=node_id, **override)
+            working_knobs = _smoke_working_copies(knob_overrides, workdir)
+            if prepare is not None:
+                prepare(entry, working_knobs)
+        except (input_guard.InputChanged, input_guard.InputCopyChanged, BudgetExhausted):
+            raise
+        except Exception as exc:
+            return {"result": sandbox.SandboxResult(
+                        ok=False, returncode=1,
+                        stdout=f"inconclusive: case could not be set up: {exc}"),
+                    "written": [], "setup_failed": True}
         before = input_guard.snapshot_copies(copies)
+        from refactory_dsh import run_inputs
+        inputs_before = run_inputs.snapshot_working(workdir) if prepare is not None else {}
         result = sandbox.smoke(
             entry["mode"], workdir, project=project, model=model,
-            knobs={**entry["samples"], **knob_overrides}, model_context=context,
+            knobs={**entry["samples"], **working_knobs}, model_context=context,
             timeout_s=timeout_s, smoke_items=1, **split)
-        from refactory_dsh import run_inputs
         return {"result": result,
                 "written": [*input_guard.copy_changes(before, input_guard.snapshot_copies(copies)),
-                            *run_inputs.copy_changes(workdir, before)]}
+                            *run_inputs.copy_changes(workdir, inputs_before or before)]}
 
     # Each case's run in a copy of this context, so a cancel the package check set for its
     # runs reaches it (`sandbox.CANCEL`).
@@ -3654,7 +3823,14 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         ctx.write_json(receipt_name, receipt)
         raise input_guard.InputCopyChanged(written)
     from refactory_dsh import reach_scan
-    reached = [finding for entry in planned for finding in reach_scan.findings(entry["workdir"])]
+    reached: list[str] = []
+    all_notes: list[str] = []
+    for entry in planned:
+        entry_found, entry_notes = reach_scan.scan(entry["workdir"])
+        reached.extend(entry_found)
+        all_notes.extend(entry_notes)
+    if all_notes:
+        receipt["reach_notes"] = all_notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
         ctx.write_json(adversarial.RECEIPT, receipt)
@@ -3698,19 +3874,36 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                                            ran["outcomes"])
     brief = ctx.read_json("brief.json", {}) or {}
     task_bound = bool(brief.get("task_refs") or brief.get("task_ref"))
-    finding = ""
+    has_finding = False
     for plan, entry, outcome in zip(planned, results, outcomes):
         result, case = outcome["result"], plan["case"]
+        if outcome.get("setup_failed"):
+            reason = str(result.stdout or "case could not be set up")
+            if adversarial._package_code_error(reason):
+                entry.update(status="finding", reason=reason, exit_ok=False,
+                             score=None, error=reason, timed_out=False, returncode=1)
+                entry["ran"] = True
+                has_finding = True
+            else:
+                entry.update(status="inconclusive", reason=reason, exit_ok=False,
+                             score=None, error=reason, timed_out=False, returncode=1)
+                entry["ran"] = True
+                target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
+                                  f"{reason}")
+            continue
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,
             smoke_score=smoke_score, returncode=result.returncode,
-            task_bound=task_bound)
+            task_bound=task_bound,
+            timeout_kind=result.timeout_kind,
+            elapsed_s=result.elapsed_s,
+            model_calls=result.payload.get("model_calls") if result.payload else None)
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
-        entry["ran"] = not (status == "inconclusive" and not result.timed_out)
-        if status == "finding" and not finding:
-            finding = reason
+        entry["ran"] = True
+        if status == "finding":
+            has_finding = True
         if status == "inconclusive":
             target_guard.warn(f"an adversarial case was inconclusive for {entry['mode']}: "
                               f"{reason}")
@@ -3718,7 +3911,7 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     if budget is not None:
         budget.checkpoint()
     receipt["cases"] = results = [*kept, *results]
-    if finding:
+    if has_finding:
         # A case that found a defect is locked for the rest of the run: the builder fixes
         # the tool, never the case (C58; m6's builder rewrote one four times).
         found = [plan for plan, entry in zip(planned, results[len(kept):])
@@ -3726,7 +3919,8 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         if found:
             adversarial.lock(ctx.workdir, [plan["case"] for plan in found],
                              Path(found[0]["root"]))
-        receipt.update(status="finding", reason=finding)
+        all_reasons = [str(r.get("reason") or "") for r in results if r.get("status") == "finding"]
+        receipt.update(status="finding", reason=all_reasons[0] if all_reasons else "")
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise adversarial.Finding(receipt)
     receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
@@ -3759,6 +3953,32 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
             if source[name] != revised_knobs[name]]
 
 
+def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
+    """Frozen knobs whose defaults the revision changed, each as ``name old → new``.
+
+    A frozen knob controls speed or infrastructure, never the mode's quality; a search
+    must not move it, and an edit must not change its default unless the person asked.
+    """
+    if not isinstance(revised_knobs, dict):
+        return []
+    knobs = state.get("knobs") or {}
+    source = {name: entry.get("value") for name, entry in knobs.items()
+              if isinstance(entry, dict)}
+    source = json.loads(json.dumps(source, default=str))
+    frozen = {name for name, entry in knobs.items()
+              if isinstance(entry, dict)
+              and (entry.get("spec") or {}).get("frozen")}
+
+    def shown(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value, default=str)
+
+    return sorted(
+        f"{name} ({shown(source[name])} → {shown(revised_knobs[name])})"
+        for name in frozen & set(revised_knobs) & set(source)
+        if source[name] != revised_knobs[name]
+    )
+
+
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
@@ -3766,6 +3986,7 @@ def _revision(
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
     package_dir: Path | None = None,
+    model_calling: bool = False,
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
@@ -3777,6 +3998,11 @@ def _revision(
     and a source mode with no ``score()`` has no number to compare against. Both cases
     are recorded with the reason, because "not compared" and "compared and fine" must
     not read alike.
+
+    When ``model_calling`` is True (either the new mode or the source calls a model),
+    the comparison is advisory: both scores are recorded but a regression does not
+    refuse the edit. Only deterministic modes (no model in either side) produce a hard
+    refusal.
 
     The provenance is written next to the revision rather than kept in the run: what a
     package came from, at which state, and what it scored are facts about the package
@@ -3810,8 +4036,12 @@ def _revision(
               if allowed else not_comparable)
     if not reason and getattr(mode_class, "unscored_reason", ""):
         reason = f"{revision} is unscored, so there is no score to compare against"
-    if not reason and [n for n in source.build().nodes.values() if n.kind == "agent"]:
+    has_model = getattr(ctx, "model", None) is not None
+    source_has_agents = bool([n for n in source.build().nodes.values() if n.kind == "agent"])
+    if not reason and not has_model and source_has_agents:
         reason = f"{revision} calls a model, and one sample of it is not a score"
+    if source_has_agents:
+        model_calling = True
     samples = _smoke_samples(ctx)
     missing_samples = sorted(set(samples) - set(state["knobs"]))
     if not reason and missing_samples:
@@ -3872,6 +4102,14 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
+    frozen_changed = _frozen_knob_changes(state, revised_knobs)
+    if frozen_changed and not allowed:
+        raise ValueError(
+            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
+            "A frozen knob controls speed or infrastructure, not quality. "
+            "Do not add, remove or change frozen knobs; keep the source's "
+            "knob block in declare() exactly as it is"
+        )
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
@@ -3884,6 +4122,7 @@ def _revision(
         "after_score": after,
         "regressed": regressed,
         "allow_regression": allowed,
+        "model_calling_advisory": model_calling and bool(regressed),
         "changed_defaults": changed,
         "brief": ctx.facts.get("brief", ""),
         "note": reason,
@@ -3903,10 +4142,18 @@ def _revision(
             current[registry.SMOKE] = registry.SMOKE_PASSED
         path.write_text(json.dumps(current, indent=2, default=str))
     if regressed and not allowed:
-        raise ValueError(
-            f"the revision scores {after} where {revision} scores {before}, so it is not "
-            "an improvement; pass `--knob allow_regression=1` if that is intended"
-        )
+        if model_calling:
+            print(
+                f"refactory: advisory: the revision scores {after} where {revision} "
+                f"scores {before}; one sample of a model-calling mode is not a score "
+                f"to refuse on, so the edit stands",
+                file=sys.stderr,
+            )
+        else:
+            raise ValueError(
+                f"the revision scores {after} where {revision} scores {before}, so it is not "
+                "an improvement; pass `--knob allow_regression=1` if that is intended"
+            )
     return {
         "before_score": before,
         "after_score": after,
@@ -3914,6 +4161,7 @@ def _revision(
         "revision_note": (
             reason or f"compared with {revision}: {before} → {after}"
             + (f" (not like for like: {', '.join(changed)})" if changed else "")
+            + (" (advisory: model-calling mode)" if model_calling and regressed else "")
         ),
     }
 
@@ -4329,12 +4577,6 @@ def prior_follow_ups_text(ctx: Any, gate: str) -> str:
     return "\n".join(f"- {fid}: {text}" for fid, text in items.items())
 
 
-def _finding_description(finding: str) -> str:
-    """Strip the optional file:line: prefix from a verifier finding for matching."""
-    m = re.match(r'\S+:\d+:\s*', finding)
-    return finding[m.end():] if m else finding
-
-
 def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
                              proceeding: bool) -> list[dict[str, Any]]:
     """Give each finding record its class, and its fate when the gate let the build through.
@@ -4347,62 +4589,3 @@ def classify_finding_sources(entries: list[dict[str, Any]], round_num: int,
                 and entry["fate"] == "unresolved"):
             entry["fate"] = "follow-up"
     return entries
-
-
-#: Where a builder answers the verifier's findings: its own output file, since a builder
-#: that works in a workspace no longer writes emit.txt (`workspace.collect` derives it).
-VERIFIER_RESPONSE_FILE = "verifier-response.md"
-
-#: The same, for a builder that works in a workspace (design_fast's), whose emit.txt is
-#: derived from its diff: its answers are its final message, saved as their own file.
-VERIFIER_RESPONSE_WORKSPACE = ("For each verifier finding, answer in your final message, which is saved as "
-                               f"{VERIFIER_RESPONSE_FILE}: the finding, then fixed, or "
-                               "rebutted: <reason> <file:line>")
-
-
-def verifier_rebuttals(ctx: Any) -> list[str]:
-    """The builder's answers to the verifier: its ``fixed`` and ``rebutted:`` lines.
-
-    Read from `VERIFIER_RESPONSE_FILE`, the builder's final message: the lines of its
-    ``## Verifier findings`` section when it has one, else every line. From that section
-    of emit.txt for a builder that still writes its emission itself.
-    """
-    if ctx.exists(VERIFIER_RESPONSE_FILE):
-        lines = ctx.read_text(VERIFIER_RESPONSE_FILE).splitlines()
-        sectioned = any(line.strip().startswith("## Verifier findings") for line in lines)
-    elif ctx.exists("emit.txt"):
-        lines = ctx.read_text("emit.txt").splitlines()
-        sectioned = True
-    else:
-        return []
-    in_section = not sectioned
-    rebuttals: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if sectioned and stripped.startswith("## Verifier findings"):
-            in_section = True
-            continue
-        if in_section:
-            if sectioned and (stripped.startswith("## ") or stripped.startswith("===FILE:")):
-                break
-            if "rebutted:" in stripped.lower() or "fixed" in stripped.lower():
-                rebuttals.append(stripped)
-    return rebuttals
-
-
-def record_verification_unresolved(ctx: Any, findings: list[str], rebuttals: list[str]) -> None:
-    """Write this round's verifier findings, each with the builder's rebuttal if any.
-
-    Overwatch reads the file and the pull request lists it. A round with no finding
-    empties it, so an earlier round's findings are never reported as current.
-    """
-    lines = []
-    for finding in findings:
-        desc = _finding_description(finding)
-        reb = next((r for r in rebuttals if desc.lower() in r.lower()), None)
-        lines.append(finding + (f" — {reb}" if reb else ""))
-    if lines or ctx.exists("reviews/verification-unresolved.md"):
-        ctx.write_text("reviews/verification-unresolved.md",
-                       "\n".join(lines) + ("\n" if lines else ""))
-
-

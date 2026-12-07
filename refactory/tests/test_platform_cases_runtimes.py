@@ -6,7 +6,7 @@ case, beside the reviews, finds the crash it counts as a caught defect, as advic
 judges, never a send-back; the success author, started before the first build, writes a
 sealed case whose run is advice too; and a builder that rewrites its own failing case is
 refused. The walker runs it through ``python -m refactory_dsh.create``; the spine through
-``refactory ceo --mode create``, each node its own process, with the same scripted agents
+``refactory run --mode create``, each node its own process, with the same scripted agents
 (`parity_dsh.py`).
 """
 from __future__ import annotations
@@ -75,7 +75,7 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
             done = world.call([runtimes.PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
                                *_flags(world), "--verdict", "gate_strategy=proceed"])
         else:
-            done = world.call([runtimes.REFACTORY, "ceo", BRIEF, "--mode", "create",
+            done = world.call([runtimes.REFACTORY, "run", BRIEF, "--mode", "create",
                                "--headless", *_flags(world)])
         if done.returncode != 0:
             log = world.base / "commands.log"
@@ -99,7 +99,7 @@ def test_a_crash_counted_as_caught_is_advice_for_the_judges_on_each_runtime(worl
     receipt = json.loads((world.run / "platform-cases.json").read_text())
     statuses = {case["family"]: case["status"] for case in receipt["cases"]}
     assert statuses["crash"] == "finding" and receipt["advisory"] is True, receipt
-    judge = next(call for call in world.calls() if call["node"] == "qa_judge")
+    judge = next(call for call in world.calls() if call["node"] == "overwatch")
     assert "## Advisory cases (never a send-back on their own)" in judge["prompt"] or \
         "- crash: finding" in (world.run / "reviews" / "qa-synthesized.md").read_text()
     # The cases ran outside the run directory, and their folders are gone.
@@ -167,7 +167,7 @@ def lock_worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
             done = world.call([runtimes.PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
                                *flags, "--verdict", "gate_strategy=proceed"])
         else:
-            done = world.call([runtimes.REFACTORY, "ceo", BRIEF, "--mode", "create",
+            done = world.call([runtimes.REFACTORY, "run", BRIEF, "--mode", "create",
                                "--headless", *flags])
         if done.returncode != 0:
             log = world.base / "commands.log"

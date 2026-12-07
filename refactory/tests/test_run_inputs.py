@@ -121,10 +121,15 @@ def test_d1_the_op_gets_copies_and_the_persons_folder_is_untouched(project, pers
     assert (run / "inputs" / "data_dir" / "written.txt").is_file(), "the script wrote into the copy"
     assert _listing(folder) == before and script.read_text() == script_before
     record = (run / run_inputs.RECORD).read_text()
-    # The run holds no original: they are kept outside it, for delivery only (C45 re-review).
+    # The inputs record (inputs.json) holds no original path; the originals are
+    # kept in a separate file the fence denies reads to (inputs-originals.json).
     assert str(folder.resolve()) not in record and str(script.resolve()) not in record
+    originals_file = run / run_inputs.ORIGINALS
+    assert originals_file.is_file(), "per-run originals store must exist"
+    non_originals = [p for p in run.rglob("*")
+                     if p.is_file() and p != originals_file]
     assert not any(str(folder.resolve()) in path.read_text(errors="replace")
-                   for path in run.rglob("*") if path.is_file())
+                   for path in non_originals)
     assert run_inputs.original(run, "data_dir") == str(folder.resolve())
     assert run_inputs.original(run / "passes" / "x", "script") == str(script.resolve())
 
@@ -228,7 +233,7 @@ class Built(MakePass):
 
 def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the_original(
         project, tmp_path):
-    from tests_support import VERIFICATION_ANSWER, FakeModel
+    from tests_support import FakeModel
     from test_target_snapshot import CHECK
 
     fix = (f"===EDIT: app.py===\n{repo_change.SEARCH}\n    return 41\n{repo_change.DIVIDER}\n"
@@ -246,7 +251,7 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
     (root / "mode.py").write_text(_FIX_MODE)
     (root / registry.ORIGIN).write_text('{"run_id": "r", "confined": true}')
     mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
-    model = FakeModel([fix, VERIFICATION_ANSWER])
+    model = FakeModel([fix])
     run = (tmp_path / "run").resolve()
     try:
         result = mode.run(run, model=model, task={"check": CHECK})
@@ -266,6 +271,58 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
             path.chmod(path.stat().st_mode | stat.S_IWUSR)
 
 
+def test_repo_change_target_knob_is_not_rewritten_to_future_clone_path(project, tmp_path):
+    """Bug 1: copy_inputs must NOT rewrite the target knob to the future clone path.
+    The clone/snapshot does not exist yet when copy_inputs runs; rewriting the knob
+    would make _open_worktree see a non-existent path in a confined run where the
+    originals store is unreachable."""
+    folder = tmp_path / "persons" / "repo"
+    folder.mkdir(parents=True)
+    (folder / "main.py").write_text("x = 1\n")
+    name = f"fixrc_{uuid.uuid4().hex[:8]}"
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_FIX_INIT.format(name=name))
+    (root / "mode.py").write_text(_FIX_MODE)
+    (root / registry.ORIGIN).write_text('{"run_id": "r", "confined": true}')
+    mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    rewritten = run_inputs.rewrite(run, mode, mode.values())
+    clone_path = run / target_snapshot.SNAPSHOTS / "repo"
+    assert not clone_path.exists(), "the clone must not exist yet"
+    assert rewritten["target"] != str(clone_path), \
+        "the target knob must NOT be rewritten to the future clone path"
+    assert rewritten["target"] == str(folder), \
+        "the target knob should keep the original value"
+    record = json.loads((run / run_inputs.RECORD).read_text())
+    assert record["target"]["how"] == "repo_change"
+    assert record["target"]["copy"] == str(clone_path)
+    assert run_inputs.original(run, "target") == str(folder.resolve())
+
+
+def test_repo_change_target_redo_does_not_rewrite_knob(project, tmp_path):
+    """Bug 1 redo path: a redo of a repo_change run must also not rewrite the target
+    knob. The clone may or may not exist; the knob stays at the original."""
+    folder = tmp_path / "persons" / "repo"
+    folder.mkdir(parents=True)
+    (folder / "main.py").write_text("x = 1\n")
+    name = f"fixrd_{uuid.uuid4().hex[:8]}"
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_FIX_INIT.format(name=name))
+    (root / "mode.py").write_text(_FIX_MODE)
+    (root / registry.ORIGIN).write_text('{"run_id": "r", "confined": true}')
+    mode = _with(registry.resolve(project, f"{name}/make_pass")[1](), target=str(folder))
+    run = (tmp_path / "run").resolve()
+    run_confine.mark_run(run, mode)
+    first = run_inputs.rewrite(run, mode, mode.values())
+    assert first["target"] == str(folder)
+    again = run_inputs.rewrite(run, mode, mode.values())
+    assert again["target"] == str(folder), "redo must not rewrite the target knob either"
+
+
+
 # ── what a package declares ───────────────────────────────────────────────────
 
 @pytest.mark.parametrize("text, required, expected", [
@@ -276,8 +333,7 @@ def test_a_repo_change_target_points_at_the_runs_snapshot_and_delivery_names_the
     ('INPUTS = ("data_dir", "nope")', True, ["names nope, which no mode declares"]),
     ('INPUTS = ("script",)', True, ["leaves out data_dir"]),
     ("INPUTS = [1]", True, ["must be a tuple of knob names"]),
-    ("INPUTS = make()", True, ["must be a literal tuple"]),
-])
+    ("INPUTS = make()", True, ["must be a literal tuple"])])
 def test_the_structure_check_holds_a_new_package_to_its_inputs(tmp_path, text, required, expected):
     (tmp_path / "__init__.py").write_text(f"PACKAGE = None\n{text}\n")
     found = run_inputs.problems(tmp_path, modes={"p/runner": ["data_dir", "script"]},

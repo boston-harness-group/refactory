@@ -23,7 +23,6 @@ def prepare_run(
     runtime: str,
     command: str,
     resume_command: str,
-    fast: bool = False,
     worker_backend: str = "",
     resource_limits: dict[str, Any] | None = None,
     project: Path | None = None,
@@ -90,7 +89,7 @@ def prepare_run(
         # The supervisor's fragment (`supervisor._build_owner_argv`), on the spine only: a
         # walked run has no supervisor, and its main's `--resume` takes the run directory.
         **({"owner_argv": list(owner_argv)} if owner_argv is not None else {}),
-        "fast": fast,
+        "fast": False,
         "project": str(Path(project).resolve()) if project else None,
         "knobs": list(knobs or []),
         "model_context": dict(model_context or {}),
@@ -128,7 +127,6 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
             from refactory_dsh.nn.executor import render, RunContext
 
             ctx = RunContext(workdir)
-            # Load facts for rendering.
             facts_path = workdir / "facts.json"
             if facts_path.exists():
                 try:
@@ -142,15 +140,9 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
     if "halt" not in [v.lower() for v in verdict_labels]:
         verdict_labels.append("halt")
     verdicts_str = ", ".join(verdict_labels)
-    print(f"refactory: {gate_id} is waiting for a person.", file=sys.stderr)
-    if prompt:
-        for line in prompt.splitlines():
-            print(f"  {line}", file=sys.stderr)
-    print(f"  Accepted verdicts: {verdicts_str}", file=sys.stderr)
-    print(f"  Answer it (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-    print(f"    refactory steer --run {workdir} --verdict {gate_id}=<verdict> [--note ...]", file=sys.stderr)
-    print(f"  Or say it in your own words (for example \"looks good, but use Decimal\"):", file=sys.stderr)
-    print(f"    refactory steer --run {workdir} \"...\"", file=sys.stderr)
+    steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+    plan = workdir / "design.md"
+    plan_path = str(plan) if plan.is_file() else str(workdir)
     # Read resume command from run-config.json.
     resume_cmd = ""
     config_path = workdir / ".refactory/run-config.json"
@@ -160,9 +152,19 @@ def print_gate_stop(gate_id: str, workdir: Path, *, graph: Any = None) -> None:
             resume_cmd = cfg.get("resume_command", "")
         except (json.JSONDecodeError, OSError):
             pass
+    print(f"Waiting for your approval of the plan: {plan_path}", file=sys.stderr)
     if resume_cmd:
-        print(f"  Then continue the run:", file=sys.stderr)
-        print(f"    {resume_cmd}", file=sys.stderr)
+        print(f"Approve:        {steer}proceed", file=sys.stderr)
+        print(f"Give feedback:  {steer}reloop --note \"...\"", file=sys.stderr)
+        print(f"Then resume:    {resume_cmd}", file=sys.stderr)
+    else:
+        print(f"Approve:        {steer}proceed --resume", file=sys.stderr)
+        print(f"Give feedback:  {steer}reloop --note \"...\" --resume", file=sys.stderr)
+    print(f"Accepted verdicts: {verdicts_str}", file=sys.stderr)
+    if prompt:
+        print(file=sys.stderr)
+        for line in prompt.splitlines():
+            print(f"  {line}", file=sys.stderr)
 
 
 # ── the walker's mains ─────────────────────────────────────────────────────
@@ -186,26 +188,22 @@ def saved_run_config(workdir: Path) -> dict[str, Any]:
     return config if isinstance(config, dict) else {}
 
 
-def resume_walked(workdir: Path, family: str, modes: tuple[type, type], *, model: Any,
+def resume_walked(workdir: Path, family: str, mode_class: type, *, model: Any,
                   acknowledge_failure: bool = False, resource_limits: dict[str, Any] | None = None,
                   **kwargs: Any) -> tuple[type, Any]:
     """Continue a walked run, validated as the spine validates its own (dm-160).
 
-    ``modes`` are the main's full mode and its ``_fast`` variant; the run's
-    ``run-config.json`` says which it was. Under the run's ownership lock: with
-    ``acknowledge_failure``, what the stopped boundary cannot vouch for is set aside
-    first (`recovery.acknowledge_walked`); then `recovery.prepare_walked` refuses what
-    the spine's resume refuses, and the run goes on from its progress record. Returns
-    the mode class that ran it and its result.
+    Under the run's ownership lock: with ``acknowledge_failure``, what the stopped
+    boundary cannot vouch for is set aside first (`recovery.acknowledge_walked`);
+    then `recovery.prepare_walked` refuses what the spine's resume refuses, and the
+    run goes on from its progress record. Returns the mode class that ran it and its
+    result.
     """
     from refactory_dsh import recovery
     from refactory_dsh.run_ownership import ownership
 
     workdir = Path(workdir)
-    fast = bool(saved_run_config(workdir).get("fast"))
-    full, quick = modes
-    mode_class = quick if fast else full
-    mode_id = f"default_pack/{family}{'_fast' if fast else ''}"
+    mode_id = f"default_pack/{family}"
     with ownership(workdir):
         if acknowledge_failure:
             recovery.acknowledge_walked(workdir, mode_id)

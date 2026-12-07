@@ -31,7 +31,7 @@ flowchart TD
   B --> C[Materialise: the attempt's commit]
   C --> S{Self-check: structure, then smoke, empty input and cases at once}
   S -->|fails, a fix-up| P
-  S -->|passes| G[Package check beside health, code and adversarial QA and the verifier; same commit: reuses the smoke and the cases]
+  S -->|passes| G[Package check beside code review and adversarial QA; same commit: reuses the smoke and the cases]
   G --> H{gate_check: check, input left as it was}
   H -->|send back, within bound| P
   H --> I[QA judge, then Overwatch]
@@ -100,7 +100,7 @@ or via a frozen field binding to `route.max_completion_tokens`. A binding to an
 unfrozen knob, a cap of 0, or a binding whose knob is not in the node's `knobs` tuple
 are errors on new creates and warnings on edits (via `target_guard.warn`).
 
-In create and edit (not their fast variants, whose plan declares no inputs) the smoke
+In create and edit the smoke
 runs on the brief's samples: the plan lists, for each input, the sample the brief names
 (`samples` in the strategy), and a sample is kept only if the brief names it whole (not
 as part of a longer path or word). The person's `--sample` values win over them. The
@@ -145,7 +145,7 @@ its own baseline just before it starts (`input_guard.window_baseline`, in
 `<run>/accept/<attempt>.guard/`), so a reviewer's write made before the smoke starts is
 not blamed on the smoke (one made while it runs is, once). The review round has its own
 window, opened before the reviews start and checked at `gate_check`, and the steps after
-it (the probe rerun, the QA judge and the overwatch) another, checked at
+it (the correction audit and the overwatch) another, checked at
 `gate_judges` (`package_check.window_damage`); each covers the inputs the smoke covers
 (declared inputs by sample or default, input-like folders an undeclared knob defaults to,
 data-node sources). A step that ran the package on the person's input and found it
@@ -278,12 +278,12 @@ reads it (`create_ops.readme_argv`): a `# comment` and everything from the first
 `[...]` part and a trailing `...` are left out; a line no shell could read (an
 unbalanced quote) is skipped. The rest is parsed with the CLI's own parser: one that
 does not parse, such as the invented `refactory run ...`, is a finding, while a verb
-named without its target (`refactory ceo --mode create`) is a mention, not a command. A `refactory ceo <package>/<mode>` (or
+named without its target (`refactory run --mode create`) is a mention, not a command. A `refactory run <package>/<mode>` (or
 `refactory optimize`) must name this package, one of its modes and only knobs that mode
 declares (`--knob <name>=<value>`). A new package's README must show at least one
-`refactory ceo <package>/<mode>` command.
+`refactory run <package>/<mode>` command.
 
-The builder's prompt (create, edit and their fast variants) carries these as rules for
+The builder's prompt (create and edit) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
 review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
 directly and refuses to report done when it does not hold, with no proxy such as
@@ -426,8 +426,7 @@ coder. Full modes share an overall attempt cap across admission, runtime and
 review failure; within that cap, check failures and review reloops are counted
 separately (`check_attempts_used` against `check_attempts`,
 `review_attempts_used` against `review_attempts`), so a review reloop does not
-consume a check attempt. Fast modes use their existing total repair allowance
-but record which kind (`check_repairs_used`, `review_repairs_used`) spent it.
+consume a check attempt.
 Missing tools/credentials, cancellation, uncertain worker outcomes/timeouts and
 resource exhaustion stop with their actual outcome. The artifact and evidence
 remain for explicit unblock/recovery; repeating code generation cannot install an
@@ -453,7 +452,7 @@ reviews; no receipt file is enforced. An unscored mode that exits 0 must produce
 least one of its terminal nodes' declared results, verified via
 `empty_input.describe`; data-body writes are checked under `passes/<node>/<item>/`.
 
-### Repository questions (design and design_fast only)
+### Repository questions (design only)
 
 For repository-change runs (those with a `target`, `refine`, or `source_project`),
 each reviewer must answer three structured questions per changed function:
@@ -525,7 +524,7 @@ Missing repository questions are advisory at every gate, and nothing is re-run f
 them: they are the reviewers' bookkeeping, not a defect in the change. A post-build
 gate used to re-run every reviewer once when they were its only problem; on a measured
 run (dm-149, 2026-10-22) that cost ten minutes and left the same answer missing. The
-gate records them in `reviews/qa-gate.txt` or fast mode's `fast-report.json`, and the pull request's Verification section lists them. They
+gate records them in `reviews/qa-gate.txt`, and the pull request's Verification section lists them. They
 never send a build back, re-run a review, or end a run.
 
 
@@ -597,7 +596,7 @@ the declaration's boolean knob and help. All reach the same `_revision` operatio
 historical report fields stay readable.
 
 Implementation: [graphs](../refactory_dsh/create.py),
-[fast graphs](../refactory_dsh/fast.py), [operations](../refactory_dsh/create_ops.py),
+[operations](../refactory_dsh/create_ops.py),
 [evidence contract](../refactory_dsh/authoring_evidence.py),
 [delivery](../refactory_dsh/agent_delivery.py),
 [controls](../tests/test_authoring_evidence.py).

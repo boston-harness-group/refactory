@@ -317,3 +317,180 @@ def test_the_builder_and_the_strategy_are_told_briefly():
     graph = CreateMode().build()
     assert "outcomes.not_reproducible" in graph.nodes["emit"].prompt_template
     assert '"claim":' in graph.nodes["synthesize_strategy"].prompt_template
+
+
+# ── re-run against the input copy, not the mutated worktree ─────────────────
+
+def test_rerun_uses_input_copy_when_worktree_was_patched(tmp_path):
+    """A mode patches its worktree after recording the before-check. The re-run
+    must use the immutable input copy, not the patched worktree, so the check
+    still agrees with the recorded 'claim held'.
+
+    Mutation: remove input-copy cwd substitution in _confirm → false disagreement."""
+    import sys
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "target"})
+    smoke_workdir = tmp_path / "smoke" / "abc"
+    input_copy = smoke_workdir / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "file.txt").write_text("BUG\n")
+    worktree = tmp_path / "worktrees" / "target-abc" / "run-def"
+    worktree.mkdir(parents=True)
+    (worktree / "file.txt").write_text("FIXED\n")
+    script = (f"{sys.executable} -c \"import sys, pathlib; "
+              "sys.exit(1 if 'BUG' in pathlib.Path('file.txt').read_text() else 0)\"")
+    before = outcomes.ClaimRun(
+        holds=True, detail="bug found", deterministic=True,
+        invocation={"kind": "script", "cmd": script,
+                    "cwd": str(worktree), "holds_when_exit": "nonzero"})
+    reason, advice = claim_check._confirm(ctx, before, [], "target",
+                                          smoke_workdir=smoke_workdir)
+    assert not reason, f"should agree using input copy: {reason}"
+
+
+def test_a_genuinely_false_claim_is_still_caught(tmp_path):
+    """When the claim does not hold on the original either, the re-run detects
+    the disagreement even when cwd is redirected to the input copy.
+
+    Mutation: always skip re-run → false claims pass uncaught."""
+    import sys
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "target"})
+    smoke_workdir = tmp_path / "smoke" / "abc"
+    input_copy = smoke_workdir / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "file.txt").write_text("ALL CLEAR\n")
+    worktree = tmp_path / "worktrees" / "target-abc" / "run-def"
+    worktree.mkdir(parents=True)
+    (worktree / "file.txt").write_text("ALL CLEAR\n")
+    script = (f"{sys.executable} -c \"import sys, pathlib; "
+              "sys.exit(1 if 'BUG' in pathlib.Path('file.txt').read_text() else 0)\"")
+    before = outcomes.ClaimRun(
+        holds=True, detail="claimed bug", deterministic=True,
+        invocation={"kind": "script", "cmd": script,
+                    "cwd": str(worktree), "holds_when_exit": "nonzero"})
+    reason, _advice = claim_check._confirm(ctx, before, [], "target",
+                                           smoke_workdir=smoke_workdir)
+    assert reason and "does not" in reason, f"false claim must be caught: {reason}"
+
+
+def test_rerun_redirects_cmd_args_away_from_worktree(tmp_path):
+    """D1 w10 shape: the script takes the worktree path as a command argument. Redirecting
+    cwd alone is not enough — the cmd args must also point to the immutable copy.
+
+    Mutation: remove cmd-argument redirect in _redirect_to_immutable → cmd[2] still
+    points to the patched worktree."""
+    import sys
+
+    smoke = tmp_path / "smoke" / "d1w10"
+    input_copy = smoke / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-2c87e6be" / "run-e46f714da3e8"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script",
+                  "cmd": [sys.executable,
+                          str(smoke / "inputs" / "reproducer" / "r1_overlap.py"),
+                          str(wt)],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    assert result["cwd"] == str(input_copy)
+    assert result["cmd"][2] == str(input_copy), (
+        f"cmd arg must redirect to input copy, got {result['cmd'][2]}"
+    )
+    assert result["cmd"][1] == invocation["cmd"][1], "script path should not change"
+
+
+def test_snapshot_at_claim_time_creates_baseline(tmp_path):
+    """record_claim snapshots a worktree cwd to claim-baseline for the re-run safety net.
+
+    Mutation: remove _snapshot_worktree_cwd call → no baseline, re-run falls back to
+    the patched worktree."""
+    wt = tmp_path / "smoke" / ".refactory" / "worktrees" / "knob-target-aa" / "run-bb"
+    wt.mkdir(parents=True)
+    (wt / "data.txt").write_text("original\n")
+
+    run = outcomes.ClaimRun(holds=True, detail="ok", deterministic=True,
+                            invocation={"kind": "script", "cmd": "true",
+                                        "cwd": str(wt), "holds_when_exit": "zero"})
+    outcomes.record_claim(tmp_path / "smoke", outcomes.BEFORE, run)
+    baseline = tmp_path / "smoke" / "claim-baseline"
+    assert baseline.is_dir(), "claim-baseline should be created at claim time"
+    assert (baseline / "data.txt").read_text() == "original\n"
+
+
+def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
+    """When input-copies/knob-{knob} does not exist, the re-run uses claim-baseline.
+
+    Mutation: remove baseline fallback in _redirect_to_immutable → invocation unchanged,
+    still points to the patched worktree."""
+    import sys
+
+    smoke = tmp_path / "smoke" / "noinput"
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-cc" / "run-dd"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script",
+                  "cmd": [sys.executable, "check.py", str(wt)],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    assert result["cwd"] == str(baseline), (
+        f"should fall back to claim-baseline, got {result['cwd']}"
+    )
+    assert result["cmd"][2] == str(baseline), (
+        f"cmd arg must redirect to baseline, got {result['cmd'][2]}"
+    )
+
+
+def test_rerun_adds_invocation_cwd_to_pythonpath(tmp_path):
+    """D1 w11 shape: _rerun must put the invocation's cwd into PYTHONPATH so the target
+    repo's own packages are importable in the sandbox subprocess.
+
+    Mutation: remove inv_cwd PYTHONPATH addition in _rerun → target cwd missing."""
+    from unittest import mock
+
+    from refactory_dsh import sandbox
+
+    target_cwd = str(tmp_path / "repo")
+    invocation = {"kind": "script", "cmd": ["python", "check.py"],
+                  "cwd": target_cwd, "holds_when_exit": "zero"}
+    captured_env = {}
+
+    def fake_sandboxed(code, *, workdir, env=None, **kw):
+        captured_env.update(env or {})
+        return sandbox.SandboxResult(ok=True, returncode=0, stdout="null\n",
+                                     stderr="", timed_out=False, elapsed_s=0.1,
+                                     timeout_s=300, progress="")
+
+    with mock.patch.object(sandbox, "run_sandboxed", side_effect=fake_sandboxed):
+        claim_check._rerun(invocation, tmp_path / "scratch")
+
+    pp = captured_env.get("PYTHONPATH", "")
+    assert target_cwd in pp.split(":"), (
+        f"invocation cwd must be in PYTHONPATH passed to run_sandboxed, got: {pp}"
+    )
+
+
+def test_run_sandboxed_prepends_pythonpath(tmp_path):
+    """sandbox.run_sandboxed must prepend refactory's root to PYTHONPATH, not replace it,
+    so callers' paths (like a target repo) survive into the subprocess.
+
+    Mutation: revert prepend to replace → existing PYTHONPATH entries lost."""
+    from refactory_dsh import sandbox
+
+    code = "import os, json; print(json.dumps(os.environ.get('PYTHONPATH', '')))"
+    existing = "/fake/target/repo:/other/path"
+    result = sandbox.run_sandboxed(code, workdir=tmp_path / "sb",
+                                   env={"PYTHONPATH": existing}, timeout_s=10)
+    pp = json.loads(result.stdout.strip())
+    parts = pp.split(":")
+    assert "/fake/target/repo" in parts, f"existing PYTHONPATH entry lost: {pp}"
+    assert "/other/path" in parts, f"existing PYTHONPATH entry lost: {pp}"

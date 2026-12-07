@@ -1,4 +1,4 @@
-"""The circle-packing mode, ported from the ``circle_packing_fast`` JSON graph.
+"""The circle-packing mode.
 
 The seed pipeline is a population search:
 

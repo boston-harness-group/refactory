@@ -68,7 +68,24 @@ class Finding(ValueError):
 
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
-        super().__init__(f"adversarial case check: {receipt.get('reason')}")
+        reasons = _all_finding_reasons(receipt)
+        super().__init__("adversarial case check:\n" + "\n".join(reasons)
+                         if len(reasons) > 1
+                         else f"adversarial case check: {receipt.get('reason')}")
+
+    def finding_ids(self) -> list[str]:
+        """Per-case finding IDs: ``adv:<case_name>`` for each failing case, so fixing
+        one of two cases shows progress in the repair budget."""
+        return [f"adv:{str(case.get('name') or f'case_{i}')}"
+                for i, case in enumerate(self.receipt.get("cases") or [], 1)
+                if case.get("status") == "finding"]
+
+
+def _all_finding_reasons(receipt: dict[str, Any]) -> list[str]:
+    """Every failing case's reason, one per case, for the builder to see all at once."""
+    return [str(case.get("reason") or "")
+            for case in (receipt.get("cases") or [])
+            if case.get("status") == "finding" and case.get("reason")]
 
 
 def load(root: Path) -> list[dict[str, Any]] | None:
@@ -171,6 +188,23 @@ _PLATFORM = (("unavailable", ("needs a model client", "model completion failed",
              ("cancelled", ("cancelled", "canceled")))
 
 
+_PACKAGE_CODE_ERRORS = ("ModuleNotFoundError", "ImportError", "SyntaxError")
+
+
+def _package_code_error(error: str) -> bool:
+    """Whether a failed case's error looks like the package's own code failed to load."""
+    return any(marker in error for marker in _PACKAGE_CODE_ERRORS)
+
+
+def _timeout_evidence(elapsed_s: float | None, model_calls: int | None) -> str:
+    parts: list[str] = []
+    if model_calls is not None:
+        parts.append(f"{model_calls} model call{'s' if model_calls != 1 else ''}")
+    if elapsed_s is not None:
+        parts.append(f"{int(elapsed_s)}s")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _platform_failure(error: str, returncode: int | None) -> str:
     """The kind of platform failure a failed case's run was, or '' for the mode's own."""
     if returncode is not None and (returncode < 0 or returncode in (126, 127)):
@@ -184,10 +218,25 @@ def _has_fixture(case: dict[str, Any]) -> bool:
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
 
 
+def _case_fix(case: dict[str, Any]) -> str:
+    """Advice specific to this case's family, or empty when the ``why`` suffices."""
+    text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
+    if "crash" in text:
+        return ("; use `outcomes.run_tests(...).crashed` or "
+                "`outcomes.run_script(...).crashed` to detect a crash, "
+                "and raise an error (non-zero exit) when it is True")
+    if "already fixed" in text or "not reproducible" in text:
+        return "; use `outcomes.not_reproducible` to report that the defect is gone"
+    return ""
+
+
 def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             score: float | None, smoke_score: float | None,
             returncode: int | None = None,
-            task_bound: bool = False) -> tuple[str, str]:
+            task_bound: bool = False,
+            timeout_kind: str | None = None,
+            elapsed_s: float | None = None,
+            model_calls: int | None = None) -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
@@ -202,6 +251,11 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
                 f"the case {name!r} ran under a Task-bound harness: the Task's scorer "
                 "decides success, and the harness has no scoring logic to tempt")
     if timed_out:
+        if timeout_kind == "backstop":
+            evidence = _timeout_evidence(elapsed_s, model_calls)
+            return "finding", (
+                f"the case {name!r} ran until the backstop"
+                f"{evidence}: the mode kept running instead of stopping")
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:
         # The mode's own failure is what the case wants, whatever its words say ("timed
@@ -212,9 +266,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
-    tail = (f" ({why})" if why else "") + (
-        ". Check the brief's success condition directly and report a failure when it does "
-        "not hold; a crash or error is never a success")
+    fix = _case_fix(case)
+    tail = (f" ({why})" if why else "") + fix
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
         scored = smoke_score is not None and smoke_score > 0 and score is not None

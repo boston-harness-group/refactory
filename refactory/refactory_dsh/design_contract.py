@@ -1,6 +1,6 @@
 """The design-document contract: what design.md must contain.
 
-Defined once; read by design_doc, gate_design_review, delivery and the audit.
+Defined once; read by design, gate_design_review, delivery and the audit.
 No split_clauses: the overwatch audit enumerates each constraint's clauses
 itself, and audit_problems checks them.
 
@@ -33,12 +33,13 @@ CHANGES = "Changes"
 TESTS = "Tests"
 GUARDEDNESS_EXEMPTIONS = "Test guardedness exemptions"
 SITE_REVERT_EXEMPTIONS = "Site revert exemptions"
+NEEDS = "What the tool needs"
 ANTI_PATTERNS = "Anti-patterns to avoid"
 #: Added by apply_corrections when the person corrected the design at the approval gate.
 CORRECTIONS = "Corrections at approval"
-#: What design_doc must write (the light template). Every other section is optional,
+#: What design must write (the light template). Every other section is optional,
 #: and each consumer of one treats its absence as a design without it.
-REQUIRED_SECTIONS = (SUMMARY, CHANGES, TESTS)
+REQUIRED_SECTIONS = (SUMMARY, NEEDS, CHANGES, TESTS)
 #: The sections a design needs to be read as a contract design (`parse`), so its
 #: summary, its changes and any rule sites it lists are taken from their sections.
 CONTRACT_SECTIONS = (SUMMARY, CHANGES)
@@ -567,6 +568,14 @@ PACKAGE_WORDING = {
     "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
               "name alone as the title."),
     "summary": "`## Summary` — what the package does and for whom, in two to four sentences.",
+    "needs": ("`## What the tool needs` — one compact list: "
+              "third-party libraries and why (→ `requirements.txt`); "
+              "external programs it runs (node, ffmpeg, …); "
+              "outside services and the keys they need (→ `SECRETS`, `NETWORK`); "
+              "its inputs — which knob takes which sample or folder (→ `INPUTS`; "
+              "the knob already points at a writable copy inside the run, so ops use "
+              "ctx.knob() directly — never construct a path to input-copies/). "
+              "Say `none` for any category that does not apply."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
                 "`path` — what it holds. For a revision, only the files it adds, changes "
@@ -589,7 +598,7 @@ PACKAGE_WORDING = {
 
 
 def prompt_contract(wording: dict[str, str] | None = None) -> str:
-    """The text the design_doc prompt appends: the light template.
+    """The text the design prompt appends: the light template.
 
     Three sections are required; the rest are optional, and every consumer of an
     optional section treats its absence as a design without it. ``wording`` replaces the
@@ -600,6 +609,8 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "title": ("An H1 heading (`#`) that says what the change does. Never use "
                   "the run name or artifact name as the title."),
         "summary": "`## Summary` — the problem and the change, in two to four sentences.",
+        "needs": ("`## What the tool needs` — any libraries, programs, services or "
+                  "inputs the change adds, removes or alters, or `none changed`."),
         "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
                     "`path` — what changes. This is the one section the build cannot "
                     "proceed without."),
@@ -631,15 +642,18 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "is covered.\n"
             "- `## Decisions made for you` — each decision the brief left open and what "
             "was chosen, one bullet per decision. Shown to the person at the approval "
-            "gate.\n"),
+            "gate.\n"
+            "- `## Knobs` — each open decision mapped to a declared knob with its range "
+            "and whether it is frozen.\n"),
         **(wording or {}),
     }
     return (
         "Your design.md must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
-        f"3. {said['changes']}\n\n"
-        f"4. {said['tests']}\n\n"
+        f"3. {said['needs']}\n\n"
+        f"4. {said['changes']}\n\n"
+        f"5. {said['tests']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"

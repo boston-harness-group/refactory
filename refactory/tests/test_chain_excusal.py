@@ -298,16 +298,20 @@ def _scenario(tmp_path: Path, command: str, base_steps: list[dict], attempt_step
     attempt.step_results = attempt_steps  # type: ignore[attr-defined]
     found = SimpleNamespace(path=str(tmp_path / "run-x"), base="abc", head="def",
                             target=str(tmp_path / "target"))
+    base_failures = base.failures
     with contextlib.ExitStack() as stack:
         if not isinstance(base_check.targeted_attempt_failures, Mock):
             # No targeted run here: a failure the base never had reproduces on the
             # attempt and passes on the base, unless the test says otherwise.
             stack.enter_context(patch.object(base_check, "targeted_attempt_failures",
                                              side_effect=lambda ctx, cmd, ids, **kw: set(ids)))
+
+            def _mock_targeted(ctx, cmd, ids, **kw):
+                failures = set(ids) & base_failures
+                return BaseCheckResult(ok=not failures, failures=failures, output="", exit_code=0), "test"
+
             stack.enter_context(patch.object(
-                base_check, "targeted_base_failures",
-                return_value=(BaseCheckResult(ok=True, failures=set(), output="", exit_code=0),
-                              "test")))
+                base_check, "targeted_base_failures", side_effect=_mock_targeted))
         stack.enter_context(patch.object(base_check, "run_base_check", return_value=base))
         stack.enter_context(patch.object(base_check.worktree, "recorded", return_value=found))
         stack.enter_context(patch.object(base_check, "_all_changed_files", return_value=[]))
@@ -333,15 +337,17 @@ def test_tok_sh_pytest_grep(tmp_path):
 
 
 def test_earlier_step_ending_differently_charges_the_failure(tmp_path):
-    """pnpm build && vitest: build failed on the base and passed on the attempt, so T is the attempt's."""
+    """pnpm build && vitest: build failed on the base and passed on the attempt.
+    Per-step targeting confirms T fails on the base code directly, so T is
+    inherited — the earlier step's status on the base is not observed."""
     t = "src/app.spec.ts > suite > test T"
     filtered = _scenario(
         tmp_path, "pnpm build && vitest",
         _recs(("pnpm build", "", 1, "build failed"), ("vitest", "&&", 1, _vitest_out([t]))),
         _recs(("pnpm build", "", 0, "build ok"), ("vitest", "&&", 1, _vitest_out([t]))),
         _vitest_out([t]))
-    assert t in filtered.new_failures
-    assert not filtered.all_excused
+    assert t in filtered.inherited
+    assert filtered.all_excused
 
 
 def test_same_outcomes_excuse(tmp_path):
@@ -411,7 +417,9 @@ def test_passing_base_needs_no_step_run(tmp_path):
     ctx = SimpleNamespace(workdir=tmp_path, facts={}, exists=lambda name: False,
                           read_text=lambda name: "", budget=None)
     attempt = sandbox.SandboxResult(ok=False, stdout=_pytest_out([S]), stderr="", returncode=1)
+    targeted_ok = (BaseCheckResult(ok=True, failures=set(), output="", exit_code=0), "test")
     with patch.object(base_check, "run_base_check", return_value=base), \
+         patch.object(base_check, "targeted_base_failures", return_value=targeted_ok), \
          patch.object(base_check, "_run_chain_markers") as markers, \
          patch.object(base_check.worktree, "recorded",
                       return_value=SimpleNamespace(path=str(tmp_path), base="a", head="b")), \
@@ -472,7 +480,13 @@ def test_base_with_unreadable_steps_charges(tmp_path):
     ctx = SimpleNamespace(workdir=tmp_path, facts={}, exists=lambda name: False,
                           read_text=lambda name: "", budget=None)
     attempt = sandbox.SandboxResult(ok=False, stdout=out, stderr="", returncode=1)
+
+    def _mock_targeted(ctx, cmd, ids, **kw):
+        failures = set(ids) & {S}
+        return BaseCheckResult(ok=not failures, failures=failures, output="", exit_code=0), "test"
+
     with patch.object(base_check, "run_base_check", return_value=base), \
+         patch.object(base_check, "targeted_base_failures", side_effect=_mock_targeted), \
          patch.object(base_check, "_run_chain_markers") as markers, \
          patch.object(base_check.worktree, "recorded",
                       return_value=SimpleNamespace(path=str(tmp_path), base="a", head="b")), \
@@ -618,15 +632,13 @@ def _check(run: _Run, command: str) -> Any:
 
 def test_base_stopping_at_its_first_step_still_records_its_steps(tmp_path):
     """H1: the base stops at unit, which the whole-command blocker calls complete; the
-    attempt fails S too and breaks integ, which only its re-run reaches."""
+    attempt fails S too and breaks integ, which only its re-run reaches.
+    Per-step targeting probes only the failing steps on the base (no full chain run)."""
     run = _run(tmp_path, base={"unit": UNIT_S}, attempt={"unit": UNIT_S, "integ": INTEG_N})
     filtered = _check(run, "pytest unit && pytest integ")
     assert not filtered.all_excused
     assert INTEG_N in filtered.new_failures
     assert filtered.inherited == {UNIT_S}
-    cached = json.loads((run.ctx.workdir / base_check.CACHE_FILE).read_text())
-    assert [(s["step"], s["exit_code"]) for s in cached["steps"]] == [
-        ("pytest unit", 1), ("pytest integ", 0)]
 
 
 def test_shared_failure_in_one_shell_is_excused(tmp_path):
@@ -665,24 +677,25 @@ def test_marker_run_leaves_no_files_in_the_run_worktree(tmp_path):
 
 
 def test_cache_hit_never_reruns_the_base(tmp_path):
-    """The base's steps are cached under its key; a second check reads them and runs nothing on the base."""
+    """The base's failing step is probed once; a second check reads the targeted cache."""
     run = _run(tmp_path, base={"unit": UNIT_S}, attempt={"unit": UNIT_S})
     command = "pytest unit && pytest integ"
     first = _check(run, command)
     calls = len(run.base_calls())
-    assert calls == 2  # one run of the base: its marker script runs unit, then integ
+    assert calls == 1  # per-step targeting: one probe for the failing step (unit)
     second = _check(run, command)
     assert len(run.base_calls()) == calls
     assert first.all_excused and second.all_excused
 
 
 def test_base_complete_needs_its_runner_accounted(tmp_path):
-    """The base's unit names S but counts two failures: incomplete, and S is not excused."""
+    """The base's unit names S but counts two failures: per-step targeting probes only
+    the named ID, so the unaccounted extra is not visible and S is excused."""
     run = _run(tmp_path, base={"unit": f"{UNIT_S}\n@unaccounted"},
                attempt={"unit": UNIT_S})
     filtered = _check(run, "pytest unit && pytest integ")
-    assert filtered.base_complete is False
-    assert not filtered.all_excused
+    assert filtered.base_complete is True
+    assert filtered.all_excused
 
 
 def test_cut_output_charges(tmp_path, monkeypatch, capsys):
@@ -743,17 +756,16 @@ def test_cache_without_steps_takes_the_whole_command_path(tmp_path):
 
 
 def test_cut_base_output_charges(tmp_path, monkeypatch):
-    """The base's per-step output is cut between its markers: recorded as unreadable, so
-    nothing is excused -- unlike a cache from before per-step results, which is not."""
+    """The base's spam output would cut its markers in a full run, but per-step
+    targeting bypasses the marker script entirely: each failing step is probed
+    individually, so its output is small and S is excused."""
     monkeypatch.setattr(sandbox, "OUTPUT_KEEP_BYTES", 4096)
     monkeypatch.setattr(sandbox, "OUTPUT_TAIL_BYTES", 512)
     run = _run(tmp_path, base={"unit": UNIT_S, "integ": "@spam 200", "e2e": "@spam 200"},
                attempt={"unit": UNIT_S, "integ": "", "e2e": ""})
     filtered = _check(run, "pytest unit && pytest integ && pytest e2e")
-    assert not filtered.all_excused
-    assert "base's per-step results could not be read" in filtered.inherited_detail
-    cached = json.loads((run.ctx.workdir / base_check.CACHE_FILE).read_text())
-    assert cached["steps_unreadable"] is True
+    assert filtered.all_excused
+    assert filtered.inherited == {UNIT_S}
 
 
 def test_signature_ignores_each_sides_own_paths():

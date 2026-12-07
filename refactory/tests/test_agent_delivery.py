@@ -76,8 +76,8 @@ def test_an_output_only_step_that_changes_hooks_fails_the_step(tmp_path):
     repo = git_repo(tmp_path / 'repo')
     run = tmp_path / 'run'
     found = worktree.create(repo, 'HEAD', 'hook1111fail', run)
-    target_guard.record(run, repo, output_only=('emit', 'design_doc'))
-    agent_delivery.begin(run, 'design_doc', 'Write the design.', ['design.md'])
+    target_guard.record(run, repo, output_only=('emit', 'design'))
+    agent_delivery.begin(run, 'design', 'Write the design.', ['design.md'])
     hooks = Path(subprocess.run(['git', '-C', str(repo), 'rev-parse', '--path-format=absolute',
                                  '--git-common-dir'], capture_output=True, text=True,
                                 check=True).stdout.strip()) / 'hooks'
@@ -86,7 +86,7 @@ def test_an_output_only_step_that_changes_hooks_fails_the_step(tmp_path):
     (run / 'design.md').write_text('the design\n')
     import pytest
     with pytest.raises(ValueError, match='changed shared git state'):
-        agent_delivery.finish(run, 'design_doc')
+        agent_delivery.finish(run, 'design')
 
 
 def test_a_step_that_does_not_change_hooks_is_not_warned(tmp_path, capsys):
@@ -139,8 +139,8 @@ def test_refused_step_writes_receipt_and_removes_pending_marker(tmp_path):
     repo = git_repo(tmp_path / 'repo')
     run = tmp_path / 'run'
     found = worktree.create(repo, 'HEAD', 'pend0000clean', run)
-    target_guard.record(run, repo, output_only=('emit', 'design_doc'))
-    record = agent_delivery.begin(run, 'design_doc', 'Write the design.', ['design.md'])
+    target_guard.record(run, repo, output_only=('emit', 'design'))
+    record = agent_delivery.begin(run, 'design', 'Write the design.', ['design.md'])
     # Modify the target repository to trigger target guard refusal
     import subprocess as _sp
     (repo / 'intruder.txt').write_text('unexpected change\n')
@@ -151,7 +151,7 @@ def test_refused_step_writes_receipt_and_removes_pending_marker(tmp_path):
     assert any(pending.glob('*.json'))
     import pytest as _pytest
     with _pytest.raises(ValueError):
-        agent_delivery.finish(run, 'design_doc')
+        agent_delivery.finish(run, 'design')
     # Receipt is written
     receipt = json.loads((run / record['receipt']).read_text())
     assert receipt['status'] == 'failed'
@@ -267,7 +267,7 @@ def test_python_and_native_worker_dispatch_share_execution_contract(tmp_path, mo
     from refactory_dsh.worker_node import execute
 
     seen = []
-    def complete(self, prompt, *, system='', workdir=None):
+    def complete(self, prompt, *, system='', workdir=None, **_kw):
         seen.append(prompt)
         (workdir / 'answer.txt').write_text('42')
         return 'Done.'
@@ -351,12 +351,12 @@ def test_redispatch_after_failed_delivery_starts_clean(tmp_path):
 
 def test_redispatch_of_non_emit_node_moves_its_output_aside(tmp_path):
     """A redispatch of a node writing design.md moves it aside and reports it in set_aside."""
-    record = agent_delivery.begin(tmp_path, 'design_doc', 'Write the design.', ['design.md'])
+    record = agent_delivery.begin(tmp_path, 'design', 'Write the design.', ['design.md'])
     (tmp_path / 'design.md').write_text('the design\n')
-    agent_delivery.finish(tmp_path, 'design_doc', final_response='Done.')
+    agent_delivery.finish(tmp_path, 'design', final_response='Done.')
     assert (tmp_path / 'design.md').exists()
     # A new begin() moves the write-only output aside
-    record2 = agent_delivery.begin(tmp_path, 'design_doc', 'Revise the design.', ['design.md'])
+    record2 = agent_delivery.begin(tmp_path, 'design', 'Revise the design.', ['design.md'])
     assert not (tmp_path / 'design.md').exists(), 'write-only output must be moved aside on re-dispatch'
     # The moved file is under the previous receipt's previous/ folder
     moved = tmp_path / agent_delivery.ROOT / record['id'] / 'previous'
@@ -370,7 +370,7 @@ def test_redispatch_of_non_emit_node_moves_its_output_aside(tmp_path):
     assert record2['before']['design.md'] is None
     # A fresh write is treated as newly delivered
     (tmp_path / 'design.md').write_text('revised design\n')
-    receipt = agent_delivery.finish(tmp_path, 'design_doc', final_response='Revised.')
+    receipt = agent_delivery.finish(tmp_path, 'design', final_response='Revised.')
     assert receipt['status'] == 'delivered'
 
 
@@ -426,8 +426,8 @@ def test_first_dispatch_leaves_other_steps_output_in_place(tmp_path):
     """A first dispatch does not move a file another step wrote."""
     # Simulate another step having written design.md
     (tmp_path / 'design.md').write_text('another step wrote this\n')
-    # First begin() for design_doc — no prior receipt exists
-    record = agent_delivery.begin(tmp_path, 'design_doc', 'Write the design.', ['design.md'])
+    # First begin() for design — no prior receipt exists
+    record = agent_delivery.begin(tmp_path, 'design', 'Write the design.', ['design.md'])
     assert (tmp_path / 'design.md').exists(), 'no-receipt file must stay in place'
     assert (tmp_path / 'design.md').read_text() == 'another step wrote this\n'
     # set_aside is absent or None
@@ -631,8 +631,8 @@ def test_two_runs_on_one_repository_one_run_s_setup_installs_hooks_the_other_is_
     run_a, run_b = tmp_path / 'run-a', tmp_path / 'run-b'
     worktree.create(repo, 'HEAD', 'twoA0000aaaa', run_a)
     found_b = worktree.create(repo, 'HEAD', 'twoB0000bbbb', run_b)
-    target_guard.record(run_a, repo, output_only=('design_doc',))
-    agent_delivery.begin(run_a, 'design_doc', 'Write the design.', ['design.md'])
+    target_guard.record(run_a, repo, output_only=('design',))
+    agent_delivery.begin(run_a, 'design', 'Write the design.', ['design.md'])
 
     install = ('hooks=$(git rev-parse --git-path hooks) && mkdir -p "$hooks" && '
                'printf "#!/bin/sh\\nexit 0\\n" > "$hooks/pre-commit" && chmod +x "$hooks/pre-commit"')
@@ -650,9 +650,9 @@ def test_two_runs_on_one_repository_one_run_s_setup_installs_hooks_the_other_is_
         'origin/main')
 
     (run_a / 'design.md').write_text('the design\n')
-    assert agent_delivery.finish(run_a, 'design_doc')['status'] == 'delivered'
+    assert agent_delivery.finish(run_a, 'design')['status'] == 'delivered'
 
-    agent_delivery.begin(run_a, 'design_doc', 'Write the design again.', ['design.md'])
+    agent_delivery.begin(run_a, 'design', 'Write the design again.', ['design.md'])
     shared_hooks = Path(subprocess.run(
         ['git', '-C', str(repo), 'rev-parse', '--path-format=absolute', '--git-common-dir'],
         capture_output=True, text=True, check=True).stdout.strip()) / 'hooks'
@@ -660,7 +660,7 @@ def test_two_runs_on_one_repository_one_run_s_setup_installs_hooks_the_other_is_
     (shared_hooks / 'pre-commit').write_text('#!/bin/sh\nexit 0\n')
     (run_a / 'design.md').write_text('the design, again\n')
     with pytest.raises(ValueError, match=r'changed shared git state: .*\(hook pre-commit added\)'):
-        agent_delivery.finish(run_a, 'design_doc')
+        agent_delivery.finish(run_a, 'design')
 
 
 @pytest.mark.parametrize("policy", ["none", "refused"])

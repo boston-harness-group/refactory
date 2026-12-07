@@ -257,7 +257,7 @@ _GOOD_README = """\
 A generated test package.
 
 ## Usage
-Run `refactory ceo {name}/{mode}`.
+Run `refactory run {name}/{mode}`.
 
 ## Outputs
 Produces a numeric score.
@@ -431,6 +431,7 @@ def strategy_answer(name: str) -> str:
         ],
         "start": "start",
         "score": "the fact 'best', produced by finish",
+        "needs": {"libraries": "none", "programs": "none", "services": "none"},
         "findings": {
             "FND-api-surface-1": "start node handles the API surface",
             "FND-existing-modes-1": "step node handles existing modes",
@@ -446,7 +447,7 @@ def strategy_answer(name: str) -> str:
 #: The research answer is the plan array the gate checks, not a sentence about having
 #: researched: a prose answer is exactly the failure the gate exists to catch, so a
 #: fixture that fed one would be testing the bug.
-#: A valid pitfalls answer for the pitfalls_researcher agent node.
+#: A valid pitfalls answer for the research director's pitfalls output.
 PITFALLS_ANSWER = json.dumps([
     {
         "id": "PIT-001",
@@ -516,6 +517,7 @@ DESIGN_ANSWER = (
     "# Count to a target\n\n"
     "## Summary\n\nA package with one mode that counts up to a target and scores how "
     "close it lands.\n\n"
+    "## What the tool needs\n\nnone — pure arithmetic, no external libraries.\n\n"
     "## Changes\n\n- `ops.py`: the start, step, check and finish ops.\n"
     "- `modes/counter.py`: the counting mode and its knobs.\n\n"
     "## Tests\n\n- The package check runs the mode on its sample and reads its score.\n"
@@ -531,7 +533,7 @@ REVIEW_ANSWERS = [
 #: The verifier's answer: a passing verification with no blocking findings.
 VERIFICATION_ANSWER = "No blocking findings.\n\nVERDICT: PASS"
 
-#: A contract-compliant design.md answer for design-mode's design_doc agent.
+#: A contract-compliant design.md answer for design-mode's design agent.
 DESIGN_DOC_ANSWER = (
     "# Do the thing\n\n"
     "## Summary\n\nFix it properly.\n\n"
@@ -544,6 +546,7 @@ DESIGN_DOC_ANSWER = (
     "- `tool.py:1` — **[changed]**\n\n"
     "## Docs\n\n"
     "- docs/models.md\n\n"
+    "## What the tool needs\n\nnone.\n\n"
     "## Changes\n\n"
     "- tool.py\n\n"
     "## Tests\n\n"
@@ -597,7 +600,6 @@ BESIDE_CHECK = "## The check runs beside this review"
 BESIDE_CHECK_REVIEWS = (
     ("You are the code reviewer.", "code review: ok"),
     ("You are the QA director.", "qa: ok"),
-    ("You verify the change against the brief and the repository only.", "No blocking findings.\n\nVERDICT: PASS"),
 )
 
 
@@ -725,7 +727,7 @@ class Scripted(str):
 
 
 #: What marks the merged code reviewer's prompt (C62: it runs the artifact too).
-MERGED_REVIEW_MARK = "And check three things a person checks first"
+MERGED_REVIEW_MARK = "And check two things a person checks first"
 
 
 def _plain_run(answers: list) -> int:
@@ -922,6 +924,22 @@ class FakeModel:
             if isinstance(answer, Exception):
                 raise answer
             return answer
+        if "Write each perspective directly" in prompt and workdir is not None:
+            import json as _json
+            from pathlib import Path
+
+            root = Path(workdir)
+            _slugs = [("simplest", "the simplest thing that could pass"),
+                      ("criteria", "what the check will not catch")]
+            for slug, text in _slugs:
+                sfile = root / "strategy" / f"{slug}.md"
+                sfile.parent.mkdir(parents=True, exist_ok=True)
+                sfile.write_text(f"### FND-{slug}-1 — {text}\n\n# {slug}\n\nDetails.\n")
+            plan = [{"perspective": text, "slug": slug,
+                     "intent_items": ["a tool"], "ids": [f"FND-{slug}-1"]}
+                    for slug, text in _slugs]
+            (root / "strategy-plan.json").write_text(_json.dumps(plan))
+            return PERSPECTIVES_ANSWER
         beside = (next((text for marker, text in BESIDE_CHECK_REVIEWS if marker in prompt), None)
                   if BESIDE_CHECK in prompt else None)
         if beside is not None and self.answers and _is_emission(self.answers[0]):
@@ -961,13 +979,34 @@ class FakeModel:
                 "### FND-extra-1 — extra finding text\n\n"
                 "# Extra\n\nSomething important.\n"
             )
-        if answer and "pitfalls researcher" in prompt and workdir is not None:
+        if answer and ("pitfalls researcher" in prompt or "## Pitfalls" in prompt) and workdir is not None:
             from pathlib import Path
 
             root = Path(workdir)
             root.mkdir(parents=True, exist_ok=True)
+            (root / "pitfalls.json").write_text(PITFALLS_ANSWER)
             (root / "pitfalls.md").write_text(
                 "# Pitfalls\n\n(scripted fixture)\n"
+            )
+        # Short front end: short_research writes pitfalls.md and research/ beside
+        # the text that capture_final puts into research-plan.json.
+        if answer and "research what the builder needs" in prompt.lower() and workdir is not None:
+            from pathlib import Path
+
+            root = Path(workdir)
+            (root / "pitfalls.md").write_text("# Pitfalls\n\n(scripted fixture)\n")
+            finding = root / "research" / "finding.md"
+            finding.parent.mkdir(parents=True, exist_ok=True)
+            finding.write_text("### FND-structure-1 — target structure\n\n# Structure\n\nDetails.\n")
+        # Short front end: short_design writes design.md beside the text that
+        # capture_final puts into strategy.json.
+        if answer and "write the strategy and design for" in prompt.lower() and workdir is not None:
+            from pathlib import Path
+
+            root = Path(workdir)
+            (root / "design.md").write_text(
+                "# Design\n\n## Summary\nFix the assertion.\n\n"
+                "## Changes\n- answer.py: fix the assertion value\n"
             )
         # The code reviewer names each correction's sites for the correction audit (C52),
         # in one JSON object at the end of its report: from ``_correction_sites`` (by

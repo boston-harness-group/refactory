@@ -153,7 +153,7 @@ def test_on_each_runtime_the_ceo_approves_a_handed_over_question(tmp_path, runti
     (world.dsh / "owner-script.json").write_text(json.dumps({"answers": []}))
     first = (world.call([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *_flags(world)])
              if runtime == "walker" else
-             world.call([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)]))
+             world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)]))
     assert first.returncode != 0 and "gate_strategy" in first.stderr, first.stderr[-3000:]
 
     def steer(*args: str) -> dict:

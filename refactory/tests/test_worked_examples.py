@@ -112,7 +112,9 @@ def _check_ctx(tmp_path: Path, monkeypatch, name: str) -> nn.RunContext:
     for knob, value in case["samples"].items():
         if value.startswith("fixtures/"):
             copied = person / knob
-            (shutil.copytree if (source / value).is_dir() else shutil.copyfile)(source / value, copied)
+            (shutil.copytree(source / value, copied,
+                             ignore=shutil.ignore_patterns("__pycache__"))
+             if (source / value).is_dir() else shutil.copyfile(source / value, copied))
             value = str(copied)
         samples[knob] = value
     inputs = [knob for knob, value in case["samples"].items() if value.startswith("fixtures/")]
@@ -192,7 +194,8 @@ def installed(tmp_path, project, monkeypatch):
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
 
     def install(name: str) -> dict[str, str]:
-        shutil.copytree(examples.root() / name, project / ".factory" / "packages" / name)
+        shutil.copytree(examples.root() / name, project / ".factory" / "packages" / name,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         return {knob: f"./{value}" if value.startswith("fixtures/") else value
                 for knob, value in CASES[name]["samples"].items()}
     return install
@@ -345,15 +348,20 @@ def _ops(name: str):
     import importlib
     import importlib.util
 
-    package = f"_worked_example_{name}"
-    if package not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            package, examples.root() / name / "__init__.py",
-            submodule_search_locations=[str(examples.root() / name)])
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[package] = module
-        spec.loader.exec_module(module)
-    return importlib.import_module(f"{package}.ops")
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        package = f"_worked_example_{name}"
+        if package not in sys.modules:
+            spec = importlib.util.spec_from_file_location(
+                package, examples.root() / name / "__init__.py",
+                submodule_search_locations=[str(examples.root() / name)])
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[package] = module
+            spec.loader.exec_module(module)
+        return importlib.import_module(f"{package}.ops")
+    finally:
+        sys.dont_write_bytecode = saved
 
 
 def test_a_quote_must_be_a_whole_line_of_a_file_in_the_folder(tmp_path):
@@ -443,7 +451,7 @@ def test_each_example_is_small_honest_and_documented(name):
     assert len(cases) == 2 and any("crash" in case["why"] or "not text" in case["why"] for case in cases)
     assert "fail" in {case["expect"] for case in cases}
     readme = (root / "README.md").read_text()
-    for said in (f"refactory ceo {name}/", "From the project folder", f".factory/interactive/{name}-",
+    for said in (f"refactory run {name}/", "From the project folder", f".factory/interactive/{name}-",
                  "result/", "not reproducible"):
         assert said in readme, said
     assert create_ops.readme_problems(root) == []
@@ -543,11 +551,60 @@ def test_the_strategy_review_picks_by_the_declared_kind(tmp_path):
 def test_the_builder_prompts_point_at_reference_md_in_one_line():
     from refactory_dsh import create
     from refactory_dsh.create import CreateMode
-    from refactory_dsh.fast import CreateFastMode
 
     assert create.REFERENCE_LINE.count("\n") == 2 and len(create.REFERENCE_LINE) < 120
-    for mode in (CreateMode(), CreateFastMode()):
-        assert mode.graph().nodes["emit"].prompt_template.count(create.REFERENCE_LINE) == 1
+    assert CreateMode().graph().nodes["emit"].prompt_template.count(create.REFERENCE_LINE) == 1
     # Design mode is not given the examples.
     from refactory_dsh.design import DesignMode
     assert create.REFERENCE_LINE not in DesignMode().graph().nodes["emit"].prompt_template
+
+
+# ── bytecode hygiene ──────────────────────────────────────────────────────────
+
+
+def _pyc_under(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                  if p.suffix == ".pyc" or p.name == "__pycache__")
+
+
+def test_no_bytecode_after_walker_and_package_check(tmp_path, project, installed, monkeypatch):
+    """Running fix_repro twice — once on the walker, once through package_check — leaves
+    no .pyc or __pycache__ under the example's source fixtures.
+
+    Only ``fixtures/`` is checked: importing the example's own ``ops.py`` and ``mode.py``
+    (any earlier test may) writes ``fix_repro/__pycache__`` at the example root, which
+    is ordinary Python and not the leak. Bytecode already under ``fixtures/`` is residue
+    of an earlier test session, so it is cleared first."""
+    source = examples.root() / "fix_repro" / "fixtures"
+    for stale in sorted(source.rglob("__pycache__")):
+        shutil.rmtree(stale, ignore_errors=True)
+    assert not _pyc_under(source)
+
+    sample = installed("fix_repro")
+    _walk(project, tmp_path / "walker-run", "fix_repro", sample)
+    assert not _pyc_under(source), "walker left bytecode in the source"
+
+    scenario = _fake_model(tmp_path / "model", monkeypatch)
+    _scenario_for(scenario, "fix_repro")
+    ctx = _check_ctx(tmp_path, monkeypatch, "fix_repro")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert not _pyc_under(source), "package_check left bytecode in the source"
+
+
+def test_fixture_copy_skips_pycache(tmp_path):
+    """Installing a package whose fixtures hold a stale __pycache__ leaves it out
+    (`create_ops.swap_in`, the copy that puts a package's files in place)."""
+    from refactory_dsh import create_ops
+
+    src = tmp_path / "src"
+    (src / "tests" / "__pycache__").mkdir(parents=True)
+    (src / "tests" / "test_calc.py").write_text("def test_add(): assert 1 + 1 == 2\n")
+    (src / "tests" / "__pycache__" / "test_calc.cpython-312.pyc").write_bytes(b"stale")
+    (src / "calc.py").write_text("def add(a, b): return a + b\n")
+    dest = tmp_path / "installed" / "pkg"
+    create_ops.swap_in(src, dest)
+    assert (dest / "tests" / "test_calc.py").is_file()
+    assert (dest / "calc.py").is_file()
+    assert not (dest / "tests" / "__pycache__").exists()
+    assert not list(dest.rglob("*.pyc"))

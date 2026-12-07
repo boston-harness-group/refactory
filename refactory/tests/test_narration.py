@@ -229,31 +229,17 @@ def test_follow_prints_what_the_run_journals_while_it_runs_and_not_its_history(t
     assert not [thread for thread in threading.enumerate() if thread.name == "refactory-narration"]
 
 
-def _write_worker(workdir: Path, node_id: str, *, state: str = "completed") -> None:
-    """Write a fake worker receipt for a node, as both runtimes do."""
-    import uuid
-    workers_dir = workdir / ".refactory" / "workers"
-    workers_dir.mkdir(parents=True, exist_ok=True)
-    path = workers_dir / f"worker-{uuid.uuid4().hex}.json"
-    path.write_text(json.dumps({"node_id": node_id, "state": state}))
-
-
 @pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
-def test_heartbeat_for_a_long_step_shows_calls_and_elapsed(tmp_path, shape):
-    """A step running longer than HEARTBEAT_S produces heartbeat lines with
-    increasing call counts and elapsed times; a step that ends stops them."""
+def test_heartbeat_for_a_long_step_shows_phase_and_elapsed(tmp_path, shape):
+    """A step running longer than HEARTBEAT_S produces a heartbeat line with the
+    phase name and elapsed time; a step that ends stops it."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "focused_qa", minute=0)])
-    _write_worker(tmp_path, "focused_qa")
-    # Pretend 70 s have passed since the node started.
     t0 = narrator._node_since["focused_qa"]
     first = narrator.heartbeat(t0 + 70)
-    assert first == ["  focused_qa: working — 1 model call, 1 min"]
-    # Another 60 s later, with another call added.
-    _write_worker(tmp_path, "focused_qa")
+    assert first == ["  reviews: working — 1 min"]
     second = narrator.heartbeat(t0 + 130)
-    assert second == ["  focused_qa: working — 2 model calls, 2 min"]
-    # The step ends: focused_qa is gone, no heartbeat for it.
+    assert second == ["  reviews: working — 2 min"]
     _said(narrator, [shape("executing", "report", minute=5)])
     t1 = narrator._node_since["report"]
     assert narrator.heartbeat(t1 + 30) == []
@@ -264,66 +250,47 @@ def test_no_heartbeat_for_a_short_step(tmp_path, shape):
     """A step that completes in less than HEARTBEAT_S never prints a heartbeat."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "design", minute=0)])
-    _write_worker(tmp_path, "design")
     t0 = narrator._node_since["design"]
     assert narrator.heartbeat(t0 + 30) == []
-    # design is gone once emit starts; no heartbeat was printed for it.
     _said(narrator, [shape("executing", "emit", minute=1)])
     assert "design" not in narrator._node_since
 
 
 @pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
-def test_parallel_steps_each_get_a_heartbeat(tmp_path, shape):
-    """When multiple nodes run in parallel, each gets its own heartbeat line."""
+def test_parallel_steps_in_same_phase_get_one_heartbeat(tmp_path, shape):
+    """When multiple nodes in the same phase run in parallel, one heartbeat line
+    is printed for the phase, not one per node."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
-    _said(narrator, [shape("executing", "check", "health_checker", "code_reviewer", minute=0)])
-    _write_worker(tmp_path, "check")
-    _write_worker(tmp_path, "health_checker")
-    _write_worker(tmp_path, "health_checker")
-    _write_worker(tmp_path, "code_reviewer")
+    _said(narrator, [shape("executing", "check", "code_reviewer", minute=0)])
     t0 = narrator._node_since["check"]
     lines = narrator.heartbeat(t0 + 70)
-    assert len(lines) == 3
-    assert "  check: working — 1 model call, 1 min" in lines
-    assert "  health_checker: working — 2 model calls, 1 min" in lines
-    assert "  code_reviewer: working — 1 model call, 1 min" in lines
+    assert lines == ["  reviews: working — 1 min"]
 
 
 def test_router_steps_are_invisible_in_heartbeats(tmp_path):
     """Router gates (ROUTER_MARK in the checkpoint) never produce heartbeat lines."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
-    # Write a spine checkpoint with a router gate.
     checkpoint = {"graph": {"nodes": {
         "route_design": {"_type": "GateNode", "gate_prompt": "Routes only. stuff"},
         "design": {"_type": "AgentNode"},
     }}}
     (tmp_path / ".refactory" / "spine-checkpoint.json").write_text(json.dumps(checkpoint))
     _said(narrator, [_spine("executing", "route_design", "design", minute=0)])
-    _write_worker(tmp_path, "route_design")
-    _write_worker(tmp_path, "design")
     t0 = narrator._node_since["design"]
     lines = narrator.heartbeat(t0 + 70)
-    assert len(lines) == 1
-    assert "design" in lines[0]
-    assert "route_design" not in lines[0]
+    assert lines == ["  design: working — 1 min"]
 
 
-def test_heartbeat_mutation_check_calls_must_increase(tmp_path):
-    """Mutation check: if the call count in the heartbeat line does not increase when
-    a new worker is added, the heartbeat would lie about progress."""
+def test_heartbeat_mutation_check_elapsed_increases(tmp_path):
+    """Mutation check: the elapsed time in a heartbeat line must increase between
+    successive heartbeats for the same step."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [_spine("executing", "focused_qa", minute=0)])
-    _write_worker(tmp_path, "focused_qa")
     t0 = narrator._node_since["focused_qa"]
     first = narrator.heartbeat(t0 + 70)
-    assert first
-    count_1 = int(first[0].split("—")[1].strip().split()[0])
-    _write_worker(tmp_path, "focused_qa")
-    _write_worker(tmp_path, "focused_qa")
+    assert first == ["  reviews: working — 1 min"]
     second = narrator.heartbeat(t0 + 140)
-    assert second
-    count_2 = int(second[0].split("—")[1].strip().split()[0])
-    assert count_2 > count_1, f"call count must increase: {count_1} -> {count_2}"
+    assert second == ["  reviews: working — 2 min"]
 
 
 @pytest.mark.parametrize("shape", [_spine, _walker], ids=["spine", "walker"])
@@ -332,9 +299,8 @@ def test_no_heartbeat_while_waiting_at_a_gate(tmp_path, shape):
     'waiting for you', not 'working — 3 min'."""
     narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
     _said(narrator, [shape("executing", "design", minute=0)])
-    _write_worker(tmp_path, "design")
     t0 = narrator._node_since["design"]
-    assert narrator.heartbeat(t0 + 70) == ["  design: working — 1 model call, 1 min"]
+    assert narrator.heartbeat(t0 + 70) == ["  design: working — 1 min"]
     _said(narrator, [shape("waiting_user", "gate_strategy", minute=5)])
     assert narrator.waiting == "gate_strategy"
     assert narrator.active == []
@@ -373,3 +339,55 @@ def test_follow_never_fails_the_run(tmp_path, monkeypatch):
     with narration.follow(Path(tmp_path), stream=out, interval=0.01):
         time.sleep(0.05)
     assert out.getvalue() == ""
+
+
+# ── golden tests: no node ids, no raw JSON, no "advisory:" in human output ──
+
+
+def test_heartbeat_never_shows_a_node_id(tmp_path):
+    """Heartbeats for authoring modes must use the phase name, not the raw node id."""
+    narrator = narration.Narrator(_run(tmp_path), clock=lambda: 1000.0)
+    for node in ("synthesize_strategy", "emit", "prepare_check", "overwatch", "focused_qa"):
+        _said(narrator, [_spine("executing", node)])
+        t0 = narrator._node_since[node]
+        lines = narrator.heartbeat(t0 + 70)
+        for line in lines:
+            assert node not in line, f"raw node id {node!r} leaked into heartbeat: {line}"
+
+
+def test_router_nodes_never_get_their_own_progress_line(tmp_path):
+    """Router and repair nodes fold into their phase and are invisible in progress."""
+    narrator = narration.Narrator(_run(tmp_path))
+    lines = _said(narrator, [
+        _spine("executing", "research_director", minute=0),
+        _spine("executing", "record_findings", minute=5),
+        _spine("executing", "route_perspectives", minute=5),
+        _spine("executing", "route_plan", minute=5),
+        _spine("executing", "route_design", minute=5),
+        _spine("executing", "design", minute=6),
+    ])
+    for line in lines:
+        assert "route_perspectives" not in line
+        assert "route_plan" not in line
+        assert "route_design" not in line
+    assert any("design" in line and "now:" in line for line in lines)
+
+
+def test_repair_strategy_folds_into_design_phase(tmp_path):
+    """repair_strategy is in PHASES under 'design', so it never gets its own line."""
+    narrator = narration.Narrator(_run(tmp_path))
+    lines = _said(narrator, [
+        _spine("executing", "emit", minute=0),
+        _spine("executing", "prepare_check", minute=5),
+        _spine("executing", "repair_strategy", minute=8),
+        _spine("executing", "design", minute=10),
+    ])
+    for line in lines:
+        assert "repair_strategy" not in line
+
+
+def test_first_line_of_progress_is_the_outcome(tmp_path):
+    """The first progress line names what started, not an internal id."""
+    narrator = narration.Narrator(_run(tmp_path))
+    lines = _said(narrator, [_spine("executing", "prepare", minute=0)])
+    assert lines == ["refactory: started: setup"]

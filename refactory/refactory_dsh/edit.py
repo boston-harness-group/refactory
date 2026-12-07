@@ -1,6 +1,6 @@
 """Revise an existing mode from a brief.
 
-Internal entry point.  The public way to run edit mode is ``refactory ceo``
+Internal entry point.  The public way to run edit mode is ``refactory run``
 or ``refactory edit`` (the CLI).  ``python -m refactory_dsh.edit`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -84,20 +84,12 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     if not 1 <= config.smoke_timeout_s <= 86400:
         raise CreateError("smoke_timeout_s must be between 1 and 86400 seconds")
 
-    from refactory_dsh.fast import EditFastMode
-
-    mode_class = EditFastMode if config.fast else EditMode
     run_workdir = Path(config.workdir)
     run_workdir.mkdir(parents=True, exist_ok=True)
 
-    mode = mode_class()
+    mode = EditMode()
     state = mode.state_dict()
-    if config.fast:
-        state["knobs"]["repair_attempts"]["value"] = int(config.repair_attempts)
-        state["knobs"]["check"]["value"] = config.check
-        state["knobs"]["check_timeout_s"]["value"] = int(config.check_timeout_s)
-    else:
-        state["knobs"]["check_attempts"]["value"] = int(config.attempts)
+    state["knobs"]["check_attempts"]["value"] = int(config.attempts)
     state["knobs"]["smoke_timeout_s"]["value"] = int(config.smoke_timeout_s)
     state["knobs"]["task_ref"]["value"] = config.task_ref
     state["knobs"]["data_node"]["value"] = bool(config.data_node)
@@ -112,7 +104,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     except ValueError as exc:
         raise CreateError(str(exc)) from exc
     mode.load_state_dict(state)
-    mode_name = "edit_fast" if config.fast else "edit"
+    mode_name = "edit"
     from refactory_dsh.run_ownership import ownership
 
     with ownership(run_workdir):
@@ -131,7 +123,6 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
                 runtime="walker",
                 command="python -m refactory_dsh.edit",
                 resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
-                fast=config.fast,
                 worker_backend=client.route().get("worker_backend", "") if client and callable(getattr(client, "route", None)) else "",
                 project=edit_project,
                 knobs=list(config.knobs),
@@ -166,6 +157,10 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
     if not run.exit_ok:
         raise CreateError(f"revising {config.mode!r} failed: {run.error}")
 
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+    if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+        return {"exit_ok": False, "workdir": str(run_workdir), **run.facts}
+
     # The report node's payload also contains the Task/artifact contract and the
     # reason a model-based revision was not compared. Keep those fields intact.
     created = json.loads(run.facts["created"])
@@ -181,8 +176,8 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.edit --mode <pkg>/<mode> --brief <text>``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134); its
-    ``--mode`` is `refactory ceo --mode edit --revise`'s mode to revise.
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134); its
+    ``--mode`` is `refactory run --mode edit --revise`'s mode to revise.
     """
     import argparse
     import sys
@@ -195,9 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Revise an existing mode from a brief.",
     )
     parser.add_argument("--mode", required=False, default="",
-                        help="the mode to revise (`refactory ceo --mode edit --revise`)")
+                        help="the mode to revise (`refactory run --mode edit --revise`)")
     parser.add_argument("--brief", required=False, default="")
-    parser.add_argument("--fast", action="store_true", help="use the inspectable edit_fast graph with focused QA")
     run_flags.add_arguments(parser)
     parser.add_argument("--allow-regression", action="store_true",
                         help="skip original-mode execution and score comparison; still validate the revision")
@@ -229,9 +223,9 @@ def main(argv: list[str] | None = None) -> int:
         problem = check_name(args.name)
         if problem:
             parser.error(problem)
-        mode_id = "default_pack/edit_fast" if args.fast else "default_pack/edit"
+        mode_id = "default_pack/edit"
         problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER,
-                                    label="edit --fast" if args.fast else "edit")
+                                    label="edit")
         if problem:
             parser.error(problem)
 
@@ -253,8 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         # learns its graph only from the run, so its node routes are checked as ``worker``.
         roles, pins = None, None
         if not args.resume:
-            from refactory_dsh.fast import EditFastMode
-            run_mode = (EditFastMode if args.fast else EditMode)()
+            run_mode = EditMode()
             roles, pins = agent_roles(run_mode.state_dict()), run_mode.claude_code_versions()
         claude_code_preflight(client, roles=roles, pins=pins)
     except ValueError as exc:
@@ -263,14 +256,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.resume:
         workdir = Path(args.resume)
-        from refactory_dsh.fast import EditFastMode
         from refactory_dsh.run_preparation import resume_walked
 
         from refactory_dsh import ending, narration
 
         try:
             with narration.follow(workdir):
-                mode_class, run = resume_walked(workdir, "edit", (EditMode, EditFastMode), model=client,
+                mode_class, run = resume_walked(workdir, "edit", EditMode, model=client,
                                                 acknowledge_failure=args.acknowledge_failure,
                                                 resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
@@ -290,6 +282,9 @@ def main(argv: list[str] | None = None) -> int:
                       ("name", "files", "package_path", "smoke_score", "before_score", "after_score")},
         }, indent=2, default=str))
         ending.say(workdir)
+        from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+        if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+            return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
     from refactory_dsh import ending, narration
@@ -308,10 +303,9 @@ def main(argv: list[str] | None = None) -> int:
                     model_timeout_s=int(args.model_timeout_s or DEFAULT_TIMEOUT_S),
                     smoke_timeout_s=int(args.smoke_timeout_s),
                     verdicts=parse_verdicts(args.verdict),
-                    fast=args.fast,
                     resource_limits=run_flags.resource_limits(args),
                     # The attempts, the check and every other knob the flags set travel as
-                    # the knobs `refactory ceo` gives the spine, the mode to revise included.
+                    # the knobs `refactory run` gives the spine, the mode to revise included.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
                 ),
                 client=client,
@@ -323,13 +317,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if result.get("gate_stop"):
         from refactory_dsh.run_preparation import print_gate_stop
-        from refactory_dsh.fast import EditFastMode
-        print_gate_stop(result["gate_stop"], workdir, graph=(EditFastMode if args.fast else EditMode)().build())
+        print_gate_stop(result["gate_stop"], workdir, graph=EditMode().build())
         return 2
     if result.get("halted"):
         print(json.dumps({"halted": True, "error": result.get("error")}), file=sys.stderr)
         ending.say(workdir)
         return 2
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
+    if str(result.get("install_result")) == DELIVERED_DRAFT:
+        print(json.dumps(result, indent=2, default=str))
+        ending.say(workdir)
+        return EXIT_DELIVERED_DRAFT
     print(json.dumps(result, indent=2, default=str))
     ending.say(workdir)
     return 0

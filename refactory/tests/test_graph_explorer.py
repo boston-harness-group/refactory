@@ -38,7 +38,6 @@ from tests_support import (
     DESIGN_DOC_ANSWER,
     PITFALLS_ANSWER,
     SCOPED_RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     FakeModel,
     git_repo,
     render,
@@ -68,8 +67,7 @@ def _graph() -> dict:
         _node("t1", "test_price_order()", "tests/test_pricing.py", 3),
         _node("t2", "test_price_order_tax()", "tests/test_pricing.py", 9),
         _node("why", "price rationale", "shop/pricing.py", 19, kind="rationale"),
-        _node("island", "unrelated()", "other/island.py", 1),
-    ]
+        _node("island", "unrelated()", "other/island.py", 1)]
     links = [
         _link("route", "price", "calls", "shop/routing.py", 12),
         _link("price", "tax", "calls", "shop/pricing.py", 22),
@@ -81,8 +79,7 @@ def _graph() -> dict:
         _link("t1", "ship", "calls", "tests/test_pricing.py", 4),
         _link("t1", "tax", "calls", "tests/test_pricing.py", 5),
         _link("t2", "price", "calls", "tests/test_pricing.py", 10),
-        _link("why", "price", "rationale_for", "shop/pricing.py", 19),
-    ]
+        _link("why", "price", "rationale_for", "shop/pricing.py", 19)]
     return {"directed": True, "nodes": nodes, "links": links}
 
 
@@ -211,8 +208,7 @@ def test_await_says_ready_and_gives_the_commands(tmp_path):
 @pytest.mark.parametrize("status, state", [
     ({"status": "failed: graphify exit 1"}, "failed: graphify exit 1"),
     ({"status": "skipped: graphify not installed"}, "skipped: graphify not installed"),
-    (None, "absent"),
-])
+    (None, "absent")])
 def test_await_with_no_graph_gives_no_commands(tmp_path, status, state):
     run = tmp_path / "run"
     (run / GRAPH_SUBDIR).mkdir(parents=True)
@@ -326,8 +322,7 @@ def test_a_build_still_running_keeps_the_build_s_paragraph(tmp_path):
 
 @pytest.mark.parametrize("missing, why", [
     (None, "the explorer step wrote nothing"),
-    ("timed out after 600 s", "the explorer step did not finish: timed out after 600 s"),
-])
+    ("timed out after 600 s", "the explorer step did not finish: timed out after 600 s")])
 def test_no_context_carries_nothing_and_the_file_says_why(tmp_path, missing, why):
     run = tmp_path / "run"
     (run / "reviews").mkdir(parents=True)
@@ -371,9 +366,9 @@ def test_queries_with_no_node_count_when_the_explorer_was_the_one_node_running(t
     events = [{"at": at(100), "node_id": "explore_code", "kind": "node_started"},
               {"at": at(200), "node_id": "explore_code", "kind": "node_completed"},
               {"at": at(300), "node_id": "size_change", "kind": "node_started"},
-              {"at": at(300), "node_id": "pitfalls_researcher", "kind": "node_started"},
+              {"at": at(300), "node_id": "record_pitfalls", "kind": "node_started"},
               {"at": at(400), "node_id": "size_change", "kind": "node_completed"},
-              {"at": at(400), "node_id": "pitfalls_researcher", "kind": "node_completed"}]
+              {"at": at(400), "node_id": "record_pitfalls", "kind": "node_completed"}]
     (run / ".refactory" / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     queries = [{"node": None, "at": 150, "status": "ready"},
                {"node": None, "at": 160, "status": "ready"},
@@ -414,8 +409,8 @@ def test_recording_twice_keeps_one_heading(tmp_path):
 
 # ── the design graph ──────────────────────────────────────────────────────────
 
-READERS = ("size_change", "research_director", "pitfalls_researcher",
-           "synthesize_strategy", "design_doc", "emit")
+READERS = ("size_change", "write_perspectives",
+           "synthesize_strategy", "design", "emit")
 
 
 def test_the_explorer_runs_before_sizing_and_the_sizer_before_research():
@@ -423,7 +418,7 @@ def test_the_explorer_runs_before_sizing_and_the_sizer_before_research():
     edges = {(edge.source, edge.target) for edge in graph.edges}
     for pair in (("build_code_graph", "await_code_graph"), ("await_code_graph", "fork_explore"),
                  ("fork_explore", "join_explore"), ("join_explore", "record_graph_context"),
-                 ("record_graph_context", "clear_sizing"), ("presize_scale", "research_director")):
+                 ("record_graph_context", "clear_sizing"), ("presize_scale", "prepare_research")):
         assert pair in edges
     assert ("build_code_graph", "clear_sizing") not in edges
     assert ("presize_scale", "await_code_graph") not in edges
@@ -467,8 +462,8 @@ def test_both_runtimes_get_the_explorer_steps():
 CONTEXT = "## Relevant modules\n- tool.py:1 build — UNIQUE-CODE-CONTEXT-LINE\n"
 NESTED_CONTEXT = CONTEXT.replace("## ", "### ")
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-         "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
-SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+         "code review: ok", "qa: ok", "VERDICT: PASS"]
+SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def _walker_run(tmp_path, explorer: list, knobs: dict | None = None):
@@ -505,7 +500,7 @@ def test_a_walker_run_hands_the_context_to_each_later_step_once(tmp_path, no_gra
     recorded = (tmp_path / "run" / GRAPH_CONTEXT).read_text()
     assert recorded.startswith(
         "Made from file exploration: no code graph (skipped: graphify not installed).\n\n")
-    for mark in (SIZER_MARK, "You are the research director", "You are the pitfalls researcher",
+    for mark in (SIZER_MARK,
                  "Compile the perspectives into one plan", "Write the design document"):
         (prompt,) = _prompts(model, mark)
         assert prompt.count("UNIQUE-CODE-CONTEXT-LINE") == 1, mark

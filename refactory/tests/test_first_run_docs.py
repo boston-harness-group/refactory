@@ -40,13 +40,13 @@ def test_every_documented_knob_value_is_one_its_mode_accepts():
     shown: list[tuple[str, str, str]] = []
     for document in FIRST_RUN:
         for command in _commands(document):
-            mode = re.search(r"refactory ceo (\w+/\w+)", command)
+            mode = re.search(r"refactory run (\w+/\w+)", command)
             if mode:
                 shown += [(mode[1], name, value) for name, value in re.findall(r"--knob (\w+)=(\S+)", command)]
         for mode, pairs in re.findall(r"Open (\w+/\w+) with ((?:\w+=\w+(?:,? and |, )?)+)", document.read_text()):
             shown += [(mode, name, value) for name, value in re.findall(r"(\w+)=(\w+)", pairs)]
     # The README's counting examples (duplicates) moved out with its rewrite (2026-12-01); the
-    # getting-started guide keeps all of them: one `ceo` command and one chat line, 2 values each.
+    # getting-started guide keeps all of them: one `run` command and one chat line, 2 values each.
     assert len(shown) >= 4, shown
     for mode, name, value in shown:
         state = registry.resolve(ROOT, mode)[1]().state_dict()

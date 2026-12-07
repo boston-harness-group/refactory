@@ -76,7 +76,7 @@ def test_smoke_refuses_a_mode_that_calls_a_model_naming_the_command_that_works()
     inside the executor with "agent node 'draft' needs a model client"."""
     problem = cli._smoke_without_a_model("default_pack/create")
     assert "calls a model" in problem
-    assert "refactory ceo default_pack/create" in problem
+    assert "refactory run default_pack/create" in problem
     assert cli._smoke_without_a_model("circle_packing/adaptive") == ""
     # An identifier nobody can resolve is the registry's error to give, not ours.
     assert cli._smoke_without_a_model("not/a_mode") == ""
@@ -127,7 +127,7 @@ def test_edit_refuses_to_run_without_the_mode_it_revises():
     A revision is judged by what changed, so a run that never said what it started
     from cannot be one. The CLI refuses rather than quietly creating a mode.
     """
-    result = _run("ceo", "fewer steps please", "--mode", "edit", "--name", "x")
+    result = _run("run", "fewer steps please", "--mode", "edit", "--name", "x")
     assert result.returncode == 2
     assert "--revise <package>/<mode>" in result.stderr
 
@@ -144,7 +144,7 @@ def test_the_authoring_modes_are_the_ones_the_catalogue_offers():
         )
 
 
-@pytest.mark.parametrize("argv", [["--help"], ["ceo", "--help"], ["optimize", "--help"], ["package", "--help"], ["graph-control", "--help"]])
+@pytest.mark.parametrize("argv", [["--help"], ["run", "--help"], ["optimize", "--help"], ["package", "--help"], ["graph-control", "--help"]])
 def test_help_is_available_for_every_verb_a_person_starts_with(argv):
     result = _run(*argv)
     assert result.returncode == 0
@@ -155,7 +155,7 @@ def test_help_is_available_for_every_verb_a_person_starts_with(argv):
 _OPTION = re.compile(r"^\s+(--[a-z][a-z0-9-]*)", re.MULTILINE)
 
 #: The verbs whose options the README tabulates, so every one of their flags is owed a row.
-_TABULATED = ("ceo", "optimize", "list", "ui", "doctor")
+_TABULATED = ("run", "optimize", "list", "ui", "doctor")
 
 
 def test_the_command_reference_matches_the_command_line():
@@ -221,7 +221,7 @@ def test_ceo_passes_a_persons_knob_to_the_authoring_run(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     code = cli.main([
-        "ceo", "make it smaller", "--mode", "edit",
+        "run", "make it smaller", "--mode", "edit",
         "--revise", "counting_pack/fixed_step", "--knob", "allow_regression=1",
     ])
     assert code == 0
@@ -240,7 +240,7 @@ def test_the_model_a_run_names_is_passed_to_the_runtime(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     assert cli.main([
-        "ceo", "counting_pack/fixed_step", "--intent", "count",
+        "run", "counting_pack/fixed_step", "--intent", "count",
         "--model", "deepseek-v4-pro", "--provider", "deepseek-official",
     ]) == 0
     forwarded = seen[0]
@@ -251,7 +251,7 @@ def test_the_model_a_run_names_is_passed_to_the_runtime(monkeypatch):
 
     seen.clear()
     assert cli.main([
-        "ceo", "an idea", "--mode", "create", "--single",
+        "run", "an idea", "--mode", "create", "--single",
         "--model", "deepseek-v4-pro", "--provider", "deepseek-official",
     ]) == 0
     authored = seen[0]
@@ -279,7 +279,7 @@ def test_ceo_designs_a_brief_that_mentions_a_path(monkeypatch, brief):
     """
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", brief, "--check", "pytest -q"]) == 0
+    assert cli.main(["run", brief, "--check", "pytest -q"]) == 0
     forwarded = seen[0]
     assert forwarded[0] == "default_pack/design", "a brief must be designed, not run as a mode"
     assert forwarded[forwarded.index("--intent") + 1] == brief
@@ -289,7 +289,7 @@ def test_ceo_refuses_a_brief_that_mentions_a_path_as_design_would(monkeypatch, c
     """Without `--check`, such a brief gets design's own refusal, not a package error."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", _BRIEFS_WITH_A_SLASH[0]]) == 2
+    assert cli.main(["run", _BRIEFS_WITH_A_SLASH[0]]) == 2
     assert seen == [], "a refused design must not reach the runtime"
     assert "design needs --check" in capsys.readouterr().err
 
@@ -299,7 +299,7 @@ def test_ceo_gives_a_brief_that_mentions_a_path_its_target_once(monkeypatch, tmp
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     monkeypatch.chdir(tmp_path)
-    assert cli.main(["ceo", _BRIEFS_WITH_A_SLASH[0], "--check", "pytest -q", "--target", "."]) == 0
+    assert cli.main(["run", _BRIEFS_WITH_A_SLASH[0], "--check", "pytest -q", "--target", "."]) == 0
     assert seen[0][0] == "default_pack/design"
     assert seen[0].count(f"target={tmp_path.resolve()}") == 1
 
@@ -314,7 +314,7 @@ def test_ceo_runs_a_well_formed_mode_name(monkeypatch, identifier):
     """
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", identifier]) == 0
+    assert cli.main(["run", identifier]) == 0
     assert seen[0][0] == identifier, "a named mode must run, not be authored"
 
 
@@ -326,7 +326,7 @@ def test_ceo_refuses_a_creation_that_names_no_class_of_work(monkeypatch, capsys)
     """
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "an idea", "--mode", "create", "--name", "x"]) == 2
+    assert cli.main(["run", "an idea", "--mode", "create", "--name", "x"]) == 2
     assert seen == [], "a refused creation must not reach the runtime"
     assert "class of work" in capsys.readouterr().err
 
@@ -349,15 +349,13 @@ def test_check_name_rejects_uppercase_and_spaces():
 
 @pytest.mark.parametrize("mode,extra_flags", [
     ("create", ["--single"]),
-    ("create_fast", ["--single"]),
     ("edit", ["--revise", "pkg/mode", "--check", "true"]),
-    ("edit_fast", ["--revise", "pkg/mode", "--check", "true"]),
 ])
 def test_ceo_refuses_an_invalid_package_name_before_any_work(mode, extra_flags, monkeypatch, capsys):
     """An uppercase or space-carrying name is rejected before any model call."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "an idea", "--mode", mode, "--name", "Bad_Name", *extra_flags]) == 2
+    assert cli.main(["run", "an idea", "--mode", mode, "--name", "Bad_Name", *extra_flags]) == 2
     assert seen == [], "an invalid name must not reach the runtime"
     err = capsys.readouterr().err
     assert "not valid" in err
@@ -369,7 +367,7 @@ def test_ceo_accepts_a_valid_package_name(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     assert cli.main([
-        "ceo", "an idea", "--mode", "create", "--name", "good_name", "--single",
+        "run", "an idea", "--mode", "create", "--name", "good_name", "--single",
     ]) == 0
     assert len(seen) == 1, "a valid name must reach the runtime"
 
@@ -379,7 +377,7 @@ def test_ceo_passes_the_class_of_work_as_a_knob(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     assert cli.main([
-        "ceo", "an idea", "--mode", "create", "--name", "x",
+        "run", "an idea", "--mode", "create", "--name", "x",
         "--task", "refactory_packages.dataset_probe.tasks:CountingTask",
     ]) == 0
     forwarded = seen[0]
@@ -391,7 +389,7 @@ def test_ceo_single_reaches_the_mode_as_the_knob_it_reads(monkeypatch):
     """The special case travels as `single_shot`, which is the knob the mode reads."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "count to ten", "--mode", "create", "--single"]) == 0
+    assert cli.main(["run", "count to ten", "--mode", "create", "--single"]) == 0
     assert "single_shot=1" in seen[0]
 
 
@@ -958,14 +956,28 @@ def test_graph_control_is_readable_by_default_and_json_behind_flag(tmp_path):
         assert payload.get(key) == console_payload.get(key), f"--json and console disagree on {key}"
 
 
+# ── fast-mode refusal ─────────────────────────────────────────────────────
+
+
+def test_fast_mode_is_refused(monkeypatch, capsys):
+    """``refactory run --mode create_fast`` exits 2 with a plain refusal."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main(["run", "build it", "--mode", "create_fast", "--name", "x"])
+    assert code == 2
+    assert seen == []
+    captured = capsys.readouterr()
+    assert "fast modes were removed" in captured.err
+
+
 # ── empty-brief refusal ───────────────────────────────────────────────────
 
 
 def test_ceo_refuses_an_empty_brief(monkeypatch, capsys):
-    """``refactory ceo ""`` with an authoring mode must exit 2 and forward nothing."""
+    """``refactory run ""`` with an authoring mode must exit 2 and forward nothing."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    code = cli.main(["ceo", "", "--mode", "design", "--name", "x", "--check", "true"])
+    code = cli.main(["run", "", "--mode", "design", "--name", "x", "--check", "true"])
     assert code == 2, "an empty brief must be refused"
     assert seen == [], "nothing must be forwarded when the brief is empty"
     captured = capsys.readouterr()
@@ -974,10 +986,10 @@ def test_ceo_refuses_an_empty_brief(monkeypatch, capsys):
 
 
 def test_ceo_refuses_a_whitespace_only_brief(monkeypatch, capsys):
-    """``refactory ceo "   "`` with an authoring mode must exit 2 and forward nothing."""
+    """``refactory run "   "`` with an authoring mode must exit 2 and forward nothing."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    code = cli.main(["ceo", "   ", "--mode", "design", "--name", "x", "--check", "true"])
+    code = cli.main(["run", "   ", "--mode", "design", "--name", "x", "--check", "true"])
     assert code == 2, "a whitespace-only brief must be refused"
     assert seen == [], "nothing must be forwarded when the brief is whitespace"
     captured = capsys.readouterr()
@@ -1177,7 +1189,7 @@ def test_ceo_refuses_a_target_with_no_commits_before_any_model_call(tmp_path, mo
 
     forwarded = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: forwarded.append(argv) or 0)
-    code = cli.main(["ceo", "do something", "--target", str(repo), "--check", "true"])
+    code = cli.main(["run", "do something", "--target", str(repo), "--check", "true"])
     assert code == 2, "expected exit code 2 for a repo with no commits"
     assert forwarded == [], "the model should not have been called"
     captured = capsys.readouterr()
@@ -1193,7 +1205,7 @@ def test_ceo_refuses_a_broken_git_target_without_traceback(tmp_path, monkeypatch
 
     forwarded = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: forwarded.append(argv) or 0)
-    code = cli.main(["ceo", "do something", "--target", str(broken), "--check", "true"])
+    code = cli.main(["run", "do something", "--target", str(broken), "--check", "true"])
     assert code == 2, "expected exit code 2 for a broken .git"
     assert forwarded == [], "the model should not have been called"
     captured = capsys.readouterr()
@@ -1264,7 +1276,7 @@ def test_pin_without_subcommand_exits_nonzero():
     ("edit", "default_pack/edit", ["--revise", "counting_pack/fixed_step", "--check", "true"]),
 ])
 def test_top_level_authoring_verb_forwards_to_the_right_mode(verb, mode_id, extra_flags, monkeypatch):
-    """``refactory design`` is ``refactory ceo --mode design``, and so on."""
+    """``refactory design`` is ``refactory run --mode design``, and so on."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     code = cli.main([verb, "an idea", *extra_flags])
@@ -1278,10 +1290,10 @@ def test_top_level_authoring_verb_forwards_to_the_right_mode(verb, mode_id, extr
     ("edit", "default_pack/edit", ["--revise", "counting_pack/fixed_step", "--check", "true"]),
 ])
 def test_ceo_mode_still_works_as_alias(verb, mode_id, extra_flags, monkeypatch):
-    """``refactory ceo --mode design`` keeps working unchanged."""
+    """``refactory run --mode design`` keeps working unchanged."""
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    code = cli.main(["ceo", "an idea", "--mode", verb, *extra_flags])
+    code = cli.main(["run", "an idea", "--mode", verb, *extra_flags])
     assert code == 0
     assert seen[0][0] == mode_id
 
@@ -1303,11 +1315,37 @@ def test_top_level_design_passes_the_same_flags_as_ceo(monkeypatch):
     cli.main(["design", "count things", "--check", "pytest -q", "--model", "deepseek-v4-pro",
               "--provider", "deepseek-official", "--knob", "allow_regression=1"])
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen_ceo.append(argv) or 0)
-    cli.main(["ceo", "count things", "--mode", "design", "--check", "pytest -q", "--model", "deepseek-v4-pro",
+    cli.main(["run", "count things", "--mode", "design", "--check", "pytest -q", "--model", "deepseek-v4-pro",
               "--provider", "deepseek-official", "--knob", "allow_regression=1"])
     assert seen_design[0] == seen_ceo[0], (
-        "refactory design and refactory ceo --mode design must forward the same argv"
+        "refactory design and refactory run --mode design must forward the same argv"
     )
+
+
+@pytest.mark.parametrize("verb,mode_id,extra_flags", [
+    ("design", "default_pack/design", ["--check", "pytest -q"]),
+    ("create", "default_pack/create", ["--single"]),
+    ("edit", "default_pack/edit", ["--revise", "counting_pack/fixed_step", "--check", "true"]),
+])
+def test_ceo_verb_prints_notice_then_forwards(verb, mode_id, extra_flags, monkeypatch, capsys):
+    """`refactory ceo` still works as a hidden alias: it prints a one-line notice to
+    stderr, then dispatches to the same mode as `refactory run`."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    code = cli.main(["ceo", "an idea", "--mode", verb, *extra_flags])
+    assert code == 0
+    assert seen[0][0] == mode_id
+    assert "`refactory ceo` is now `refactory run`" in capsys.readouterr().err
+
+
+def test_help_lists_run_not_ceo():
+    """The top-level help shows `run` as a verb, not `ceo`."""
+    out = _io.StringIO()
+    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["--help"])
+    text = out.getvalue()
+    assert "run" in text
+    assert re.search(r"\bceo\b", text) is None
 
 
 # ── --run unification ────────────────────────────────────────────────────

@@ -446,6 +446,8 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
     facts = _read_json(run_root / "facts.json")
     # Per-step token totals: sum worker receipts by node_id.
     step_tokens: dict[str, int] = {}
+    step_token_breakdown: dict[str, dict[str, int]] = {}
+    _BREAKDOWN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
     workers_dir = run_root / ".refactory" / "workers"
     if workers_dir.is_dir():
         for path in sorted(workers_dir.glob("*.json")):
@@ -462,6 +464,10 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
             tokens = usage.get("tokens") if usage.get("tokens") is not None else usage.get("known_tokens")
             if isinstance(tokens, (int, float)) and tokens >= 0:
                 step_tokens[node_id] = step_tokens.get(node_id, 0) + int(tokens)
+            if any(isinstance(usage.get(k), (int, float)) for k in _BREAKDOWN_KEYS):
+                prev = step_token_breakdown.get(node_id, {k: 0 for k in _BREAKDOWN_KEYS})
+                step_token_breakdown[node_id] = {
+                    k: prev[k] + int(usage.get(k, 0)) for k in _BREAKDOWN_KEYS}
     total_tokens = sum(step_tokens.values()) if step_tokens else 0
     return {
         "spine": spine.get("status"),
@@ -477,6 +483,7 @@ def _authoring(run_root: Path, spine: dict[str, Any]) -> dict[str, Any]:
         "regressed": facts.get("regressed"),
         "revision_note": facts.get("revision_note"),
         "step_tokens": step_tokens if step_tokens else None,
+        "step_token_breakdown": step_token_breakdown if step_token_breakdown else None,
         "total_tokens": total_tokens if step_tokens else None,
         "check_attempts_used": facts.get("check_attempts_used", 0),
         "review_attempts_used": facts.get("review_attempts_used", 0),
@@ -752,6 +759,31 @@ def _running(run_root: Path, console: dict[str, Any]) -> bool:
 
 # Factored to run_state to avoid circular imports (supervisor → console → supervisor).
 from refactory_dsh.run_state import is_alive as _alive
+
+
+def _started_owner(payload: Any) -> bool:
+    """Whether the payload says a new owner process was started."""
+    if not isinstance(payload, dict):
+        return False
+    owner = payload.get('owner') if isinstance(payload.get('owner'), dict) else payload
+    return isinstance(owner.get('pid'), int)
+
+
+def _follow_resumed_run(root: Path) -> None:
+    """Follow a resumed spine run on stderr until it finishes; Ctrl-C detaches."""
+    from refactory_dsh import narration
+    from refactory_dsh.run_state import spine_status, TERMINAL
+    from refactory_dsh.graph_control import OWNER_STOPPED
+
+    terminal = TERMINAL | OWNER_STOPPED
+    try:
+        with narration.follow(root):
+            while True:
+                if spine_status(root) in terminal:
+                    break
+                time.sleep(1)
+    except KeyboardInterrupt:
+        pass
 
 
 def _checkpoint_owner_pid(run_root: Path) -> int | None:
@@ -1734,6 +1766,7 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
     except json.JSONDecodeError:
         payload = {"output": text}
     from refactory_dsh.verification import UNVERIFIED_EXIT_CODE
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
 
     if module == "interactive" and code == UNVERIFIED_EXIT_CODE:
         # Done, but the independent verifier did not pass the result (C60): a finished
@@ -1742,6 +1775,9 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
                      if line.strip().startswith("refactory: done, unverified")), "")
         return {"verb": module, "exit_code": code, "ok": True, "outcome": "done, unverified",
                 "unverified": True, "unverified_note": note, "result": payload, "stderr": stderr}
+    if code == EXIT_DELIVERED_DRAFT:
+        return {"verb": module, "exit_code": code, "ok": False, "outcome": "draft",
+                "result": payload, "stderr": stderr}
     if code != 0 and not (isinstance(payload, dict) and payload.get("error")):
         # The authoring entry points report a handled refusal as its own JSON on
         # *stderr* and print nothing on stdout. Capturing stdout alone made the
@@ -2096,6 +2132,7 @@ def main(argv: list[str] | None = None) -> int:
             payload['text'] = readable.format_status(payload)
         elif args.verb == "graph-control":
             from refactory_dsh.graph_control import request
+            root = _root_for(args, project)
             try:
                 if args.action == 'amend-command':
                     fields = [(f, getattr(args, f)) for f in ('check', 'setup', 'generate') if getattr(args, f)]
@@ -2103,14 +2140,14 @@ def main(argv: list[str] | None = None) -> int:
                         raise ConsoleError('exactly one of --check, --setup, --generate is required')
                     field_name, field_value = fields[0]
                     payload = request(
-                        _root_for(args, project), 'amend-command',
+                        root, 'amend-command',
                         field=field_name, value=field_value, note=getattr(args, 'note', ''),
                         node=args.node,
                         acknowledge_failure=getattr(args, 'acknowledge_failure', False),
                     )
                 else:
                     payload = request(
-                        _root_for(args, project), args.action,
+                        root, args.action,
                         node=args.node, text=args.text, revision=args.revision,
                         acknowledge_failure=getattr(args, 'acknowledge_failure', False),
                     )
@@ -2118,6 +2155,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConsoleError(str(error)) from error
             from refactory_dsh import readable
             payload['text'] = readable.format_graph_control(payload)
+            if args.action == 'resume' and _started_owner(payload):
+                print(json.dumps(payload, indent=2, default=str))
+                _follow_resumed_run(root)
+                return 0
         elif args.verb == "artifacts":
             payload = artifacts(_root_for(args, project), contents=args.contents)
         elif args.verb == "leaderboard":
@@ -2151,6 +2192,10 @@ def main(argv: list[str] | None = None) -> int:
             payload['recorded_control'] = asked
             from refactory_dsh import readable
             payload['text'] = readable.format_steer(payload)
+            if asked == 'resume' and _started_owner(payload.get('control')):
+                print(json.dumps(payload, indent=2, default=str))
+                _follow_resumed_run(_root_for(args, project))
+                return 0
         elif args.verb == "best":
             payload = _best_payload(_root_for(args, project), keep_state=args.state)
         elif args.verb == "adopt":
@@ -2344,6 +2389,10 @@ def main(argv: list[str] | None = None) -> int:
     except ModelChoiceError as error:  # a run with no model to use (dm-258)
         print(json.dumps({"error": str(error)}), file=sys.stdout)
         return 1
+    if isinstance(payload, dict) and payload.get("outcome") == "draft":
+        print(json.dumps(payload, indent=2, default=str))
+        from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+        return EXIT_DELIVERED_DRAFT
     if isinstance(payload, dict) and payload.get("ok") is False:
         # The forwarded call failed and said why; the caller gets the reason at the top
         # level as well, because that is where every console consumer looks for it.

@@ -9,7 +9,7 @@ in whatever order it visits the nodes.
 
     parity_dsh.py --scenario DIR --owner OWNER --node-bin NODE [dsh's own arguments]
 
-A launch of the graph profile (``--profile graph run ...``, what `refactory ceo` starts) is
+A launch of the graph profile (``--profile graph run ...``, what `refactory run` starts) is
 handed to OWNER (`graph-owner.mjs`), the spine mounted as that profile mounts it, with
 ``DIR/owner-script.json`` as the person's answers. Any other launch is one completion.
 

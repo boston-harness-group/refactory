@@ -358,28 +358,6 @@ def test_an_optional_branch_says_how_it_ended_for_time(tmp_path, runtime):
     assert failed["cause"] == "failed", failed
 
 
-def test_the_qa_judge_and_overwatch_read_that_the_verifier_is_missing(tmp_path):
-    """The QA synthesis is what both judges read: it says the verifier is missing and why."""
-    from refactory_dsh.design_ops import QA_SYNTHESIS, synthesize_qa
-    from refactory_dsh.nn.executor import RunContext
-
-    (tmp_path / "reviews").mkdir()
-    (tmp_path / "reviews/verifier-missing.txt").write_text(
-        "RetriesExhausted: verifier timed out twice (after 1200s, then 2400s); its declared "
-        "retry is spent.\n")
-    ctx = RunContext(tmp_path, knobs={}, facts={"check": "pytest"}, task={})
-    synthesize_qa(ctx)
-    body = (tmp_path / QA_SYNTHESIS).read_text()
-    assert "the design-blind verifier is missing (timed out twice)" in body
-    assert "VERIFIER MISSING (timed out twice)" in body
-    assert "after 1200s, then 2400s" in body
-    # A verifier that reported is read as before, and nothing says it is missing.
-    (tmp_path / "reviews/verification.md").write_text("M1: no finding.\n")
-    synthesize_qa(ctx)
-    body = (tmp_path / QA_SYNTHESIS).read_text()
-    assert "VERIFIER MISSING" not in body and "M1: no finding." in body
-
-
 # ── limits: the node's envelope and the run's wall hold across the retry ───────────
 
 
@@ -470,7 +448,7 @@ class _Slow:
         self.seconds, self.calls = seconds, 0
         self._clock = clock
 
-    def complete(self, prompt, *, system="", workdir=None):
+    def complete(self, prompt, *, system="", workdir=None, **_kw):
         self.calls += 1
         if self._clock is not None:
             self._clock.advance(self.seconds)
@@ -665,15 +643,12 @@ def test_a_workspace_that_means_none_is_not_isolation(workspace):
              timeout_s=60, retry=RULE, workspace=workspace)
 
 
-def test_design_mode_retries_its_builder_and_verifier():
-    from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode, TIMEOUT_RETRY
+def test_design_mode_retries_its_builder():
+    from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode
 
     graph = DesignMode().build()
-    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit", "verifier", "repair_probes"]
-    assert sorted(node.id for node in graph.nodes.values() if node.outputs_only) == ["repair_probes", "verifier"]
-    assert graph.nodes["verifier"].retry == TIMEOUT_RETRY == RULE
-    # The verifier's repair of its broken probes (C50) retries as the verifier does.
-    assert graph.nodes["repair_probes"].retry == TIMEOUT_RETRY
+    assert [node.id for node in graph.nodes.values() if node.retry is not None] == ["emit"]
+    assert "verifier" not in graph.nodes
     # The builder's limit is a hard maximum (inactivity stops a stuck one sooner), and its
     # retry has the same maximum rather than twice it. Its timeout retry keeps the
     # workspace, so the second session continues from the first one's edits.

@@ -63,7 +63,7 @@ _README = """\
 A tool over a Python repository.
 
 ## Usage
-Run `refactory ceo {name}/tool --knob repo=<folder>`.
+Run `refactory run {name}/tool --knob repo=<folder>`.
 
 ## Outputs
 A verdict JSON, and for a change the run folder's `result/changes.patch`.

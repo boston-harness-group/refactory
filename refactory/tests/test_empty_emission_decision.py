@@ -1,7 +1,7 @@
-"""Tests for the empty-emission classifier and its integration with design and fast mode.
+"""Tests for the empty-emission classifier and its integration with design mode.
 
-The classifier lives in ``failfast.classify_empty_emission``; the adapters are
-``design_ops._refused_verdict`` (design mode) and ``fast_ops.gate_emit`` (fast mode).
+The classifier lives in ``failfast.classify_empty_emission``; the adapter is
+``design_ops._refused_verdict`` (design mode).
 """
 
 from __future__ import annotations
@@ -355,100 +355,6 @@ def test_design_case3_stuck_raises_buildloopstop(tmp_path, monkeypatch):
     with pytest.raises(BuildLoopStop) as exc_info:
         design_ops._refused_verdict(ctx)
     assert "tests/test_stuck.py::test_loop" in str(exc_info.value)
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Integration tests for gate_emit (fast mode)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-def test_fast_case1_proceeds(tmp_path, monkeypatch):
-    """Case 1 in fast mode: passing check + matching commit → proceed."""
-    monkeypatch.setattr(repo_change, "refused", lambda ctx: "edit text not found")
-
-    ctx = nn.RunContext(tmp_path, facts={
-        "check": "python tool.py",
-        "commit": "abc123",
-    }, knobs={})
-    ctx._declared = ("fast-report.json", "repair.txt")
-    ctx._declared_facts = ("repair_feedback", "repairs_used", "empty_emission_fingerprint")
-    ctx.enforce_writes = False
-
-    ctx.write_json("check-record.json", {"status": "pass", "commit": "abc123", "runners": []})
-
-    from refactory_dsh import fast_ops
-    result = fast_ops.gate_emit(ctx)
-    assert str(result) == "proceed"
-
-
-def test_fast_case2_reloops_with_specifics(tmp_path, monkeypatch):
-    """Case 2 in fast mode: failing check → reloop with specific test IDs."""
-    monkeypatch.setattr(repo_change, "refused", lambda ctx: "edit text not found")
-
-    ctx = nn.RunContext(tmp_path, facts={
-        "check": "python tool.py",
-        "commit": "abc",
-    }, knobs={})
-    ctx._declared = ("fast-report.json", "repair.txt")
-    ctx._declared_facts = ("repair_feedback", "repairs_used", "empty_emission_fingerprint")
-    ctx.enforce_writes = False
-
-    ctx.write_json("check-record.json", {
-        "status": "fail",
-        "runners": [{"failures": [
-            {"test_id": "tests/test_q.py::test_w", "assertion": "> assert 0"},
-        ]}],
-    })
-
-    from refactory_dsh import fast_ops
-    result = fast_ops.gate_emit(ctx)
-    assert isinstance(result, Verdict)
-    assert str(result) == "reloop"
-    assert "tests/test_q.py::test_w" in result.reason
-
-
-def test_fast_case3_stuck_stops(tmp_path, monkeypatch):
-    """Case 3 in fast mode: two consecutive empty emissions → BuildLoopStop.
-
-    Simulates the production flow: the first empty emission fires Case 2
-    (recording the fingerprint), then the second fires Case 3.  The refusal
-    string must indicate a genuine no-change emission for fingerprint tracking.
-    """
-    monkeypatch.setattr(repo_change, "refused",
-                        lambda ctx: "the emission changed nothing: every file and edit in it is already in the last attempt")
-
-    check_record = {
-        "status": "fail",
-        "runners": [{"failures": [
-            {"test_id": "tests/test_fast_stuck.py::test_z", "assertion": "> assert False"},
-        ]}],
-    }
-
-    ctx = nn.RunContext(tmp_path, facts={
-        "check": "python tool.py",
-        "commit": "abc",
-        "consecutive_refusals": 0,
-    }, knobs={})
-    ctx._declared = ("fast-report.json", "repair.txt")
-    ctx._declared_facts = ("repair_feedback", "repairs_used", "empty_emission_fingerprint")
-    ctx.enforce_writes = False
-
-    ctx.write_json("check-record.json", check_record)
-
-    from refactory_dsh import fast_ops
-
-    # First empty emission → Case 2 (specific_failure).
-    result1 = fast_ops.gate_emit(ctx)
-    assert str(result1) == "reloop", "first empty emission must be Case 2"
-    assert ctx.facts.get("empty_emission_fingerprint") is not None
-
-    # Simulate the consecutive_refusals counter that _count_refusal manages.
-    ctx.set_fact("consecutive_refusals", 1)
-
-    # Second empty emission with same check-record → Case 3 (stuck).
-    with pytest.raises(BuildLoopStop) as exc_info:
-        fast_ops.gate_emit(ctx)
-    assert "tests/test_fast_stuck.py::test_z" in str(exc_info.value)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

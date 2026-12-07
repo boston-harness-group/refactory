@@ -5,10 +5,13 @@ import os
 import signal
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-# DSH's own root-disposal deadline is five seconds.
+# Inactivity grace: how long (seconds) the shutdown waits with no process
+# activity before killing it.  Activity is measured through /proc/<pid>/stat
+# CPU counters (Linux) with a wall-clock fallback on other platforms.
 SHUTDOWN_GRACE_S = 10
 
 
@@ -89,33 +92,58 @@ def _termination_as_exit() -> Iterator[None]:
             signal.signal(signal.SIGTERM, previous)
 
 
+def _process_cpu(pid: int) -> int | None:
+    """Sum of user+system CPU ticks from /proc, or None when unavailable."""
+    try:
+        with open(f'/proc/{pid}/stat') as fh:
+            fields = fh.read().split()
+            return int(fields[13]) + int(fields[14])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def shutdown(proc: subprocess.Popen, *, label: str = 'model runtime') -> None:
     """Request runtime-owned disposal; a forced exit reports unconfirmed cleanup.
 
     Only this direct process is signalled. The selected runtime owns its managed
     tool processes. No PID discovery or unrelated process groups are involved.
+
+    The grace period is *inactivity-based*: the process is killed after
+    ``SHUTDOWN_GRACE_S`` of zero CPU activity (measured via ``/proc``), not
+    after a fixed wall-clock timeout. On platforms without ``/proc`` the
+    grace degrades to wall-clock.
     """
     try:
         proc.terminate()
     except ProcessLookupError:
         pass
-    try:
-        proc.communicate(timeout=SHUTDOWN_GRACE_S)
-    except subprocess.TimeoutExpired as exc:
-        proc.kill()
-        # Escaped descendants may retain pipes; never wait on them indefinitely.
+    prev_cpu = _process_cpu(proc.pid)
+    last_activity = time.monotonic()
+    while True:
         try:
-            proc.communicate(timeout=1)
-        except subprocess.TimeoutExpired:
-            if proc.stdout is not None:
-                proc.stdout.close()
-            if proc.stderr is not None:
-                proc.stderr.close()
             proc.wait(timeout=1)
-        raise RuntimeError(
-            f'{label} did not finish shutdown within {SHUTDOWN_GRACE_S}s; '
-            'forced exit; child cleanup unconfirmed; not retried'
-        ) from exc
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        cur_cpu = _process_cpu(proc.pid)
+        if cur_cpu is not None and prev_cpu is not None and cur_cpu != prev_cpu:
+            last_activity = time.monotonic()
+            prev_cpu = cur_cpu
+        if time.monotonic() - last_activity >= SHUTDOWN_GRACE_S:
+            break
+    proc.kill()
+    try:
+        proc.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        proc.wait(timeout=1)
+    raise RuntimeError(
+        f'{label} did not finish shutdown within {SHUTDOWN_GRACE_S}s of '
+        'inactivity; forced exit; child cleanup unconfirmed; not retried'
+    )
 
 
 #: Grace period before ending a process whose stop condition holds.
@@ -198,7 +226,10 @@ def _communicate_with_stop(proc: subprocess.Popen, *, timeout: float | None,
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                shutdown(proc, label=label)
+                try:
+                    shutdown(proc, label=label)
+                except RuntimeError:
+                    pass
             break
         try:
             proc.wait(timeout=min(poll_interval, (deadline - _time.monotonic()) if deadline else poll_interval))

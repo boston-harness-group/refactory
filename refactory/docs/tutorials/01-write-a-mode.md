@@ -187,7 +187,7 @@ for op in edits.catalogue():
 
 A mode whose agent writes code should not write into the person's checkout, and
 should not wire its own git handling either. `refactory_dsh.repo_change` holds the
-steps design and design_fast use, and any mode can attach them:
+steps design uses, and any mode can attach them:
 
 | Step | What it gives the run |
 |---|---|

@@ -129,7 +129,7 @@ def test_pr_body_has_summary_and_verification_and_no_original_request(tmp_path):
     assert "First paragraph of the design." in body
     assert "## Verification" in body
     assert "python tool.py" in body
-    assert "the code review, independent verification and QA" in body
+    assert "the code review and QA" in body
     assert "`tests/test_env.py::test_needs_profile`" in body
     assert "## Changes\n\n- tool.py\n" in body
     # The short description (2026-10-26): the brief is not repeated under its own heading.
@@ -426,8 +426,7 @@ def test_b24ar_backticked_markers_produce_site_what_changed(tmp_path):
     # Open-bracket guard: marker inside an open [left ...] is skipped
     ("file.py:10 [left: mentions [changed] here] — reason", "left", ""),
     # Both guards: inside [left:] and after a quote
-    ('file.py:10 [left: the old code used "[changed]" markers]', "left", ""),
-])
+    ('file.py:10 [left: the old code used "[changed]" markers]', "left", "")])
 def test_marker_form_recognised(form, expected_status, expected_desc):
     """Every unambiguous marker form is recognised by the parser."""
     from refactory_dsh import design_contract
@@ -709,8 +708,7 @@ def test_build_what_changed_with_real_design():
         "refactory/refactory_dsh/delivery.py",
         "refactory/refactory_dsh/design.py",
         "refactory/refactory_dsh/nn/knob.py",
-        "refactory/tests/test_delivery.py",
-    ]
+        "refactory/tests/test_delivery.py"]
 
     items, mismatches = design_contract.build_what_changed(parsed, diff_files)
 
@@ -744,8 +742,7 @@ def test_build_what_changed_with_real_design():
     ("# Design: Fork-branch redo reopens join and downstream",
      "b15a_fork_redo", "b15a_fork_redo"),
     ("# Design: Generalize set-aside to every declared output on re-dispatch",
-     "b16a_set_aside", "b16a_set_aside"),
-])
+     "b16a_set_aside", "b16a_set_aside")])
 def test_pre_contract_design_title_is_not_the_run_name(heading, run_name, expected_not_equal):
     design_text = f"{heading}\n\n## Problem\n\nThe current implementation has a bug that causes incorrect results.\n"
     ctx = _TitleCtx(
@@ -1364,25 +1361,25 @@ def test_a_run_approved_up_front_says_how_it_will_be_delivered_before_it_starts(
                                                                                 capsys):
     seen = _launched(monkeypatch)
     run = tmp_path / "run"
-    assert cli.main(["ceo", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run),
+    assert cli.main(["run", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run),
                      "--approve", "gate_strategy=proceed", "--headless"]) == 0
     said = f"refactory: delivery — once the reviews pass, this run creates the private GitHub repository {LOGIN}/{NAME}"
     assert said in capsys.readouterr().err and seen
     assert json.loads((run / delivery.SHOWN).read_text())["action"] == "create"
     # The same mode named directly, with a knob given last winning as it does in the run.
-    assert cli.main(["ceo", "default_pack/design", "--knob", "name=first", "--knob", f"name={NAME}",
+    assert cli.main(["run", "default_pack/design", "--knob", "name=first", "--knob", f"name={NAME}",
                      "--knob", "brief=a tool", "--knob", "check=true", "--workdir", str(tmp_path / "named"),
                      "--approve", "gate_strategy=proceed", "--headless"]) == 0
     assert said in capsys.readouterr().err
     # A gate that will be asked shows delivery.md instead, and an earlier announcement goes.
-    assert cli.main(["ceo", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run), "--headless"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--name", NAME, "--workdir", str(run), "--headless"]) == 0
     assert "refactory: delivery" not in capsys.readouterr().err and not (run / delivery.SHOWN).exists()
 
 
 def test_the_command_line_hands_the_delivery_flags_to_the_run_as_knobs(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-pr", "--refine", "acme/app#3", "--review-comments"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--no-pr", "--refine", "acme/app#3", "--review-comments"]) == 0
     knobs = [seen[-1][i + 1] for i, arg in enumerate(seen[-1]) if arg == "--knob"]
     assert {"pr=0", "refine=acme/app#3", "review_comments=1"} <= set(knobs)
 
@@ -1391,7 +1388,7 @@ def test_the_refine_design_flag_is_gone(capsys):
     """A refine always designs straight from the pull request: `--refine-design` (and
     its `full` value, the whole design phase) no longer exists."""
     with pytest.raises(SystemExit):
-        cli.main(["ceo", "a tool", "--check", "true", "--refine", "acme/app#3",
+        cli.main(["run", "a tool", "--check", "true", "--refine", "acme/app#3",
                   "--refine-design", "full"])
     assert "--refine-design" in capsys.readouterr().err
     assert "refine_design" not in DesignMode().state_dict()["knobs"]
@@ -1430,15 +1427,12 @@ def test_a_run_approved_up_front_does_only_what_it_announced(github, tmp_path, c
 
 
 def test_the_command_line_refuses_delivery_flags_that_cannot_apply(capsys):
-    assert cli.main(["ceo", "a tool", "--check", "true", "--refine", "acme/app#3", "--base", "main"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--review-comments"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--no-pr"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--refine", "acme/app#3"]) == 2
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree", "--refine", "acme/app#3"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--refine", "acme/app#3", "--base", "main"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--review-comments"]) == 2
+    assert cli.main(["run", "a tool", "--check", "true", "--no-worktree", "--refine", "acme/app#3"]) == 2
     err = capsys.readouterr().err
     assert "takes no --base" in err and "goes with --refine" in err
-    assert "does not take --no-pr" in err and "--no-worktree cannot take --refine" in err
-    assert "--mode design_fast does not take --refine" in err
+    assert "--no-worktree cannot take --refine" in err
 
 
 def test_the_console_design_verb_forwards_how_the_run_is_delivered(monkeypatch):
@@ -1497,12 +1491,6 @@ def test_a_later_report_of_the_same_run_keeps_its_pull_request_in_the_registry(t
     projects.record_run(repo, run=tmp_path / "run", branch="refactory/run-0123456789ab", base="b", status="succeeded")
     [entry] = projects.load()["projects"]
     assert entry["runs"][-1]["pull_request"] == "https://github.com/a/b/pull/1"
-
-
-def test_design_fast_takes_none_of_delivery_s_knobs():
-    from refactory_dsh.fast import DesignFastMode
-
-    assert not {"pr", "repo_owner", "repo_visibility", "refine", "review_comments"} & set(DesignFastMode.declare())
 
 
 def test_a_cli_run_ends_by_naming_its_pull_request(tmp_path):
@@ -1885,11 +1873,11 @@ def test_finish_commands_work_with_special_characters_in_title(github, tmp_path)
         "\n## Anti-patterns to avoid\n\n"
         "- PIT-001: addressed at `tool.py:1`\n"
     )
-    answers = [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    answers = [RESEARCH_ANSWER, "one plan",
                tricky_design,
                tricky_design,
                render({"tool.py": "print('built')\n"}),
-               *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+               *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
     model = FakeModel(answers)
     result = _mode(pr=False).run(
         run, model=model, verdicts={"gate_strategy": "proceed"},
@@ -2057,7 +2045,7 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
     slug = "acme/corrections"
     _published(github, slug, repo)
 
-    # The design_doc agent will produce a design mentioning "polling loop".
+    # The design agent will produce a design mentioning "polling loop".
     design_with_polling = (
         "# Use a polling loop to check for updates\n\n"
         "## Summary\n\nUse a polling loop to check for updates periodically.\n\n"
@@ -2120,15 +2108,14 @@ def test_gate_correction_updates_pr_text(github, tmp_path, monkeypatch):
     # Build model answers: pick_corrections (gate) extracts the gate correction
     # from the ledger, then apply_corrections (agent) rewrites design.md.
     answers = [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
-        design_with_polling,   # design_doc writes design.md with "polling loop"
+        RESEARCH_ANSWER, "one plan",
+        design_with_polling,   # design writes design.md with "polling loop"
         # pick_corrections is a gate — no model answer needed
         corrected_design,      # apply_corrections rewrites design.md to "websockets"
         render({"tool.py": "print('built')\n"}),  # emit
         *REVIEW_ANSWERS[:2],
-        VERIFICATION_ANSWER,
-        REVIEW_ANSWERS[2],
-    ]
+
+        REVIEW_ANSWERS[2]]
 
     model = FakeModel(answers)
     # The constraint is about the design, so the audit cites the corrected
@@ -2203,12 +2190,11 @@ def test_gate_corrections_on_a_design_without_a_summary_reach_the_pr(github, tmp
     ledger.verdict("gate_strategy", "proceed", approval=True)
     ledger.note("constraint", "use websockets instead of a polling loop")
     model = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
-        polling,      # design_doc
+        RESEARCH_ANSWER, "one plan",
+        polling,      # design
         websockets,   # apply_corrections
         render({"tool.py": "print('built')\n"}),
-        *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2],
-    ])
+        *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     model._siteless_clause = {"kind": "design", "heading": "Changes"}
     result = DesignMode().run(
         run, model=model, verdicts={"gate_strategy": "proceed"},

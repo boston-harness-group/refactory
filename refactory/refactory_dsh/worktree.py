@@ -1739,7 +1739,7 @@ def _installs(found: Worktree) -> list[list[str]]:
         frozen = "package.json" not in changed and any(
             (path / name).is_file() for name in ("pnpm-lock.yaml", "yarn.lock", "package-lock.json"))
         commands.append({
-            "pnpm": ["pnpm", "install", "--frozen-lockfile" if frozen else "--no-frozen-lockfile"],
+            "pnpm": ["pnpm", "install", *(["--frozen-lockfile", "--prefer-offline"] if frozen else ["--no-frozen-lockfile"])],
             "npm": ["npm", "ci"] if frozen else ["npm", "install"],
             "yarn": ["yarn", "install", *(["--frozen-lockfile"] if frozen else [])],
         }[manager])

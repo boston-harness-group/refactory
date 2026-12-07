@@ -103,7 +103,7 @@ describe('graph command-line provider', () => {
   })
 
   it('is a one-shot run unless --chat asks for a conversation', () => {
-    // The flag is how `ceo` asks for the live session; its absence is the run
+    // The flag is how `run` asks for the live session; its absence is the run
     // scripts and CI have always had, so the default must say so rather than
     // reading as "chat was not mentioned".
     const dir = graphs('probe')

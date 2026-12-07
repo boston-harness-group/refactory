@@ -26,6 +26,8 @@ def _git(cwd: Path, *args: str) -> str:
 def _repo(path: Path) -> Path:
     path.mkdir(parents=True)
     _git(path, "init", "-q", "-b", "main")
+    _git(path, "config", "gc.auto", "0")
+    _git(path, "config", "maintenance.auto", "false")
     (path / "money.py").write_text("def split(total, n):\n    return total / n\n")
     _git(path, "add", "-A")
     _git(path, "commit", "-q", "-m", "first")

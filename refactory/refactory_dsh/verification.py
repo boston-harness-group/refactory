@@ -6,7 +6,7 @@ runnable counterexample or a cited file:line. For a change to an existing reposi
 the code reviewers already apply M2, M3, M11 and M12 to every changed function
 (`REPO_CHANGE_REVIEW_INSTRUCTIONS`), so there the verifier applies only the ones no
 reviewer does (M1, M2, M13, M15) within its bound (`DESIGN_VERIFIER_TIMEOUT_S` in
-design mode, `VERIFIER_TIMEOUT_S` in design_fast); for a new artifact, and in fix_pack,
+design mode, `VERIFIER_TIMEOUT_S` otherwise); for a new artifact, and in fix_pack,
 which has no reviewers, it applies all of them. In the review fork it is an optional
 branch: a verifier that fails, or in design mode runs out of time twice (its declared
 retry, `design.TIMEOUT_RETRY`), is missing, and its findings never get a builder round
@@ -40,7 +40,6 @@ VERIFIER_TIMEOUT_S = 600
 #: of 73 on changes of 100 lines or more; 7 of 8 such sessions on 2026-10-27). A session
 #: that still runs out is retried once with twice the limit (`design.TIMEOUT_RETRY`), so
 #: the verifier is missing only after 3,600 s in all.
-#: design_fast keeps `VERIFIER_TIMEOUT_S`, and no retry.
 DESIGN_VERIFIER_TIMEOUT_S = 1200
 
 _METHODS_HEADER = """
@@ -193,11 +192,11 @@ existing repository test (pytest on an existing test id, or importing and callin
 function): it makes its own check. Each PROBED line in reviews/verification.md names its
 probe file (`reviews/probes/<file>`). {{stub_warning}}After you finish, the runtime reruns every probe
 file on this attempt in a fresh checkout (""" + str(PROBE_TIMEOUT_S) + """ s each,
-""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a blocking defect, and a
+""" + str(PROBES_TOTAL_S) + """ s in all): a probe that fails on the product is a finding the judge weighs, and a
 PROBED line whose file is missing or only calls an existing test is UNVERIFIED.
 
 Each probe states the exact command you ran and its output. If a probe fails
-for an environment reason (import path, missing test helper such as loop_ops), fix
+for an environment reason (import path, missing test helper), fix
 the environment (e.g. set PYTHONPATH to the repo's test helpers) and rerun the same
 probe; never substitute a weaker probe. A failing probe is a
 defect finding. Stay within the time budget above; list every class you did not
@@ -207,10 +206,8 @@ probe as **UNCHECKED** with the requirement it belongs to.
 
 Every probe must call the changed entry points (the functions listed in
 changed-functions.json and named in the diff) by importing them from the
-workspace — never re-implement or copy their logic into the probe.  Where the
-change affects how a mode runs, at least one probe drives a real mode graph
-(design, design_fast or the pack mode it touches) through the real op or node,
-not a hand-built toy graph.  A non-regression probe (one that checks preserved
+workspace — never re-implement or copy their logic into the probe.
+{{probe_import_extra}}A non-regression probe (one that checks preserved
 behaviour) must declare `non-regression` or `preserved behaviour` in its
 first-line comment.
 
@@ -294,8 +291,7 @@ def _design_verifier_prompt(methods: str) -> str:
     )
 
 
-#: The review fork's verifier without hunk-revert (for design_fast, which has no
-#: workspace clone, no retry, and a shorter timeout).
+#: The review fork's verifier without hunk-revert.
 VERIFIER_PROMPT = _verifier_prompt("{{verification_methods}}")
 #: Design mode's verifier with the hunk-revert method.  Requires a workspace clone,
 #: ``DESIGN_VERIFIER_TIMEOUT_S`` and a retry; ``design.py`` uses this one.
@@ -459,8 +455,7 @@ def wire_verification(graph: Any, *, check_node: str, proceed_target: str,
                       evaluator: str = "", output_kind: str = "", success_condition: str = "") -> None:
     """Add verifier and gate_verification nodes for custom wiring (fix_pack).
 
-    Full-mode and fast-mode graphs add the verifier directly to the review fork;
-    only the custom form (``check_node`` and ``proceed_target`` required) remains::
+    The custom form (``check_node`` and ``proceed_target`` required)::
 
       check_node →(proceed) [verification_inputs →] verifier → gate_verification →(proceed) proceed_target
 

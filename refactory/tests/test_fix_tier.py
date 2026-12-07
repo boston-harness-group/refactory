@@ -81,6 +81,7 @@ def test_the_narrow_facts_give_each_reviewer_only_its_own_items():
     assert "fix_for_health_checker" not in facts  # C62: merged into the code reviewer
     assert all(line.startswith("- ") for line in facts["fix_items"].splitlines())
     assert set(facts) < set(fix_tier.cleared()) and not any(fix_tier.cleared().values())
+    assert fix_tier.cleared(resume=True)["resume_session_of"] == fix_tier.BUILDER
     assert set(fix_tier.cleared()) - set(facts) == {"prior_follow_ups"}
 
 

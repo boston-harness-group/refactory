@@ -509,7 +509,7 @@ def test_the_judge_uses_the_optimizers_route(tmp_path):
             routed.append(f"{node}/{role}")
             return self
 
-        def complete(self, prompt, *, system="", workdir=None):
+        def complete(self, prompt, *, system="", workdir=None, **_kw):
             return json.dumps(CLEAN)
 
     class Budget:
@@ -767,7 +767,7 @@ def test_without_a_budget_the_judge_uses_the_runs_own_optimizer_route(tmp_path):
             routed.append(f"{node}/{role}")
             return self
 
-        def complete(self, prompt, *, system="", workdir=None):
+        def complete(self, prompt, *, system="", workdir=None, **_kw):
             return json.dumps(CLEAN)
 
     with _patch_mode(LevelProbe):

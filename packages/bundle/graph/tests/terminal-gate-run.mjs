@@ -1,5 +1,5 @@
 /**
- * One `refactory ceo` terminal, in a process of its own, for terminal-gate.spec.ts (dm-255).
+ * One `refactory run` terminal, in a process of its own, for terminal-gate.spec.ts (dm-255).
  *
  * Boots the graph profile the way dsh does — DSH's own `boot()` over the profile's bundle
  * layers, user layer and an overlay — with only `graph-runner` (the row that would start the

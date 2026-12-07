@@ -1,11 +1,11 @@
 """The full check runs beside the reviews, not before them.
 
 Every attempt — first or fix-up — runs only the tests the change touches in
-`prepare_check` (the self-check path). The full check runs beside the three reviews,
-the verifier and the early asks judge in fork_qa. `gate_check` composes one send-back
-from check failures and early-asks findings without spending an attempt; a failing check
-skips the QA judge and overwatch by graph topology. Each test drives the real graph on
-the walker, or each node in its own process as the spine runs it.
+`prepare_check` (the self-check path). The full check runs beside the reviews
+in fork_qa. `gate_check` composes one send-back from check failures and early-asks
+findings without spending an attempt; a failing check skips the QA judge and overwatch
+by graph topology. Each test drives the real graph on the walker, or each node in its
+own process as the spine runs it.
 """
 
 from __future__ import annotations
@@ -1019,8 +1019,8 @@ def test_the_reviewers_and_the_qa_judge_see_the_tests_the_builder_says_it_update
     assert "must-fix" not in synthesis and "BLOCKING" not in synthesis
     assert "`kind` `test`" in synthesis
     [judge] = [prompt for prompt in model.prompts if "You are the judge." in prompt]
-    assert "A test that was updated to pass after failing" in judge
-    weakened = judge.split("A test that was updated to pass after failing", 1)[1].split("\n\n", 1)[0]
+    assert "A weakened existing test" in judge
+    weakened = judge.split("A weakened existing test", 1)[1].split("\n\n", 1)[0]
     assert "must-fix" not in weakened and "BLOCKING" not in weakened
     assert judges.blocks({"kind": "test", "severity": "high", "breaks": "correction"}) is False
     # The emit prompt asks for the line, in the completion message the builder already gives.

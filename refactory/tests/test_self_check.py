@@ -25,12 +25,11 @@ import self_check_fakes
 from refactory_dsh import design_ops, failfast, lowering, repo_change, test_selection, worktree
 from refactory_dsh.check_digest import build_probe_command
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.invocations import CHECK_PREP, SELF_CHECK_RECORD
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.run import main as node_main
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-                           RESEARCH_ANSWER, REVIEW_ANSWERS, VERIFICATION_ANSWER, FakeModel,
+                           RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel,
                            git, git_repo, render)
 
 NAME = "selfcheck_tool"
@@ -88,9 +87,9 @@ PINNED = {
 
 
 def _answers(*emits: str) -> list[str]:
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, *emits,
-            *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]]
+            *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
 
 
 def _mode(**knobs) -> DesignMode:
@@ -674,47 +673,6 @@ def test_an_amendment_that_died_before_its_record_is_dropped(tmp_path):
     assert _commits(run) == [f"{NAME}: attempt 1"]
 
 
-# ── design_fast and the sequential check keep the dm-128 pre-pass ─────────────
-
-
-def test_design_fast_and_the_sequential_check_keep_the_dm128_prepass(tmp_path, monkeypatch):
-    """design_fast's focused_check and check_artifact pass no selection, so they run the
-    last check's failures only, from round 2, as before; neither writes a self-check. The
-    spy on the prepass is `self_check_fakes.record_prepass`, which reaches the op child the
-    walker runs focused_check in (`child_patches`)."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
-    monkeypatch.setenv(self_check_fakes.STATE_ENV, str(tmp_path / "spy.json"))
-    child_patches.for_test(monkeypatch).setattr(failfast, "targeted_prepass", self_check_fakes.record_prepass)
-    plan = "Change only the requested file and review the required check result."
-    qa = json.dumps({"status": "pass", "checks": [{"name": "behaviour", "command": "inspection",
-                                                   "status": "pass", "evidence": "it holds"}],
-                     "findings": [], "not_run": []})
-    bad = "===FILE: answer.py===\nassert False, 'test_bar'\n"
-    good = "===FILE: answer.py===\nassert True\n"
-    fast = DesignFastMode()
-    state = fast.state_dict()
-    state["knobs"]["repair_attempts"]["value"] = 2
-    fast.load_state_dict(state)
-    assert "self_check_fixups" not in state["knobs"] and "self_check_timeout_s" not in state["knobs"]
-    fast.run(tmp_path / "fast", model=FakeModel([plan, bad, good, qa, VERIFICATION_ANSWER]),
-             task={"name": "fast_tool", "brief": "assert true", "check": f"{sys.executable} answer.py"})
-    calls = self_check_fakes.prepass_calls()
-    assert calls and all("selection" not in kw for _, kw in calls)
-    # Round 1 has no last failure to rerun; round 2 reruns round 1's.
-    statuses = [status for status, _ in calls]
-    assert statuses[0] != "fail" and statuses[1] == "fail"
-    assert not (tmp_path / "fast" / SELF_CHECK_RECORD).exists()
-
-    (tmp_path / "spy.prepass.jsonl").unlink()
-    repo = _target(tmp_path / "repo", PINNED)
-    run = _spine_run(repo, tmp_path, monkeypatch, "abcdef500010")
-    _emit(run, render({"tool.py": "VERSION = 2\n"}), monkeypatch)
-    _node(run, f"{design_ops.__name__}:check_artifact", "check", "op", monkeypatch)
-    calls = self_check_fakes.prepass_calls()
-    assert calls and all("selection" not in kw for _, kw in calls)
-    assert not (run / SELF_CHECK_RECORD).exists()
-
-
 # ── review of #502: an undone attempt, collection errors, the cut's order ─────
 
 
@@ -991,8 +949,7 @@ def test_costs_from_record_does_not_split_by_size_and_handles_timed_out(tmp_path
                                 "s": 10.0, "counted": True,
                                 "durations": [
                                     {"test_id": "tests/test_big.py::test_big", "seconds": 8.0},
-                                    {"test_id": "tests/test_small.py::test_small", "seconds": 2.0},
-                                ]}]}]
+                                    {"test_id": "tests/test_small.py::test_small", "seconds": 2.0}]}]}]
     costs_a = test_selection.costs_from_record(entries_a, repo)
     assert costs_a["tests/test_big.py"] == 8.0
     assert costs_a["tests/test_small.py"] == 2.0
@@ -1010,8 +967,7 @@ def test_costs_from_record_does_not_split_by_size_and_handles_timed_out(tmp_path
                                {"tests": ["tests/test_big.py"], "s": 5.0,
                                 "counted": True,
                                 "durations": [
-                                    {"test_id": "tests/test_big.py::test_big", "seconds": 5.0},
-                                ]}]}]
+                                    {"test_id": "tests/test_big.py::test_big", "seconds": 5.0}]}]}]
     costs_c = test_selection.costs_from_record(entries_c, repo)
     assert costs_c["tests/test_big.py"] == 5.0
 
@@ -1116,8 +1072,7 @@ def test_N10_timings_from_earlier_self_checks_flow_to_selection_ordering(tmp_pat
          "s": 10.1, "counted": True,
          "durations": [
              {"test_id": "tests/test_fast.py::test_fast", "seconds": 0.1},
-             {"test_id": "tests/test_slow.py::test_slow", "seconds": 10.0},
-         ]}
+             {"test_id": "tests/test_slow.py::test_slow", "seconds": 10.0}]}
     ]
     record_path.write_text(json.dumps(modified) + "\n")
     # Second emission: the selection should use the synthetic timings.
@@ -1258,42 +1213,59 @@ def test_a_chunk_that_ran_only_some_ids_of_a_file_is_a_lower_bound_for_it(tmp_pa
 
 def test_the_full_check_still_runs_and_binds_after_a_self_check_cut_at_the_limit(
         tmp_path, monkeypatch):
-    """A fix-up's self-check is stopped by its limit before the failing test: it says
-    nothing, and the whole check beside the reviews runs for real and still finds the
-    failure and sends the attempt back. Nothing a fix-up's partial run found is kept for
-    the whole check to reuse, so it stays binding. The first self-check's whole check and
-    the chunks are `_Chunks`' answers; the whole check beside the reviews is real."""
-    _Chunks(monkeypatch, emissions=[{"tests/test_z_pin.py::test_z"}, set(), set()],
+    """A self-check cut by the time limit: its slow test times out, so it is
+    inconclusive. The full check beside the reviews runs and finds the failure.
+    The second emission fixes test_z but breaks test_a; the self-check catches
+    test_a (not slow) and sends it back as a fixup. The third emission fixes
+    everything.
+
+    Only the slow file is slow: the fast file's pass in the self-check is real
+    and ``_mergeable_passes`` correctly deselects it from the full check."""
+    _Chunks(monkeypatch,
+            emissions=[{"tests/test_z_pin.py::test_z"},
+                       {"tests/test_a.py::test_a"},
+                       set()],
             slow={"tests/test_z_pin.py"})
     repo = _target(tmp_path / "repo", {
         "tool.py": "VERSION = 1\n",
-        "tests/test_a_slow.py": "import tool\n\n\ndef test_a():\n    assert tool\n",
+        "tests/test_a.py": "import tool\n\n\ndef test_a():\n    assert tool\n",
         "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 1\n",
     })
-    # The fix-up changes tool.py again and leaves the pinned test broken.
-    still_broken = render({"tool.py": "VERSION = 3\n"})
-    fixed = render({"tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 3\n"})
+    still_broken = render({
+        "tool.py": "VERSION = 3\n",
+        "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 3\n",
+        "tests/test_a.py": "import tool\n\n\ndef test_a():\n    assert tool.NAME\n",
+    })
+    fixed = render({"tool.py": "VERSION = 3\nNAME = 'tool'\n"})
     model = FakeModel(_answers(BREAKS, still_broken, fixed))
     run = tmp_path / "run"
     result = _design(run, model, repo, _mode(self_check_timeout_s=10, check_timeout_s=60, fix_rounds=10))
     assert result.exit_ok, result.error
     records = _records(run)
-    # The first attempt now runs in chunks (like a fix-up): the slow file gets cut.
-    # The self-check is inconclusive, so it proceeds to fork_qa where the full check
-    # finds the failure and sends back.
+    # Round 1: test_z slow → inconclusive → full check → send back.
     assert records[0]["outcome"] == "inconclusive"
-    # The full check beside the reviews found the failure and sent back; the run
-    # needed three attempts to succeed.  The self-check records are all
-    # inconclusive (the slow file is always cut), but the run exits ok because
-    # the third emission fixes the pinned test.  Three emissions prove the full
-    # path: inconclusive self-check → fork_qa full check finds failure → send-back
-    # → builder retries → eventual success.
-    assert len(records) == 3, f"expected 3 self-check records, got {len(records)}: {[r['outcome'] for r in records]}"
-    for i, rec in enumerate(records):
-        assert rec["outcome"] == "inconclusive", (
-            f"record {i} should be inconclusive (slow test always cut), got {rec['outcome']}")
-    assert len([p for p in model.prompts if _is_emit(p)]) == 3, (
-        "the run needed 3 emissions: inconclusive self-check → full check failure → send-back, twice, then success")
+    # Round 2: test_a caught by self-check (not slow) → fixup.
+    assert records[1]["outcome"] == "fixup"
+    assert len([p for p in model.prompts if _is_emit(p)]) == 3
+
+
+def test_no_progress_draft_after_identical_failure_rounds(tmp_path, monkeypatch):
+    """When two rounds produce the same failing test, repair_budget sees no progress
+    and the run delivers a draft."""
+    _Chunks(monkeypatch,
+            emissions=[{"tests/test_z_pin.py::test_z"},
+                       {"tests/test_z_pin.py::test_z"}],
+            slow={"tests/test_z_pin.py"})
+    repo = _target(tmp_path / "repo", {
+        "tool.py": "VERSION = 1\n",
+        "tests/test_z_pin.py": "import tool\n\n\ndef test_z():\n    assert tool.VERSION == 1\n",
+    })
+    still_broken = render({"tool.py": "VERSION = 3\n"})
+    model = FakeModel(_answers(BREAKS, still_broken))
+    run = tmp_path / "run"
+    result = _design(run, model, repo, _mode(self_check_timeout_s=10, check_timeout_s=60, fix_rounds=10))
+    assert result.facts.get("draft_delivery"), (
+        "expected no-progress draft after two identical-failure rounds")
 
 
 def _base_runs(monkeypatch, result=None, limits=None):
@@ -1539,8 +1511,7 @@ def _synthetic(root: Path) -> Path:
         test("leaf", "from pkg import core, engine, leaf"),
         test("leaf_and_feature", "from pkg import engine, feature, leaf", 100),
         test("gone", "from pkg.gone import Z"),
-        test("helped", "import helpers"),
-    ])
+        test("helped", "import helpers")])
     files.update({
         "pkg/__init__.py": "", "pkg/engine.py": "X = 1\n", "pkg/core.py": "C = 1\n",
         "pkg/feature.py": "F = 1\n", "pkg/leaf.py": "Y = 1\n", "pkg/gone.py": "Z = 1\n",
@@ -1978,16 +1949,14 @@ def test_costs_from_record_lower_bound_never_overwrites_finished_time(tmp_path):
     entries_a = [{"timings": [
         {"tests": ["tests/test_x.py"], "s": 5.0, "counted": True,
          "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]},
-        {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True},
-    ]}]
+        {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True}]}]
     costs_a = test_selection.costs_from_record(entries_a, repo)
     assert costs_a["tests/test_x.py"] == 5.0
 
     # (b) Two timed-out entries: 120 s then 80 s → max = 120.
     entries_b = [{"timings": [
         {"tests": ["tests/test_x.py"], "s": 120.0, "counted": True, "timed_out": True},
-        {"tests": ["tests/test_x.py"], "s": 80.0, "counted": True, "timed_out": True},
-    ]}]
+        {"tests": ["tests/test_x.py"], "s": 80.0, "counted": True, "timed_out": True}]}]
     costs_b = test_selection.costs_from_record(entries_b, repo)
     assert costs_b["tests/test_x.py"] == 120.0
 
@@ -1996,8 +1965,7 @@ def test_costs_from_record_lower_bound_never_overwrites_finished_time(tmp_path):
         {"tests": ["tests/test_x.py"], "s": 10.0, "counted": True,
          "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 10.0}]},
         {"tests": ["tests/test_x.py"], "s": 5.0, "counted": True,
-         "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]},
-    ]}]
+         "durations": [{"test_id": "tests/test_x.py::test_x", "seconds": 5.0}]}]}]
     costs_c = test_selection.costs_from_record(entries_c, repo)
     assert costs_c["tests/test_x.py"] == 10.0
 

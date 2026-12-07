@@ -21,7 +21,6 @@ import pytest
 from refactory_dsh import base_check, sandbox, worktree
 from refactory_dsh import authoring_evidence as evidence
 from refactory_dsh.design import DesignMode
-from refactory_dsh.fast import DesignFastMode
 from refactory_dsh.failfast import record_check_history
 from tests_support import render
 
@@ -401,52 +400,6 @@ def test_prep_triage_through_dsh_runner_design(tmp_path, monkeypatch):
     )
 
 
-# ── Integration: DSH runner (DesignFastMode) ───────────────────────────────
-
-
-def test_prep_triage_through_dsh_runner_fast(tmp_path, monkeypatch):
-    """Drive prep triage through the node runner in fast mode."""
-    from refactory_dsh import lowering, fast_ops, repo_change
-    from refactory_dsh.run import run_node
-
-    repo = _git_init(tmp_path / "repo")
-    _commit(repo, "app.py", "print('app')\n")
-    (repo / "setup.sh").write_text(
-        '#!/bin/sh\n'
-        'if [ -f TSC_FAIL ]; then\n'
-        '  echo "error TS2304: Cannot find name Y" >&2\n'
-        '  exit 1\n'
-        'fi\n'
-        'echo ok\n'
-    )
-    subprocess.run(["chmod", "+x", str(repo / "setup.sh")], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "setup.sh"],
-                   capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "setup"],
-                   capture_output=True, check=True)
-
-    run_dir = tmp_path / "run"
-    worktree.create(repo, "HEAD", "dshrunner0002", run_dir)
-    lowering.write_declarations(DesignFastMode().state_dict(), run_dir)
-    (run_dir / "facts.json").write_text(json.dumps({
-        "name": "runner_fast", "brief": "a tool",
-        "check": "python app.py", "setup": "sh setup.sh",
-    }))
-    monkeypatch.setenv("REFACTORY_KNOBS", json.dumps({"repair_attempts": 3}))
-    (run_dir / "emit.txt").write_text(render({
-        "TSC_FAIL": "yes\n", "app.py": "print('runner')\n",
-    }))
-    run_node(f"{fast_ops.__name__}:materialise_artifact", workdir=run_dir,
-             node_id="materialise")
-    run_node(f"{fast_ops.__name__}:focused_check", workdir=run_dir,
-             node_id="focused_check")
-    check_data = json.loads((run_dir / "focused-check.json").read_text())
-    assert check_data.get("prep_triage") is True, (
-        f"focused-check.json should have prep_triage=True: {check_data}"
-    )
-    assert "TS2304" in (check_data.get("digest") or ""), (
-        f"tsc error not in digest: {check_data.get('digest')!r}"
-    )
 
 
 # ── Unit: _step_label classification ──────────────────────────────────────
@@ -717,64 +670,6 @@ def test_prep_failure_never_reported_as_unbuilt(tmp_path, monkeypatch):
     )
 
 
-# ── Integration: fast-mode gate_check prep_triage routing ──────────────────
-
-
-def test_gate_check_routes_prep_triage_without_wrapping(tmp_path, monkeypatch):
-    """gate_check uses the digest directly for prep_triage, without
-    the 'requested runtime check failed' wrapping.
-
-    Covers fast_ops.gate_check's check_data.get("prep_triage") branch and its
-    check_data.get("digest") detail.
-    """
-    from refactory_dsh import lowering, fast_ops, repo_change
-    from refactory_dsh.run import run_node
-
-    repo = _git_init(tmp_path / "repo")
-    _commit(repo, "app.py", "print('app')\n")
-    (repo / "gen.sh").write_text(
-        '#!/bin/sh\n'
-        'if [ -f FAIL_MARKER ]; then\n'
-        '  echo "coverage error: uncovered schema"\n'
-        '  exit 1\n'
-        'fi\n'
-        'echo ok\n'
-    )
-    subprocess.run(["chmod", "+x", str(repo / "gen.sh")], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "gen.sh"],
-                   capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "gen"],
-                   capture_output=True, check=True)
-
-    run_dir = tmp_path / "run"
-    worktree.create(repo, "HEAD", "dshrunner0011", run_dir)
-    lowering.write_declarations(DesignFastMode().state_dict(), run_dir)
-    (run_dir / "facts.json").write_text(json.dumps({
-        "name": "gate_ver_test", "brief": "a tool",
-        "check": "python app.py", "generate": "sh gen.sh",
-    }))
-    monkeypatch.setenv("REFACTORY_KNOBS", json.dumps({"repair_attempts": 3}))
-    (run_dir / "emit.txt").write_text(render({
-        "FAIL_MARKER": "yes\n", "app.py": "print('runner')\n",
-    }))
-    run_node(f"{fast_ops.__name__}:materialise_artifact", workdir=run_dir,
-             node_id="materialise")
-    run_node(f"{fast_ops.__name__}:focused_check", workdir=run_dir,
-             node_id="focused_check")
-    check_data = json.loads((run_dir / "focused-check.json").read_text())
-    assert check_data.get("prep_triage") is True
-
-    # Run gate_check and check the repair_feedback fact.
-    verdict = run_node(f"{fast_ops.__name__}:gate_check", workdir=run_dir,
-                       node_id="gate_check")
-    facts = json.loads((run_dir / "facts.json").read_text())
-    repair_fb = facts.get("repair_feedback", "")
-    assert "coverage error: uncovered schema" in repair_fb, (
-        f"prep detail not in repair_feedback: {repair_fb!r}"
-    )
-    assert "requested runtime check failed" not in repair_fb, (
-        f"prep_triage should not be wrapped with 'requested runtime check failed': {repair_fb!r}"
-    )
 
 
 # ── Unit: base_clean guard on _read_prep_cache (dm-162) ──────────────────

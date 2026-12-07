@@ -1,6 +1,6 @@
 """design-v2: a brief in, a checked software artifact out.
 
-Internal entry point.  The public way to run design mode is ``refactory ceo``
+Internal entry point.  The public way to run design mode is ``refactory run``
 or ``refactory design`` (the CLI).  ``python -m refactory_dsh.design`` is the
 walker's direct entry point, kept for debugging and the test suite.
 
@@ -9,9 +9,10 @@ one; design emits software. The shape is the same as create's -- design, emit, c
 regenerate with the reasons -- and only the artifact and its gate differ, which is
 what makes it a mode rather than a second program.
 
-This module holds design mode's front: research, sizing, pitfalls, strategy, the design
-document and its approval gate. The build loop after the approval, emit through done,
-is `build_loop.wire_build_loop`, which `DesignMode.build` calls; the loop's prompts,
+This module holds design mode's front: explore, sizing, then the shared front end
+(``front_end.wire_front_end``: research, strategy, design and its approval gate).
+The build loop after the approval, emit through done, is
+`build_loop.wire_build_loop`, which `DesignMode.build` calls; the loop's prompts,
 limits and ``wire_judged_qa`` live there and are re-exported here.
 """
 
@@ -22,17 +23,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import build_loop, delivery, design_contract, pitfalls, repo_change
+from refactory_dsh import build_loop, delivery, design_contract, repo_change
 from refactory_dsh.code_graph import EXPLORER_MARK, EXPLORER_MISSING, GRAPH_CONTEXT
 from refactory_dsh.create_ops import API, RESEARCH_SCHEMA
+from refactory_dsh.front_end import wire_front_end, RESEARCH, PERSPECTIVES, STRATEGY, DESIGN_STEP, APPROVAL
 from refactory_dsh.model import DEFAULT_TIMEOUT_S
 from refactory_dsh.nn import Graph, Knob, Mode, Node, RunResult
 from refactory_dsh.design_ops import (DESIGN_RELOOP_SCOPES, SIZER_MARK, SIZER_MISSING, SIZING,
                                      reloop_classifier_prompt)
 # The build loop's names, re-exported: tests and other modules import them from here.
 from refactory_dsh.build_loop import (  # noqa: F401
-    ACCEPTANCE_BASELINE, BESIDE_CHECK_VERIFIER_NOTE, BUILDER_RETRY, BUILDER_TIMEOUT_S,
-    BUILDER_WORKSPACE, CI_TIME_BUDGET_S, OVERWATCH_PROMPT,
+    ACCEPTANCE_BASELINE, BUILDER_CHECKLIST, BUILDER_RETRY,
+    BUILDER_TIMEOUT_S, BUILDER_WORKSPACE, CI_TIME_BUDGET_S, OVERWATCH_PROMPT,
     TEST_REVIEW_RULES, TEST_RULES, TIMEOUT_RETRY, UPDATED_TESTS_NOTE,
     WORKSPACE_BRIEFING, build_loop_knobs, builder_timeout, prepare_check_iterations,
     wire_build_loop, wire_judged_qa,
@@ -74,8 +76,7 @@ EMIT_CHECKLIST = (
 
 #: How design's builder names the tests it updated (dm-270): the last line of its completion
 #: message, which `design_ops.note_updated_tests` reads from the emit receipt's final
-#: response. Design only: nothing reads it in design_fast, whose final message is its
-#: verifier response.
+#: response.
 UPDATED_TESTS_COMPLETION = (
     "When you updated an existing test because the brief or a correction changes what it "
     "pins, end the message with one line: `Updated tests: <test id> (follows "
@@ -84,9 +85,12 @@ UPDATED_TESTS_COMPLETION = (
 
 #: Design mode's builder prompt (`build_loop.wire_build_loop`'s ``emit_prompt``).
 DESIGN_EMIT_PROMPT = (
-    "Write the artifact `{{name}}` so that it is complete and runnable.\n\n"
+    BUILDER_CHECKLIST
+    + "Write the artifact `{{name}}` so that it is complete and runnable.\n\n"
     "Brief: {{brief}}\n"
     "It will be checked by running: {{check}}\n\n"
+    "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
+    "run directory.\n\n"
     "## The design\nRead the approved design from `design.md` in the run directory"
     "{% if graph_context %}, and the map of the code it touches from `"
     + GRAPH_CONTEXT + "`{% endif %}.\n\n"
@@ -172,6 +176,47 @@ DESIGN_RESEARCH_SCHEMA = RESEARCH_SCHEMA.replace(
 #: prompt; `code_graph.record_graph_context` nests its headings under this one).
 CODE_CONTEXT = "{% if graph_context %}## Code context\n{{graph_context}}\n{% endif %}"
 
+#: Pitfall instructions folded into the research director's prompt: the research
+#: director produces pitfalls.json and pitfalls.md alongside the research plan,
+#: replacing the separate pitfalls_researcher step.
+PITFALL_INSTRUCTIONS = (
+    "\n\n## Pitfalls\n"
+    "After writing `research-plan.json`, identify the risks a correct design "
+    "must account for. Read the repository and the brief. For a scoped "
+    "change, list at most five: only the risks a correct design of this "
+    "change must account for.\n\n"
+    "For each pitfall, provide:\n"
+    "- **id**: PIT-001, PIT-002, etc.\n"
+    "- **risk**: high, medium, or low.\n"
+    "- **category**: exactly one of:\n"
+    "  - `pinning_tests` — tests that pin current behaviour. Name the file, "
+    "the line, and the exact assertion text. Say whether the change must keep "
+    "it or deliberately change it.\n"
+    "  - `repo_conventions` — the repository's own rules and conventions, "
+    "taken from its code, docs and agent instructions (CLAUDE.md, AGENTS.md, "
+    "CONTRIBUTING, or similar) with citations. Never use a built-in list.\n"
+    "  - `shared_state` — other writers and readers of the files, environment "
+    "variables, HOME, locks, and processes the change touches.\n"
+    "  - `callers` — callers of the code being changed, and the user paths "
+    "each serves.\n"
+    "  - `imitated_steps` — the existing step the change imitates, and the "
+    "settings it reads.\n"
+    "  - `scope_boundaries` — modes and paths that must not change.\n"
+    "- **evidence**: one of these forms:\n"
+    "  - `file:line` — cite a file and line number from the repository "
+    "(for code that exists).\n"
+    "  - `absent: <path or glob>` — when the pitfall is about something "
+    "missing (no tests, no config file). A glob like `tests/test_*.py` is "
+    "accepted. The gate verifies the path or glob does NOT match anything "
+    "in the worktree.\n"
+    "  - `brief.json` or `research/<slug>.md` — cite a run artifact when "
+    "evidence comes from the brief or research, not from repository code.\n"
+    "- **prescription**: what a correct design must do about it.\n\n"
+    "Sort by risk (high first). Write `pitfalls.json` as a JSON array of "
+    "these objects, and `pitfalls.md` as a human-readable rendering. "
+    "Do not read strategy.json or design.md — pitfalls are independent of them."
+)
+
 # ── the front's shared text: design's research and strategy directors, which create's
 # front (`create.py`) uses too, with a short addendum of its own ──
 #: The research director's role, up to how many questions (each mode says its own).
@@ -179,15 +224,15 @@ RESEARCH_DIRECTOR_ROLE = (
     "You are the research director. Decide what has to be learned before "
     "this artifact can be designed: "
 )
-#: How the research director fans out, then (`RESEARCH_DIRECTOR_WRITE`) where the
-#: answers go; design adds what each subagent is told of the code context between them.
-RESEARCH_DIRECTOR_SPAWN = "Spawn one subagent per question"
+#: How the research director answers its questions and where the answers go.
+RESEARCH_DIRECTOR_SPAWN = ". Answer each question yourself by reading the code"
 RESEARCH_DIRECTOR_WRITE = (
-    " and have each write its findings to "
+    "{% if graph_context %}, starting from the code context lines each "
+    "question needs{% endif %}. Write each direction's findings to "
     "`research/<slug>.md` under the run directory, then write "
-    "`research-plan.json` yourself.\n\n"
+    "`research-plan.json`.\n\n"
 )
-#: The strategy director's role: the perspectives, their files and the plan of them.
+#: The strategy director's role: kept for the merged plan prompt.
 STRATEGY_DIRECTOR_ROLE = (
     "You are the strategy director. From the research, choose between two "
     "and five perspectives on how this artifact could be built — including "
@@ -201,6 +246,22 @@ STRATEGY_DIRECTOR_ROLE = (
     "asks from the brief that perspective covers and `ids` lists the "
     "`FND-<slug>-<n>` ids from that perspective's file. Every ask must "
     "be covered."
+)
+#: The perspectives writer’s role: write each perspective file directly
+#: (no subagent spawning), keeping each short.
+PERSPECTIVES_WRITER_ROLE = (
+    "From the research, choose between two and five perspectives on how "
+    "this artifact could be built — including the simplest thing that "
+    "could pass the check, and one that says what the check will not "
+    "catch. Write each perspective directly to `strategy/<slug>.md` "
+    "under the run directory, with each finding as a heading "
+    "`### FND-<slug>-<n> \u2014 <the finding>`, numbered from 1 within the "
+    "file. Keep each perspective short: state only the findings that "
+    "change what gets built. Then write `strategy-plan.json` as an array "
+    "of `{\"perspective\", \"slug\", \"intent_items\", \"ids\"}` objects, "
+    "where `intent_items` lists the asks from the brief that perspective "
+    "covers and `ids` lists the `FND-<slug>-<n>` ids from that "
+    "perspective’s file. Every ask must be covered."
 )
 #: What the strategy synthesis must keep of the brief, beside the acceptance baseline.
 COVER_EVERY_ASK = (
@@ -360,6 +421,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                       "overwatch_review", "design_review_feedback", "design_review_findings",
                       "deliverable_kind", "review_instructions", "verification_methods",
                       "stub_warning", "requirements_and_corrections",
+                      "target_is_refactory", "probe_import_extra",
                       *repo_change.produces(), "delivery", "delivery_plan",
                       "has_pitfalls_step", "pitfalls", "pitfalls_review",
                       "claims_check_feedback", "design_review_status", "refine_context",
@@ -376,13 +438,15 @@ class DesignMode(build_loop.LoopLimits, Mode):
                     "strategy-plan.json", "strategy.json",
                     "research-review.txt", "pitfalls-review.txt",
                     "research/", "strategy/", GRAPH_CONTEXT),
-            produces=("research", "findings_recorded", "research_review",
+            produces=("source_context", "research", "findings_recorded",
+                      "research_content", "research_review",
                       "research_attempts_used", "research_advisory",
                       "pitfalls", "pitfalls_review", "pitfalls_attempts_used",
-                      "pitfalls_advisory", "strategy_plan", "strategy", "refine_context",
+                      "pitfalls_advisory", "strategy_plan", "perspectives_content",
+                      "strategy", "refine_context",
                       "graph_context", "finish_gate"),
             max_iterations=2,
-            notes="on a refine, skip research and strategy and go straight to design_doc; on a "
+            notes="on a refine, skip research and strategy and go straight to design; on a "
                   "finish whose items are all concrete, answer gate_strategy proceed up front",
         ))
 
@@ -464,162 +528,79 @@ class DesignMode(build_loop.LoopLimits, Mode):
                   "files and why) for the later prompts",
         ))
 
-        # ── design-v2's head: research, perspectives, then the design itself ──
-        graph.add(Node(
-            "research_director", "agent",
-            prompt_template=(
+        # ── the shared front end: research → strategy → design → approval ──
+        wire_front_end(
+            graph,
+            research_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
                 "It will be checked by running, from {{check_root}}:\n"
                 "    {{check}}\n\n"
                 "## Research scope\n{{research_scope}}\n\n"
                 "{% if presize_scope %}{% if presize_scope_reason %}Sized before research "
-                "by reading the code: {{presize_scope}} — {{presize_scope_reason}}. This is "
+                "by reading the code: {{presize_scope}} \u2014 {{presize_scope_reason}}. This is "
                 "context; you decide how many questions you need.\n\n{% endif %}{% endif %}"
-                + CODE_CONTEXT
+                "## Source context\n{{source_context}}\n\n"
                 + RESEARCH_DIRECTOR_ROLE +
                 "usually three to five questions for a "
                 "full design, while a scoped change often needs only one focused question "
                 "(more when it spans unrelated parts of the code); you decide. Each must be "
-                "answerable by reading {{source}} — including the source code of tools "
-                "and libraries the change depends on, not only the files it changes — "
+                "answerable by reading {{source}} \u2014 including the source code of tools "
+                "and libraries the change depends on, not only the files it changes \u2014 "
                 "or by running something there. For a scoped change, the question covers "
                 "the changed function, every caller of it and the tests that pin its "
-                "current behaviour, all read in {{source}}. In its subagent's task, say to "
+                "current behaviour, all read in {{source}}. For each question, "
                 "answer by reading that code (running it if useful), not to survey the "
                 "repository or search the web, to write a short note citing file:line, and "
                 "to report any further reach in the footprint: the run widens the research "
-                "when it finds some. " + RESEARCH_DIRECTOR_SPAWN
-                + "{% if graph_context %}, telling each the code "
-                "context lines its question needs,{% endif %}" + RESEARCH_DIRECTOR_WRITE
+                "when it finds some. " + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## Footprint\n"
                 + FOOTPRINT_DEFINITIONS
                 + "{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}"
                 "## What was wrong with the last plan\n{{research_review}}\n\n"
-                "## The plan's shape\n" + DESIGN_RESEARCH_SCHEMA
+                "## The plan\u2019s shape\n" + DESIGN_RESEARCH_SCHEMA
+                + PITFALL_INSTRUCTIONS
             ),
-            reads=("brief.json", "research-review.txt", GRAPH_CONTEXT),
-            writes=("research-plan.json",),
-            produces=("research",),
-            notes="choose the research directions and have a subagent answer each one",
-        ))
-        # The same pair the create graph carries, for the same reason: the plan's
-        # `writes` contract is satisfied by any bytes, so the stage that grounds the
-        # design could narrate its intent and pass.
-        graph.add(Node(
-            "record_findings", "op", call="refactory_dsh.create_ops:record_findings",
-            reads=("research-plan.json",),
-            writes=("research/",),
-            produces=("findings_recorded",),
-            notes="write each direction's finding where the reviews will look for it",
-        ))
-        # Design mode's research gate, which create and edit use too: it never fails the run.
-        graph.add(Node(
-            "gate_research", "gate", evaluator=f"{OPS}:gate_design_research",
-            reads=("research-plan.json",),
-            writes=("research-review.txt",),
-            produces=("research_review", "research_attempts_used", "research_advisory"),
-            max_iterations=8,
-            notes="reloop once only when there is no parseable plan; otherwise proceed, "
-                  "with what is off listed on the approval card",
-        ))
-        graph.add(Node(
-            "pitfalls_researcher", "agent",
-            prompt_template=(
-                "Artifact name: {{name}}\nBrief: {{brief}}\n"
-                "Repository: {{source}}\n\n"
-                "## Research scope\n{{research_scope}}\n\n"
-                "## What the research found\n{{research}}\n\n"
-                + CODE_CONTEXT +
-                "{% if code_graph_paragraph %}{{code_graph_paragraph}}\n\n{% endif %}"
-                "## What was wrong with the last attempt\n{{pitfalls_review}}\n\n"
-                "You are the pitfalls researcher. Before any strategy or design exists, "
-                "identify the risks a correct design must account for. Read the repository "
-                "and the brief, and produce a risk-ranked list of pitfalls. For a scoped "
-                "change, list at most five: only the risks a correct design of this "
-                "change must account for.\n\n"
-                "For each pitfall, provide:\n"
-                "- **id**: a short identifier in the format PIT-001, PIT-002, etc.\n"
-                "- **risk**: high, medium, or low.\n"
-                "- **category**: exactly one of:\n"
-                "  - `pinning_tests` — tests that pin current behaviour. Name the file, "
-                "the line, and the exact assertion text. Say whether the change must keep "
-                "it or deliberately change it.\n"
-                "  - `repo_conventions` — the repository's own rules and conventions, "
-                "taken from its code, docs and agent instructions (CLAUDE.md, AGENTS.md, "
-                "CONTRIBUTING, or similar) with citations. Never use a built-in list.\n"
-                "  - `shared_state` — other writers and readers of the files, environment "
-                "variables, HOME, locks, and processes the change touches.\n"
-                "  - `callers` — callers of the code being changed, and the user paths "
-                "each serves.\n"
-                "  - `imitated_steps` — the existing step the change imitates, and the "
-                "settings it reads.\n"
-                "  - `scope_boundaries` — modes and paths that must not change.\n"
-                "- **evidence**: one of these forms:\n"
-                "  - `file:line` \u2014 cite a file and line number from the repository (for code that exists).\n"
-                "  - `absent: <path or glob>` \u2014 when the pitfall is about something missing (no tests, no config file). A glob like `tests/test_*.py` is accepted. The gate verifies the path or glob does NOT match anything in the worktree.\n"
-                "  - `brief.json` or `research/<slug>.md` \u2014 cite a run artifact when evidence comes from the brief or research, not from repository code.\n"
-                "- **prescription**: what a correct design must do about it.\n\n"
-                "Sort by risk (high first). Write `pitfalls.json` as a JSON array of "
-                "these objects. Then write `pitfalls.md` as a human-readable rendering "
-                "of the same list. Do not read strategy.json or design.md — this step "
-                "is independent of them."
-            ),
-            reads=("brief.json", "research-plan.json", GRAPH_CONTEXT),
-            writes=("pitfalls.json", "pitfalls.md"),
-            produces=("pitfalls",),
-            notes="identify risk-ranked pitfalls before strategy, independent of any design",
-        ))
-        graph.add(Node(
-            "gate_pitfalls", "gate", evaluator=f"{OPS}:gate_pitfalls",
-            reads=("pitfalls.json",),
-            writes=("pitfalls-review.txt",),
-            produces=("pitfalls_review", "pitfalls_attempts_used", "pitfalls_advisory"),
-            max_iterations=8,
-            notes="reloop once only when there are no parseable pitfalls; otherwise proceed, "
-                  "with what is off listed on the approval card",
-        ))
-        # A scoped change skips the perspectives step: both runtimes route on this gate's
-        # labels (`scoped`, or `proceed`).
-        graph.add(Node(
-            "route_strategy", "gate", evaluator=f"{OPS}:route_strategy",
-            writes=("strategy-plan.json", "strategy/"),
-            produces=("strategy_plan",),
-            max_iterations=8,
-            notes="a scoped change is planned straight from the research; a full design weighs perspectives",
-        ))
-        graph.add(Node(
-            "synthesize_strategy", "agent",
-            prompt_template=(
+            research_reads=("brief.json", "research-review.txt"),
+            research_source_reads=(GRAPH_CONTEXT,),
+            research_writes=("research-plan.json", "pitfalls.json", "pitfalls.md"),
+            perspectives_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\n"
                 "It is built in {{source}}; read what is there before choosing.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
                 "## What the research found\n{{research}}\n\n"
-                "{% if strategy_plan %}"
-                "## The perspectives\n{{strategy_plan}}\n\n"
-                "{% else %}"
+                "## Research findings detail\n{{research_content}}\n\n"
                 "## Research scope\n{{research_scope}}\n\n"
                 "{% if presize_scope %}{% if presize_scope_reason %}Before research: "
-                "{{presize_scope}} — {{presize_scope_reason}}\n{% endif %}{% endif %}"
+                "{{presize_scope}} \u2014 {{presize_scope_reason}}\n{% endif %}{% endif %}"
                 "{% if research_widened %}Research was widened after a lean pass: "
                 "{{research_widened}}\n{% endif %}"
-                "After research: {{research_scope}} — {{research_scope_reason}}\n\n"
+                "After research: {{research_scope}} \u2014 {{research_scope_reason}}\n\n"
                 "{% if presize_scope == 'scoped' %}{% if research_widened == '' %}"
                 "A small, contained change usually needs "
                 "few perspectives, and short ones; the simplest-thing and "
-                "what-the-check-misses angles may be one perspective. Tell each subagent the "
-                "scale and its reason, and ask for a short file that states only findings "
-                "that change what gets built. You decide how many perspectives and how "
+                "what-the-check-misses angles may be one perspective. "
+                "You decide how many perspectives and how "
                 "long.\n\n{% endif %}{% endif %}"
-                + STRATEGY_DIRECTOR_ROLE + "\n\n"
-                "Once you have written the perspectives and `strategy-plan.json`, compile "
-                "them into the strategy.\n\n"
-                "{% endif %}"
+                + PERSPECTIVES_WRITER_ROLE + "\n"
+            ),
+            perspectives_reads=("brief.json", "research-plan.json", "pitfalls.json",
+                                GRAPH_CONTEXT),
+            strategy_prompt=(
+                "Artifact name: {{name}}\nBrief: {{brief}}\n"
+                "It is built in {{source}}; read what is there before choosing.\n"
+                "The check, run from {{check_root}}:\n    {{check}}\n\n"
+                "## Pitfalls\n{{pitfalls}}\n\n"
+                + CODE_CONTEXT +
+                "## What the research found\n{{research}}\n\n"
+                "## Research findings detail\n{{research_content}}\n\n"
+                "## The perspectives\n{{strategy_plan}}\n\n"
+                "## Perspective details\n{{perspectives_content}}\n\n"
                 + _ACCEPTANCE_BASELINE
                 + "Compile the perspectives into one plan: what will be built, which files "
                 "it needs, how the check will pass, and what is deliberately out of "
-                "scope with the user's agreement. " + COVER_EVERY_ASK +
+                "scope with the user\u2019s agreement. " + COVER_EVERY_ASK +
                 "For each ask distinguish what the supplied check establishes from "
                 "what still needs independent evidence. Plan executable semantic checks "
                 "for the gaps; a successful command or an existing output file does not "
@@ -627,26 +608,18 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "{% if deliverable_kind != 'repository_change' %} For exchange formats, plan "
                 "acceptance by an established consuming application or independent format "
                 "reader, not just a parser the artifact author writes.{% endif %}"
-                "\n\nThe research detail files (`research/*.md`) and strategy detail "
-                "files (`strategy/*.md`) are available as reads. Each carries finding "
+                "\n\nThe research findings above carry finding "
                 "ids (`FND-<slug>-<n>`). Use the findings that change what will be built, "
-                "citing their ids; the rest stay in those files for the design to read."
+                "citing their ids.\n\n"
+                "Write `strategy.json`: `{\"chosen\": \"\u2026\", \"why\": \"\u2026\", \"will_not\": \"\u2026\", "
+                "\"changes\": [\"path\"], \"tests\": [\"id\"], \"findings_used\": [\"FND-\u2026\"]}`."
             ),
-            reads=("brief.json", "research-plan.json", "pitfalls.json",
-                   "research/", GRAPH_CONTEXT),
-            writes=("strategy.json",),
-            produces=("strategy",),
-            notes="spawn perspectives if needed, then compile them into one strategy",
-        ))
-        # design-v2's `design_doc`: the design is a document of its own, written
-        # before the code and approved before anything is built.
-        graph.add(Node(
-            "design_doc", "agent",
-            prompt_template=(
+            strategy_reads=("brief.json", "research-plan.json", "pitfalls.json",
+                            GRAPH_CONTEXT),
+            design_prompt=(
                 "Artifact name: {{name}}\nBrief: {{brief}}\nIt is built in {{source}}.\n"
                 "The check, run from {{check_root}}:\n    {{check}}\n\n"
                 "## The plan\n{{strategy}}\n\n"
-                # Empty except on a light refine: the pull request it follows up.
                 "{{refine_context}}"
                 "## Pitfalls\n{{pitfalls}}\n\n"
                 + CODE_CONTEXT +
@@ -656,7 +629,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 + _ACCEPTANCE_BASELINE
                 + "Write the design document for this artifact: every file it will "
                 "add or change, what each one does, the interfaces between them, and how the "
-                "check exercises them. Be concrete — the next step writes the code from "
+                "check exercises them. Be concrete \u2014 the next step writes the code from "
                 "this document and the brief.{% if deliverable_kind != 'repository_change' %} "
                 "Specify accepted input syntax and unambiguous "
                 "rejection behavior: unsupported counts, signs, units, or other values "
@@ -664,14 +637,14 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "plan a rendered inspection as well as format/geometry checks, including "
                 "labels, margins, clipping, and agreement with the requested dimensions."
                 "{% endif %}\n\n"
-                "Make exactly one decision for each design choice — do not present "
-                "alternatives, do not end a choice with 'a simpler alternative…' or leave "
+                "Make exactly one decision for each design choice \u2014 do not present "
+                "alternatives, do not end a choice with \u2019a simpler alternative\u2026\u2019 or leave "
                 "it open. A choice left open here becomes an unreviewed decision in the "
                 "code. Cite every claim about existing code with its file path and line "
                 "number or range (e.g. `path/to/file.py:42` or `path/to/file.py:42-58`). "
-                "When claiming what the brief says, quote the brief's words verbatim. "
-                "The document holds only the final result — no 'Wait—', 'Actually', "
-                "'Let me reconsider' or other working-out.\n\n"
+                "When claiming what the brief says, quote the brief\u2019s words verbatim. "
+                "The document holds only the final result \u2014 no \u2019Wait\u2014\u2019, \u2019Actually\u2019, "
+                "\u2019Let me reconsider\u2019 or other working-out.\n\n"
                 "For claims about existing code, use the subject-at-citation-quote form: "
                 "`name()` at `path/to/file.py:42`: `def name(self):`. The subject "
                 "(the backtick span before `at`) names the function, attribute or class "
@@ -689,80 +662,73 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "research. The person who approves the design reads it: keep it short.\n"
                 "\n\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
-            reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
-                   "pitfalls.json", "research/", "strategy/", GRAPH_CONTEXT),
-            writes=("design.md",),
-            produces=("design",),
-            notes="write the design document the code is written from",
-        ))
-        # An op, not a gate: it never sends the design back (one design pass). What it
-        # cannot confirm is listed first on the approval gate's card.
-        graph.add(Node(
-            "check_design_claims", "op",
-            call="refactory_dsh.design_claims:check_design_claims",
-            reads=("design.md",),
-            produces=("claims_check", "claims_check_feedback"),
-            notes="deterministic check: cited paths exist, quoted lines match within a "
-                  "window, named identifiers are present; resolves drift, lists the rest",
-        ))
-        graph.add(Node(
-            "gate_design_review", "gate",
-            evaluator=f"{OPS}:gate_design_review",
-            reads=("design.md", "brief.json", "pitfalls.json", "research/", "strategy/"),
-            writes=("reviews/design-review-feedback.txt",),
-            produces=("design_review_feedback", "design_review_attempts_used",
-                      "design_review_rewrites", "design_review_findings", "pitfall_coverage",
-                      "finding_coverage", "design_review_status", "design_card",
-                      "design_review_advisory", "design_review_blocking",
-                      "gate_strategy_feedback", "reloop_scope", "reloop_scope_reason",
-                      "gate_revision_instruction", "finish_gate"),
-            knobs=("design_review_attempts",),
-            max_iterations=6,
-            notes="reloop to design_doc only for a missing or empty ## Changes; list "
-                  "everything else on the approval card; never fail the run",
-        ))
-        # ── classify + route the person's reloop at gate_strategy ──────────
-        # classify_reloop: an LLM judge that reads the person's feedback and
-        # classifies it as `document` (wording/site/test fix) or `approach`
-        # (the strategy itself needs changing).
-        graph.add(Node(
-            "classify_reloop", "agent",
-            tool_policy="none",
-            prompt_template=reloop_classifier_prompt("design", DESIGN_RELOOP_SCOPES),
-            writes=("reloop-scope.json",),
-            notes="classify the person's strategy-gate feedback as document or approach",
-        ))
-        # scope_reloop: a fn-gate that reads the classifier's JSON and routes
-        # to synthesize_strategy (approach) or design_doc (document).
-        graph.add(Node(
-            "scope_reloop", "gate",
-            evaluator=f"{OPS}:scope_reloop",
-            reads=("reloop-scope.json",),
-            produces=("reloop_scope", "reloop_scope_reason", "gate_strategy_feedback",
-                      "gate_revision_instruction"),
-            max_iterations=4,
-            notes="route to synthesize_strategy (approach) or design_doc (document)",
-        ))
-        # design-v2 puts the person's approval on the design document, after the plan
-        # exists and before any code does.
-        # The approval covers delivery too, which is the only step that reaches outside
-        # the run: delivery.md says which pull request it opens, or which repository it
-        # creates, and the approval is scoped to that file as it is to design.md.
-        graph.add(Node(
-            "gate_strategy", "gate", gate_kind="user",
-            reads=("design.md", "delivery.md"),
-            max_iterations=4,
-            # `{{delivery}}` is filled from the run's facts wherever the question is put
-            # (the spine's question card, the panel, the CEO's view), so the card itself
-            # names the repository a run would create, and who can see it. The card is
-            # plain text, as the question card shows it (`design_ops.design_card`, dm-163).
-            notes=(
+            design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
+                          "pitfalls.json", "research/", "strategy/", GRAPH_CONTEXT),
+            check_claims_call="refactory_dsh.design_claims:check_design_claims",
+            design_review_evaluator=f"{OPS}:gate_design_review",
+            design_review_reads=("design.md", "brief.json", "pitfalls.json", "research/", "strategy/"),
+            design_review_produces=("design_review_feedback", "design_review_attempts_used",
+                                    "design_review_rewrites", "design_review_findings",
+                                    "pitfall_coverage", "finding_coverage",
+                                    "design_review_status", "design_card",
+                                    "design_review_advisory", "design_review_blocking",
+                                    "gate_strategy_feedback", "reloop_scope",
+                                    "reloop_scope_reason", "gate_revision_instruction",
+                                    "finish_gate"),
+            reloop_scopes=DESIGN_RELOOP_SCOPES,
+            scope_evaluator=f"{OPS}:scope_reloop",
+            scope_produces=("reloop_scope", "reloop_scope_reason",
+                            "gate_strategy_feedback", "gate_revision_instruction"),
+            gate_notes=(
                 "{{design_card}}\n\n"
                 "Approve the design before the artifact is written? "
                 "Then, {{delivery}}; delivery.md there says more. "
                 "Answer proceed to build and deliver it that way, or reloop to have the "
                 "plan redone."
             ),
+            gate_reads=("design.md", "delivery.md"),
+        )
+
+        # ── design-specific: pitfalls fact, scale classification, research widening ──
+        graph.add(Node(
+            "record_pitfalls", "op", call=f"{OPS}:record_pitfalls",
+            reads=("pitfalls.md",),
+            produces=("pitfalls",),
+            notes="publish the pitfalls fact from the research director\u2019s pitfalls.md",
+        ))
+        graph.add(Node(
+            "gate_pitfalls", "gate", evaluator=f"{OPS}:gate_pitfalls",
+            reads=("pitfalls.json",),
+            writes=("pitfalls-review.txt",),
+            produces=("pitfalls_review", "pitfalls_attempts_used", "pitfalls_advisory"),
+            max_iterations=2,
+            notes="send research back once if pitfalls.json holds no parseable pitfalls; "
+                  "then proceed with whatever exists. Validation problems are advisory.",
+        ))
+        graph.add(Node(
+            "classify_scale", "op", call=f"{OPS}:classify_scale",
+            reads=("research-plan.json",),
+            produces=("research_scope", "research_scope_reason"),
+            notes="classify the change\u2019s scale from the research footprint",
+        ))
+        graph.add(Node(
+            "widen_research", "gate", evaluator=f"{OPS}:widen_research",
+            reads=("research-plan.json", "research/"),
+            writes=("research-review.txt", "research-lean/", "research-plan.json", "research/"),
+            produces=("research_scope", "research_scope_reason", "research_review",
+                      "research_widenings_used", "research_widened"),
+            max_iterations=1, on_exhausted="continue",
+            notes="send a lean research back once at full scope when its footprint shows "
+                  "cross-cutting impact; otherwise proceed",
+        ))
+        # A scoped change skips the perspectives step: both runtimes route on this gate\u2019s
+        # labels (`scoped`, or `proceed`).
+        graph.add(Node(
+            "route_strategy", "gate", evaluator=f"{OPS}:route_strategy",
+            writes=("strategy-plan.json", "strategy/"),
+            produces=("strategy_plan", "perspectives_content"),
+            max_iterations=8,
+            notes="a scoped change is planned straight from the research; a full design weighs perspectives",
         ))
         # ── the build loop, emit through done: the shared one (`build_loop`), with design's
         # builder prompt, report and delivery; the approval below joins it at its entry ──
@@ -780,62 +746,35 @@ class DesignMode(build_loop.LoopLimits, Mode):
 
         graph.connect("prepare", "route_refine_design")
         graph.connect("route_refine_design", "build_code_graph", condition="proceed")
-        # The explorer maps the code first, so the sizer starts from it.
         graph.connect("build_code_graph", "await_code_graph")
         graph.connect("await_code_graph", "fork_explore")
-        # No edge from explore_code to join_explore, as fork_qa's branches have none.
         graph.connect("fork_explore", "join_explore")
         graph.connect("join_explore", "record_graph_context")
         graph.connect("record_graph_context", "clear_sizing")
         graph.connect("clear_sizing", "fork_size")
-        # No edge from size_change to join_size, for the same reason.
         graph.connect("fork_size", "join_size")
         graph.connect("join_size", "presize_scale")
-        graph.connect("presize_scale", "research_director")
-        graph.connect("route_refine_design", "design_doc", condition="light")
-        graph.connect("research_director", "record_findings")
-        graph.connect("record_findings", "gate_research")
-        graph.connect("gate_research", "research_director", condition="reloop")
-        graph.add(Node(
-            "classify_scale", "op", call=f"{OPS}:classify_scale",
-            reads=("research-plan.json",),
-            produces=("research_scope", "research_scope_reason"),
-            notes="classify the change's scale from the research footprint",
-        ))
-        graph.connect("gate_research", "classify_scale", condition="proceed")
-        # A lean research whose footprint reaches further goes once more at full scope.
-        graph.add(Node(
-            "widen_research", "gate", evaluator=f"{OPS}:widen_research",
-            reads=("research-plan.json", "research/"),
-            # The lean round's plan and notes move to research-lean/, so the full round
-            # writes them afresh.
-            writes=("research-review.txt", "research-lean/", "research-plan.json", "research/"),
-            produces=("research_scope", "research_scope_reason", "research_review",
-                      "research_widenings_used", "research_widened"),
-            max_iterations=1, on_exhausted="continue",
-            notes="send a lean research back once at full scope when its footprint shows "
-                  "cross-cutting impact; otherwise proceed",
-        ))
+        graph.connect("presize_scale", RESEARCH)
+        graph.connect("route_refine_design", DESIGN_STEP, condition="light")
+        # wire_front_end wired: research → record_findings → gate_research,
+        # gate_research → research (reloop), design → check_design_claims →
+        # gate_design_review → gate_strategy (proceed), gate_strategy → classify_reloop
+        # → scope_reloop, scope_reloop → research (research).
+        graph.connect("gate_research", "record_pitfalls", condition="proceed")
+        graph.connect("record_pitfalls", "gate_pitfalls")
+        graph.connect("gate_pitfalls", "classify_scale", condition="proceed")
+        graph.connect("gate_pitfalls", RESEARCH, condition="reloop")
         graph.connect("classify_scale", "widen_research")
-        graph.connect("widen_research", "research_director", condition="reloop")
-        graph.connect("widen_research", "pitfalls_researcher", condition="proceed")
-        graph.connect("pitfalls_researcher", "gate_pitfalls")
-        graph.connect("gate_pitfalls", "pitfalls_researcher", condition="reloop")
-        graph.connect("gate_pitfalls", "route_strategy", condition="proceed")
-        graph.connect("route_strategy", "synthesize_strategy", condition="proceed")
-        graph.connect("route_strategy", "synthesize_strategy", condition="scoped")
-        graph.connect("synthesize_strategy", "design_doc")
-        graph.connect("design_doc", "check_design_claims")
-        graph.connect("check_design_claims", "gate_design_review")
-        graph.connect("gate_design_review", "design_doc", condition="reloop")
-        graph.connect("gate_design_review", "gate_strategy", condition="proceed")
-        graph.connect("gate_strategy", "classify_reloop", condition="reloop")
-        graph.connect("classify_reloop", "scope_reloop")
-        graph.connect("scope_reloop", "synthesize_strategy", condition="approach")
-        graph.connect("scope_reloop", "design_doc", condition="document")
-        # The approval joins the build loop where every send-back to the builder does
-        # (`build_loop.ENTRY`, pick_corrections).
-        graph.connect("gate_strategy", build_loop.ENTRY, condition="proceed")
+        graph.connect("widen_research", RESEARCH, condition="reloop")
+        graph.connect("widen_research", "route_strategy", condition="proceed")
+        graph.connect("route_strategy", PERSPECTIVES, condition="proceed")
+        graph.connect("record_perspectives", STRATEGY)
+        graph.connect("route_strategy", STRATEGY, condition="scoped")
+        graph.connect(STRATEGY, DESIGN_STEP)
+        graph.connect("gate_design_review", DESIGN_STEP, condition="reloop")
+        graph.connect("scope_reloop", STRATEGY, condition="approach")
+        graph.connect("scope_reloop", DESIGN_STEP, condition="document")
+        graph.connect(APPROVAL, build_loop.ENTRY, condition="proceed")
         return graph
 
     def invariants(self) -> tuple[Any, ...]:
@@ -845,7 +784,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
 def main(argv: list[str] | None = None) -> int:
     """``python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>``.
 
-    The walker's main. Its run flags are `refactory ceo`'s (`run_flags`, dm-134): the same
+    The walker's main. Its run flags are `refactory run`'s (`run_flags`, dm-134): the same
     spelling and the same knobs, so a run started either way is configured the same.
     """
     import argparse
@@ -860,7 +799,6 @@ def main(argv: list[str] | None = None) -> int:
         description="Design, emit and check a software artifact from a brief.",
     )
     parser.add_argument("--brief", required=False, default="", help="what to build")
-    parser.add_argument("--fast", action="store_true", help="use the inspectable design_fast graph with focused QA")
     run_flags.add_arguments(parser)
     parser.add_argument("--resume", default="", metavar="RUN_DIR", help=RESUME_HELP)
     parser.add_argument("--acknowledge-failure", action="store_true", help=ACKNOWLEDGE_HELP)
@@ -882,14 +820,13 @@ def main(argv: list[str] | None = None) -> int:
         except ModelChoiceError as exc:  # dm-258
             print(f"refactory: {exc}", file=sys.stderr)
             return 1
-        from refactory_dsh.fast import DesignFastMode
         from refactory_dsh.run_preparation import resume_walked
 
         from refactory_dsh import ending, narration
 
         try:
             with narration.follow(workdir):
-                mode_class, run = resume_walked(workdir, "design", (DesignMode, DesignFastMode), model=client,
+                mode_class, run = resume_walked(workdir, "design", DesignMode, model=client,
                                                 acknowledge_failure=args.acknowledge_failure,
                                                 resource_limits=run_flags.resource_limits(args))
         except Exception as exc:
@@ -921,17 +858,16 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--name is required when not resuming")
     if not args.brief:
         parser.error("--brief is required when not resuming")
-    mode_id = "default_pack/design_fast" if args.fast else "default_pack/design"
-    problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER, label="--fast" if args.fast else "design")
+    mode_id = "default_pack/design"
+    problem = run_flags.refusal(args, mode_id, runtime=run_flags.WALKER, label="design")
     if problem:
         parser.error(problem)
 
     from refactory_dsh.create import parse_verdicts
-    from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.interactive import with_knobs
 
-    mode = DesignFastMode() if args.fast else DesignMode()
-    # The run's settings travel as the knobs `refactory ceo` gives the spine, not as a task.
+    mode = DesignMode()
+    # The run's settings travel as the knobs `refactory run` gives the spine, not as a task.
     knobs = run_flags.knobs(args, mode_id, brief=args.brief, name=args.name)
     try:
         mode.load_state_dict(with_knobs(mode.state_dict(), knobs))
@@ -974,7 +910,6 @@ def main(argv: list[str] | None = None) -> int:
                 runtime="walker",
                 command="python -m refactory_dsh.design",
                 resume_command=f"python -m refactory_dsh.design --resume {workdir}",
-                fast=args.fast,
                 worker_backend=client.route().get("worker_backend", "") if callable(getattr(client, "route", None)) else "",
                 project=project_root(),
                 knobs=knobs,
@@ -986,15 +921,13 @@ def main(argv: list[str] | None = None) -> int:
             ledger = steering.Ledger(workdir)
             for gate, value in verdicts.items():
                 ledger.verdict(gate, value, approval=True)
+            # A gate answered up front shows nobody delivery.md, so the plan is said here (#350).
+            from refactory_dsh import delivery
 
-            if not args.fast:
-                # A gate answered up front shows nobody delivery.md, so the plan is said here (#350).
-                from refactory_dsh import delivery
-
-                values = mode.values()
-                knob_values = {name: values[name] for name in ("name", "brief", "target", "base", "refine", "worktree",
-                                                               "pr", "repo_owner", "repo_visibility")}
-                (delivery.announce if "gate_strategy" in verdicts else delivery.forget)(knob_values, workdir)
+            values = mode.values()
+            knob_values = {name: values[name] for name in ("name", "brief", "target", "base", "refine", "worktree",
+                                                           "pr", "repo_owner", "repo_visibility")}
+            (delivery.announce if "gate_strategy" in verdicts else delivery.forget)(knob_values, workdir)
 
             from refactory_dsh import narration
 

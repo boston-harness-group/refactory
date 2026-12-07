@@ -33,7 +33,21 @@ Built packages import these instead::
 
 `python` is the interpreter that runs pytest: the target's own (its virtual
 environment), so its dependencies are there, or ``sys.executable`` for the package's
-own environment, the default. Neither function raises when what it runs crashes. Both
+own environment, the default.
+
+**Import-vs-detection (d2_m9, d2_m11).** When a check script imports from the target
+repository, it must run with the same interpreter, ``cwd`` and ``sys.path`` the
+target's own tests use. Otherwise a ``ModuleNotFoundError`` is a crash about *setup*,
+not a detection about the code, and ``outcomes`` correctly counts it as a crash — but
+the builder may read the import-error traceback as a "caught defect". The fix is always
+the same: ``cwd=<repo root>``, ``python=<repo's venv interpreter>`` (or the one that
+has the target's dependencies installed); never ``sys.executable`` when the target's
+dependencies live elsewhere, never a bare ``python`` that resolves to a different
+environment. ``run_tests`` and ``run_script`` pass ``cwd`` through to ``subprocess``,
+so the check script's ``import <target>`` finds the package only when ``cwd`` is the
+repo root (or the target is installed, editably or not, in the ``python`` environment).
+
+Neither function raises when what it runs crashes. Both
 stop what they run as the platform stops a command (`sandbox.run_command`): after
 ``inactivity_s`` seconds with no output (`sandbox.DEFAULT_TIMEOUT_S` unless given), at
 the platform's backstop (`sandbox.COMMAND_BACKSTOP_S`), or past its output limit, with
@@ -226,15 +240,44 @@ class ScriptOutcome:
         return f"exited {self.returncode}" + (" on purpose" if self.failed_on_purpose else "")
 
 
+def _strip_pytest_prefix(args: Sequence[str]) -> list[str]:
+    """Strip a pytest invocation prefix from *args* wherever it appears.
+
+    Recognised forms (may be preceded by flags such as ``-q``):
+
+    * ``python[X] -m pytest …`` — a three-token triple
+    * ``pytest …`` or ``py.test …`` — a bare command token
+
+    ``run_tests`` already prepends ``python -m pytest``, so passing the person's
+    full test command (e.g. ``[*QUIET, *shlex.split("python -m pytest tests/ -v")]``)
+    would double-wrap it. This function removes exactly the first matching prefix."""
+    cleaned = [str(a) for a in args]
+    for i, tok in enumerate(cleaned):
+        base = os.path.basename(tok)
+        if (re.match(r"python[\w.]*$", base)
+                and i + 2 < len(cleaned)
+                and cleaned[i + 1] == "-m"
+                and cleaned[i + 2] == "pytest"):
+            return cleaned[:i] + cleaned[i + 3:]
+        if base in ("pytest", "py.test") or re.match(r"pytest[\w.]*$", base):
+            return cleaned[:i] + cleaned[i + 1:]
+    return cleaned
+
+
 def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None = None,
               *, python: str | None = None, judge: Sequence[str] | None = None,
               inactivity_s: int | None = None) -> TestOutcome:
     """Run ``python -m pytest <args>`` in ``cwd`` and classify every test (module docstring).
 
+    ``args`` are pytest arguments (paths, flags, node ids), not a full command: this
+    function already prepends ``python -m pytest``. A ``python ... -m pytest`` prefix in
+    ``args`` is stripped so a caller that passes the person's whole test command still works.
+
     ``judge`` lists the node ids, files or folders (relative to ``cwd``) the verdict is
     about; every test counts when it is None. ``python`` is the interpreter that has
     pytest and the target's dependencies (this one unless given); ``env`` is added to this
     process's environment. Never raises on what the tests do."""
+    args = _strip_pytest_prefix(args)
     report_dir = Path(tempfile.mkdtemp(prefix="refactory-outcomes-"))
     report = report_dir / "report.xml"
     try:
@@ -668,6 +711,24 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
         signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
+def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
+    """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
+    when ``input-copies/`` was not created."""
+    import shutil
+
+    cwd = str(invocation.get("cwd") or "")
+    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+        return
+    baseline = workdir / "claim-baseline"
+    if baseline.exists():
+        return
+    try:
+        shutil.copytree(cwd, str(baseline),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    except OSError:
+        pass
+
+
 def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> ClaimRun:
     """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
     the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
@@ -682,6 +743,8 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
         run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
                        "satisfied on this input", output=run.output,
                        deterministic=run.deterministic, invocation=run.invocation)
+    if stage == BEFORE and run.deterministic and run.invocation:
+        _snapshot_worktree_cwd(Path(workdir), run.invocation)
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
     payload = {"stage": stage, **run.to_json(),

@@ -95,7 +95,7 @@ def judge(ctx: Any) -> Any:
     defect = run_script([sys.executable, check], cwd=found.path, env=ENV)
     fixed_copy = Path(ctx.workdir) / "fixed-copy"
     shutil.rmtree(fixed_copy, ignore_errors=True)
-    shutil.copytree(found.path, fixed_copy, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(found.path, fixed_copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
     # A plain folder, not a repository: git must not find the run's enclosing one.
     worktree.git(fixed_copy, "apply", str(Path(ctx.workdir) / "fix.patch"),
                  env={**os.environ, "GIT_CEILING_DIRECTORIES": str(fixed_copy.parent)})

@@ -28,7 +28,7 @@ def test_run_argv_forwards_model_timeout():
     from refactory_dsh.cli import build_parser, _run_argv
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "my idea", "--model-timeout", "120", "--headless", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "my idea", "--model-timeout", "120", "--headless", "--check", "true", "--mode", "design"])
     forwarded = _run_argv("some/mode", args)
     assert "--model-timeout" in forwarded
     idx = forwarded.index("--model-timeout")
@@ -43,7 +43,7 @@ def test_run_argv_omits_model_timeout_when_absent():
     from refactory_dsh.cli import build_parser, _run_argv
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "my idea", "--headless", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "my idea", "--headless", "--check", "true", "--mode", "design"])
     forwarded = _run_argv("some/mode", args)
     assert "--model-timeout" not in forwarded
 
@@ -70,7 +70,7 @@ def test_authoring_path_forwards_model_timeout(monkeypatch):
 
     parser = build_parser()
     args = parser.parse_args([
-        "ceo", "build a widget", "--model-timeout", "120",
+        "run", "build a widget", "--model-timeout", "120",
         "--mode", "design", "--check", "make test",
     ])
     cmd_ceo(args)
@@ -188,7 +188,7 @@ def test_default_is_1800_no_forwarding():
     from refactory_dsh.model import DshModelClient
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "an idea", "--headless", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "an idea", "--headless", "--check", "true", "--mode", "design"])
     forwarded = _run_argv("some/mode", args)
     assert "--model-timeout" not in forwarded
 
@@ -211,7 +211,7 @@ def test_invalid_model_timeout_zero(monkeypatch):
     from refactory_dsh.cli import build_parser, cmd_ceo
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "idea", "--model-timeout", "0", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "idea", "--model-timeout", "0", "--check", "true", "--mode", "design"])
     code = cmd_ceo(args)
     assert code == 2
 
@@ -226,7 +226,7 @@ def test_invalid_model_timeout_negative(monkeypatch):
     from refactory_dsh.cli import build_parser, cmd_ceo
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "idea", "--model-timeout", "-5", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "idea", "--model-timeout", "-5", "--check", "true", "--mode", "design"])
     code = cmd_ceo(args)
     assert code == 2
 
@@ -241,7 +241,7 @@ def test_invalid_model_timeout_too_large(monkeypatch):
     from refactory_dsh.cli import build_parser, cmd_ceo
 
     parser = build_parser()
-    args = parser.parse_args(["ceo", "idea", "--model-timeout", "8000", "--check", "true", "--mode", "design"])
+    args = parser.parse_args(["run", "idea", "--model-timeout", "8000", "--check", "true", "--mode", "design"])
     code = cmd_ceo(args)
     assert code == 2
 
@@ -255,7 +255,7 @@ def test_invalid_model_timeout_non_integer():
 
     parser = build_parser()
     with pytest.raises(SystemExit) as exc_info:
-        parser.parse_args(["ceo", "idea", "--model-timeout", "abc"])
+        parser.parse_args(["run", "idea", "--model-timeout", "abc"])
     assert exc_info.value.code == 2
 
 

@@ -5,7 +5,7 @@ has a result for and adds that result: every other line, a person's text, malfor
 logs and duplicate sections included, stays byte for byte. A finish (`finish`) selects
 its items, skips the approval gate only for its next visit and only when every item the
 builder gets is concrete and the design review passed, never shows an ``environment``
-item to design_doc or the builder, gets one fix round across every gate that sends a
+item to the design step or the builder, gets one fix round across every gate that sends a
 change back, and resolves each item only on evidence. The runs here are the walker's,
 against the fake GitHub of `test_delivery`; `test_finish_runtimes.py` runs a finish
 through both runtimes' real entry points.
@@ -286,14 +286,13 @@ def test_open_items_round_trip_through_delivery_and_finish(tmp_path):
 
 # ── mutation tests: each guard is load-bearing ───────────────────────────────
 def test_declared_default_bounds_api_callers(tmp_path):
-    """Mutation 3: if the declared default were large (e.g. 10), API callers that
-    never pass fix_rounds would get 10 rounds instead of 1."""
+    """Mutation 3: the declared default is the hard cap on progress-based rounds."""
     from refactory_dsh.design import DesignMode
     mode = DesignMode()
     declared = mode.declare()
-    assert declared["fix_rounds"].default == 1
+    assert declared["fix_rounds"].default == 5
     ctx = RunContext(tmp_path, knobs={"fix_rounds": declared["fix_rounds"].default}, facts={})
-    assert finish.fix_rounds_budget(ctx) == 1
+    assert finish.fix_rounds_budget(ctx) == 5
 
 
 def test_open_items_rendered_in_pr_body(tmp_path):
@@ -781,7 +780,7 @@ class _TicksDuringTheRun(FakeModel):
 
 def test_a_finish_fixes_its_items_and_updates_the_same_pull_request(opened_pull, tmp_path):
     """A QA finding and an environment item selected, a judgment call and a change failure
-    not: the gate is skipped (no verdict is given), design_doc and the builder never see the
+    not: the gate is skipped (no verdict is given), design and the builder never see the
     environment item, the work is pushed onto the pull request's own branch, no second pull
     request is opened, the two selected items get their results, and the description
     changes nowhere else, not even where the person ticked cf-9 during the run."""
@@ -952,9 +951,6 @@ def test_both_runtimes_refuse_a_finish_they_cannot_honour(flags, refused):
 
     for runtime in (run_flags.SPINE, run_flags.WALKER):
         assert refused in (run_flags.refusal(_args(*flags), "default_pack/design", runtime=runtime) or "")
-    fast = run_flags.refusal(_args("--refine", "acme/app#1", "--finish"), "default_pack/design_fast",
-                             runtime=run_flags.SPINE)
-    assert "does not take --refine, --finish" in (fast or "")
 
 
 def test_a_finish_is_the_finish_knobs_with_its_round_bounds():

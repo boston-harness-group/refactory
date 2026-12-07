@@ -61,6 +61,7 @@ def test_only_a_missing_or_empty_changes_section_sends_the_design_back():
 
 def test_a_light_design_passes_with_nothing_to_list():
     light = ("# Make the tool print what it built\n\n## Summary\n\nIt prints nothing now.\n\n"
+             "## What the tool needs\n\nnone.\n\n"
              "## Changes\n\n- `tool.py` \u2014 print the built name\n\n"
              "## Tests\n\n- `tests/test_tool.py::test_build` \u2014 the name is printed\n")
     ctx, verdict = _gate(light, pitfalls=[
@@ -75,6 +76,7 @@ def test_a_light_design_passes_with_nothing_to_list():
 def test_a_light_design_names_the_high_risk_pitfalls_it_never_mentions():
     """The card says which high-risk pitfalls the design never cites, in one line."""
     light = ("# Make the tool print what it built\n\n## Summary\n\nIt prints nothing now.\n\n"
+             "## What the tool needs\n\nnone.\n\n"
              "## Changes\n\n- `tool.py` \u2014 print the built name\n\n"
              "## Tests\n\n- `tests/test_tool.py::test_build` \u2014 the name is printed\n")
     ctx, verdict = _gate(light, pitfalls=[
@@ -203,8 +205,8 @@ def test_the_design_phase_prompts_scale_with_the_change():
     assert "you decide" in director
     assert "or one to three for a scoped change" not in director
     assert "a scoped change often needs only one. You decide how many." in director
-    assert "{{research_scope}}" in nodes["pitfalls_researcher"].prompt_template
-    assert "list at most five" in nodes["pitfalls_researcher"].prompt_template
+    assert "{{research_scope}}" in nodes["research_director"].prompt_template
+    assert "list at most five" in nodes["research_director"].prompt_template
     # A scoped change has no perspectives step: route_strategy sends it past
     # strategy_director (test_design_short_path.py).
     graph = DesignMode().build()
@@ -214,9 +216,9 @@ def test_the_design_phase_prompts_scale_with_the_change():
 def test_the_design_does_not_account_for_every_finding():
     nodes = DesignMode().build().nodes
     assert "Carry every finding id forward" not in nodes["synthesize_strategy"].prompt_template
-    design_doc = nodes["design_doc"].prompt_template
-    assert "neither addressed nor set aside is blocking" not in design_doc
-    assert "where it changes a decision" in design_doc
+    design_tmpl = nodes["design"].prompt_template
+    assert "neither addressed nor set aside is blocking" not in design_tmpl
+    assert "where it changes a decision" in design_tmpl
     # Nothing reviews the design before the person does.
     assert "design_review" not in nodes
 
@@ -234,8 +236,7 @@ def test_classify_scale_scoped_footprint():
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["src/mod.py:10 mod.func"], "new_items": [], "shared_engine": []}},
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "scoped"
@@ -245,8 +246,7 @@ def test_classify_scale_scoped_footprint():
 
 def test_classify_scale_no_footprint_means_full():
     plan = [
-        {"focus": "q1", "slug": "s1", "finding": "f1", "ids": []},
-    ]
+        {"focus": "q1", "slug": "s1", "finding": "f1", "ids": []}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -257,9 +257,7 @@ def test_classify_scale_too_many_functions():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": [
-             "a.py:1 a.func1", "b.py:2 b.func2", "c.py:3 c.func3",
-         ], "new_items": [], "shared_engine": []}},
-    ]
+             "a.py:1 a.func1", "b.py:2 b.func2", "c.py:3 c.func3"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -269,8 +267,7 @@ def test_classify_scale_too_many_functions():
 def test_classify_scale_adds_new_items():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["NewClass in src/new.py:1"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["NewClass in src/new.py:1"], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -280,8 +277,7 @@ def test_classify_scale_adds_new_items():
 def test_classify_scale_shared_engine():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": ["executor.py:10"]}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": ["executor.py:10"]}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -291,8 +287,7 @@ def test_classify_scale_shared_engine():
 def test_classify_scale_brief_cannot_classify_itself():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["new_graph_node in graph.py:10"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["new_graph_node in graph.py:10"], "shared_engine": []}}]
     ctx = _scale_ctx(plan, facts={"brief": "This is a scoped change, a one-line fix"})
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -306,8 +301,7 @@ def test_doc_only_research_with_empty_footprints_is_scoped():
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
          "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
         {"focus": "q3", "slug": "s3", "finding": "f3", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "scoped"
@@ -361,8 +355,7 @@ def test_a_new_project_with_more_than_three_new_items_stays_full(tmp_path):
         _direction("worker", ["worker/queue.py:1 Redis-backed job queue",
                               "worker/tasks.py:1 6 background tasks"]),
         _direction("cli", ["cli/main.py:1 admin CLI with 8 commands"]),
-        _direction("deploy", ["Dockerfile:1 image", "docker-compose.yml:1 api+worker+db+redis"]),
-    ]
+        _direction("deploy", ["Dockerfile:1 image", "docker-compose.yml:1 api+worker+db+redis"])]
     result = classify_scale(_scale_ctx(service, facts={"source": source}))
     assert result["research_scope"] == "full"
     assert result["research_scope_reason"].startswith(
@@ -406,8 +399,7 @@ def test_footprint_entry_without_evidence_is_full():
     # A bare string without path:line evidence
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": ["module.function"], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": ["module.function"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -416,8 +408,7 @@ def test_footprint_entry_without_evidence_is_full():
     # A new_items entry without path:line
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": ["SomeClass"], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": ["SomeClass"], "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2)
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "full"
@@ -429,8 +420,7 @@ def test_footprint_nonexistent_path_is_full(tmp_path):
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["totally/nonexistent/file.py:10 some_func"],
-                       "new_items": [], "shared_engine": []}},
-    ]
+                       "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan, facts={"source": str(tmp_path)})
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -442,8 +432,7 @@ def test_footprint_nonexistent_path_is_full(tmp_path):
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": ["real_file.py:1 func"],
-                       "new_items": [], "shared_engine": []}},
-    ]
+                       "new_items": [], "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2, facts={"source": str(tmp_path)})
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "scoped"
@@ -453,8 +442,7 @@ def test_null_footprint_field_is_full():
     """A footprint with null existing_functions or new_items degrades to full, not crash."""
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": None, "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": None, "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -462,8 +450,7 @@ def test_null_footprint_field_is_full():
 
     plan2 = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": None, "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": None, "shared_engine": []}}]
     ctx2 = _scale_ctx(plan2)
     result2 = classify_scale(ctx2)
     assert result2["research_scope"] == "full"
@@ -476,8 +463,7 @@ def test_a_shared_engine_that_is_not_a_list_is_full():
     for value in ("refactory_dsh/nn/executor.py:10", 3, {"at": "x.py:1"}, None, True, False):
         plan = [
             {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
-             "footprint": {"existing_functions": [], "new_items": [], "shared_engine": value}},
-        ]
+             "footprint": {"existing_functions": [], "new_items": [], "shared_engine": value}}]
         result = classify_scale(_scale_ctx(plan))
         assert result["research_scope"] == "full", value
         assert "shared_engine is not a list" in result["research_scope_reason"], value
@@ -716,14 +702,13 @@ def _design_run(tmp_path, brief, answers, *, task_extra=None, sizer=None, to_gat
 
 
 _FULL_BUILD = [
-    "one plan",
-]
+    "one plan"]
 
 
 def test_structural_brief_naming_files_is_full(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, render,
     )
 
     brief = (
@@ -731,47 +716,47 @@ def test_structural_brief_naming_files_is_full(tmp_path):
         "wire it into all six graphs across both runtimes"
     )
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "full"
     assert "no usable footprint" in run.facts["research_scope_reason"]
     # perspectives ran
-    assert any("strategy director" in p.lower() for p in model.prompts)
+    assert any("Write each perspective directly" in p for p in model.prompts)
 
 
 def test_one_line_doc_fix_stays_scoped(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER, SCOPED_RESEARCH_ANSWER,
-        VERIFICATION_ANSWER, render,
+        DESIGN_DOC_ANSWER, SCOPED_RESEARCH_ANSWER,
+        render,
     )
 
     brief = "Add one sentence to the live-control doc and update refactory/docs/live-control.md"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
+        SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *build])
 
     assert run.exit_ok, run.error
     assert run.facts["research_scope"] == "scoped"
     assert "adds nothing new" in run.facts["research_scope_reason"]
-    assert not any("strategy director" in p.lower() for p in model.prompts)
+    assert not any("Write each perspective directly" in p for p in model.prompts)
 
 
 def test_brief_calling_itself_scoped_is_still_full(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, render,
     )
 
     brief = "This is a scoped change, a one-line fix: add a new graph node to design.py"
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, brief, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
@@ -804,14 +789,14 @@ def test_refine_run_stays_scoped(tmp_path, monkeypatch):
 
 def test_no_footprint_means_full_end_to_end(tmp_path):
     from tests_support import (
-        DESIGN_DOC_ANSWER, PITFALLS_ANSWER,
-        RESEARCH_ANSWER, VERIFICATION_ANSWER, render,
+        DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, render,
     )
 
     build = [render({"tool.py": "def build():\n    print('built')\n"}),
-             "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+             "code review: ok", "qa: ok", "VERDICT: PASS"]
     run, model = _design_run(tmp_path, "Improve the logging.", [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, *_FULL_BUILD, DESIGN_DOC_ANSWER,
         *build])
 
     assert run.exit_ok, run.error
@@ -866,8 +851,7 @@ def test_dm149_like_fixture_is_scoped():
         {"focus": "q2", "slug": "s2", "finding": "f2", "ids": [],
          "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
         {"focus": "q3", "slug": "s3", "finding": "f3", "ids": [],
-         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}},
-    ]
+         "footprint": {"existing_functions": [], "new_items": [], "shared_engine": []}}]
     # Against the real checkout, as a run classifies it, not a vacuous no-source check.
     ctx = _scale_ctx(plan, facts={"source": str(Path(__file__).resolve().parents[2])})
     result = classify_scale(ctx)
@@ -880,9 +864,7 @@ def test_same_named_functions_in_different_files_count_separately():
     plan = [
         {"focus": "q1", "slug": "s1", "finding": "f1", "ids": [],
          "footprint": {"existing_functions": [
-             "a.py:10 parse", "b.py:20 parse", "c.py:30 parse",
-         ], "new_items": [], "shared_engine": []}},
-    ]
+             "a.py:10 parse", "b.py:20 parse", "c.py:30 parse"], "new_items": [], "shared_engine": []}}]
     ctx = _scale_ctx(plan)
     result = classify_scale(ctx)
     assert result["research_scope"] == "full"
@@ -922,6 +904,7 @@ def test_research_director_footprint_instruction_clauses():
 _CARD_DESIGN = (
     "# Make the tool print what it built\n\n## Summary\n\nThe tool prints the name it built. "
     "Nothing else changes. A third sentence the card leaves out.\n\n"
+    "## What the tool needs\n\nnone — no numerical work.\n\n"
     "## Changes\n\n- `tool.py` — print the built name\n\n"
     "## Tests\n\n- `tests/test_tool.py::test_build` — the name is printed\n\n"
     "## Anti-patterns to avoid\n\n- PIT-002: see § Changes\n")
@@ -955,6 +938,8 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     assert ctx.facts["design_card"] == (
         "What it will build: The tool prints the name it built. Nothing else changes. "
         "A third sentence the card leaves out.\n\n"
+        "What it needs:\n"
+        "- none \u2014 no numerical work.\n\n"
         "How it works:\n"
         "- `tool.py` \u2014 print the built name\n\n"
         "Design review: PASS, nothing blocks the build\n\n"
@@ -982,7 +967,9 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     card_parts = failed.facts["design_card"].split("\n\n")
     assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
                              "A third sentence the card leaves out.")
-    assert card_parts[1] == ("Design review: FAIL, 1 unresolved\n"
+    assert card_parts[1] == ("What it needs:\n"
+                             "- none — no numerical work.")
+    assert card_parts[2] == ("Design review: FAIL, 1 unresolved\n"
                              "- the design is missing the section the build needs, or it is empty: ## Changes")
 
     # A design with no Anti-patterns section: its pitfalls are listed all the same.
@@ -1125,8 +1112,8 @@ from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER, 
                            SCOPED_RESEARCH_ANSWER)
 
 RESEARCH_DIRECTOR = "You are the research director."
-PITFALLS_RESEARCHER = "You are the pitfalls researcher."
 STRATEGY_DIRECTOR = "You are the strategy director."
+PERSPECTIVES_WRITER = "Write each perspective directly"
 SIZED_SCOPED = "Sized before research by reading the code: scoped"
 FULL_RESEARCH_GUIDANCE = "usually three to five questions for a full design"
 #: What a scoped change's one question covers, and how its subagent answers it.
@@ -1175,8 +1162,7 @@ _RULE_PLANS = [
     [{"footprint": _footprint(new=["x in a.py:1"])}],
     [{"footprint": _footprint(engine=["run.py:5"])}],
     [{"footprint": _footprint(new=["x in a.py:1"], engine=["run.py:5"])}],
-    [{"footprint": _footprint()}, {"footprint": _footprint(fns=["a.py:1 f", "b.py:2 g"])}],
-]
+    [{"footprint": _footprint()}, {"footprint": _footprint(fns=["a.py:1 f", "b.py:2 g"])}]]
 
 
 @pytest.mark.parametrize("plan", _RULE_PLANS)
@@ -1251,8 +1237,7 @@ def test_presize_decision_table(tmp_path):
         (dict(sizing=_sizing(engine=("app.py:1",))), _full("changes a shared engine: app.py:1")),
         (dict(sizing=_sizing(new=("helper in app.py:2",))), _full("adds new items: helper in app.py:2")),
         (dict(sizing=_sizing()), {"research_scope": "scoped", "research_scope_reason": ONE_FUNCTION,
-                                  "presize_scope": "scoped", "presize_scope_reason": ONE_FUNCTION}),
-    ]
+                                  "presize_scope": "scoped", "presize_scope_reason": ONE_FUNCTION})]
     for n, (given, expected) in enumerate(rows):
         result = presize_scale(_presize_ctx(tmp_path, f"row{n}", **given))
         assert result == expected, (n, result)
@@ -1302,7 +1287,7 @@ def test_presize_uncited_answer_on_a_scoped_sounding_brief_is_full(tmp_path):
 
 def _run_head(tmp_path, brief, sizer, research=RESEARCH_ANSWER, **kw):
     """A design run to the approval gate with a full-scale research answer."""
-    answers = [research, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+    answers = [research, "one plan", DESIGN_DOC_ANSWER]
     return _design_run(tmp_path, brief, answers, sizer=sizer, to_gate=True, **kw)
 
 
@@ -1327,8 +1312,7 @@ def test_widen_research_cases(tmp_path):
         ("scoped", SCOPED_PLAN, {}, "proceed"),
         ("full_presize", ENGINE_PLAN, {"presize_scope": "full"}, "proceed"),
         ("no_presize", ENGINE_PLAN, {"presize_scope": None}, "proceed"),
-        ("attempts_spent", ENGINE_PLAN, {"research_attempts_used": 1}, "reloop"),
-    ]
+        ("attempts_spent", ENGINE_PLAN, {"research_attempts_used": 1}, "reloop")]
     for name, plan, facts, expected in cases:
         ctx = _widen_ctx(tmp_path, name, plan, **facts)
         if facts.get("presize_scope", "") is None:
@@ -1366,12 +1350,11 @@ def test_widening_bound_is_in_code(tmp_path):
         state["graph"]["nodes"]["widen_research"]["max_iterations"] = 5
 
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, ENGINE_PLAN, ENGINE_PLAN, PITFALLS_ANSWER,
+                             [ENGINE_PLAN, ENGINE_PLAN,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=raise_limit)
     assert len(_asked(model, RESEARCH_DIRECTOR)) == 2
     assert run.facts["research_widenings_used"] == 1
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
 
 
 # ── the sizer node ──────────────────────────────────────────────────────────────
@@ -1431,7 +1414,7 @@ def test_sizer_prompt_investigates_the_checkout(tmp_path):
 
 def test_one_function_brief_is_sized_scoped_before_research(tmp_path):
     run, model = _design_run(tmp_path, "main in app.py prints the wrong word.",
-                             [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
     [sizer] = _asked(model, SIZER_MARK)
     # The sizer runs before research, after the code explorer.
@@ -1448,8 +1431,7 @@ def test_one_function_brief_is_sized_scoped_before_research(tmp_path):
 @pytest.mark.parametrize("sizing", [
     _sizing(engine=("app.py:1",)),
     _sizing("full", "three modules: app.py:1, b.py:2, c.py:3"),
-    _sizing(fns=("app.py:1 a", "app.py:2 b", "app.py:3 c")),
-], ids=["engine", "full", "many"])
+    _sizing(fns=("app.py:1 a", "app.py:2 b", "app.py:3 c"))], ids=["engine", "full", "many"])
 def test_shared_engine_or_many_modules_sizing_is_full(tmp_path, sizing):
     run, model = _run_head(tmp_path, "Rework the executor in app.py and its callers.", [sizing])
     assert run.facts["presize_scope"] == "full"
@@ -1513,7 +1495,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     (run_dir / "sizing.json").write_text(_sizing())
-    model = Stale([RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+    model = Stale([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                   sizer=[CompletionTimeout("wall")])
     mode = DesignMode()
     state = mode.state_dict()
@@ -1529,7 +1511,7 @@ def test_stale_verdict_cannot_pass(tmp_path):
 
 def test_lean_research_with_an_engine_widens_once(tmp_path):
     run, model = _design_run(tmp_path, "Change main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+                             [ENGINE_PLAN, RESEARCH_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER], sizer=[_sizing()], to_gate=True)
     first, second = _asked(model, RESEARCH_DIRECTOR)
     assert "## Research scope\nscoped\n" in first
@@ -1537,7 +1519,6 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
     assert "research ran lean" in second and "changes a shared engine: app.py:1" in second
     assert run.facts["research_widenings_used"] == 1
     assert run.facts["research_widened"] == "changes a shared engine: app.py:1"
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
     # The lean round's notes are set aside; the full round's are in research/.
     assert sorted(p.name for p in (run.workdir / RESEARCH_LEAN).glob("*.md")) == ["s1.md"]
 
@@ -1547,58 +1528,56 @@ def test_lean_research_with_an_engine_widens_once(tmp_path):
     ([_sizing(engine=("app.py:1",))], RESEARCH_ANSWER),
     ([_sizing("unknown", "cause not located", fns=())], RESEARCH_ANSWER),
     ([CompletionTimeout("wall")], RESEARCH_ANSWER),
-    ([_sizing()], ENGINE_PLAN),
-], ids=["scoped", "full", "unknown", "missing", "widened"])
+    ([_sizing()], ENGINE_PLAN)], ids=["scoped", "full", "unknown", "missing", "widened"])
 def test_pitfalls_runs_at_every_scale(tmp_path, sizer, research):
-    answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []), PITFALLS_ANSWER,
+    answers = [research, *([RESEARCH_ANSWER] if research == ENGINE_PLAN else []),
                "one plan", DESIGN_DOC_ANSWER]
     run, model = _design_run(tmp_path, "Fix main in app.py.", answers, sizer=sizer, to_gate=True)
-    assert len(_asked(model, PITFALLS_RESEARCHER)) == 1
     assert run.facts["pitfalls"]
 
 
 def test_strategy_director_gets_both_scales(tmp_path):
     # Sized scoped, then research adds an item: full after research, not widened.
     run, model = _design_run(tmp_path / "full", "Fix main in app.py.",
-                             [NEW_ITEMS_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [NEW_ITEMS_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert f"Before research: scoped — {ONE_FUNCTION}\n" in strategy
-    assert "After research: full — adds new items: helper in app.py:2\n" in strategy
-    assert "A small, contained change usually needs few perspectives, and short ones" in strategy
-    assert "Research was widened" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
-    addition = strategy.split("A small, contained change", 1)[1].split("You are the strategy director")[0]
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert f"Before research: scoped — {ONE_FUNCTION}\n" in perspectives
+    assert "After research: full — adds new items: helper in app.py:2\n" in perspectives
+    assert "A small, contained change usually needs few perspectives, and short ones" in perspectives
+    assert "Research was widened" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
+    addition = perspectives.split("A small, contained change", 1)[1].split("Write each perspective directly")[0]
     assert not re.search(r"\d", addition)
 
     # Sized scoped, but research found a shared engine and was widened: research
     # overruled the sizer, so the strategy keeps today's depth.
     run, model = _design_run(tmp_path / "widened", "Fix main in app.py.",
-                             [ENGINE_PLAN, RESEARCH_ANSWER, PITFALLS_ANSWER,
+                             [ENGINE_PLAN, RESEARCH_ANSWER,
                               "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Research was widened after a lean pass" in strategy
-    assert "A small, contained change" not in strategy and "short file" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Research was widened after a lean pass" in perspectives
+    assert "A small, contained change" not in perspectives and "short file" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
 
-    # Sized full before research: the strategy director is told both scales, and keeps
+    # Sized full before research: the perspectives writer is told both scales, and keeps
     # today's depth, with no word about a small change.
     run, model = _design_run(tmp_path / "sized-full", "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+                             [RESEARCH_ANSWER, "one plan",
                               DESIGN_DOC_ANSWER],
                              sizer=[_sizing(engine=("app.py:1",))], to_gate=True)
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Before research: full — changes a shared engine: app.py:1\n" in strategy
-    assert "After research: full — " in strategy
-    assert "A small, contained change" not in strategy and "short file" not in strategy
-    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", strategy) and "{%" not in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Before research: full — changes a shared engine: app.py:1\n" in perspectives
+    assert "After research: full — " in perspectives
+    assert "A small, contained change" not in perspectives and "short file" not in perspectives
+    assert not re.findall(r"\{\{\s*[A-Za-z_]\w*\s*\}\}", perspectives) and "{%" not in perspectives
 
     # Scoped before and after research: the perspectives step is skipped, as today.
     run, model = _design_run(tmp_path / "scoped", "Fix main in app.py.",
-                             [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True)
-    assert _asked(model, STRATEGY_DIRECTOR) == []
+    assert _asked(model, PERSPECTIVES_WRITER) == []
     from refactory_dsh.design_ops import SCOPED_STRATEGY_PLAN
 
     assert run.facts["strategy_plan"] == SCOPED_STRATEGY_PLAN
@@ -1623,8 +1602,7 @@ def test_card_shows_both_scales(tmp_path):
         ({"presize_scope": "full", "presize_scope_reason": "the sizer did not finish: CompletionTimeout: wall"},
          "Scale: full — adds new items: x (before research: full — the sizer did not finish: "
          "CompletionTimeout: wall)"),
-        ({}, "Scale: full — adds new items: x"),
-    ]
+        ({}, "Scale: full — adds new items: x")]
     from refactory_dsh.design_ops import design_card
 
     for extra, line in cases:
@@ -1634,7 +1612,7 @@ def test_card_shows_both_scales(tmp_path):
 
     # And on a run: the card the person approves shows both.
     run, _model = _design_run(tmp_path, "Fix main in app.py.",
-                              [SCOPED_PLAN, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                              [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                               sizer=[_sizing()], to_gate=True)
     assert f"(before research: scoped — {ONE_FUNCTION})" in run.facts["design_card"]
 
@@ -1655,7 +1633,7 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
             # The code explorer stays: research declares its file.
             {"source": "route_refine_design", "target": "await_code_graph", "condition": "proceed"},
             {"source": "record_graph_context", "target": "research_director", "condition": None},
-            {"source": "classify_scale", "target": "pitfalls_researcher", "condition": None}]
+            {"source": "classify_scale", "target": "route_strategy", "condition": None}]
         # The sizer's own knobs (its system prompt) go with it, and build_code_graph's
         # knobs with it; the explorer keeps the two it reads.
         for knob in [knob for knob in state["knobs"]
@@ -1665,14 +1643,14 @@ def test_a_graph_without_the_sizer_runs_as_today(tmp_path):
         assert validate_state(state) == []
 
     run, model = _design_run(tmp_path, "Fix main in app.py.",
-                             [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                             [RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
                              sizer=[_sizing()], to_gate=True, state_edit=without_sizer)
     assert _asked(model, SIZER_MARK) == []
     [research] = _asked(model, RESEARCH_DIRECTOR)
     assert "## Research scope\nfull\n" in research and "Sized before research" not in research
-    [strategy] = _asked(model, STRATEGY_DIRECTOR)
-    assert "Before research:" not in strategy and "A small, contained change" not in strategy
-    assert "After research: full — no usable footprint in the research\n" in strategy
+    [perspectives] = _asked(model, PERSPECTIVES_WRITER)
+    assert "Before research:" not in perspectives and "A small, contained change" not in perspectives
+    assert "After research: full — no usable footprint in the research\n" in perspectives
     assert "presize_scope" not in run.facts
 
 

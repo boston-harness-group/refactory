@@ -20,18 +20,22 @@ try {
   const stream = events.get('agent/assistant-stream')
   await request({ agent }, async () => ({ provider: 'dsh-p', model: 'dsh-model' }))
   stream({ agent, frame: { type: 'start' } })
-  stream({ agent, frame: { type: 'chunk', chunk: { type: 'usage', usage: { totalTokens: 11 } } } })
+  stream({ agent, frame: { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 5, outputTokens: 4, cacheReadTokens: 2, totalTokens: 11 } } } })
   stream({ agent, frame: { type: 'end' } })
   events.get('refactory/worker-metadata')('dsh-parent', { actual_route: { model: 'external-model' }, usage: { tokens: 90, status: 'measured' } })
   events.get('subagent/start')({ id: 'external', provider: 'codex', local: false })
   stream({ agent, frame: { type: 'start' } })
-  stream({ agent, frame: { type: 'chunk', chunk: { type: 'usage', usage: { totalTokens: 13 } } } })
+  stream({ agent, frame: { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 8, outputTokens: 3, cacheWriteTokens: 2, totalTokens: 13 } } } })
   stream({ agent, frame: { type: 'end' } })
   const receipt = JSON.parse(readFileSync(path))
   assert.equal(receipt.actual_route.model, 'dsh-model')
   assert.equal(receipt.usage.status, 'unavailable')
   assert.equal(receipt.usage.tokens, null)
   assert.equal(receipt.usage.known_tokens, 24)
+  assert.equal(receipt.usage.input_tokens, 13)
+  assert.equal(receipt.usage.output_tokens, 7)
+  assert.equal(receipt.usage.cache_read_tokens, 2)
+  assert.equal(receipt.usage.cache_write_tokens, 2)
   assert.equal(receipt.native_observations[0].actual_route.model, 'external-model')
 
   const ledger = join(root, 'budget.json')
@@ -245,7 +249,7 @@ try {
       // {session_id, tokens} entry for every request behind it.
       const widths = usageRecords.map(record => JSON.stringify(record.usage).length)
       for (const width of widths) {
-        assert.ok(width <= 70, `usage width ${width} grows with the requests behind it: ${widths}`)
+        assert.ok(width <= 160, `usage width ${width} grows with the requests behind it: ${widths}`)
       }
 
       process.env.REFACTORY_WORKER_RECEIPT = savedReceipt

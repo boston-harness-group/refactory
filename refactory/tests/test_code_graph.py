@@ -35,7 +35,6 @@ from tests_support import (
     PITFALLS_ANSWER,
     RESEARCH_ANSWER,
     SCOPED_RESEARCH_ANSWER,
-    VERIFICATION_ANSWER,
     FakeModel,
     git_repo,
     render,
@@ -95,8 +94,7 @@ def _fixture_graph() -> dict:
              "community": 0, "norm_label": "any"},
             {"id": "n6", "label": "inner_fn()", "file_type": "function",
              "source_file": "refactory/design_ops.py", "source_location": "L960",
-             "community": 0, "norm_label": "inner_fn"},
-        ],
+             "community": 0, "norm_label": "inner_fn"}],
         "links": [
             {"source": "n2", "target": "n1", "relation": "calls",
              "source_file": "refactory/code_graph.py", "source_location": "L120",
@@ -112,8 +110,7 @@ def _fixture_graph() -> dict:
              "confidence": 1.0},
             {"source": "n1", "target": "n5", "relation": "references",
              "source_file": "refactory/design_ops.py", "source_location": "L959",
-             "confidence": 0.5},
-        ],
+             "confidence": 0.5}],
     }
 
 
@@ -397,8 +394,7 @@ def test_status_json_is_valid_json_after_every_op(tmp_path):
         {"status": "building", "started": 1234},
         {"status": "ready", "nodes": 10, "edges": 20},
         {"status": "failed: timeout"},
-        {"status": "skipped: graphify not installed"},
-    ]:
+        {"status": "skipped: graphify not installed"}]:
         path = tmp_path / "s.json"
         _write_status(path, status_data)
         data = json.loads(path.read_text())
@@ -663,7 +659,7 @@ def _design_run_with_knobs(tmp_path, brief, answers, extra_knobs=None):
 
 
 BUILD = [render({"tool.py": "def build():\n    print('built')\n"}),
-        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"]
+        "code review: ok", "qa: ok", "VERDICT: PASS"]
 
 
 def _graph_paragraph_in(prompt: str) -> bool:
@@ -687,7 +683,7 @@ def _prompt(model, mark: str) -> str:
     return found[0]
 
 
-_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
+_SCOPED_RUN = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD]
 
 
 def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_graphify):
@@ -698,7 +694,7 @@ def test_a_graph_that_failed_is_never_offered_to_a_later_prompt(tmp_path, stub_g
     # and no step after it is told to query the graph (`record_graph_context`).
     assert "## No code graph (failed: " in _prompt(model, EXPLORER_MARK)
     assert run.facts["code_graph_paragraph"] == ""
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "graph callers" not in _prompt(model, mark)
 
 
@@ -714,7 +710,7 @@ def test_no_graph_flag_prompts_have_no_graph_paragraph(tmp_path, stub_graphify):
     run, model = _design_run_with_knobs(tmp_path, "Make tool.py print built.", list(_SCOPED_RUN),
                                         extra_knobs={"code_graph": False})
     assert run.exit_ok, run.error
-    for mark in (SIZER_MARK, "You are the research director", "pitfalls researcher"):
+    for mark in (SIZER_MARK, "You are the research director"):
         assert "Code knowledge graph" not in _prompt(model, mark), mark
 
 
@@ -773,7 +769,6 @@ def test_an_explicit_knob_wins_over_the_settings(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mode_id, mode_class", [
     ("default_pack/design", "refactory_dsh.design:DesignMode"),
-    ("default_pack/design_fast", "refactory_dsh.fast:DesignFastMode"),
 ])
 def test_every_graph_knob_a_run_is_given_is_declared(tmp_path, monkeypatch, mode_id, mode_class):
     """A setting kept in the shell or the project file must never break a mode that has no graph."""
@@ -787,8 +782,6 @@ def test_every_graph_knob_a_run_is_given_is_declared(tmp_path, monkeypatch, mode
     declared = set(getattr(importlib.import_module(module), name)().knob_names())
     given = {pair.split("=", 1)[0] for pair in run_flags.knobs(_flags(), mode_id)}
     assert {k for k in given if k.startswith("code_graph")} <= declared
-    if mode_id.endswith("design_fast"):
-        assert not any(k.startswith("code_graph") for k in given)
 
 
 def test_design_run_by_its_full_name_gets_the_settings(tmp_path, monkeypatch):
@@ -800,19 +793,10 @@ def test_design_run_by_its_full_name_gets_the_settings(tmp_path, monkeypatch):
                    run_flags.knobs(_flags(), None, named="counting_pack/fixed_step"))
     assert "code_graph=0" in run_flags.knobs(_flags("--no-graph"), None, named="counting_pack/fixed_step")
 
-
-def test_design_fast_refuses_no_graph():
-    from refactory_dsh import run_flags
-    problem = run_flags.refusal(_flags("--no-graph"), "default_pack/design_fast",
-                                runtime=run_flags.WALKER, label="--fast")
-    assert problem and "--no-graph" in problem
-    assert run_flags.refusal(_flags("--no-graph"), "default_pack/design", runtime=run_flags.WALKER) is None
-
-
 def test_graph_absent_op_prompts_have_no_graph_paragraph(tmp_path):
     run, model = _design_run_with_knobs(
         tmp_path, "Make tool.py print built.",
-        [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
+        [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *BUILD],
         extra_knobs={"code_graph": False})
     for p in model.prompts:
         assert "Code knowledge graph" not in p or not _graph_paragraph_in(p)
@@ -949,16 +933,15 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
         # The spine's worker events say the same for a dispatched agent.
         _event(300, "research_director", "worker", "starting"),
         _event(400, "research_director", "worker", "completed"),
-        _event(410, "pitfalls_researcher", "node_started"),
-        _event(500, "pitfalls_researcher", "node_completed"),
+        _event(410, "record_pitfalls", "node_started"),
+        _event(500, "record_pitfalls", "node_completed"),
         # Two nodes at once (a fork): a query then names no single node.
         _event(600, "code_reviewer", "worker", "starting"),
         _event(650, "verifier", "worker", "starting"),
         _event(700, "code_reviewer", "worker", "budget_exhausted"),
         _event(800, "verifier", "worker", "completed"),
         # Still running when the report reads the log.
-        _event(900, "design_doc", "node_started"),
-    ]) + "\n")
+        _event(900, "design", "node_started")]) + "\n")
     queries = [(150, None, "callers", "ready"), (160, None, "explain", "ready"),
                (350, None, "callers", "ready"), (405, None, "callers", "ready"),
                (420, None, "callers", "failed: timeout"), (660, None, "callers", "ready"),
@@ -970,7 +953,7 @@ def test_usage_counts_queries_per_node_from_the_run_s_events(tmp_path):
                     "ms": 5}) + "\n" for at, node, kind, st in queries))
     assert usage(run) == {
         "status": "ready", "queries": 9, "not_available": 1,
-        "by_node": {"ambiguous": 1, "design_doc": 1, "pitfalls_researcher": 1,
+        "by_node": {"ambiguous": 1, "design": 1, "record_pitfalls": 1,
                     "research_director": 1, "size_change": 2, "unattributed": 1, "verifier": 2},
         "by_kind": {"callers": 7, "explain": 2}}
 

@@ -21,7 +21,7 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, RESEARCH_ANSWER,
                            SCOPED_RESEARCH_ANSWER,
-                           VERIFICATION_ANSWER, FakeModel, git_repo, overwatch_judgment,
+                           FakeModel, git_repo, overwatch_judgment,
                            render)
 
 BESIDE = "## The check runs beside this review"
@@ -41,15 +41,12 @@ def test_the_check_is_a_branch_of_the_review_fork():
     assert ("prepare_check", "fork_qa", "proceed") in edges
     assert "check" in graph.nodes["fork_qa"].targets
     assert "check" in graph.nodes["join_qa"].sources
-    assert "verifier" in graph.nodes["join_qa"].sources
+    assert "verifier" not in graph.nodes
     # The check sends the run nowhere: like the reviews, its branch drains into the join.
     assert not [e for e in edges if e[0] == "check"]
     assert ("join_qa", "gate_check", None) in edges
     assert ("gate_check", "pick_corrections", "reloop") in edges
-    # On to the synthesis, through the rerun of the verifier's probe files.
-    assert ("gate_check", "rerun_probes", "proceed") in edges
-    assert ("rerun_probes", "gate_probes", None) in edges
-    assert ("gate_probes", "synthesize_qa", "proceed") in edges
+    assert ("gate_check", "synthesize_qa", "proceed") in edges
     assert graph.nodes["check"].kind == "op"
     assert graph.nodes["check"].call.endswith("design_ops:check_beside_reviews")
 
@@ -74,7 +71,6 @@ def test_reviews_beside_the_check_neither_read_nor_see_what_it_writes():
         assert "{{runtime_evidence}}" not in node.prompt_template
         assert "{{validation}}" not in node.prompt_template
         assert not set(node.reads) & set(check.writes)
-    assert not set(graph.nodes["verifier"].reads) & set(check.writes)
     assert evidence.EVIDENCE in graph.nodes["overwatch"].reads
 
 
@@ -84,8 +80,8 @@ def _run(tmp_path, first_tool, answers_between):
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
-    model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    reviews = ["code review: ok", "qa: ok"]
+    model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": first_tool}), *reviews, *answers_between,
                        overwatch_judgment("pass")])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
@@ -119,7 +115,7 @@ def test_a_passing_check_and_its_reviews_run_once_and_the_reviews_stay_current(t
 
 def test_a_failed_check_sends_the_build_back_with_its_feedback_after_the_reviews(tmp_path):
     broken = "import sys\nprint('BROKEN-MARKER', file=sys.stderr)\nsys.exit(1)\n"
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+    reviews = ["code review: ok", "qa: ok"]
     run, model = _run(tmp_path, broken, [render({"tool.py": "print('built')\n"}), *reviews])
     assert run.exit_ok, run.error
     emits = [p for p in model.prompts if "Write the artifact `beside_tool`" in p]
@@ -162,8 +158,8 @@ def test_a_check_beside_the_reviews_stopped_for_inactivity_ends_in_a_draft(tmp_p
     state = mode.state_dict()
     state["knobs"]["pr"]["value"] = False
     mode.load_state_dict(state)
-    reviews = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
-    model = FakeModel([SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+    reviews = ["code review: ok", "qa: ok"]
+    model = FakeModel([SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
                        render({"tool.py": SILENT_TOOL}), *reviews, *[""] * 10])
     run = mode.run(tmp_path / "run", model=model, verdicts={"gate_strategy": "proceed"},
                    task={"name": "silent_tool", "brief": "Make tool.py print built.",
@@ -537,9 +533,8 @@ def _after(ctx):
 
 @pytest.mark.parametrize("serial", [True, False])
 def test_a_failed_optional_branch_does_not_stop_the_branches_after_it(tmp_path, serial):
-    """The verifier is optional and the check now comes after it in the fork: a crashed
-    verifier must not keep the check from running, on the walker's serial path (a custom
-    model client) as on its concurrent one."""
+    """An optional branch that crashes must not keep the branches after it from running,
+    on the walker's serial path (a custom model client) as on its concurrent one."""
     from refactory_dsh.nn import Graph, Node
     from refactory_dsh.nn.executor import execute
 
@@ -620,8 +615,8 @@ def test_the_check_beside_the_reviews_runs_in_its_own_copy(tmp_path, monkeypatch
 #: A shell condition true only in the run's check copy (`repo_change.CHECK_COPY_PREFIX`).
 IN_COPY = 'case "$(basename "$(pwd)")" in check-*) true;; *) false;; esac'
 STUB_EMIT = "Write the artifact `stub_install`"
-STUB_FRONT = [SCOPED_RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER]
-STUB_REVIEWS = ["code review: ok", "qa: ok", VERIFICATION_ANSWER]
+STUB_FRONT = [SCOPED_RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER]
+STUB_REVIEWS = ["code review: ok", "qa: ok"]
 PACKAGE = '{"name": "stub-test", "dependencies": {}}\n'
 UPDATED = render({"app.py": "print('updated')\n"})
 #: A long installer error: the draft keeps 500 characters of what the check said.
@@ -738,8 +733,10 @@ def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft(tmp_path, mon
     assert run.exit_ok, run.error
     assert len(emits) == 1
     _assert_copy_only_draft(tmp_path / "run", run.facts["draft_delivery"],
-                            "`pnpm install --frozen-lockfile` failed (exit 1)")
-    assert _installs(log, "run-") >= 1 and _installs(log, "check-") == 2, log.read_text()
+                            "`pnpm install --frozen-lockfile --prefer-offline` failed (exit 1)")
+    # 3 check-copy installs: 1 from prepare_check_copy (early, fails) + 2 from
+    # run_check's own attempt and retry (both fail).
+    assert _installs(log, "run-") >= 1 and _installs(log, "check-") == 3, log.read_text()
 
 
 def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft_on_the_spine(
@@ -754,9 +751,9 @@ def test_an_install_failing_only_in_the_check_copy_ends_in_a_draft_on_the_spine(
                       "gate_check": "draft"}, labels
     facts = json.loads((run_dir / "facts.json").read_text())
     _assert_copy_only_draft(run_dir, facts["draft_delivery"],
-                            "`pnpm install --frozen-lockfile` failed (exit 1)")
+                            "`pnpm install --frozen-lockfile --prefer-offline` failed (exit 1)")
     assert not facts.get("combined_sendback_count")
-    assert _installs(log, "check-") == 2, log.read_text()
+    assert _installs(log, "check-") == 3, log.read_text()
 
 
 def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
@@ -777,11 +774,12 @@ def test_a_copy_install_that_fails_once_is_prepared_again_and_the_check_goes_on(
 
 
 @pytest.mark.parametrize(("body", "knobs", "how", "where", "runs"), [
-    # Killed: two preparations, each run twice, as the sandbox reruns a signal death once.
-    ("kill -9 $$", {}, "was killed by signal 9", "in the check copy, twice", 4),
+    # Killed: three preparations (1 early from prepare_check_copy + 2 from run_check),
+    # each run twice as the sandbox reruns a signal death once.
+    ("kill -9 $$", {}, "was killed by signal 9", "in the check copy, twice", 6),
+    # Timed-out: 2 preparations (1 early + 1 from run_check, no retry after timeout).
     ("sleep 40", {"check_timeout_s": 3}, "did not finish (stopped at its time limit)",
-     "in the check copy (once: not retried after a timeout)", 1),
-], ids=["killed", "timed-out"])
+     "in the check copy (once: not retried after a timeout)", 2)], ids=["killed", "timed-out"])
 def test_a_killed_or_timed_out_copy_setup_ends_in_a_draft_on_the_spine(
         tmp_path, monkeypatch, body, knobs, how, where, runs):
     """The spine: a ``setup`` killed by a signal, or silent past its inactivity limit, in the
@@ -892,8 +890,7 @@ def test_a_setup_the_change_breaks_goes_to_the_builder_on_the_spine(tmp_path, mo
     # Only the PID differs between the base's run and the attempt's.
     "f'registry down (pid {os.getpid()})'",
     # Only the HOME differs: each side's check runs with a HOME of its own.
-    "f'cannot write {os.environ[\"HOME\"]}/.cache/tool'",
-], ids=["same-text", "pid", "home"])
+    "f'cannot write {os.environ[\"HOME\"]}/.cache/tool'"], ids=["same-text", "pid", "home"])
 def test_a_setup_failing_the_same_way_on_the_base_ends_in_a_draft(tmp_path, says):
     """The walker: the base's tool.py already fails setup (exit 3); the change only adds a
     comment to tool.py and it fails the same way, its message differing at most in a PID
@@ -1092,3 +1089,271 @@ def test_check_in_worktree_defensive_synthetic_prep_failure(tmp_path, monkeypatc
     assert result.prep_failure["step"] == "prepare"
     assert "npm install failed" in result.prep_failure["error_text"]
     assert result.change_caused_prep is None
+
+
+# ── check copy: node_modules seeding, --prefer-offline, background overlap ──
+
+
+def test_node_modules_seeded_into_check_copy(tmp_path, monkeypatch):
+    """_check_copy seeds node_modules from the run's worktree via hard links,
+    so pnpm install validates in seconds instead of recreating from scratch."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "seed0001234", tmp_path / "run")
+
+    # Simulate node_modules existing in the run's worktree (as prepare_attempt left it).
+    nm = Path(found.path) / "node_modules"
+    nm.mkdir()
+    pkg = nm / ".pnpm" / "some-pkg"
+    pkg.mkdir(parents=True)
+    marker = pkg / "index.js"
+    marker.write_text("module.exports = 1;\n")
+    orig_inode = marker.stat().st_ino
+
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": "true",
+        "commit": found.head, "artifact": str(repo)})
+    copy, _env, _home, problems, _fail = repo_change._check_copy(ctx, found, 60)
+    copy_marker = Path(copy.path) / "node_modules" / ".pnpm" / "some-pkg" / "index.js"
+    assert copy_marker.exists(), "node_modules should be seeded into the check copy"
+    assert copy_marker.stat().st_ino == orig_inode, (
+        "seeded files should be hard links to the original (same inode)")
+
+
+def test_prefer_offline_in_frozen_pnpm_install(tmp_path):
+    """Frozen pnpm installs include --prefer-offline so the second install for
+    the same lockfile does no network fetch."""
+    from refactory_dsh import worktree
+
+    repo = git_repo(tmp_path / "repo")
+    pj = Path(repo) / "package.json"
+    pl = Path(repo) / "pnpm-lock.yaml"
+    pj.write_text('{"name": "test"}')
+    pl.write_text("lockfileVersion: 9")
+    worktree.git(Path(repo), "add", ".")
+    worktree.git(Path(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                 "commit", "-m", "pkg")
+    found = worktree.create(repo, "HEAD", "pref0001234", tmp_path / "run")
+    cmds = worktree._installs(found)
+    pnpm_cmd = [c for c in cmds if c[0] == "pnpm"][0]
+    assert "--prefer-offline" in pnpm_cmd, (
+        "frozen pnpm install should include --prefer-offline")
+    assert "--frozen-lockfile" in pnpm_cmd
+
+
+def test_prefer_offline_absent_when_lockfile_changed(tmp_path):
+    """When the lockfile is NOT frozen (package.json changed), --prefer-offline
+    is not added — pnpm may need to fetch new packages."""
+    from refactory_dsh import worktree
+
+    repo = git_repo(tmp_path / "repo")
+    pj = Path(repo) / "package.json"
+    pl = Path(repo) / "pnpm-lock.yaml"
+    pj.write_text('{"name": "test"}')
+    pl.write_text("lockfileVersion: 9")
+    worktree.git(Path(repo), "add", ".")
+    worktree.git(Path(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                 "commit", "-m", "pkg")
+    found = worktree.create(repo, "HEAD", "nfrz001234", tmp_path / "run")
+    # Change package.json so the lockfile is not frozen.
+    pj_wt = Path(found.path) / "package.json"
+    pj_wt.write_text('{"name": "test", "dependencies": {"lodash": "^4"}}')
+    worktree.git(Path(found.path), "add", "package.json")
+    worktree.git(Path(found.path), "-c", "user.name=t", "-c", "user.email=t@t",
+                 "commit", "-m", "add dep")
+    cmds = worktree._installs(found)
+    pnpm_cmd = [c for c in cmds if c[0] == "pnpm"][0]
+    assert "--prefer-offline" not in pnpm_cmd, (
+        "non-frozen pnpm install should NOT include --prefer-offline")
+    assert "--no-frozen-lockfile" in pnpm_cmd
+
+
+def test_check_copy_prepared_in_parallel_with_self_check(tmp_path, monkeypatch):
+    """prepare_check_copy runs in a background thread inside _prepare_attempt,
+    overlapping with _fixup_self_check. Both the check copy and the self-check
+    verdict are ready when prepare_check returns."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "para0001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+
+    # Track when prepare_check_copy and _fixup_self_check run.
+    import threading
+    timeline: list[tuple[str, str]] = []
+
+    real_prep = repo_change.prepare_check_copy
+    def tracking_prep(ctx, timeout):
+        timeline.append(("copy_start", threading.current_thread().name))
+        real_prep(ctx, timeout)
+        timeline.append(("copy_end", threading.current_thread().name))
+    monkeypatch.setattr(repo_change, "prepare_check_copy", tracking_prep)
+
+    def slow_self_check(ctx, cmd, t, prev, base, attempt):
+        timeline.append(("self_check_start", threading.current_thread().name))
+        design_ops._record_prepared(ctx, attempt, None)
+        timeline.append(("self_check_end", threading.current_thread().name))
+        return nn.Verdict("proceed")
+    monkeypatch.setattr(design_ops, "_fixup_self_check", slow_self_check)
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    verdict = design_ops.prepare_check(ctx)
+    assert str(verdict) == "proceed"
+
+    # Verify: copy_start runs on a different thread than self_check_start.
+    events = {name: thread for name, thread in timeline}
+    assert "copy_start" in events, "prepare_check_copy should have been called"
+    assert "self_check_start" in events, "_fixup_self_check should have been called"
+    assert events["copy_start"] != events["self_check_start"], (
+        "prepare_check_copy and _fixup_self_check should run on different threads")
+
+    # The check copy exists after prepare_check returns.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    assert copy_path.exists()
+
+
+def test_background_prep_failure_surfaces_in_check(tmp_path, monkeypatch):
+    """When prepare_check_copy fails in the background (install error), the
+    failure surfaces when check_beside_reviews retries _check_copy."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "fail0001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+
+    # Make prepare_check_copy fail by raising inside _check_copy.
+    def failing_prep(ctx, timeout):
+        raise RuntimeError("install failed")
+    monkeypatch.setattr(repo_change, "prepare_check_copy", failing_prep)
+
+    monkeypatch.setattr(design_ops, "_fixup_self_check",
+                        lambda ctx, cmd, t, prev, base, attempt: (
+                            design_ops._record_prepared(ctx, attempt, None),
+                            nn.Verdict("proceed"))[1])
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    # prepare_check should still succeed — the background failure is swallowed.
+    verdict = design_ops.prepare_check(ctx)
+    assert str(verdict) == "proceed"
+
+    # The check copy was NOT prepared (the background thread failed).
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    assert not copy_path.exists(), (
+        "failed background prep should not leave a prepared copy")
+
+
+def test_changed_lockfile_forces_fresh_install(tmp_path, monkeypatch):
+    """When the lockfile changes between base and attempt, the check copy's
+    environment key differs, so ensure_environment installs again."""
+    from refactory_dsh import base_check, repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "lock0001234", tmp_path / "run")
+
+    installs_run: list[int] = []
+    real_ensure = worktree.ensure_environment
+
+    def tracking_ensure(found, run, budget=None, **kwargs):
+        result = real_ensure(found, run, budget, **kwargs)
+        installs_run.append(1)
+        return result
+
+    monkeypatch.setattr(worktree, "ensure_environment", tracking_ensure)
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": "true",
+        "commit": found.head, "artifact": str(repo)})
+
+    # First call: creates the copy and installs.
+    repo_change.prepare_check_copy(ctx, 60)
+    first_count = len(installs_run)
+    assert first_count >= 1, "should have called ensure_environment"
+
+    # Second call: reuses (no new install).
+    repo_change.prepare_check_copy(ctx, 60)
+    assert len(installs_run) == first_count, "reuse should not call ensure_environment again"
+
+    # Change manifest content to simulate a lockfile change: clear the prepared
+    # mark so the copy is re-prepared.
+    target = Path(found.target)
+    run_id = Path(found.path).name.removeprefix("run-")
+    copy_path = repo_change._check_copy_path(target, run_id)
+    base_check.clear_prepared(copy_path)
+    repo_change.prepare_check_copy(ctx, 60)
+    assert len(installs_run) > first_count, (
+        "cleared prepared state should force a fresh install")
+
+
+def test_mutation_no_seeding_without_seed_node_modules(tmp_path, monkeypatch):
+    """Mutation: removing _seed_node_modules means node_modules is not seeded
+    into the check copy. The check copy must then install from scratch."""
+    from refactory_dsh import repo_change, worktree
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "nsed001234", tmp_path / "run")
+
+    # Create node_modules in the run's worktree.
+    nm = Path(found.path) / "node_modules"
+    nm.mkdir()
+    (nm / "marker.txt").write_text("exists")
+
+    # Kill the seeding.
+    monkeypatch.setattr(repo_change, "_seed_node_modules", lambda src, dst: None)
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": "true",
+        "commit": found.head, "artifact": str(repo)})
+    copy, _env, _home, _problems, _fail = repo_change._check_copy(ctx, found, 60)
+    copy_nm = Path(copy.path) / "node_modules"
+    # Without seeding, node_modules is NOT hard-linked from the source.
+    assert not (copy_nm / "marker.txt").exists() or (
+        (copy_nm / "marker.txt").stat().st_ino
+        != (nm / "marker.txt").stat().st_ino), (
+        "mutation: without _seed_node_modules, the copy should not have "
+        "hard-linked node_modules from the source")
+
+
+def test_mutation_no_overlap_without_background_thread(tmp_path, monkeypatch):
+    """Mutation: removing the background thread means prepare_check_copy runs
+    synchronously, not overlapping with the self-check."""
+    from refactory_dsh import repo_change, worktree
+    import threading
+
+    repo = git_repo(tmp_path / "repo")
+    found = worktree.create(repo, "HEAD", "noov001234", tmp_path / "run")
+    monkeypatch.setattr(worktree, "recorded", lambda workdir: found)
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+
+    prep_threads: list[str] = []
+
+    real_prep = repo_change.prepare_check_copy
+    def tracking_prep(ctx, timeout):
+        prep_threads.append(threading.current_thread().name)
+        real_prep(ctx, timeout)
+    monkeypatch.setattr(repo_change, "prepare_check_copy", tracking_prep)
+    monkeypatch.setattr(design_ops, "_fixup_self_check",
+                        lambda ctx, cmd, t, prev, base, attempt: (
+                            design_ops._record_prepared(ctx, attempt, None),
+                            nn.Verdict("proceed"))[1])
+
+    ctx = nn.RunContext(tmp_path / "run", facts={
+        "name": "t", "brief": "b", "check": f"{sys.executable} -c 'print(1)'",
+        "commit": found.head, "artifact": str(repo)})
+    design_ops.prepare_check(ctx)
+    assert prep_threads, "prepare_check_copy should have been called"
+    assert prep_threads[0] != threading.current_thread().name, (
+        "prepare_check_copy should run on a background thread, not the main thread")

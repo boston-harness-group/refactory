@@ -1,6 +1,6 @@
 """Create and edit fall back to ~/refactory-projects/<name> when no project is named.
 
-The defect: a fresh-clone user running ``refactory ceo ... --mode create`` from the
+The defect: a fresh-clone user running ``refactory run ... --mode create`` from the
 checkout gets ``CheckoutProjectError`` because ``person_project()`` returns
 ``REPO_ROOT`` and ``project_for_writes`` correctly refuses to write packages there.
 
@@ -237,9 +237,7 @@ def test_interactive_resolves_project_for_create(fake_home, monkeypatch):
     from refactory_dsh.interactive import _is_package_authoring, _knob_value
 
     assert _is_package_authoring("default_pack/create")
-    assert _is_package_authoring("default_pack/create_fast")
     assert _is_package_authoring("default_pack/edit")
-    assert _is_package_authoring("default_pack/edit_fast")
     assert not _is_package_authoring("default_pack/design")
     assert not _is_package_authoring("circle_packing/adaptive")
 

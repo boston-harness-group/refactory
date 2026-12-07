@@ -45,7 +45,7 @@ _EMPHASIS = ("**", "__", "*", "_")
 
 #: The reason prepare_design writes when the run is a refinement.
 #: ``route_refine_design`` recognises a refine by this constant and sends it straight
-#: to design_doc, so classify_scale never sees a refine.
+#: to design, so classify_scale never sees a refine.
 REFINE_SCOPE_REASON = "refinement of an open pull request"
 
 STAGING = "staging"
@@ -56,7 +56,7 @@ _SENTINEL = object()
 #: Planning steps that must not change the target or the worktree (#347).
 #: They write only into the run directory; a change they make to the target
 #: or the worktree fails the step and names what changed.
-PLANNING_STEPS = ('size_change', 'research_director', 'pitfalls_researcher', 'synthesize_strategy', 'design_doc')
+PLANNING_STEPS = ('size_change', 'research_director', 'synthesize_strategy', 'design')
 
 #: The op design's materialise node called before it moved to `repo_change` (#330): a run
 #: lowered then, such as one waiting at its approval gate, still names it.
@@ -310,10 +310,10 @@ def late_correction_notice(run_root: Path) -> dict[str, Any] | None:
 
 
 def _update_requirements_and_corrections(ctx: Any, corrections: str) -> None:
-    """Update the ``requirements_and_corrections`` fact for the verifier's hunk-revert method.
+    """Update the ``requirements_and_corrections`` fact.
 
-    Combines the brief with the person's gate corrections so the verifier receives
-    what was asked for without reading design.md.
+    Combines the brief with the person's gate corrections so downstream nodes
+    receive what was asked for without reading design.md.
     """
     brief = str(ctx.facts.get("brief") or "")
     parts: list[str] = []
@@ -381,8 +381,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     Where the run works -- a worktree of its target unless its ``worktree`` knob is off,
     or ``in_worktree`` says otherwise -- is `repo_change.locate`'s. With ``deliver``, how
     its work is delivered is planned here (`delivery.plan_run`), for the approval gate to
-    show. design_fast passes ``deliver=False``: it has no approval gate to show one at,
-    so it delivers nothing and refuses ``refine``.
+    show.
 
     ``acceptance`` is how the run's attempts are accepted (`ACCEPTANCES`), published as the
     ``acceptance`` fact when it is not `TESTS`. A package run's check is the package check
@@ -420,7 +419,7 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     if in_worktree is None:
         in_worktree = repo_change.wants_worktree(ctx)
     if not deliver and str(task.get("refine") or "").strip():
-        raise ValueError("refine follows up a pull request, and design_fast delivers nothing, so it cannot "
+        raise ValueError("refine follows up a pull request, and this mode delivers nothing, so it cannot "
                          "update one; follow it up with design instead")
     if deliver and in_worktree:
         # A refinement starts from its pull request's head, in a clone of its repository.
@@ -475,9 +474,8 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
 
-    # Pitfalls facts and file are written only by full design mode (whose
-    # prepare node declares them); design_fast calls with deliver=False and
-    # filters these keys out before returning to the executor.
+    # Pitfalls facts and file are written only by design mode (whose
+    # prepare node declares them).
     if deliver:
         ctx.write_text("pitfalls-review.txt",
                        "not run: initial pitfalls analysis; no prior review\n")
@@ -500,11 +498,11 @@ def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None =
     claims_facts = {
         "claims_check_feedback": "",
         "design_review_status": "",
-        # Filled by route_refine_design on a light refine; empty, design_doc's
+        # Filled by route_refine_design on a light refine; empty, design's
         # prompt is unchanged.
         "refine_context": "",
         # Filled by scope_reloop on a strategy-gate reloop; empty on first pass
-        # so design_doc's {{gate_strategy_feedback}} and {{gate_revision_instruction}}
+        # so design's {{gate_strategy_feedback}} and {{gate_revision_instruction}}
         # resolve to blank.
         "gate_strategy_feedback": "",
         "gate_revision_instruction": "",
@@ -542,6 +540,13 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
     ctx.write_text("check.txt", "not run: initial authoring pass; no prior feedback\n")
     # feedback-initial.json, so a redo before QA re-fills.
     ctx.write_json("feedback-initial.json", {"validation": "(no check has run yet)", **UNREFUSED})
+    source = str(ctx.facts.get("source") or "")
+    is_refactory = bool(source and Path(source, "refactory", "refactory_dsh", "__init__.py").is_file())
+    probe_import_extra = (
+        " Where the change affects how a mode runs, at least one probe drives "
+        "a real mode graph (design or the pack mode it touches) "
+        "through the real op or node, not a toy graph. "
+    ) if is_refactory else ""
     return {
         "validation": "(no check has run yet)",
         "deliverable_kind": deliverable_kind,
@@ -550,9 +555,8 @@ def build_loop_start(ctx: Any, *, brief: str, deliverable_kind: str,
                                 else ARTIFACT_REVIEW_INSTRUCTIONS),
         "verification_methods": verification_methods(deliverable_kind),
         "stub_warning": STUB_WARNING if package else "",
-        # The brief's asks and the person's gate corrections, for the verifier's
-        # hunk-revert method. Initially just the brief; pick_corrections adds the gate
-        # corrections after approval.
+        "target_is_refactory": is_refactory,
+        "probe_import_extra": probe_import_extra,
         "requirements_and_corrections": brief if brief else "(no requirements yet)",
         **UNREFUSED,
     }
@@ -566,7 +570,7 @@ SCOPED_STRATEGY_PLAN = (
 )
 
 
-#: What a light refine tells design_doc, above the pull request it follows up.
+#: What a light refine tells design, above the pull request it follows up.
 LIGHT_REFINE_STRATEGY_PLAN = (
     "This is a light refine — a follow-up to an existing pull request. The brief "
     "describes exactly what to fix. Below are the PR description, the diff stat and "
@@ -581,11 +585,11 @@ LIGHT_REFINE_STRATEGY_PLAN = (
 LIGHT_REFINE_PLAN = ("(light refine: no separate plan was made; plan the requested fixes from "
                      "the brief and the pull request below)")
 
-#: How much of a pull request's description a light refine shows design_doc. GitHub
+#: How much of a pull request's description a light refine shows design. GitHub
 #: allows 65,536 characters; the design needs what the change is for, not all of it.
 PULL_DESCRIPTION_LIMIT = 6000
 
-#: What design_doc is told when the pull request's diff cannot be read. Never "empty":
+#: What design is told when the pull request's diff cannot be read. Never "empty":
 #: an unreadable base says nothing about what the pull request changes.
 DIFF_UNAVAILABLE = ("(unavailable: the pull request's base branch could not be read, so what it "
                     "changes is not known here; this does not mean it changes nothing)")
@@ -651,7 +655,7 @@ def route_refine_design(ctx: Any) -> Any:
         diff_stat = changed_files = DIFF_UNAVAILABLE
     finishing = finish.fact(ctx)
     if finishing is not None and "body" in pull:
-        # The items reach design_doc selected (`finish.context_block`); an environment item
+        # The items reach design selected (`finish.context_block`); an environment item
         # never does, so the description it is shown has no Open items section.
         pull = {**pull, "body": finish.shown_description(str(pull["body"] or ""))}
     refine_context = (
@@ -666,11 +670,13 @@ def route_refine_design(ctx: Any) -> Any:
     # itself waits for the design review (`finish.after_design_review`).
     ctx.set_fact("finish_gate", finish.decide_gate(ctx, finishing) if finishing is not None else "")
 
-    # Write sentinel facts.  The pull request goes to design_doc as `refine_context`,
+    # Write sentinel facts.  The pull request goes to design as `refine_context`,
     # which a reloop leaves alone: synthesize_strategy then replaces `strategy`, and
     # gets the same block as its `strategy_plan`.
+    ctx.set_fact("source_context", "")
     ctx.set_fact("research", "(light refine: research was skipped)")
     ctx.set_fact("findings_recorded", "")
+    ctx.set_fact("research_content", "")
     ctx.set_fact("research_review", "(light refine: research review was skipped)")
     ctx.set_fact("research_attempts_used", 0)
     ctx.set_fact("research_advisory", "")
@@ -681,6 +687,7 @@ def route_refine_design(ctx: Any) -> Any:
     ctx.set_fact("pitfalls_attempts_used", 0)
     ctx.set_fact("pitfalls_advisory", "")
     ctx.set_fact("strategy_plan", refine_context)
+    ctx.set_fact("perspectives_content", "")
     ctx.set_fact("strategy", LIGHT_REFINE_PLAN)
     ctx.set_fact("refine_context", refine_context)
     # No code context: the explorer step is skipped with research.
@@ -704,11 +711,13 @@ def route_refine_design(ctx: Any) -> Any:
 def skip_perspectives(ctx: Any, plan: str) -> None:
     """Leave what the perspectives step would, empty, when it does not run: the
     ``strategy_plan`` fact (*plan*, what the plan step is told instead), an empty
-    ``strategy-plan.json`` and an empty ``strategy/``. The plan and design steps declare
+    ``strategy-plan.json`` and an empty ``strategy/``, and an empty
+    ``perspectives_content`` fact. The plan and design steps declare
     the last two as inputs, and the spine refuses a declared input that is not on disk.
     Design's scoped change (`route_strategy`) and create's perspectives switch
     (`plan_step.route_perspectives`) skip them this way."""
     ctx.set_fact("strategy_plan", plan)
+    ctx.set_fact("perspectives_content", "")
     ctx.write_text("strategy-plan.json", "[]\n")
     ctx.path("strategy").mkdir(parents=True, exist_ok=True)
 
@@ -841,7 +850,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     """Send a design back only when the build cannot proceed without a rewrite.
 
     One design pass, with no reviewer between the design and the person's gate: a
-    design goes back to design_doc only when its ``## Changes`` section is missing or
+    design goes back to design only when its ``## Changes`` section is missing or
     empty, at most ``design_review_attempts`` times (default 0 since C42: the reviews
     before the person's gate advise). Everything else is
     advisory and is shown on the approval gate's card (`design_review_status`): the
@@ -855,7 +864,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     from refactory_dsh import design_contract
     from refactory_dsh.nn import Verdict
 
-    # Clear strategy-gate reloop facts so a gate_design_review → design_doc
+    # Clear strategy-gate reloop facts so a gate_design_review → design
     # reloop does not see stale feedback or the revise-only instruction.
     ctx.set_fact("gate_strategy_feedback", "")
     ctx.set_fact("reloop_scope", "")
@@ -880,7 +889,7 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     # ── advisory 1: cited file:line references exist ──
     if design_text and source:
         tracked = tracked_files(source)
-        # Match path.ext:N or path.ext:N-M  (the format design_doc is told to use)
+        # Match path.ext:N or path.ext:N-M  (the format design is told to use)
         for match in _re.finditer(
             r'(?<!\w)([A-Za-z_][\w/._-]*\.\w+):(\d+)(?:-(\d+))?(?!\w)',
             design_text
@@ -1246,7 +1255,7 @@ def classify_scale(ctx: Any) -> dict[str, Any]:
     ``footprint`` object.  The three-part rule (`scale_from_footprints`) decides
     scoped vs full; the brief is never read.
     """
-    # A refine never gets here: route_refine_design sends it straight to design_doc,
+    # A refine never gets here: route_refine_design sends it straight to design,
     # scoped as prepare decided.
 
     # ── read directions ────────────────────────────────────────────────
@@ -1288,7 +1297,7 @@ def presize_scale(ctx: Any) -> dict[str, Any]:
     target's checkout and passes the rule (`scale_from_footprints`) is full -- a missing
     or unparseable verdict, a sizer that did not finish, any cross-cutting sign, a
     footprint that cites no code. A refine never gets here: route_refine_design sends it
-    straight to design_doc. Never raises; it reads only ``sizing.json`` and its missing
+    straight to design. Never raises; it reads only ``sizing.json`` and its missing
     marker, never the brief, and the target's code from the ``source`` fact, never
     ``ctx.workdir``.
     """
@@ -1512,7 +1521,10 @@ def design_card(facts: dict, design_text: str = "") -> str:
         lines.append(f"What it will build: {shown}")
 
     if design_text:
-        # 2+3. Inputs and outputs / How it works: the Changes bullets.
+        # 2. What the tool needs.
+        _card_section(design_text, "What the tool needs", "What it needs:", lines)
+
+        # 3+4. Inputs and outputs / How it works: the Changes bullets.
         _card_section(design_text, "Changes", "How it works:", lines)
 
         # 4. How success is checked.
@@ -1637,7 +1649,7 @@ def widen_research(ctx: Any) -> Any:
     New items alone do not widen it. The one round is counted in
     ``research_widenings_used`` (`_resend_once`), so a second visit proceeds whatever the
     graph's iteration limit. A graph with no sizer always proceeds (no ``presize_scope``),
-    and a refine never gets here: route_refine_design sends it straight to design_doc.
+    and a refine never gets here: route_refine_design sends it straight to design.
     """
     from refactory_dsh.create_ops import _extract_json_array
 
@@ -1708,10 +1720,16 @@ def gate_pitfalls(ctx: Any) -> Any:
     return "proceed"
 
 
+def record_pitfalls(ctx: Any) -> dict[str, str]:
+    """Publish the pitfalls fact from the research director's pitfalls.md."""
+    text = ctx.read_text("pitfalls.md") if ctx.exists("pitfalls.md") else ""
+    return {"pitfalls": text or "(no pitfalls)"}
+
+
 def apply_cwd_escaped(result: Any, outcome: dict[str, Any]) -> None:
     """Record ``cwd_escaped`` into *outcome* when *result* shows a directory escape.
 
-    Both ``check_artifact`` and ``fast_ops.focused_check`` apply this logic:
+    ``check_artifact`` applies this logic:
     when ``sandbox.run_command`` was called with a ``worktree_root`` and the
     command left that directory, ``result.cwd_outside`` is set.  This helper
     centralises the recording so the logic is not replicated in each call site.
@@ -2126,6 +2144,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             guardedness = {"unavailable": f"the new tests could not be run on the base: {exc}"}
         if guardedness is not None:
             ctx.write_json("test-guardedness.json", guardedness)
+        _write_relaxed_advisory(ctx)
     evidence.record(ctx, outcome)
 
     # Clear base_unavailable at the start of each check attempt (R2).
@@ -2151,7 +2170,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             if beside_reviews:
                 return Verdict("reloop", detail)
             return repair(ctx, [detail])
-        ctx.set_fact("validation", "(the check passed)")
+        validation_text = detail if package else "(the check passed)"
+        ctx.set_fact("validation", validation_text)
         _checked = worktree.recorded(ctx.workdir)
         if _checked is not None and not merged and not package:
             # Only a run of the whole suite may stand for delivery's merged-result check:
@@ -2160,7 +2180,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             from refactory_dsh import delivery
             delivery.record_full_check(ctx, Path(_checked.path), command)
         ctx.write_json("check-record.json", {
-            "status": "pass", "validation": "(the check passed)",
+            "status": "pass", "validation": validation_text,
             "attempt": int(ctx.facts.get("attempts_used", 0)),
             "check_mode": "full",
             "targeted_command": targeted_command,
@@ -2496,6 +2516,24 @@ def prepare_check(ctx: Any) -> Any:
         return "draft"
 
 
+def _script_import_probe(ctx: Any) -> str | None:
+    """Check that generated scripts import-resolve from their own directory.
+
+    Delegates to `self_check_command.probe_script_imports`, the shared function
+    that the builder's ``refactory-self-check`` command also calls, so both
+    paths check the same thing.
+    """
+    from refactory_dsh import base_check
+    from refactory_dsh.self_check_command import probe_script_imports
+
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return None
+    root = Path(found.path)
+    changed = base_check._all_changed_files(root, found.base)
+    return probe_script_imports(root, changed)
+
+
 def _prepare_attempt(ctx: Any) -> Any:
     """`prepare_check`'s work: prepare the attempt, then self-check it or check it whole."""
     import uuid
@@ -2565,8 +2603,60 @@ def _prepare_attempt(ctx: Any) -> Any:
             empty_prepass.digest_text = (
                 f"generate put back everything this attempt changed (empty diff); {why}")
             return _early_stop(ctx, empty_prepass, prev_record, saved_base_unavailable)
-    return _fixup_self_check(ctx, command, check_timeout, prev_record, saved_base_unavailable,
-                             attempt)
+    # Probe generated scripts for import errors under the platform's sys.path.
+    import_problem = _script_import_probe(ctx)
+    if import_problem is not None:
+        used = _fixups_used(ctx)
+        allowed = int(ctx.knob("self_check_fixups", 2))
+        run_used = int(ctx.facts.get("total_self_check_fixups_used") or 0)
+        run_cap = allowed * int(ctx.knob("check_attempts", 3))
+        if used < allowed and run_used < run_cap:
+            ctx.write_text("check.txt", import_problem + "\n")
+            ctx.set_fact("validation", import_problem)
+            ctx.set_fact("self_check_fixup_count", used + 1)
+            ctx.set_fact("total_self_check_fixups_used", run_used + 1)
+            entry = {
+                "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
+                "commit": str(ctx.facts.get("commit") or ""),
+                "fixups_before": used,
+                "selection": [], "how_selected": {"script_import_probe": True},
+                "ran": [], "cut": [], "commands": [],
+                "notes": ["script import probe"],
+                "limit_s": 0, "duration_s": 0, "timings": [],
+                "failing_ids": [], "inherited_filtered": [], "base": "",
+            }
+            _record_self_check(ctx, {**entry, "outcome": "import_error_fixup"})
+            return Verdict("reloop", import_problem)
+    # Start the check copy preparation in a background thread so it overlaps with
+    # the self-check's model calls and targeted tests.  After node_modules seeding
+    # (_seed_node_modules), the install is a fast validation; the overlap hides what
+    # remains (generate/setup commands).  A failure here is benign: check_beside_reviews
+    # retries _check_copy and surfaces the failure as the check's.
+    #
+    # Package checks do not use the check copy (package_check.check runs in its own
+    # view), so skip it: the concurrent git-worktree-add contends with the self-check's
+    # git-archive on the same repo under load.
+    import concurrent.futures
+
+    copy_future = None
+    if not _package(ctx):
+        try:
+            copy_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            copy_future = copy_executor.submit(
+                repo_change.prepare_check_copy, ctx, check_timeout)
+        except Exception:
+            pass
+    try:
+        verdict = _fixup_self_check(ctx, command, check_timeout, prev_record,
+                                    saved_base_unavailable, attempt)
+    finally:
+        if copy_future is not None:
+            try:
+                copy_future.result(timeout=check_timeout)
+            except Exception:
+                pass
+            copy_executor.shutdown(wait=False)
+    return verdict
 
 
 def _fixups_used(ctx: Any) -> int:
@@ -2710,6 +2800,9 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         ran=True, early_stop=False, targeted_command=None, check_mode="targeted", result=None,
         digest_text="" if result.ok else str(result.stdout or ""),
         selection=[name], ran_ids=[name], commands=[name], elapsed_s=elapsed)
+    payload = result.payload or {}
+    prepass_failed = bool(payload.get("prepass"))
+    prepass_elapsed = payload.get("prepass_elapsed_s")
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
@@ -2717,8 +2810,13 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "ran": [name], "cut": [], "commands": [name],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
-        "duration_s": elapsed, "timings": [], "stage": stage}
-    unparsed = "" if result.ok else package_check.STAGE_SAYS.get(stage, f"the package check failed at {stage}")
+        "duration_s": elapsed, "timings": [], "stage": stage,
+        **({"prepass_failed": True, "prepass_elapsed_s": prepass_elapsed}
+           if prepass_failed else {})}
+    if result.ok:
+        unparsed = ""
+    else:
+        unparsed = package_check.stage_says(ctx, stage)
     return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
                               unparsed=unparsed, prev_record=prev_record,
                               saved_base_unavailable=saved_base_unavailable, attempt=attempt,
@@ -3163,7 +3261,7 @@ def gate_check(ctx: Any) -> Any:
     `gate_judges` judges what they left in the person's input."""
     routed = _gate_check(ctx)
     if str(routed) != "proceed":
-        _set_facts(ctx, fix_tier.cleared())
+        _set_facts(ctx, fix_tier.cleared(resume=True))
     if str(routed) == "proceed" and _package(ctx):
         from refactory_dsh import package_check
 
@@ -3270,31 +3368,24 @@ def _combined_sendback_bound(ctx: Any) -> int:
 
 
 def _collect_review_findings(ctx: Any) -> list[str]:
-    """Read the three review files and the verifier report, extract findings.
+    """Read the two review files, extract findings.
 
     Uses ``create_ops.blocking_findings`` — the same parser the gates and the audit
     already use.  A review file that is missing, empty or unreadable is named in the
     returned list rather than silently dropped, so the builder is told that a review it
-    should have had carries no finding.  Only the three reviews every attempt has are
-    held to that: the verifier's report is optional, and its absence means the verifier
-    branch did not run.
+    should have had carries no finding.
     """
     from refactory_dsh.create_ops import blocking_findings
 
     review_files = [
         "reviews/code-review.md",
         "reviews/qa.md",
-        "reviews/verification.md",
     ]
-    #: The two reviews every attempt has (C62). The verifier's report is optional: its
-    #: branch may not have run, and a report that is not there is not a missing review.
-    mandatory = {"reviews/code-review.md", "reviews/qa.md"}
     all_findings: list[str] = []
     notes: list[str] = []
     for path in review_files:
         if not ctx.exists(path):
-            if path in mandatory:
-                notes.append(f"{path}: not found")
+            notes.append(f"{path}: not found")
             continue
         try:
             text = ctx.read_text(path)
@@ -3302,7 +3393,6 @@ def _collect_review_findings(ctx: Any) -> list[str]:
             notes.append(f"{path}: could not read")
             continue
         if not text.strip():
-            # An existing file that is empty is named whoever wrote it.
             notes.append(f"{path}: empty")
             continue
         try:
@@ -3311,7 +3401,6 @@ def _collect_review_findings(ctx: Any) -> list[str]:
             notes.append(f"{path}: could not parse")
             continue
         all_findings.extend(findings)
-    # Name unparseable reviews alongside actual findings so the builder knows.
     all_findings.extend(notes)
     return all_findings
 
@@ -3325,7 +3414,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     delivers a draft marked check-failing instead of looping further.
 
     The message the builder receives names every failing test (from the check) and
-    every finding from the reviews and verifier (extracted by
+    every finding from the reviews (extracted by
     ``create_ops.blocking_findings``).
     """
     from refactory_dsh.run import BuildLoopStop
@@ -3347,14 +3436,19 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     ctx.set_fact("validation", detail)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
-    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx):
+    from refactory_dsh import repair_budget
+    test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
+    review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
+    finding_ids = test_ids + review_ids
+    if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
         stop = BuildLoopStop(
             f"check failures exhausted after {count} combined send-back(s)"
-            + ("" if finish.allows_round(ctx) else f" ({finish.round_spent_reason(ctx)})"))
+            + ("" if finish.allows_round(ctx, finding_ids)
+               else f" ({finish.round_spent_reason(ctx, finding_ids)})"))
         if _draft_for_stop(ctx, stop, check_failing=True) is not None:
             return "draft"
         raise stop
-    return finish.sent_back(ctx, Verdict("reloop", detail))
+    return finish.sent_back(ctx, Verdict("reloop", detail), finding_ids)
 
 
 def _changed_test_fns(root: Path, base: str, test_file: str) -> list[str]:
@@ -3516,71 +3610,8 @@ def _assertion_relaxed(base_body: str, head_body: str) -> bool:
     return False
 
 
-def enforce_guardedness(ctx: Any) -> list[str]:
-    """Return the names of non-guarding **added** tests that are not exempted.
-
-    Added test files are enforced for the whole file: a new test that passes
-    without the change pins nothing, and that blocks.
-
-    Modified test files are checked at function granularity for relaxed
-    assertions, but the result is **advisory only** -- written to
-    ``relaxed_advisory`` in ``test-guardedness.json``, never returned here. The detector cannot
-    distinguish a loosened assertion from an expected value updated to match a
-    behaviour the brief asked for, which is the required edit for a
-    behaviour-change brief, so blocking on it sent legitimate builds back. It
-    also misses every decorator-level weakening. See the detector-redesign
-    follow-up.
-
-    Exemptions come from two sources:
-
-    1. design.md's ``## Test guardedness exemptions`` section (full mode).
-    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself
-       (works in both full and fast mode, since fast has no design.md).
-
-    ``cannot_run_on_base`` files (collection error on the base, typically
-    because they import newly-added code) are excluded: they are not
-    "passing without the change".
-
-    When no guardedness record exists, the caller should note it in the
-    check record.
-    """
-    if not ctx.exists("test-guardedness.json"):
-        return []
-    guardedness = ctx.read_json("test-guardedness.json", {})
-    if "unavailable" in guardedness:
-        return []
-    summary = guardedness.get("summary", {})
-
-    # Determine which test files were ADDED vs MODIFIED.
-    added_files: set[str] | None = None
-    modified_files: set[str] | None = None
-    try:
-        from refactory_dsh import worktree
-        found = worktree.recorded(ctx.workdir)
-        if found is not None:
-            added_raw = worktree.git(
-                Path(found.path), "diff", "--name-only", "--diff-filter=A",
-                found.base, "HEAD",
-            )
-            added_files = set(f.strip() for f in added_raw.splitlines() if f.strip())
-            modified_raw = worktree.git(
-                Path(found.path), "diff", "--name-only", "--diff-filter=M",
-                found.base, "HEAD",
-            )
-            modified_files = set(f.strip() for f in modified_raw.splitlines() if f.strip())
-    except (ValueError, OSError, AttributeError):
-        pass  # If we can't determine, enforce on all (conservative)
-
-    # Collect non-guarding test file paths — only ADDED files (existing rule unchanged).
-    non_guarding = []
-    for result in guardedness.get("results", []):
-        if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
-            tf = result.get("file", "unknown")
-            if added_files is not None and tf not in added_files:
-                continue  # Modified file, not a new test — skip for whole-file reporting
-            non_guarding.append(tf)
-
-    # Read exemptions from design.md (full mode).
+def _guardedness_exemptions(ctx: Any) -> set[str]:
+    """Guardedness exemptions from design.md and test-file markers."""
     design_text = ctx.read_text("design.md") if ctx.exists("design.md") else ""
     exempted: set[str] = set()
     in_section = False
@@ -3600,70 +3631,136 @@ def enforce_guardedness(ctx: Any) -> list[str]:
                 idx = bullet_text.find(' — ')
                 exempted.add(bullet_text[:idx].strip() if idx >= 0 else bullet_text.split()[0] if bullet_text else "")
 
-    # Read marker exemptions from the test files themselves.
     try:
-        from refactory_dsh import worktree as _wt
-        found = _wt.recorded(ctx.workdir)
+        found = worktree.recorded(ctx.workdir)
         if found is not None:
-            for tf in list(non_guarding):
-                tf_path = Path(found.path) / tf
-                if tf_path.is_file():
-                    try:
-                        content = tf_path.read_text(errors="replace")
-                        if _re.search(r'#\s*guardedness-exempt:', content):
-                            exempted.add(tf)
-                    except OSError:
-                        pass
+            guardedness = ctx.read_json("test-guardedness.json", {}) if ctx.exists("test-guardedness.json") else {}
+            for result in guardedness.get("results", []):
+                if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
+                    tf = result.get("file", "")
+                    tf_path = Path(found.path) / tf
+                    if tf_path.is_file():
+                        try:
+                            content = tf_path.read_text(errors="replace")
+                            if _re.search(r'#\s*guardedness-exempt:', content):
+                                exempted.add(tf)
+                        except OSError:
+                            pass
     except (ValueError, AttributeError):
         pass
 
-    result_files = [t for t in non_guarding if t not in exempted]
-    #: Modified tests whose assertions look relaxed. Reported, never blocking.
-    advisory: list[str] = []
+    return exempted
 
-    # Modified test files: check at function granularity for relaxed assertions.
-    # Only check files whose guardedness result says "not guarding" (the file's tests
-    # pass on the base), so files the check didn't analyse are not false-positived,
-    # and files that ARE guarding (fail on base revert) keep their exemption.
+
+def _write_relaxed_advisory(ctx: Any) -> None:
+    """Detect modified tests with relaxed assertions; write to test-guardedness.json.
+
+    Called before ``evidence.record`` so the receipt hashes the final file.
+    """
+    if not ctx.exists("test-guardedness.json"):
+        return
+    guardedness = ctx.read_json("test-guardedness.json", {})
+    if "unavailable" in guardedness:
+        return
+
+    try:
+        found = worktree.recorded(ctx.workdir)
+    except (ValueError, AttributeError):
+        return
+    if found is None:
+        return
+
+    modified_files: set[str] | None = None
+    try:
+        modified_raw = worktree.git(
+            Path(found.path), "diff", "--name-only", "--diff-filter=M",
+            found.base, "HEAD",
+        )
+        modified_files = set(f.strip() for f in modified_raw.splitlines() if f.strip())
+    except (ValueError, OSError):
+        return
+
     not_guarding_files = {r.get("file", "") for r in guardedness.get("results", [])
                           if r.get("guarding") is False
                           and r.get("file_level") != "cannot_run_on_base"}
-    if modified_files is not None and found is not None:
-        root = Path(found.path)
-        for tf in modified_files:
-            if tf not in not_guarding_files:
-                continue  # Not flagged by the guardedness check
-            if tf in exempted:
-                continue
-            if not tf.endswith(".py"):
-                continue
-            # Check if this is a test file
-            tf_basename = Path(tf).name
-            if not (tf_basename.startswith("test_") or tf_basename.endswith("_test.py")):
-                continue
-            relaxed_fns = _changed_test_fns(root, found.base, tf)
-            if relaxed_fns:
-                # Check exemptions at function level
-                non_exempt = [fn for fn in relaxed_fns
-                              if fn not in exempted and f"{tf}::{fn}" not in exempted]
-                if non_exempt:
-                    # Advisory, never blocking: the detector cannot tell a loosened
-                    # assertion from an expected value updated to match a behaviour
-                    # the brief asked for, and the second is the required edit. It is
-                    # recorded for the reviewers and the person; it does not send the
-                    # build back. See the detector-redesign follow-up.
-                    advisory.extend(f"{tf}::{fn}" for fn in non_exempt)
+
+    exempted = _guardedness_exemptions(ctx)
+    advisory: list[str] = []
+    root = Path(found.path)
+    for tf in sorted(modified_files or ()):
+        if tf not in not_guarding_files:
+            continue
+        if tf in exempted:
+            continue
+        if not tf.endswith(".py"):
+            continue
+        tf_basename = Path(tf).name
+        if not (tf_basename.startswith("test_") or tf_basename.endswith("_test.py")):
+            continue
+        relaxed_fns = _changed_test_fns(root, found.base, tf)
+        if relaxed_fns:
+            non_exempt = [fn for fn in relaxed_fns
+                          if fn not in exempted and f"{tf}::{fn}" not in exempted]
+            if non_exempt:
+                advisory.extend(f"{tf}::{fn}" for fn in non_exempt)
 
     if advisory:
-        # Into the guardedness record, not a fact: every node that calls this
-        # (design's check and gate_check, design_fast's focused_check) would have to
-        # declare a new fact, and an undeclared one ends the run on both runtimes --
-        # the opposite of advisory.
         record = ctx.read_json("test-guardedness.json", {}) or {}
         record["relaxed_advisory"] = sorted(advisory)
         ctx.write_json("test-guardedness.json", record)
 
-    return result_files
+
+def enforce_guardedness(ctx: Any) -> list[str]:
+    """Return the names of non-guarding **added** tests that are not exempted.
+
+    Added test files are enforced for the whole file: a new test that passes
+    without the change pins nothing, and that blocks.
+
+    Modified test files are checked at function granularity for relaxed
+    assertions, but the result is **advisory only** -- written to
+    ``relaxed_advisory`` in ``test-guardedness.json`` by ``_write_relaxed_advisory``
+    (called before the evidence receipt is taken), never returned here.
+
+    Exemptions come from two sources:
+
+    1. design.md's ``## Test guardedness exemptions`` section (full mode).
+    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
+
+    ``cannot_run_on_base`` files (collection error on the base, typically
+    because they import newly-added code) are excluded: they are not
+    "passing without the change".
+
+    When no guardedness record exists, the caller should note it in the
+    check record.
+    """
+    if not ctx.exists("test-guardedness.json"):
+        return []
+    guardedness = ctx.read_json("test-guardedness.json", {})
+    if "unavailable" in guardedness:
+        return []
+
+    added_files: set[str] | None = None
+    try:
+        found = worktree.recorded(ctx.workdir)
+        if found is not None:
+            added_raw = worktree.git(
+                Path(found.path), "diff", "--name-only", "--diff-filter=A",
+                found.base, "HEAD",
+            )
+            added_files = set(f.strip() for f in added_raw.splitlines() if f.strip())
+    except (ValueError, OSError, AttributeError):
+        pass
+
+    non_guarding = []
+    for result in guardedness.get("results", []):
+        if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
+            tf = result.get("file", "unknown")
+            if added_files is not None and tf not in added_files:
+                continue
+            non_guarding.append(tf)
+
+    exempted = _guardedness_exemptions(ctx)
+    return [t for t in non_guarding if t not in exempted]
 
 
 def report_artifact(ctx: Any) -> dict[str, Any]:
@@ -3724,7 +3821,7 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
             try:
                 rec = json.loads(wf.read_text())
                 nid = rec.get("node_id", "")
-                if nid == "design_doc":
+                if nid in ("design_doc", "design"):
                     route = rec.get("actual_route") or rec.get("requested_route") or {}
                     planning_models[nid] = route.get("model") or None
             except (json.JSONDecodeError, OSError):
@@ -3799,20 +3896,13 @@ def _report_artifact(ctx: Any, require: Any) -> dict[str, Any]:
 # verdict (`refactory_dsh.judges`). The two judge in parallel (C52), and one gate reads
 # both verdicts (`gate_judges`). The check is decided before either judge runs
 # (`gate_check`) and stays binding. create and edit run this same tail
-# (`build_loop`); the fast modes keep `fast_ops.gate_qa`.
+# (`build_loop`).
 
 #: The reviewers that must report on every attempt, with how the QA judge names them.
 DESIGN_QA_REVIEWS = (
     ("reviews/code-review.md", "code reviewer"),
     ("reviews/qa.md", "QA director"),
 )
-
-#: The design-blind verifier's report: an optional branch of the fork, so a verifier
-#: that times out has none, and the QA judge reads the round without it.
-VERIFICATION = "reviews/verification.md"
-#: What the runtime leaves when the optional verifier gives nothing: the worker
-#: (`worker_node.main`) and the walker's fork (`nn.fork._record_missing`) write the error.
-VERIFIER_MISSING = "reviews/verifier-missing.txt"
 
 QA_SYNTHESIS = "reviews/qa-synthesized.md"
 
@@ -3849,6 +3939,25 @@ JUDGING_FILES = ("qa-judge.json", "overwatch-verdict.json", "intent-audit.json",
 JUDGING_HISTORY = Path(".refactory") / "judging"
 
 
+def _capture_prior_overwatch(ctx: Any) -> None:
+    """Read the prior overwatch verdict before it is set aside, for a possible delta round.
+
+    The summary is stored in the ``delta_overwatch_prior`` fact so that `gate_judges` can
+    set up a delta overwatch on round 2+ without reading the file again (it was moved).
+    """
+    from refactory_dsh import delta_review, judges
+
+    if not ctx.path(judges.OVERWATCH_VERDICT).is_file():
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR, "")
+        return
+    try:
+        judgment = judges.read(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS)
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR,
+                     delta_review.format_prior_overwatch(judgment))
+    except judges.Unreadable:
+        ctx.set_fact(delta_review.DELTA_OVERWATCH_PRIOR, "")
+
+
 def _set_aside_judging(ctx: Any) -> None:
     """Move the last round's judging files out of the run directory, keeping them.
 
@@ -3869,16 +3978,18 @@ def _set_aside_judging(ctx: Any) -> None:
 
 
 def synthesize_qa(ctx: Any) -> dict[str, Any]:
-    """Op: put this attempt's reviews, its check and its scope in one document for the QA judge.
+    """Op: put this attempt's reviews, its check and its scope in one document for the judge.
 
     Each review goes in whole and unread: nothing here looks for findings, markers or
-    verdicts, so how a reviewer words its report decides nothing. The verifier's report
-    goes in when there is one. A review that left nothing is said to be missing, because
-    an absent review is not a passed one.
+    verdicts, so how a reviewer words its report decides nothing. A review that left
+    nothing is said to be missing, because an absent review is not a passed one.
 
     It also starts the round's judging: the last round's verdicts, evidence map and audit
     are set aside (`_set_aside_judging`), and the judges' reread counts start again.
+    Before setting aside, the prior overwatch verdict is captured for a possible delta
+    round (`delta_review.format_prior_overwatch`).
     """
+    _capture_prior_overwatch(ctx)
     _set_aside_judging(ctx)
     sections: list[str] = []
     missing: list[str] = []
@@ -3890,22 +4001,6 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
             missing.append(name)
             sections.append(f"## {name} (the {who})\n\nNO REPORT: the {who} left nothing "
                             "for this attempt. An absent review is not a passed one.")
-    verification = ctx.read_text(VERIFICATION).strip() if ctx.exists(VERIFICATION) else ""
-    verifier_missing = ""
-    if verification:
-        sections.append(f"## {VERIFICATION} (the design-blind verifier)\n\n{verification}")
-    elif ctx.exists(VERIFIER_MISSING):
-        # The verifier is optional, so a missing one does not stop the round, but the judges
-        # weigh the change knowing its checks did not run, and why (a timeout is retried
-        # once first: `design.TIMEOUT_RETRY`).
-        why = ctx.read_text(VERIFIER_MISSING).strip()
-        verifier_missing = ("timed out twice" if "timed out twice" in why
-                            else "timed out" if "timed out" in why else "failed")
-        sections.append(
-            f"## {VERIFICATION} (the design-blind verifier)\n\nVERIFIER MISSING "
-            f"({verifier_missing}): the design-blind verifier left no report for this "
-            "attempt, so none of its checks ran. Weigh the change without them; an absent "
-            f"verification is not a passed one.\n\nWhy: {why[:800]}")
     record = ctx.read_json("check-record.json", {}) if ctx.exists("check-record.json") else {}
     status = record.get("status") if isinstance(record, dict) else None
     check = (f"## The check\n\n`{ctx.facts.get('check') or ''}` "
@@ -3915,28 +4010,12 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
     changes = _design_section(ctx, "Changes")
     body = (
         "# QA synthesis\n\n"
-        f"{len(DESIGN_QA_REVIEWS) - len(missing)} of {len(DESIGN_QA_REVIEWS)} reviews reported"
-        + (", and the design-blind verifier" if verification else
-           f"; the design-blind verifier is missing ({verifier_missing})" if verifier_missing
-           else "") + ".\n\n"
+        f"{len(DESIGN_QA_REVIEWS) - len(missing)} of {len(DESIGN_QA_REVIEWS)} reviews reported.\n\n"
         + "\n\n".join(sections) + "\n\n"
         + check.rstrip() + "\n\n"
         + "## The diff stat\n\n```\n" + _diff_stat(ctx) + "\n```\n\n"
         + "## The design's Changes\n\n" + (changes or "(design.md has no Changes section)") + "\n"
     )
-    # The verifier's probe files, rerun by `probe_rerun.rerun_probes` before this step.
-    # Only when there is something to show: a verifier that gave nothing has no probes.
-    from refactory_dsh.probe_rerun import RESULTS_MD, read_results
-    found = read_results(ctx)
-    probe_text = (ctx.read_text(RESULTS_MD).strip()
-                  if (found.get("probes") or found.get("unverified")) and ctx.exists(RESULTS_MD)
-                  else "")
-    if probe_text:
-        body += (f"\n\n## {RESULTS_MD} (the verifier's probe files, rerun by the runtime)\n\n"
-                 "A failing probe is a defect the gate sends back unless the judge names "
-                 "it a brief conflict; a PROBED claim with no probe file of its own is "
-                 "UNVERIFIED; a requirement whose probes all pass on the base too is "
-                 "listed for the person (advisory).\n\n" + probe_text + "\n")
     body += _not_built_section(ctx)
     body += _updated_tests_section(ctx)
     # The platform's and the success author's cases, run beside the reviews: advice for
@@ -4015,7 +4094,7 @@ def _unresolved(ctx: Any) -> list[dict[str, Any]]:
 
 #: The limits `create_ops.repair` stops on, each followed by ``: <feedback>``.
 _LIMIT_LEAD = _re.compile(r"^(check attempts exhausted|check attempt cap|review reloop limit|"
-                          r"authoring unresolved)\b[^:]*: ")
+                          r"authoring unresolved|fix round budget spent)\b[^:]*: ")
 
 
 def _one_line(text: Any, limit: int) -> str:
@@ -4038,8 +4117,8 @@ def _draft_for_stop(ctx: Any, stop: Exception, *, check_failing: bool | None = N
     recorded is put back first (`authoring_evidence.restore_receipts`); the caller declares
     it among its writes. With no applied commit (none materialised, or a run without a
     worktree), or no current evidence for it, it returns None and the caller raises the
-    stop, which ends the run as before. Design mode only: create, edit and the fast modes
-    keep their stops (`create_ops.repair`).
+    stop, which ends the run as before. Design mode only: create and edit keep their
+    stops (`create_ops.repair`).
     """
     from refactory_dsh import authoring_evidence as evidence
 
@@ -4076,7 +4155,8 @@ def _draft_for_stop(ctx: Any, stop: Exception, *, check_failing: bool | None = N
 
 
 def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
-               into: str = "draft_delivery") -> Any:
+               into: str = "draft_delivery",
+               finding_ids: list[str] | None = None) -> Any:
     """Write why the change goes back, and spend a review attempt on it (`create_ops.repair`).
 
     At the review limit, or the overall attempts limit, that is a BuildLoopStop; with an
@@ -4090,11 +4170,10 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
     ctx.write_text(gate_file, reason + "\n")
     ctx.set_fact(fact, reason)
     try:
-        if not finish.allows_round(ctx):
-            raise BuildLoopStop(f"{finish.round_spent_reason(ctx)}: {reason}")
-        return finish.sent_back(ctx, repair(ctx, [reason], kind="review"))
+        if not finish.allows_round(ctx, finding_ids):
+            raise BuildLoopStop(f"{finish.round_spent_reason(ctx, finding_ids)}: {reason}")
+        return finish.sent_back(ctx, repair(ctx, [reason], kind="review"), finding_ids)
     except BuildLoopStop as stop:
-        # The check passed on this commit and nothing rewrote its receipt since.
         if _draft_for_stop(ctx, stop, check_failing=False, restore=False, into=into) is None:
             raise
         ctx.write_text(gate_file, f"draft: {_one_line(stop, 300)}\n{reason}\n")
@@ -4107,7 +4186,7 @@ def design_materialise(ctx: Any) -> dict[str, Any]:
     Emissions refused ``refusal_attempts`` times running stop the build. With an applied
     commit before them, that commit is delivered as a draft (`_draft_for_stop`; marked
     check failing when its check failed), and `prepare_check` sends the run to the report.
-    Without one the stop ends the run, as it does in create, edit and the fast modes.
+    Without one the stop ends the run, as it does in create and edit.
     """
     from refactory_dsh.run import BuildLoopStop
 
@@ -4277,13 +4356,12 @@ def _quoting(ctx: Any, note: str, name: str) -> str:
 def _unverified_follow_ups(ctx: Any) -> list[str]:
     """The requirements nothing verified, as follow-ups for the pull request (C52).
 
-    A requirement the overwatch's evidence map marks ``unverified``, and a verifier PROBED
-    claim with no probe file of its own (`probe_rerun`), are listed for the person. They
-    never send the change back and never start another review round: an ask that is in
-    fact not built is a judge's must-fix item (``kind`` ``ask``), and that blocks.
+    A requirement the overwatch's evidence map marks ``unverified`` is listed for
+    the person. They never send the change back and never start another review round:
+    an ask that is in fact not built is a judge's must-fix item (``kind`` ``ask``),
+    and that blocks.
     """
     from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import probe_rerun
 
     audit: Any = {}
     if ctx.exists(evidence.AUDIT):
@@ -4294,8 +4372,6 @@ def _unverified_follow_ups(ctx: Any) -> list[str]:
     requirements = audit.get("requirements", []) if isinstance(audit, dict) else []
     unverified = [req for req in requirements
                   if isinstance(req, dict) and req.get("status") == "unverified"]
-    unverified += [item for item in probe_rerun.read_results(ctx).get("unverified", [])
-                   if isinstance(item, dict)]
     return list(dict.fromkeys(
         f"not verified (advisory): {req.get('id', '?')} — "
         f"{req.get('requirement', req.get('text', '?'))}" for req in unverified))
@@ -4310,10 +4386,32 @@ FINDINGS_FILE = "reviews/findings.json"
 _FINDING_SOURCES = (("reviews/code-review.md", "code_reviewer", "R"),
                     ("reviews/qa.md", "qa_director", "Q"))
 
+_PROBE_FAIL = _re.compile(r"^-\s*FAIL\b[:\s]*(.+)", _re.IGNORECASE)
+
+
+def _probe_findings(text: str) -> list[str]:
+    """Failed probes from a reviewer's ``## Probes`` section."""
+    lines = text.splitlines()
+    in_probes = False
+    fails: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if _re.match(r"^#{1,6}\s+[Pp]robes\s*$", stripped):
+            in_probes = True
+            continue
+        if in_probes and _re.match(r"^#{1,6}\s+", stripped):
+            break
+        if in_probes:
+            m = _PROBE_FAIL.match(stripped)
+            if m:
+                fails.append(m.group(1).strip())
+    return fails
+
 
 def design_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's core findings, each with a stable id: every BLOCKING line not marked
     non-core in the code review (``R1``, ``R2``...) and the QA director's report (``Q1``...),
+    plus every failed probe from either reviewer's ``## Probes`` section,
     in the order they wrote them (`create_ops.blocking_findings`, `split_core`)."""
     from refactory_dsh.create_ops import blocking_findings, split_core
 
@@ -4321,21 +4419,16 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
     for name, source, letter in _FINDING_SOURCES:
         if not ctx.exists(name):
             continue
-        core, _ = split_core(blocking_findings(ctx.read_text(name)))
-        found += [{"id": f"{letter}{number}", "source": source, "text": text}
-                  for number, text in enumerate(dict.fromkeys(core), 1)]
+        text = ctx.read_text(name)
+        core, _ = split_core(blocking_findings(text))
+        core_set = set(core)
+        for probe_fail in _probe_findings(text):
+            if probe_fail not in core_set:
+                core.append(probe_fail)
+                core_set.add(probe_fail)
+        found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
+                  for number, text_item in enumerate(dict.fromkeys(core), 1)]
     return found
-
-
-def verifier_findings(ctx: Any) -> list[dict[str, str]]:
-    """The verifier's findings with ids (``V1``, ``V2``...): advisory, never blocking alone."""
-    from refactory_dsh.create_ops import blocking_findings, split_core
-
-    if not ctx.exists(VERIFICATION):
-        return []
-    core, _ = split_core(blocking_findings(ctx.read_text(VERIFICATION)))
-    return [{"id": f"V{n}", "source": "verifier", "text": text}
-            for n, text in enumerate(dict.fromkeys(core), 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -4436,48 +4529,6 @@ def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
 #: How `gate_judges` names the judge in what it sends the builder and lists unresolved.
 _JUDGE = "judge"
 
-#: The field a probe's entry in ``probe-results.json`` carries when the runtime reran it
-#: against the run's own copies of the input and it failed there too (`probe_rerun`, C50,
-#: builder L).
-PROBE_CONFIRMED = "confirmed_on_run_copies"
-
-
-def _probe_items(failing: list[dict[str, str]], judgment: Any,
-                 confirmed: set[str]) -> tuple[list[dict[str, str]], list[str]]:
-    """``(blocking, notes)``: what the verifier's failing probes do (C62: the verifier is
-    advisory).
-
-    A failing probe never sends the change back by itself: the judge keeps it in must_fix,
-    or it is a follow-up for the pull request. The exception is one the runtime confirmed
-    on the run's own copies (`PROBE_CONFIRMED`): the judge cannot set that aside without
-    the check it re-ran that shows it is not real (`judges.DISMISSED_KEYS` ``rerun``), or a
-    brief conflict the person settles. A probe the judge already keeps is not listed twice.
-    """
-    from refactory_dsh import judges
-
-    kept_where = {Path(item.get("where", "")).name for item in (judgment.must_fix if judgment else ())}
-    dismissals = {Path(item["probe"]).name: item for item in (judgment.dismissed if judgment else ())
-                  if item.get("probe")}
-    blocking: list[dict[str, str]] = []
-    notes: list[str] = []
-    for item in failing:
-        name = Path(item["where"]).name
-        if name in kept_where:
-            continue
-        why = dismissals.get(name, {})
-        if why.get("conflicts_with"):
-            notes.append(f"brief conflict for the person to settle: {item['where']} "
-                         f"({item['what']}) conflicts with the ask \"{why['conflicts_with']}\""
-                         + (f" — {why['why']}" if why.get("why") else ""))
-        elif name in confirmed and not str(why.get("rerun") or "").strip():
-            blocking.append({**item, "why": (item.get("why") or "") + " (confirmed on the run's "
-                             "own copies; the judge did not re-run it)"})
-        else:
-            notes.append(f"verifier probe (advisory): {item['where']} ({item['what']})"
-                         + (f" — set aside by the judge: {why.get('why')}" if why else ""))
-    return blocking, notes
-
-
 def _kept_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
     """The round's findings the judge left unaccounted for after its reread: they go back
     to the builder as must-fix items (`_unaccounted`)."""
@@ -4505,7 +4556,8 @@ def _held_suffix(judgment: Any) -> str:
 def _set_delta_facts_full(ctx: Any, blocking: list[dict[str, str]]) -> None:
     """Set delta-round facts for the next review cycle in full modes.
 
-    Uses the C62 finding IDs (R1, Q1, ...) from the round's findings."""
+    Uses the C62 finding IDs (R1, Q1, ...) from the round's findings.
+    Also sets delta-overwatch facts so the overwatch runs as a delta on round 2+."""
     from refactory_dsh import delta_review
 
     findings = _round_findings(ctx)
@@ -4518,6 +4570,12 @@ def _set_delta_facts_full(ctx: Any, blocking: list[dict[str, str]]) -> None:
     facts = delta_review.delta_facts(findings, prior_counts=prior_counts)
     _set_facts(ctx, facts)
     ctx.set_fact("delta_findings_text", delta_review.format_prior_findings(findings))
+    # Delta overwatch: carry the prior verdict forward so the overwatch can run as a delta.
+    prior_text = str(ctx.facts.get(delta_review.DELTA_OVERWATCH_PRIOR) or "")
+    if prior_text:
+        _set_facts(ctx, delta_review.delta_overwatch_facts(prior_text))
+    else:
+        _set_facts(ctx, delta_review.cleared_overwatch())
 
 
 def _clear_delta_facts_full(ctx: Any) -> None:
@@ -4526,6 +4584,7 @@ def _clear_delta_facts_full(ctx: Any) -> None:
 
     _set_facts(ctx, delta_review.cleared())
     ctx.set_fact("delta_findings_text", "")
+    _set_facts(ctx, delta_review.cleared_overwatch())
 
 
 def _set_facts(ctx: Any, facts: dict[str, Any]) -> None:
@@ -4542,7 +4601,7 @@ def _fix_round(ctx: Any, items: list[dict[str, str]], *, others: list[str]) -> t
     narrow, why = fix_tier.classify(items, root, others=others,
                                     after_narrow=ctx.facts.get("fix_round") == "review")
     _set_facts(ctx, fix_tier.facts_for(items, base=str(ctx.facts.get("commit") or ""))
-               if narrow else fix_tier.cleared())
+               if narrow else fix_tier.cleared(resume=True))
     return narrow, why
 
 
@@ -4558,9 +4617,7 @@ def gate_judges(ctx: Any) -> Any:
     Then the verdict. What holds the change back: a ``redo`` naming an item that blocks
     (`judges.blocks`) or a correction it could not judge; a correction it finds not met,
     whatever its verdict; a round finding it left unaccounted for after its reread
-    (`_unaccounted`); and a verifier probe the runtime confirmed on the run's own copies
-    that the judge set aside without a re-run (`_probe_items`; any other failing probe is
-    advisory). All of it goes to the builder as one list, spending one review attempt
+    (`_unaccounted`). All of it goes to the builder as one list, spending one review attempt
     (`_send_back`), as a fix round when every item is exact (`_fix_round`); at the review
     limit, or the overall attempts limit, the change goes to the report as a draft listing
     it unresolved. Otherwise the change goes to the report, with the judge's follow-ups, its
@@ -4569,7 +4626,7 @@ def gate_judges(ctx: Any) -> Any:
     sending the builder back cannot repair a judge's file.
     """
     from refactory_dsh import authoring_evidence as evidence
-    from refactory_dsh import judges, probe_rerun
+    from refactory_dsh import judges
     from refactory_dsh.create_ops import prior_follow_ups_text, record_follow_ups
 
     # ── structural, before the verdict is read ──
@@ -4593,15 +4650,8 @@ def gate_judges(ctx: Any) -> Any:
     stop = judges.unavailable(ow) if ow is not None else ""
     if stop:
         evidence.stop_unrepairable("unavailable", stop)
-    probe_results = probe_rerun.read_results(ctx)
-    confirmed = {Path(str(entry.get("file") or "")).name
-                 for entry in probe_results.get("probes", []) or []
-                 if isinstance(entry, dict) and entry.get(PROBE_CONFIRMED)}
-    probe_blocking, probe_notes = _probe_items(probe_rerun.defects(probe_results), ow, confirmed)
-    not_on_base = probe_rerun.base_revert_findings(probe_results)
-
     blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
-                *_kept_findings(_unaccounted(ctx, ow)), *probe_blocking]
+                *_kept_findings(_unaccounted(ctx, ow))]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
@@ -4614,16 +4664,14 @@ def gate_judges(ctx: Any) -> Any:
     required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
                 if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
     judged = {item["id"] for item in (ow.corrections if ow is not None else ())}
-    follow = [*(ow.follow_ups if ow is not None else ()), *probe_notes,
+    follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
               *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
                 for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *not_on_base, *_unverified_follow_ups(ctx),
-              *(f"verifier finding (advisory): {f['id']} — {f['text']}"
-                for f in verifier_findings(ctx))]
+              *([unread] if unread else []), *_unverified_follow_ups(ctx)]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -4642,7 +4690,12 @@ def gate_judges(ctx: Any) -> Any:
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
         # Set delta-round facts so reviewers get their prior findings by ID.
         _set_delta_facts_full(ctx, blocking)
-        routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason)
+        from refactory_dsh import repair_budget as _rb
+        fids = [str(item.get("finding_id")
+                    or f"jdg:{_rb.content_id(str(item.get('where', '')) + ':' + str(item.get('what', '')))}")
+                for item in blocking]
+        routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason,
+                            finding_ids=fids)
         if str(routed) != "reloop":
             _set_facts(ctx, fix_tier.cleared())
             _clear_delta_facts_full(ctx)
@@ -4724,7 +4777,7 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
 def audit_corrections(ctx: Any) -> dict[str, Any]:
     """Op before both judges: measure each correction the person gave, as evidence (C52).
 
-    It is the audit `fast_ops.gate_qa` runs (`authoring_evidence.
+    It is the audit (`authoring_evidence.
     correction_audit_problems`), on the sites the code reviewer named for each correction
     in its report (`authoring_evidence.correction_sites`, kept in `CORRECTION_SITES`): whether each site is in the diff, and whether
     reverting it makes the named tests fail. A site whose code the change deletes is

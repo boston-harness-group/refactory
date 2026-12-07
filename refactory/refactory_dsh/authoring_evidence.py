@@ -191,7 +191,7 @@ JUDGE_REVIEW_CONTEXT = (
     "Large requirement inputs (design, strategy, plan) are referenced by path and "
     "sha256 above rather than inlined. Read those files from the run directory and "
     "read authoring-evidence.json for the full validation receipt.\n"
-    "What sent this attempt back: {{review_feedback}}\n{{qa_gate}}\n{{overwatch_review}}\n"
+    "{{qa_gate}}\n{{overwatch_review}}\n"
     "The runtime has already run the check on this revision. Read its receipt and actual "
     "output files; do not run it again. Use targeted spot checks only for a concrete "
     "uncovered requirement. A numeric score, source inspection and requirement coverage "
@@ -214,19 +214,11 @@ QA_DIRECTOR_REVIEW_CONTEXT = FULL_REVIEW_CONTEXT.replace(
     "Run the built mode as your QA instructions require. ",
 )
 
-#: Fast-mode variant for focused_qa: same replacement on REVIEW_CONTEXT
-#: (which uses {{repair_feedback}} instead of {{validation}}).
-QA_DIRECTOR_FAST_REVIEW_CONTEXT = REVIEW_CONTEXT.replace(
-    "do not repeat a full model/Task feed. "
-    "Use targeted spot checks only for a concrete uncovered requirement. ",
-    "Run the built mode as your QA instructions require. ",
-)
-
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
-    "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|unverified|excluded\" "
-    "(a requirement with no run probe evidence — no command the reviewer actually executed "
-    "and whose output it reported — gets status `unverified`, not `pass`), "
+    "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" "
+    "(a requirement the judge executed gets `pass` or `fail`; one judged from evidence "
+    "without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), "
     "\"clauses\":[{\"clause\":\"one distinct obligation\", "
     "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], "
     "\"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], "
@@ -474,8 +466,7 @@ def _requirement_shown(row: Any) -> Any:
     return row
 
 
-#: The focused check's whole record (`fast_ops.focused_check`), which `check_summary`
-#: points at.
+#: The focused check's whole record, which `check_summary` points at.
 CHECK_RECORD = "focused-check.json"
 
 
@@ -795,7 +786,10 @@ def audit_problems(ctx: Any) -> list[str]:
                 if not isinstance(clause_evidence, list) or not clause_evidence:
                     problems.append(f"{key}: clause {ci + 1} ({clause.get('clause', '')!r}) has no evidence")
         refs = row.get("evidence")
-        if row.get("status") != "pass" or not row.get("requirement") or not isinstance(refs, list) or not refs:
+        status = row.get("status")
+        if status == "not_re_run" and isinstance(refs, list) and refs:
+            continue
+        if status != "pass" or not row.get("requirement") or not isinstance(refs, list) or not refs:
             problems.append(f"{key}: required evidence is failed or unverified: {row.get('reason', 'no supporting evidence')}")
             continue
         for ref in refs:
@@ -1168,8 +1162,7 @@ def correction_audit_problems(ctx: Any, *, removed_sites: bool = False,
                               sites_from: str = AUDIT) -> list[str]:
     """Compute per-correction audit: check sites, reverts and scope.
 
-    Called from ``fast_ops.gate_qa`` and, in design, create and edit, from
-    ``design_ops.audit_corrections``.  Writes ``correction-audit.json`` with the
+    Called from ``design_ops.audit_corrections`` in design, create and edit.  Writes ``correction-audit.json`` with the
     per-clause results.  Returns a list of blocking messages.
 
     ``sites_from`` is the file whose rows name each correction's sites: the evidence map
@@ -1772,7 +1765,7 @@ def restore_receipts(ctx: Any) -> list[str]:
             continue
         copy = history / name
         if copy.is_file() and hashlib.sha256(copy.read_bytes()).hexdigest() == expected:
-            ctx.write_text(name, copy.read_text())
+            path.write_text(copy.read_text())
             restored.append(name)
     return restored
 

@@ -1,7 +1,7 @@
 """Tests for repository-question gate enforcement and deliverable-kind conditioning.
 
 Each test uses FakeModel from tests_support or calls gate evaluator functions directly.
-Tests are scripted runs of DesignMode and DesignFastMode.
+Tests are scripted runs of DesignMode.
 """
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ import pytest
 def _find_reviewer_gates() -> dict[str, list[str]]:
     """Discover reviewer gates by scanning registered modes for gate evaluators."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode, CreateFastMode, EditFastMode
     from refactory_dsh.create import CreateMode
+    from refactory_dsh.edit import EditMode
 
     gate_evaluators = {}
-    for mode_cls in (DesignMode, DesignFastMode, CreateFastMode, EditFastMode, CreateMode):
+    for mode_cls in (DesignMode, CreateMode, EditMode):
         try:
             mode = mode_cls()
             graph = mode.build()
@@ -167,34 +167,12 @@ def test_design_mode_graph_has_review_instructions_in_prompts():
     assert "{{changed_functions}}" in code_reviewer.prompt_template
 
 
-def test_design_fast_mode_graph_has_review_instructions():
-    """DesignFastMode's focused_qa prompt contains {{review_instructions}}."""
-    from refactory_dsh.fast import DesignFastMode
-
-    mode = DesignFastMode()
-    graph = mode.build()
-    focused_qa = graph.nodes["focused_qa"]
-    assert "{{review_instructions}}" in focused_qa.prompt_template
-    assert "{{changed_functions}}" in focused_qa.prompt_template
-
-
-def test_create_fast_mode_no_review_instructions():
-    """CreateFastMode's focused_qa does NOT contain {{review_instructions}}."""
-    from refactory_dsh.fast import CreateFastMode
-
-    mode = CreateFastMode()
-    graph = mode.build()
-    focused_qa = graph.nodes["focused_qa"]
-    assert "{{review_instructions}}" not in focused_qa.prompt_template
-
-
 def test_no_gate_re_runs_a_review_for_repository_questions():
     """Repository questions are advisory at every gate: no graph has an edge that
     re-runs a review for them, at design time or after the build."""
     from refactory_dsh.design import DesignMode
-    from refactory_dsh.fast import DesignFastMode
 
-    for mode in (DesignMode(), DesignFastMode()):
+    for mode in (DesignMode(),):
         edges = {(e.source, e.target, e.condition) for e in mode.build().edges}
         assert not [e for e in edges if e[2] == "review_reloop"], type(mode).__name__
 
@@ -297,7 +275,7 @@ def test_verification_methods_recomposition():
 def test_reviewer_gates_exist():
     """Reviewer gates are found by scanning registered modes."""
     gates = _find_reviewer_gates()
-    # At minimum design and design_fast should have gates
+    # At minimum design should have gates
     assert any("design" in name for name in gates), f"No design modes found: {gates}"
 
 
@@ -316,7 +294,7 @@ def test_design_mode_reviewer_miss_is_advisory_without_a_rerun(tmp_path, monkeyp
         [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]
     assert len(code_reviews) == 1
     assert int(run.facts.get("attempts_used", 0)) == 0
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
@@ -325,56 +303,17 @@ def test_design_mode_reviewer_miss_is_advisory_without_a_rerun(tmp_path, monkeyp
     assert "advisory: repository questions" in gate and "tool.py::build" in gate
 
 
-def test_design_fast_repo_questions_are_advisory_without_a_rerun(tmp_path, monkeypatch):
-    """(b) DesignFastMode: focused_qa missing repository questions does not re-run QA or
-    spend a repair; fast-report.json records the gap, naming the node and the function."""
-    import sys
-    from refactory_dsh.fast import DesignFastMode
-    from tests_support import FakeModel, VERIFICATION_ANSWER, git_repo, render
-
-    repo = git_repo(tmp_path / "repo")
-    bad_qa = json.dumps({
-        "status": "pass",
-        "checks": [{"name": "runs", "command": "test",
-                     "status": "pass", "evidence": "exit 0"}],
-        "findings": [], "not_run": [],
-        "repo_questions": [],
-    })
-    model = FakeModel([
-        "Change only the requested file.",                       # strategy
-        render({"tool.py": "def build():\n    print('built')\n"}),  # emit
-        bad_qa,                                                   # focused_qa
-        VERIFICATION_ANSWER,                                      # verifier
-    ])
-
-    run = DesignFastMode().run(
-        tmp_path / "run", model=model,
-        task={"name": "rq_fast", "brief": "a tool",
-              "check": f"{sys.executable} tool.py",
-              "target": str(repo)})
-
-    assert run.exit_ok, run.error
-    qa_prompts = [p for p in model.prompts if "Write focused-qa.json" in p]
-    assert len(qa_prompts) == 1
-    assert "Code-change review instructions" in qa_prompts[0]
-    report = json.loads((tmp_path / "run/fast-report.json").read_text())
-    assert report["repairs_used"] == 0
-    advisory = "\n".join(report["findings"])
-    assert "advisory: repository questions" in advisory
-    assert "focused_qa" in advisory and "tool.py" in advisory
-
-
 def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
     """(d) Repository questions are the code reviewers', after the build. Design mode
     has no design reviewer to ask them, so the design-review gate lists none and the
-    design goes from design_doc to the person's gate."""
+    design goes from design to the person's gate."""
     from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
-                               VERIFICATION_ANSWER, render)
+                               render)
 
     run, model = _design_run(tmp_path, [
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+        RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
         render({"tool.py": "def build():\n    print('built')\n"}),
-        "code review: ok", "qa: ok", VERIFICATION_ANSWER, "VERDICT: PASS"])
+        "code review: ok", "qa: ok", "VERDICT: PASS"])
 
     assert run.exit_ok, run.error
     design = next(i for i, p in enumerate(model.prompts)
@@ -389,46 +328,16 @@ def test_design_time_asks_no_repository_questions(tmp_path, monkeypatch):
 
 
 def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path, monkeypatch):
-    """(e) repo-change and artifact runs render different reviewer instructions, in both modes."""
+    """(e) repo-change and artifact runs render different reviewer instructions."""
     import sys
-    from refactory_dsh.fast import DesignFastMode
     from refactory_dsh.design import DesignMode
-    from tests_support import (FakeModel, VERIFICATION_ANSWER, RESEARCH_ANSWER,
+    from tests_support import (FakeModel, RESEARCH_ANSWER,
                                PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
                                REVIEW_ANSWERS, git_repo, render)
 
     monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
     repo = git_repo(tmp_path / "repo")
     tool = "def build():\n    print('built')\n"
-
-    PLAN = "Change only the requested file."
-    QA = json.dumps({"status": "pass", "checks": [{"name": "runs", "command": "test",
-                     "status": "pass", "evidence": "exit 0"}],
-                     "findings": [], "not_run": []})
-
-    # ── DesignFastMode with target (repository change) ──
-    model_repo = FakeModel([PLAN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
-    run_repo = DesignFastMode().run(
-        tmp_path / "run_fast_repo", model=model_repo,
-        task={"name": "fast_repo", "brief": "a tool",
-              "check": f"{sys.executable} tool.py", "target": str(repo)})
-    assert run_repo.exit_ok, run_repo.error
-    qa_repo = [p for p in model_repo.prompts if "Write focused-qa.json" in p]
-    assert any("Code-change review instructions" in p for p in qa_repo), \
-        "repo-change DesignFastMode should have code-change instructions"
-
-    # ── DesignFastMode without target (artifact) ──
-    model_art = FakeModel([PLAN, render({"tool.py": tool}), QA, VERIFICATION_ANSWER])
-    run_art = DesignFastMode().run(
-        tmp_path / "run_fast_art", model=model_art,
-        task={"name": "fast_art", "brief": "a tool",
-              "check": f"{sys.executable} tool.py"})
-    assert run_art.exit_ok, run_art.error
-    qa_art = [p for p in model_art.prompts if "Write focused-qa.json" in p]
-    assert any("Artifact review instructions" in p for p in qa_art), \
-        "artifact DesignFastMode should have artifact instructions"
-    assert not any("Code-change review instructions" in p for p in qa_art), \
-        "artifact DesignFastMode must NOT have code-change instructions"
 
     # ── DesignMode with target (repository change) ──
     repo2 = git_repo(tmp_path / "repo2")
@@ -437,9 +346,9 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state["knobs"]["pr"]["value"] = False
     mode_dm.load_state_dict(state)
     model_dm_repo = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     run_dm_repo = mode_dm.run(
         tmp_path / "run_dm_repo", model=model_dm_repo,
         verdicts={"gate_strategy": "proceed"},
@@ -456,9 +365,9 @@ def test_repo_change_and_artifact_render_different_instructions_via_run(tmp_path
     state2["knobs"]["pr"]["value"] = False
     mode_dm2.load_state_dict(state2)
     model_dm_art = FakeModel([
-        RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+        RESEARCH_ANSWER, "one plan",
         DESIGN_DOC_ANSWER,
-        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], VERIFICATION_ANSWER, REVIEW_ANSWERS[2]])
+        render({"tool.py": tool}), *REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]])
     run_dm_art = mode_dm2.run(
         tmp_path / "run_dm_art", model=model_dm_art,
         verdicts={"gate_strategy": "proceed"},
@@ -480,8 +389,7 @@ def test_validate_repo_questions_ignores_entries_outside_the_list():
         {"function": "tool.py::build", "duplicates": "absent: searched for build",
          "callers": "tool.py:3 calls it", "shared_state": "absent: none"},
         {"function": "tests/test_tool.py::test_build", "duplicates": "unique",
-         "callers": "pytest collects it", "shared_state": "none"},
-    ]
+         "callers": "pytest collects it", "shared_state": "none"}]
     assert validate_repo_questions(record, ["tool.py::build"], "code_reviewer") == []
 
 
@@ -506,19 +414,11 @@ def _design_run(tmp_path, answers):
 
 
 def _design_answers(emitted: str, reviews: list[str]) -> list[str]:
-    from tests_support import (RESEARCH_ANSWER, PITFALLS_ANSWER, DESIGN_DOC_ANSWER,
-                               VERIFICATION_ANSWER)
+    from tests_support import RESEARCH_ANSWER, DESIGN_DOC_ANSWER
 
-    # Interleave VERIFICATION_ANSWER after every 2 reviewer answers
-    # (the verifier runs as the 3rd fork branch in each review round)
-    interleaved: list[str] = []
-    for i, r in enumerate(reviews):
-        interleaved.append(r)
-        if (i + 1) % 2 == 0:
-            interleaved.append(VERIFICATION_ANSWER)
-    return [RESEARCH_ANSWER, PITFALLS_ANSWER, "one plan",
+    return [RESEARCH_ANSWER, "one plan",
             DESIGN_DOC_ANSWER, emitted,
-            *interleaved, "VERDICT: PASS"]
+            *reviews, "VERDICT: PASS"]
 
 
 def test_design_mode_gate_qa_repo_question_advisory_reaches_pr_text(tmp_path, monkeypatch):
@@ -533,7 +433,7 @@ def test_design_mode_gate_qa_repo_question_advisory_reaches_pr_text(tmp_path, mo
         [bad_code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]
+    code_reviews = [p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]
     assert len(code_reviews) == 1
     gate = (tmp_path / "run/reviews/qa-gate.txt").read_text()
     # Design mode: the overwatch proceeded (its default in the scripted model).
@@ -562,7 +462,7 @@ def test_design_mode_only_product_functions_need_repo_questions(tmp_path, monkey
         [code_review, "qa: ok"]))
 
     assert run.exit_ok, run.error
-    assert len([p for p in model.prompts if "You are the code reviewer." in p or "And check three things" in p]) == 1
+    assert len([p for p in model.prompts if "You are the code reviewer." in p or "And check two things" in p]) == 1
     entries = json.loads((tmp_path / "run/changed-functions.json").read_text())
     assert {e["function"]: e["test"] for e in entries} == {
         "tool.py::build": False, "tests/test_tool.py::test_build": True}

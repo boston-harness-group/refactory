@@ -64,9 +64,16 @@ NODE = "success_author"
 #: Overrides the command `start` runs (a test's stand-in author).
 COMMAND_ENV = "REFACTORY_SUCCESS_AUTHOR_COMMAND"
 
-FAMILIES = ("other_form", "contract")
+FAMILIES = ("other_form", "contract", "expected_answer")
 SUBJECTS = ("patched_input", "result")
 EXPECT = ("pass", "fail")
+
+
+class ExpectedAnswerFinding(Exception):
+    """The tool's result differs from the person's expected answers beside the sample."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
 
 #: How long one oracle run may go without output.
 ORACLE_INACTIVITY_S = 120
@@ -161,11 +168,88 @@ def prompt(request: dict[str, Any]) -> str:
     outputs = request.get("outputs") or []
     contracts = "\n".join(CONTRACT_LINES[kind] for kind in dict.fromkeys(
         output["kind"] for output in outputs) if kind in CONTRACT_LINES) or "- (none)"
+    expected = request.get("expected_answers") or {}
+    expected_note = ""
+    if expected:
+        names = ", ".join(f"`expected_answers/{name}`" for name in sorted(expected))
+        expected_note = (
+            f"The brief's expected answers are in {names} (read-only). Write one "
+            "case that runs the tool on the unchanged sample and compares "
+            "its result with those answers, using a comparer of your own (never the tool's "
+            "`score()`), and the brief's tolerance where it gives one. The oracle must print "
+            "each differing row (missed, extra or wrong) in plain words before exiting 1.\n"
+        )
     return PROMPT.format(brief=request.get("brief", ""),
                          success_check=request.get("card", ""),
                          samples=", ".join(f"`{knob}`" for knob in request.get("samples") or {})
                          or "(none)",
-                         contracts=contracts, extra=request.get("extra", ""))
+                         contracts=contracts,
+                         extra=request.get("extra", "") + expected_note)
+
+
+# ── expected answers beside the sample ────────────────────────────────────────────────
+
+
+def _copy_expected_answers(copied: dict[str, str], brief_text: str,
+                           workspace: Path) -> dict[str, str]:
+    """Copy siblings of each sample value that the brief mentions into the author's
+    workspace as read-only expected answers.  Returns ``{name: source}`` for each copied
+    sibling, empty when none qualify.  Decides from the brief's own words, not from
+    file-name lists: a sibling whose name the brief text names whole is copied."""
+    from refactory_dsh.create_ops import _named_in
+
+    expected: dict[str, str] = {}
+    for _knob, source_path in copied.items():
+        parent = Path(source_path).parent
+        if not parent.is_dir():
+            continue
+        sample_name = Path(source_path).name
+        for sibling in sorted(parent.iterdir()):
+            if sibling.name == sample_name or sibling.name.startswith(".") \
+                    or sibling.name == "__pycache__":
+                continue
+            if not _named_in(sibling.name, brief_text):
+                continue
+            dest = workspace / "expected_answers" / sibling.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if sibling.is_dir():
+                shutil.copytree(sibling, dest, symlinks=True,
+                                ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            else:
+                shutil.copy2(sibling, dest)
+            os.chmod(dest, 0o444 if dest.is_file() else 0o555)
+            expected[sibling.name] = str(sibling)
+    return expected
+
+
+def _trees_match(a: Path, b: Path) -> bool:
+    a_files = sorted(p.relative_to(a) for p in a.rglob("*") if p.is_file()
+                     and "__pycache__" not in p.parts)
+    b_files = sorted(p.relative_to(b) for p in b.rglob("*") if p.is_file()
+                     and "__pycache__" not in p.parts)
+    if a_files != b_files:
+        return False
+    return all((a / rel).read_bytes() == (b / rel).read_bytes() for rel in a_files)
+
+
+def _is_expected_answer_case(case_path: Path, workspace: Path) -> bool:
+    if not (workspace / "expected_answers").is_dir():
+        return False
+    try:
+        spec = json.loads((case_path / "case.json").read_text())
+    except (OSError, ValueError):
+        return False
+    knobs = spec.get("knobs") or {}
+    if not knobs:
+        return False
+    for knob, relative in knobs.items():
+        case_input = case_path / str(relative)
+        sample_input = workspace / "sample" / knob
+        if not case_input.is_dir() or not sample_input.is_dir():
+            return False
+        if not _trees_match(case_input, sample_input):
+            return False
+    return True
 
 
 # ── starting it ───────────────────────────────────────────────────────────────────────
@@ -210,6 +294,8 @@ def start(ctx: Any) -> dict[str, Any]:
             shutil.copytree(source, workspace / "sample" / knob, symlinks=True,
                             ignore=shutil.ignore_patterns(".git", ".factory", "__pycache__"))
             copied[knob] = str(source)
+    expected_answers = _copy_expected_answers(
+        copied, str(brief.get("brief") or ctx.facts.get("brief") or ""), workspace)
     context = create_ops._model_context(ctx)
     budget = getattr(ctx, "budget", None)
     if budget is not None:
@@ -218,7 +304,7 @@ def start(ctx: Any) -> dict[str, Any]:
                "card": success_check.card(check),
                "outputs": [{"kind": o.kind, "what": o.what} for o in check.outputs],
                "samples": copied, "context": context, "workspace": str(workspace),
-               "card_hash": said}
+               "card_hash": said, "expected_answers": expected_answers}
     (folder / "manifest.json").unlink(missing_ok=True)
     shutil.rmtree(folder / "results", ignore_errors=True)
     _write_status(folder, state="starting", card=said, pid=None)
@@ -309,7 +395,9 @@ def run_oracle(case: Path, subject: Path) -> tuple[str, str]:
                          inactivity_s=ORACLE_INACTIVITY_S)
     if outcome.crashed:
         return "crash", outcome.summary
-    return ("pass" if outcome.returncode == 0 else "fail"), outcome.summary
+    tail = "\n".join(outcome.stdout.strip().splitlines()[-5:])
+    detail = tail or outcome.summary
+    return ("pass" if outcome.returncode == 0 else "fail"), detail
 
 
 def _tree(path: Path) -> dict[str, list[str]]:
@@ -405,7 +493,8 @@ def _subject(case: Path, spec: dict[str, Any], workdir: Path, scratch: Path) -> 
     target = scratch / knob
     if target.exists():
         shutil.rmtree(target)
-    shutil.copytree(case / str(relative), target, symlinks=True)
+    shutil.copytree(case / str(relative), target, symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
     patch = platform_cases.find_patch(Path(workdir))
     if patch is not None and patch.read_text(errors="replace").strip():
         try:
@@ -469,7 +558,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
         rows.append({**_row(entry), "status": "leaked",
                      "reason": "the package's code holds this case's own text word for word"})
         _retire(ctx, entry)
-        target_guard.warn(f"advisory: the package's code holds the text of the sealed case "
+        target_guard.warn(f"the package's code holds the text of the sealed case "
                           f"{entry['id']} word for word; it is retired and a new one asked for")
     ready = [entry for entry in ready if entry not in leaked]
     if ready:
@@ -504,17 +593,26 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
                 found.append(listed)
         for entry in found:
             _retire(ctx, entry)
-            target_guard.warn(f"advisory: the tool failed the authored case {entry['id']} "
+            target_guard.warn(f"the tool failed the authored case {entry['id']} "
                               f"({entry.get('family')}, {entry.get('form')}); see {RETIRED}/"
                               f"{entry['id']} in the run directory")
         leaked += found
     if leaked:
         (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         request_instance(folder, leaked)
+    workspace = folder / "workspace"
+    expected_findings = []
+    if (workspace / "expected_answers").is_dir():
+        for row in rows:
+            if row.get("status") != "finding":
+                continue
+            entry = next((e for e in manifest if e["id"] == row["id"]), None)
+            if entry and _is_expected_answer_case(Path(entry["path"]), workspace):
+                expected_findings.append(row)
     statuses = {row["status"] for row in rows}
     receipt = {"status": ("finding" if "finding" in statuses else "none" if not rows else
                           "pass" if statuses == {"pass"} else "partial"),
-               "advisory": True, "cases": rows}
+               "advisory": not expected_findings, "cases": rows}
     ctx.write_json(RECEIPT, receipt)
     if commit:
         cache.parent.mkdir(parents=True, exist_ok=True)
@@ -522,6 +620,8 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
     # Recorded: the attempt's runs and subjects go (the cases and their results stay).
     shutil.rmtree(folder / "runs" / (commit or "none"), ignore_errors=True)
     shutil.rmtree(folder / "subjects", ignore_errors=True)
+    if expected_findings:
+        raise ExpectedAnswerFinding(expected_findings[0]["reason"])
     return receipt
 
 

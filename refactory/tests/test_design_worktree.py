@@ -5,8 +5,7 @@ repository they have checked out, the same idea again, a base other than HEAD, a
 attempt that fails its check and is redone, and a run with its worktree turned off.
 Then the edits an attempt makes (#330 I4): a small change to a long file, a retry that
 edits what the last attempt wrote, and an emission materialise cannot apply, which goes
-back to emit rather than ending the run. Last, design_fast, which takes the same steps
-(`repo_change`) and delivers nothing. A fake model answers; the git repositories, the
+back to emit rather than ending the run. A fake model answers; the git repositories, the
 worktrees, the check and the registry are real.
 """
 
@@ -179,8 +178,7 @@ def test_a_retry_edits_the_file_its_last_attempt_wrote(tmp_path):
     # sees it (dm-278): the reason carries collect's own prefix.
     (render({"tool.py": "print('built')\n"}), _bidi, _undo("tool\u202e.py"),
      "cannot be carried as text files, so nothing of it was applied: the emitted path "
-     "'tool\\u202e.py' holds U+202E RIGHT-TO-LEFT OVERRIDE"),
-], ids=["truncated-read", "no-change", "binary", "symlink", "mode-change", "bidi-path"])
+     "'tool\\u202e.py' holds U+202E RIGHT-TO-LEFT OVERRIDE")], ids=["truncated-read", "no-change", "binary", "symlink", "mode-change", "bidi-path"])
 def test_an_emission_materialise_cannot_apply_goes_back_to_emit_with_the_reason(repo, tmp_path, emission,
                                                                                first, retry, reason):
     """It once ended the run (#330 E5); now the retry is told why, and nothing of it is committed."""
@@ -325,8 +323,7 @@ def test_an_edit_sent_again_is_skipped_rather_than_applied_twice(repo, tmp_path,
 @pytest.mark.parametrize("text, pair", [
     ("a\nnew\nb\n", ("a\n", "a\nnew\n")),
     ("new\na\nb\n", ("a\n", "new\na\n")),
-    ("a\nx = 2\nb\n", ("x = 1\n", "x = 2\n")),
-], ids=["inserted-after", "inserted-before", "changed"])
+    ("a\nx = 2\nb\n", ("x = 1\n", "x = 2\n"))], ids=["inserted-after", "inserted-before", "changed"])
 def test_an_edit_whose_result_is_already_in_place_is_counted_as_applied(text, pair):
     assert repo_change._edited(Path("a.py"), text, [pair], "git show HEAD:a.py") == (text, 1)
 
@@ -365,8 +362,7 @@ def test_without_a_worktree_a_run_takes_whole_files_only(repo, tmp_path, monkeyp
     (f"===EDIT: a.py===\n{repo_change.SEARCH}\nx\n{repo_change.DIVIDER}\ny\n", "missing its"),
     (_edit("a.py", ("\n", "y\n")), "nothing to search for"),
     # A builder that writes its own blocks (create, edit, fast-create) can still send this.
-    ("===EDIT: a.py===\nprint('no pairs')\n", "has text outside its"),
-], ids=["no-blocks", "bad-header", "two-blocks", "delete-with-text", "unclosed-edit", "empty-search",
+    ("===EDIT: a.py===\nprint('no pairs')\n", "has text outside its")], ids=["no-blocks", "bad-header", "two-blocks", "delete-with-text", "unclosed-edit", "empty-search",
         "text-outside-pairs"])
 def test_an_emission_whose_blocks_are_malformed_is_refused_with_the_reason(answer, reason):
     with pytest.raises(worktree.AttemptRefused, match=reason):
@@ -390,8 +386,7 @@ def test_an_edit_whose_lines_hold_a_divider_is_refused_rather_than_cut_short():
     ("max = 1\nx = 1\n", [("\nx = 1\n", "\nx = 2\n")], "max = 1\nx = 2\n"),
     ("a\r\nb\r\n", [("b\n", "c\n")], "a\r\nc\r\n"),
     ("a\nb", [("b\n", "c\n")], "a\nc"),
-    ("a\nb\nc\n", [("b\n", "")], "a\nc\n"),
-], ids=["whole-line-with-context", "crlf-kept", "no-final-newline-kept", "lines-removed"])
+    ("a\nb\nc\n", [("b\n", "")], "a\nc\n")], ids=["whole-line-with-context", "crlf-kept", "no-final-newline-kept", "lines-removed"])
 def test_an_edit_matches_whole_lines_as_the_read_tool_shows_them_and_keeps_the_files_endings(text, pairs, edited):
     """The read tool strips `\\r` and ends every line, so that is the text a search is copied from."""
     assert repo_change._edited(Path("a.py"), text, pairs, "git show HEAD:a.py") == (edited, 0)
@@ -475,8 +470,7 @@ def test_an_emitted_mid_line_search_found_twice_is_refused():
 
 @pytest.mark.parametrize("pair, edited", [
     (("b\n", "B\n"), "a\nB\nc\n"),
-    (("b\n", ""), "a\nc\n"),
-], ids=["whole-line", "line-removed"])
+    (("b\n", ""), "a\nc\n")], ids=["whole-line", "line-removed"])
 def test_emitted_whole_line_edits_still_match_whole_lines(pair, edited):
     """A search that ends at a line's end keeps its newline, so a removed line leaves no blank."""
     assert _applied("a\nb\nc\n", _edit("models.md", pair)) == (edited, 0)
@@ -592,7 +586,7 @@ def test_a_refused_emit_is_redone_from_a_fresh_emit_txt(repo, tmp_path):
 
     redone = DesignMode.resume(run, model=StaleEmitModel([render({"tool.py": "print('redone')\n"}),
                                                           *REVIEW_ANSWERS[:2],
-                                                          VERIFICATION_ANSWER,
+
                                                           REVIEW_ANSWERS[2]]))
     assert redone.error is None
     # The redo's emission is derived from its workspace's diff: the file it wrote, whole.
@@ -1162,146 +1156,23 @@ def test_a_design_with_left_no_reason_is_advisory(tmp_path):
     assert "[left] without a reason" in ctx.facts["design_review_advisory"]
 
 
-def test_design_fast_changes_a_repository_in_a_worktree_and_delivers_nothing(repo, tmp_path):
-    """It works where design works, and its work stays on the run's branch: it has no gate to approve a PR."""
-    (repo / "app.py").write_text("print('mine, not committed')\n")
-    head = git(repo, "rev-parse", "HEAD")
-    # Passes only where app.py is as committed and the setup command has run: the worktree, prepared.
-    tool = ("import pathlib\nassert pathlib.Path('app.py').read_text() == \"print('app')\\n\"\n"
-            "assert pathlib.Path('built.txt').exists()\n")
-    model = FakeModel([FAST_PLAN, render({"tool.py": tool}), FAST_QA, VERIFICATION_ANSWER])
-    result = DesignFastMode().run(tmp_path / "run", model=model, task={
-        "name": NAME, "brief": "a tool", "check": "python tool.py", "target": str(repo),
-        "setup": "python -c \"open('built.txt', 'w').write('built')\""})
-    assert result.exit_ok, result.error
-    assert "a clone of the run's worktree at its last attempt" in model.prompts[1], \
-        "emit is told it works in a clone of the last attempt"
-    assert str(worktree.WRAPPER) in model.prompts[2], "focused QA is told how to run a command in the worktree"
-    assert (git(repo, "rev-parse", "HEAD"), (repo / "app.py").read_text()) == (head, "print('mine, not committed')\n")
-    payload = _report(tmp_path / "run")
-    assert (payload["target"], payload["base"]) == (str(repo.resolve()), head)
-    assert git(repo, "ls-tree", "--name-only", payload["branch"]).splitlines() == ["app.py", "tool.py"]
-    assert "fast" in payload and payload["source_project"] is None
-    assert not (tmp_path / "run" / "delivery.json").exists() and not (tmp_path / "run" / "delivery.md").exists()
-    [entry] = projects.load()["projects"]
-    assert entry["runs"][-1]["status"] == "succeeded"
-
-
-def test_design_fast_with_no_target_starts_a_new_project(tmp_path):
-    result = _fast(tmp_path / "run", render({"tool.py": "print('built')\n"}))
-    assert result.exit_ok, result.error
-    project = (projects_dir() / NAME).resolve()
-    payload = _report(tmp_path / "run")
-    assert payload["target"] == str(project)
-    assert git(project, "ls-tree", "--name-only", payload["branch"]) == "tool.py"
-
-
-def test_design_fast_edits_its_last_attempt_and_reviews_the_whole_branch(tmp_path):
-    """A repair is the next commit, made with an edit, and focused QA is shown every file the branch changes."""
-    failing = render({"tool.py": "raise SystemExit(1)\n", "helper.py": "x = 1\n"})
-    fixed = _edit("tool.py", ("raise SystemExit(1)\n", "print('fixed')\n"))
-    result = _fast(tmp_path / "run", failing, fixed)
-    assert result.exit_ok, result.error
-    payload = _report(tmp_path / "run")
-    project = Path(payload["target"])
-    assert git(project, "rev-list", "--count", f"{payload['base']}..{payload['branch']}") == "2"
-    assert git(project, "show", f"{payload['branch']}:tool.py") == "print('fixed')"
-    assert json.loads(result.facts["review_files"]) == ["helper.py", "tool.py"]
-    assert payload["fast"]["repairs_used"] == 1
-
-
-def test_design_fast_sends_an_emission_it_cannot_apply_back_to_emit(tmp_path):
-    """A refused emission does not spend a repair attempt; the gate's iteration limit bounds retries.
-
-    The builder's file holds text copied from a truncated read: the derived emission
-    carries it, and materialise refuses it as it refused the block.
-    """
-    truncated = "===FILE: tool.py===\nx = 1  # ... (line truncated to 2000 chars)\n"
-    result = _fast(tmp_path / "run", truncated, render({"tool.py": "print('whole')\n"}), refused=1)
-    assert result.exit_ok, result.error
-    # The feedback reaches emit through the repair_feedback fact, not through repair.txt.
-    assert result.facts.get("repair_feedback") and "cut text short" in result.facts["repair_feedback"]
-    # A refused emission does not spend a repair attempt.
-    assert _report(tmp_path / "run")["fast"]["repairs_used"] == 0
-
-
-def test_design_fast_with_its_worktree_off_keeps_its_own_copy_and_makes_no_worktree(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
-    result = _fast(tmp_path / "run", "===FILE: tool.py===\nx = 1\n", knobs={"worktree": False})
-    assert result.exit_ok, result.error
-    assert result.facts["artifact"] == str((tmp_path / "project" / repo_change.ARTIFACTS / NAME).resolve())
-    assert not worktree.root().exists() and projects.load()["projects"] == []
-
-
-def test_design_fast_copies_a_source_project_and_refuses_a_target_with_it(repo, tmp_path, monkeypatch):
-    """`source_project` is the other way to start from existing code, so a run takes one of the two."""
-    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
-    truncated = "===FILE: tool.py===\nx = 1  # ... (line truncated to 2000 chars)\n"
-    copied = _fast(tmp_path / "run", truncated, "===FILE: tool.py===\nx = 1\n", refused=1,
-                   source_project=str(repo))
-    assert copied.exit_ok, copied.error
-    assert "cut text short" in str(copied.facts.get("repair_feedback", "")), "a refusal is reported here too"
-    assert sorted(path.name for path in Path(copied.facts["artifact"]).iterdir()) == ["app.py", "tool.py"]
-    assert not worktree.root().exists()
-    refused = _fast(tmp_path / "both", source_project=str(repo), target=str(repo))
-    assert not refused.exit_ok
-    assert "source_project copies a directory into the artifact, and target" in str(refused.error)
-
-
-def test_design_fast_refuses_to_follow_up_a_pull_request(tmp_path):
-    """Following one up updates it, and design_fast delivers nothing, so it is refused, not ignored."""
-    result = _fast(tmp_path / "run", refine="acme/app#3")
-    assert not result.exit_ok and "design_fast delivers nothing" in str(result.error)
-
-
-def test_the_direct_entry_point_passes_the_worktree_flags_to_design_fast(monkeypatch, tmp_path, capsys):
-    from refactory_dsh import design
-
-    seen: dict = {}
-
-    def run(self, workdir, **kwargs):
-        seen.update(knobs=self.values(), task=kwargs["task"])
-        return nn.RunResult(exit_ok=True, facts={})
-
-    monkeypatch.setattr(DesignFastMode, "run", run)
-    # The walker profile check needs a headless profile; create one under a
-    # fake DSH home so the test does not depend on the real ~/.dsh directory.
-    _fake_dsh = tmp_path / "fake_dsh"
-    (_fake_dsh / "profiles" / "headless").mkdir(parents=True)
-    (_fake_dsh / "profiles" / "headless" / "package.json").write_text("{}")
-    monkeypatch.setattr("refactory_dsh.dsh_profile.model_home", lambda home=None: _fake_dsh)
-    monkeypatch.chdir(tmp_path)
-    assert design.main(["--name", NAME, "--brief", "b", "--check", "true", "--fast", "--no-worktree"]) == 0
-    assert seen["knobs"]["worktree"] is False
-    with pytest.raises(SystemExit) as refused:
-        design.main(["--name", NAME, "--brief", "b", "--check", "true", "--fast", "--no-pr"])
-    assert refused.value.code == 2 and "--fast does not take --no-pr" in capsys.readouterr().err
-
-
 def test_ceo_passes_the_worktree_flags_to_design_and_refuses_them_where_they_cannot_apply(
         monkeypatch, tmp_path, capsys):
     seen: list[list[str]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     monkeypatch.chdir(tmp_path)
-    assert cli.main(["ceo", "a tool", "--check", "true", "--target", ".", "--base", "v1", "--setup", "make",
+    assert cli.main(["run", "a tool", "--check", "true", "--target", ".", "--base", "v1", "--setup", "make",
                      "--generate", "make"]) == 0
     assert {f"target={tmp_path.resolve()}", "base=v1", "setup=make", "generate=make"} <= set(seen[0])
-    assert cli.main(["ceo", "a tool", "--check", "true", "--no-worktree"]) == 0
+    assert cli.main(["run", "a tool", "--check", "true", "--no-worktree"]) == 0
     assert "worktree=0" in seen[1]
-    assert cli.main(["ceo", "a tool", "--check", "true", "--mode", "design_fast", "--target", ".",
-                     "--setup", "make", "--generate", "make"]) == 0
-    assert {f"target={tmp_path.resolve()}", "setup=make", "generate=make"} <= set(seen[2]), "design_fast takes them too"
-    for refused in (["--mode", "create", "--single", "--target", "."], ["--no-worktree", "--target", "."],
-                    ["--mode", "design_fast", "--source-project", ".", "--target", "."],
-                    ["--mode", "design_fast", "--source-project", ".", "--generate", "make"]):
-        assert cli.main(["ceo", "a tool", "--check", "true", *refused]) == 2
+    for refused in (["--mode", "create", "--single", "--target", "."], ["--no-worktree", "--target", "."]):
+        assert cli.main(["run", "a tool", "--check", "true", *refused]) == 2
     err = capsys.readouterr().err
     assert "does not take --target" in err and "--no-worktree cannot take --target" in err
-    assert "--source-project cannot take --target" in err
-    assert "--source-project cannot take --generate" in err
-    assert len(seen) == 3, "a refused flag forwards nothing"
-    assert cli.main(["ceo", "default_pack/design", "--target", "."]) == 0
-    assert f"target={tmp_path.resolve()}" in seen[3], "a named mode takes them as knobs"
+    assert len(seen) == 2, "a refused flag forwards nothing"
+    assert cli.main(["run", "default_pack/design", "--target", "."]) == 0
+    assert f"target={tmp_path.resolve()}" in seen[2], "a named mode takes them as knobs"
 
 
 def test_the_console_design_verb_takes_a_target_too(monkeypatch, tmp_path):
@@ -1371,8 +1242,7 @@ def test_a_path_with_a_joiner_that_names_are_written_with_is_accepted():
 # ── T5: malformed header refused, quoting the line in _emitted ─────────────
 @pytest.mark.parametrize("header, fragment", [
     ("===FILE: has space.txt===", "has space.txt"),
-    ("===FILE:===", "===FILE:==="),
-])
+    ("===FILE:===", "===FILE:===")])
 def test_malformed_header_is_refused_quoting_the_line_in_emitted(header, fragment):
     import re as _re
     with pytest.raises(worktree.AttemptRefused, match=_re.escape(fragment)):
@@ -1383,8 +1253,7 @@ def test_malformed_header_is_refused_quoting_the_line_in_emitted(header, fragmen
 @pytest.mark.parametrize("header, fragment", [
     ("===FILE: `src/a.py`===", "`src/a.py`"),
     ("===FILE: 'src/a.py'===", "'src/a.py'"),
-    ('===FILE: "src/a.py"===', '"src/a.py"'),
-])
+    ('===FILE: "src/a.py"===', '"src/a.py"')])
 def test_backtick_and_quote_wrapped_paths_are_refused_in_emitted(header, fragment):
     import re as _re
     with pytest.raises(worktree.AttemptRefused, match=_re.escape(fragment)):

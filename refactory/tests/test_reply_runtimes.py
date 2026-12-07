@@ -6,7 +6,7 @@ correction>". The reply judge (`refactory_dsh.reply`, node ``read_reply``) is sc
 any agent, and the test checks what the code did with its reading on each runtime: the
 gate went on, and the correction, in the person's words, reached the design and the builder.
 
-- spine, at the question: `refactory ceo`, the person typing their answer where the spine
+- spine, at the question: `refactory run`, the person typing their answer where the spine
   asks it (the gate bridge's ``read``);
 - spine, stopped: a headless run stops at the gate; ``refactory steer --run <run>
   "<words>"`` answers it and continues the run itself;
@@ -52,7 +52,7 @@ def _status(world: World) -> str:
 
 
 def _ceo(world: World):
-    return world.call([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *_flags(world)])
+    return world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *_flags(world)])
 
 
 def _steer_words(world: World) -> dict:
@@ -96,7 +96,7 @@ def test_on_the_spine_steer_in_words_answers_a_stopped_run_and_continues_it(tmp_
     world = _world(tmp_path / "spine-steer", [])
     first = _ceo(world)
     assert first.returncode != 0 and _status(world) == "refused", first.stderr[-5000:]
-    assert "own words" in first.stderr
+    assert "approval" in first.stderr
     payload = _steer_words(world)
     assert f'Understood: approve, with 1 correction ("{CORRECTION}")' in payload["text"]
     resumed = payload["reply"]["applied"]["resumed"]
@@ -162,7 +162,7 @@ def test_words_while_the_run_works_reach_every_later_step(tmp_path, runtime):
     world = _mid_run_world(tmp_path / runtime)
     flags = ["--name", NAME, "--single", "--workdir", str(world.run)]
     argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
-            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+            if runtime == "walker" else [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags])
     started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
     try:
@@ -225,7 +225,7 @@ def test_pause_stops_the_builder_keeps_its_work_and_carry_on_tells_it(tmp_path, 
     world = _pause_world(tmp_path / runtime)
     flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
     argv = ([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF, *flags, "--verdict", "gate_strategy=proceed"]
-            if runtime == "walker" else [REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags])
+            if runtime == "walker" else [REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags])
     started = subprocess.Popen(argv, env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True)
     try:
@@ -271,7 +271,7 @@ def _started(world: World):
     import subprocess
 
     flags = ["--name", NAME, "--single", "--workdir", str(world.run), "--omit-steering"]
-    return subprocess.Popen([REFACTORY, "ceo", BRIEF, "--mode", "create", "--headless", *flags],
+    return subprocess.Popen([REFACTORY, "run", BRIEF, "--mode", "create", "--headless", *flags],
                             env=world.env, cwd=world.project, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 
@@ -334,7 +334,7 @@ def test_on_the_spine_a_draft_while_judging_keeps_the_checked_package(tmp_path):
         if started.poll() is None:
             started.kill()
     assert "Understood: deliver what exists now as a draft." in done["text"]
-    _settled(world, "halted")
+    _settled(world, "done")
     created = json.loads((world.run / "create.json").read_text())
     assert created["draft"] is True and created["installed"] is False
     assert created["draft_reason"].startswith("the person asked for what exists now")

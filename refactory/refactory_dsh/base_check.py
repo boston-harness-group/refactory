@@ -20,6 +20,7 @@ environment cannot be prepared, the run stops as unavailable.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -1164,7 +1165,7 @@ def judge_failures(
                 reasons[failure] = "named-test"
                 continue
         else:
-            # Fast mode: check if any part appears in brief_text + design_text
+            # No named-test file: check if any part appears in brief_text + design_text
             if any(part.lower() in search_text for part in _test_name_parts(failure)):
                 charged.add(failure)
                 reasons[failure] = "named-test"
@@ -1173,7 +1174,7 @@ def judge_failures(
         # Step 2: A failure in a test file the change touched. A base match (whole run,
         # per step or targeted) excuses it only when both sides' failure signatures are
         # available and equal; otherwise the change may have broken it differently, so
-        # it is charged. Fast modes also charge one the base does not fail at all.
+        # it is charged.
         test_file = _test_file(failure)
         if test_file and changed_set and any(
                 path == test_file or path.endswith("/" + test_file) for path in changed_set):
@@ -2697,7 +2698,8 @@ def compute_test_guardedness(
         if entry.get("file_level") == "cannot_run_on_base":
             cannot_run += 1
         elif entry.get("tests"):
-            guarding += len(entry["tests"])
+            guarding += sum(1 for t in entry["tests"] if t.get("guarding"))
+            not_guarding += sum(1 for t in entry["tests"] if not t.get("guarding"))
         elif entry.get("guarding"):
             guarding += 1
         else:
@@ -2713,6 +2715,27 @@ def compute_test_guardedness(
             "total_new_tests": guarding + not_guarding + cannot_run,
         },
     }
+
+
+def _pytest_test_ids(root: Path, test_file: str) -> list[str]:
+    """The pytest-style IDs (``file::name``) of the test functions defined in ``test_file``."""
+    path = root / test_file
+    try:
+        tree = ast.parse(path.read_text(errors="replace"), filename=str(path))
+    except (SyntaxError, ValueError, OSError):
+        return []
+    ids: list[str] = []
+
+    def _visit(node: ast.AST, class_path: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                _visit(child, f"{class_path}{child.name}::" if class_path else f"{child.name}::")
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if child.name.startswith("test_"):
+                    ids.append(f"{test_file}::{class_path}{child.name}")
+
+    _visit(tree, "")
+    return sorted(set(ids))
 
 
 def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, runner: str,
@@ -2757,6 +2780,12 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
                 saved_ignored[tf] = dst.read_bytes()
             except OSError:
                 pass
+
+    base_test_ids: dict[str, set[str]] = {}
+    if runner == "pytest":
+        for tf in new_test_files:
+            if tf in base_tree_paths:
+                base_test_ids[tf] = set(_pytest_test_ids(base_path, tf))
 
     copied: list[Path] = []
     try:
@@ -2815,7 +2844,7 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
     # Build the guardedness record (correction 4: distinguish import errors)
     records: dict[str, dict] = {}
     for tf in new_test_files:
-        tests_in_file = sorted(
+        failing_ids = sorted(
             f for f in base_failures
             if f.startswith(tf + "::") or f.startswith(tf + " > ")
         )
@@ -2823,21 +2852,28 @@ def _guardedness_run(ctx: Any, found: worktree.Worktree, attempt_path: Path, run
             e.startswith(tf) or e.endswith("/" + tf)
             for e in collection_errors
         )
-        if has_collection_error and not tests_in_file:
-            # The test cannot be collected or imported on the base (correction 4):
-            # reported as "cannot run on the base", not evidence of guarding.
+        if has_collection_error and not failing_ids:
             records[tf] = {"file": tf, "tests": [], "file_level": "cannot_run_on_base",
                            "guarding": False}
-        elif tests_in_file:
-            # Assertion-level failures: real evidence of guarding
-            records[tf] = {"file": tf, "tests": [
-                {"name": t, "on_base": "fail", "guarding": True} for t in tests_in_file]}
-        elif not test_result.ok and not has_collection_error:
-            # The test file failed but we can't parse which tests
-            # Fall back to file-level assessment
+        elif not test_result.ok and not failing_ids and not has_collection_error:
             records[tf] = {"file": tf, "tests": [], "file_level": "fail", "guarding": True}
         else:
-            records[tf] = {"file": tf, "tests": [], "file_level": "pass", "guarding": False}
+            failing_set = set(failing_ids)
+            all_ids = _pytest_test_ids(attempt_path, tf) if runner == "pytest" else []
+            old_ids = base_test_ids.get(tf, set())
+            new_ids = [aid for aid in all_ids if aid not in old_ids]
+            new_failing = {fid for fid in failing_set
+                          if not any(fid == oid or fid.startswith(oid + "[")
+                                    for oid in old_ids)}
+            parametrized_bases = {aid for aid in new_ids
+                                 if any(fid.startswith(aid + "[") for fid in new_failing)}
+            all_ids_set = (set(new_ids) - parametrized_bases) | new_failing
+            tests = [{"name": t, "on_base": "fail" if t in new_failing else "pass",
+                       "guarding": t in new_failing}
+                      for t in sorted(all_ids_set)]
+            has_guarding = bool(new_failing)
+            records[tf] = {"file": tf, "tests": tests,
+                           **({"file_level": "pass", "guarding": False} if not has_guarding else {})}
     # A failure that named no test may be the environment's, not the file's: not kept.
     keep = keep and not any(r.get("file_level") == "fail" for r in records.values())
     return records, keep
@@ -3930,6 +3966,66 @@ def _build_positive_detail(attempt_output: str, charged_ids: set[str],
     return "\n".join(parts) if parts else "no charged failure detail found"
 
 
+def _targeted_chain_base(
+    ctx: Any, command: str, chain: list[tuple[str, str]],
+    attempt_steps: list[dict], timeout: float,
+) -> "BaseCheckResult":
+    """Base result for a chain by targeting only the failing steps' IDs.
+
+    Each failing step is targeted through its own command so that
+    ``build_probe_command`` narrows only that step's runner.  Steps that
+    passed on the attempt get a synthetic passing record — no base run
+    needed.  Falls back to ``run_base_check`` when any failing step
+    cannot be targeted.
+    """
+    found = worktree.recorded(ctx.workdir)
+    setup = str(ctx.facts.get("setup") or "").strip()
+    generate = str(ctx.facts.get("generate") or "").strip()
+    key = cache_key(found.base, setup, generate, command)
+    cached = _read_cache(ctx.workdir, key)
+    if cached is not None and not cached.environment_failure:
+        return cached
+
+    all_failures: set[str] = set()
+    step_results: list[dict] = []
+    for i, (step_cmd, op) in enumerate(chain):
+        sr = attempt_steps[i]
+        if not sr.get("ran") or sr["exit_code"] == 0:
+            step_results.append(_step_record(
+                {"step": step_cmd, "operator": op, "ran": True,
+                 "exit_code": 0, "output": ""}))
+            continue
+        step_ids = set(sr.get("failures", ()))
+        if not step_ids:
+            return run_base_check(ctx, command, timeout)
+        t_result, _ = targeted_base_failures(
+            ctx, step_cmd, sorted(step_ids),
+            prepare_timeout=timeout, timeout=timeout)
+        if t_result.environment_failure:
+            return run_base_check(ctx, command, timeout)
+        all_failures |= t_result.failures
+        runner = _runner(step_cmd)
+        step_results.append({
+            "step": step_cmd, "operator": op, "ran": True,
+            "exit_code": 1 if t_result.failures else 0,
+            "output": t_result.output,
+            "failures": sorted(t_result.failures),
+            "runner": runner,
+            "accounted": runner is not None,
+            "signature": _signature(t_result.output, []),
+            "quiet": not t_result.output.strip(),
+        })
+
+    result = BaseCheckResult(
+        ok=not all_failures, failures=all_failures,
+        output="", exit_code=1 if all_failures else 0)
+    result._step_results = step_results  # type: ignore[attr-defined]
+    result._base_complete = all(  # type: ignore[attr-defined]
+        sr["accounted"] for sr in step_results
+        if sr["ran"] and sr["runner"] is not None)
+    return result
+
+
 def filter_check(
     ctx: Any, result: Any, command: str, timeout: float,
     guardedness: dict | None = None, *, named_text: str | None = None,
@@ -3939,7 +4035,7 @@ def filter_check(
     ``guardedness`` is passed in (correction 2: computed once per attempt,
     reused here rather than recomputed). ``named_text`` selects design mode's rule
     (`design_comparison`, the same one its self-check uses); without it, the
-    three-condition rule (`compare_failures`) the fast modes use.
+    three-condition rule (`compare_failures`).
     """
     found = worktree.recorded(ctx.workdir)
     if found is None:
@@ -3957,37 +4053,51 @@ def filter_check(
     # A chained check ran as its marker script (`run_chain`): its steps' records.
     attempt_steps = getattr(result, "step_results", None)
 
-    # Run or load the base check (cached per run)
-    base_result = run_base_check(ctx, command, timeout)
-
-    # Base unavailable: fall back to targeted base runs of the attempt's
-    # failing IDs (correction 2).  Only if those targeted runs are also
-    # unavailable is the check reported as "base unavailable".
-    if base_result.environment_failure:
-        is_crashed = getattr(base_result, '_crashed', False)
-        if attempt_failures:
-            # Fall back to targeted base runs.
+    # When the attempt names specific failing tests, run only those on the
+    # base (seconds, not hours).  targeted_base_failures checks the full-run
+    # cache first and reuses it when present, so a cached full result is never
+    # wasted.  The full suite runs only when the failures cannot be targeted
+    # (no test ids, a crash, a collection error, a non-pytest check) or the
+    # targeted run itself is inconclusive.
+    #
+    # For chain commands (cmd1 && cmd2), each failing step is targeted through
+    # its own command so IDs are not duplicated across steps.  Steps that
+    # passed on the attempt need no base observation.  A step that cannot be
+    # targeted (no ids, unrecognised runner, inconclusive) falls back to the
+    # full run_base_check for the whole chain.
+    if attempt_failures:
+        chain_pre = _chain_steps(command)
+        is_chain = chain_pre is not None and len(chain_pre) > 1
+        if is_chain and attempt_steps is not None and len(attempt_steps) == len(chain_pre):
+            base_result = _targeted_chain_base(
+                ctx, command, chain_pre, attempt_steps, timeout)
+        elif not is_chain:
             targeted_result, _src = targeted_base_failures(
                 ctx, command, sorted(attempt_failures),
                 prepare_timeout=timeout, timeout=timeout,
             )
             if not targeted_result.environment_failure:
-                # Targeted runs succeeded — use them as the base observation.
                 base_result = targeted_result
-                # Clear the environment_failure so we continue below.
             else:
-                # Targeted runs also unavailable — report as "base unavailable"
-                # with every failure listed (never excused, never charged as if clean).
-                return FilteredCheckResult(
-                    all_excused=False, inherited=set(), new_failures=set(),
-                    new_failure_detail=attempt_output,
-                    inherited_detail=f"base unavailable: {base_result.environment_failure}",
-                    base_environment_failure=base_result.environment_failure,
-                    guardedness=guardedness,
-                    base_failures=None,
-                    base_complete=False,
-                    base_crashed=is_crashed,
-                )
+                base_result = run_base_check(ctx, command, timeout)
+        else:
+            base_result = run_base_check(ctx, command, timeout)
+    else:
+        base_result = run_base_check(ctx, command, timeout)
+
+    if base_result.environment_failure:
+        is_crashed = getattr(base_result, '_crashed', False)
+        if attempt_failures:
+            return FilteredCheckResult(
+                all_excused=False, inherited=set(), new_failures=set(),
+                new_failure_detail=attempt_output,
+                inherited_detail=f"base unavailable: {base_result.environment_failure}",
+                base_environment_failure=base_result.environment_failure,
+                guardedness=guardedness,
+                base_failures=None,
+                base_complete=False,
+                base_crashed=is_crashed,
+            )
         else:
             return FilteredCheckResult(
                 all_excused=False, inherited=set(), new_failures=set(),
@@ -4077,7 +4187,12 @@ def filter_check(
     # A chain whose base failed is compared step by step unless a failure is already
     # the attempt's: the attempt's check may have stopped at a step that fails on the
     # base too (naming no test, or only inherited ones) before reaching what it broke.
-    if not base_result.ok and not comparison.new_failures:
+    # Also fires when the attempt's per-step re-run found failures that the whole-run
+    # output did not contain (per-step-only failures).
+    _step_only = (attempt_steps is not None
+                  and any(set(sr.get("failures", ())) - attempt_failures
+                          for sr in attempt_steps))
+    if (not base_result.ok and not comparison.new_failures) or _step_only:
         unsplit_reason: list[str] = []
         chain = _chain_steps(command, reason=unsplit_reason)
         if chain is None and unsplit_reason:

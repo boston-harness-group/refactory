@@ -136,8 +136,16 @@ def _record(workdir: Path) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+ORIGINALS = Path(".refactory") / "inputs-originals.json"
+
+
 def _store(workdir: Path) -> Path:
-    """Where the run's originals are kept: outside it, named by its path."""
+    """Where the run's originals are kept: inside the run, so a confined agent can write it."""
+    return Path(workdir) / ORIGINALS
+
+
+def _legacy_store(workdir: Path) -> Path:
+    """The global store from before originals moved per-run; read-only fallback."""
     import hashlib
 
     from refactory_dsh.run_confine import inputs_store
@@ -147,8 +155,11 @@ def _store(workdir: Path) -> Path:
 
 
 def _originals(workdir: Path) -> dict[str, str]:
+    path = _store(workdir)
+    if not path.exists():
+        path = _legacy_store(workdir)
     try:
-        found = json.loads(_store(workdir).read_text())
+        found = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
     return {str(k): str(v) for k, v in (found.get("originals") or {}).items()} if isinstance(found, dict) else {}
@@ -225,7 +236,7 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
     for name in names:
         value = values.get(name)
         if name in record and record[name].get("copy"):
-            if record[name].get("how") != "in place":
+            if record[name].get("how") not in ("in place", "repo_change"):
                 values[name] = record[name]["copy"]
             continue
         if not isinstance(value, str) or not value.strip():
@@ -243,11 +254,12 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             continue
         if name == TARGET and "branch_in_target" in values:
             # repo_change's own target: its snapshot or clone is the run's copy (C31, C40).
+            # _open_worktree creates the clone/snapshot at run time; the knob keeps the
+            # original path because the clone does not exist yet at rewrite time.
             from refactory_dsh.target_snapshot import SNAPSHOTS
             copy = workdir / SNAPSHOTS / (source.name or "folder")
             record[name] = {"copy": str(copy), "how": "repo_change"}
             originals[name] = str(source)
-            values[name] = str(copy)
             continue
         started = time.monotonic()
         files, size = _size(source)
@@ -292,3 +304,22 @@ def copy_changes(workdir: Path, before: dict[str, str]) -> list[str]:
         for key, value in input_guard.snapshot_copies(Path(workdir) / FOLDER / name).items():
             now[f"knob-{name}/{key}"] = value
     return input_guard.copy_changes(was, now)
+
+
+def snapshot_working(workdir: Path) -> dict[str, str]:
+    """Snapshot ``inputs/`` in knob-style keys (``knob-<name>/…``).
+
+    Used as a baseline after a ``prepare`` callback has modified working copies,
+    so that only sandbox-caused writes are detected by `copy_changes`.
+    """
+    from refactory_dsh import input_guard
+
+    result: dict[str, str] = {}
+    for name, entry in _record(workdir).items():
+        if not (isinstance(entry, dict) and entry.get("how") == "copied"):
+            continue
+        folder = Path(workdir) / FOLDER / name
+        if folder.is_dir():
+            for key, value in input_guard.snapshot_copies(folder).items():
+                result[f"knob-{name}/{key}"] = value
+    return result

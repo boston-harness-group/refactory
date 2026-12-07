@@ -47,6 +47,11 @@ UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN)
 
 #: The ``install_result`` fact's states.
 INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
+#: A draft that was installed with its known issues in the README.
+DELIVERED_DRAFT = "delivered-draft"
+
+#: Exit code for a run that delivered a draft with known issues (nothing installed).
+EXIT_DELIVERED_DRAFT = 4
 
 
 def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list[str]]:
@@ -150,8 +155,8 @@ def report_created(ctx: Any, *, require: Any = judged_complete) -> dict[str, Any
     """create mode's report on the build loop: ``create.json``, once the reviews and the
     judges passed, or for a draft.
 
-    Complete by ``require`` (design's rule, `judged_complete`, by default; create_fast
-    passes its own), or, for a draft, when the evidence is current. The package is read
+    Complete by ``require`` (design's rule, `judged_complete`, by default), or, for a
+    draft, when the evidence is current. The package is read
     from a view of the reviewed commit (`package_check.build_view`).
     """
     from refactory_dsh import create_ops, delivery, package_check, repo_change, sandbox
@@ -213,6 +218,13 @@ def _origin(ctx: Any, shared: Path) -> dict[str, Any]:
     origin["trust"] = "generated"
     origin["confined"] = True
     origin.pop("promoted_at", None)
+    smoke_receipt = ctx.read_json("smoke.json", None)
+    if isinstance(smoke_receipt, dict) and smoke_receipt.get("ok"):
+        origin["smoke_receipt"] = {
+            "smoke_items": smoke_receipt.get("item_limit"),
+            "split": smoke_receipt.get("split"),
+            "sampled_items": smoke_receipt.get("sampled_items"),
+        }
     return origin
 
 
@@ -248,12 +260,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     _validate_design_after_corrections(Path(ctx.workdir))
     draft = delivery.draft_fact(ctx)
     if draft:
-        reason = (f"the reviews did not pass within the run's limits ({draft.get('reason', '')}), "
-                  f"so nothing was installed; the work is kept at {kept}")
-        report = _update_report(ctx, installed=False, install_result=DRAFT, install_note=reason)
-        release_worktree(found)
-        return {"install_result": DRAFT, "install_note": reason,
-                "created": json.dumps(report, default=str)}
+        return _deliver_draft(ctx, draft, name, project, found, commit, kept, shared)
     try:
         install_conflict(ctx, project, kept)
     except ValueError as conflict:
@@ -267,6 +274,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
     try:
         package.mkdir(parents=True)
         _archive(Path(found.path), commit, package)
+        from refactory_dsh import package_env
+        package_env.ensure(package)
         origin = _origin(ctx, shared)
         # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
         # before included, checked in the sandbox; the record never stops an install, and
@@ -321,11 +330,183 @@ def smoke_facts(ctx: Any) -> dict[str, Any]:
     return facts
 
 
+def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
+                   found: worktree.Worktree | None, commit: str, kept: str,
+                   shared: Path) -> dict[str, Any]:
+    """Deliver a draft package: the best attempt, with known issues in the README, but
+    NOT installed.  The person chooses: install as-is, give guidance, or discard.
+
+    The package is archived to ``<workdir>/delivered/<name>/`` with a "Known Issues"
+    section in the README (one line per failing check, plus what passed, plus unresolved
+    review findings).  It is never installed automatically: interactive or headless, the
+    run ends with ``delivered-draft`` status and the person decides.  A draft with safety
+    findings (input_guard, input_probe, reach_scan, run fence, credential access) says so
+    in plain words.
+    """
+    unresolved = draft.get("unresolved", [])
+    draft_dir = Path(ctx.workdir) / "delivered"
+    package = draft_dir / name
+    package.mkdir(parents=True, exist_ok=True)
+    if found is not None:
+        from refactory_dsh.package_check import _archive
+        _archive(Path(found.path), commit, package)
+        from refactory_dsh import package_env
+        package_env.ensure(package)
+    _add_known_issues(package, draft.get("reason", ""), unresolved,
+                      workdir=Path(ctx.workdir))
+    origin: dict[str, Any] = {"draft": True, "commit": commit}
+    (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
+    if found is not None:
+        release_worktree(found)
+    safety = has_safety_findings(Path(ctx.workdir))
+    draft_path = str(package)
+    note = (f"delivered as draft at {draft_path} ({draft.get('reason', '')}); "
+            f"not installed — the person chooses")
+    if safety:
+        note += "; has safety findings — install only on explicit approval"
+    report = _update_report(ctx, installed=False, install_result=DELIVERED_DRAFT,
+                            draft_path=draft_path,
+                            package_path=str(shared),
+                            draft=True, draft_reason=draft.get("reason", ""),
+                            draft_unresolved=[e.get("text", "") for e in unresolved],
+                            has_safety_findings=safety)
+    return {"install_result": DELIVERED_DRAFT, "install_note": note,
+            "draft_path": draft_path, "package_path": str(shared),
+            "has_safety_findings": safety,
+            "created": json.dumps(report, default=str)}
+
+
+#: The marker in a README's known-issues section, so a later edit can replace it.
+_KNOWN_ISSUES_START = "<!-- known-issues -->"
+_KNOWN_ISSUES_END = "<!-- /known-issues -->"
+
+
+def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
+                      *, workdir: Path | None = None) -> None:
+    """Add a "Known Issues" section to the package's README.
+
+    One plain line per failing check, with how to reproduce it, plus what passed
+    (e.g. "runs on samples A, B").  Unresolved review findings are listed after the
+    check results.
+    """
+    readme = package / "README.md"
+    section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", "",
+                     f"This package was delivered as a draft: {reason}.", ""]
+    if workdir is not None:
+        passed, failed = _check_summary(workdir)
+        if passed:
+            section_lines.append(f"Passed: {'; '.join(passed)}.")
+            section_lines.append("")
+        for line in failed:
+            section_lines.append(f"- {line}")
+        if failed:
+            section_lines.append("")
+    items = [str(e.get("text", "")).strip() for e in unresolved if e.get("text")]
+    if items:
+        section_lines.append("Open review findings:")
+        section_lines.append("")
+        for item in items:
+            section_lines.append(f"- {item}")
+        section_lines.append("")
+    section_lines.append(_KNOWN_ISSUES_END)
+    section = "\n".join(section_lines) + "\n"
+    if readme.exists():
+        text = readme.read_text()
+        if _KNOWN_ISSUES_START in text:
+            start = text.index(_KNOWN_ISSUES_START)
+            end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
+            text = text[:start] + section.rstrip("\n") + text[end:]
+        else:
+            text = section + "\n" + text
+        readme.write_text(text)
+    else:
+        readme.write_text(section)
+
+
+def _check_summary(workdir: Path) -> tuple[list[str], list[str]]:
+    """What the package check's stages passed and failed, from the run's receipts.
+
+    Returns (passed_lines, failed_lines): each stage that ran, with its result and
+    how to reproduce a failure.
+    """
+    passed: list[str] = []
+    failed: list[str] = []
+    smoke = _read_receipt(workdir / "smoke.json")
+    if smoke.get("ok"):
+        samples = smoke.get("sampled_items") or []
+        label = f"runs on samples {', '.join(str(s) for s in samples)}" if samples else "smoke passed"
+        score = smoke.get("score")
+        if score is not None:
+            label += f" (score {score})"
+        passed.append(label)
+    elif smoke.get("status"):
+        failed.append(f"smoke failed: {smoke.get('error') or smoke.get('status')}"
+                      f" — run `refactory-self-check` to reproduce")
+    empty = _read_receipt(workdir / "empty-input.json")
+    if empty.get("ok"):
+        passed.append("empty-input check passed")
+    elif empty.get("status"):
+        failed.append(f"empty-input check failed: {empty.get('error') or empty.get('status')}")
+    adversarial = _read_receipt(workdir / "adversarial.json")
+    if adversarial.get("status") == "pass":
+        passed.append("adversarial cases passed")
+    elif adversarial.get("status") and adversarial["status"] != "none declared":
+        cases = adversarial.get("cases") or []
+        failing = [c.get("name", "?") for c in cases
+                   if c.get("status") not in ("pass", None)]
+        detail = f" ({', '.join(failing)})" if failing else ""
+        failed.append(f"adversarial cases: {adversarial['status']}{detail}")
+    probe = _read_receipt(workdir / "probe.json")
+    if probe.get("status") == "pass":
+        passed.append("input probe passed")
+    elif probe.get("status") and probe["status"] != "not_applicable":
+        failed.append(f"input probe: {probe.get('status')}"
+                      f" — the mode ran a script on the person's folder")
+    return passed, failed
+
+
+def _read_receipt(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def has_safety_findings(workdir: Path) -> bool:
+    """Whether the package check found safety problems in the run's check records.
+
+    Safety problems are what the check reports about the built tool's behaviour:
+    a run on the person's own folder (input_guard / input_probe), an agent reaching
+    outside its run (reach_scan / run fence), or credential access.  Overwatch findings
+    are ordinary open problems unless they are one of these kinds.
+    """
+    probe = _read_receipt(workdir / "probe.json")
+    if probe.get("status") not in (None, "", "not_applicable", "pass", "not run"):
+        return True
+    from refactory_dsh.input_guard import DAMAGE_FILE
+    damage = _read_receipt(workdir / DAMAGE_FILE)
+    if damage.get("history"):
+        return True
+    check = _read_receipt(workdir / "check-record.json")
+    validation = str(check.get("validation") or "")
+    if "reached outside" in validation.lower() or "run fence" in validation.lower():
+        return True
+    return False
+
+
 def gate_install(ctx: Any) -> Any:
-    """``proceed`` to done once the package is installed; otherwise ``halt``, saying why
-    and where the work is kept. Never a send-back: a conflict is another run's work, not
-    the builder's to fix."""
+    """``proceed`` to done once the package is installed or delivered as a draft;
+    otherwise ``halt``, saying why and where the work is kept.
+
+    A draft is never installed automatically.  It is delivered (kept at a stated path
+    with known issues in the README) and the run ends with ``delivered-draft`` status.
+    The person chooses: install as-is, give guidance, or discard.  A draft with safety
+    findings (input_guard, input_probe, reach_scan, run fence) says so in the ending.
+    """
     result = str(ctx.facts.get("install_result") or "")
     if result == INSTALLED:
+        return "proceed"
+    if result == DELIVERED_DRAFT:
         return "proceed"
     return Verdict("halt", str(ctx.facts.get("install_note") or "the package was not installed"))

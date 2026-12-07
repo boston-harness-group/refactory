@@ -49,6 +49,15 @@ def format_status(payload: dict[str, Any]) -> str:
             if entries:
                 lines.append(f"Tokens per step: {', '.join(entries)}")
 
+        breakdown = authoring.get('step_token_breakdown')
+        if isinstance(breakdown, dict) and breakdown:
+            for node_id, parts in breakdown.items():
+                if isinstance(parts, dict):
+                    cached = parts.get('cache_read_tokens', 0)
+                    fresh = parts.get('input_tokens', 0)
+                    output = parts.get('output_tokens', 0)
+                    lines.append(f"  {node_id}: input {fresh:,} (cached {cached:,}), output {output:,}")
+
         total_tokens = authoring.get('total_tokens')
         if isinstance(total_tokens, (int, float)):
             lines.append(f"Total tokens: {total_tokens:,}")
@@ -112,17 +121,14 @@ def format_status(payload: dict[str, Any]) -> str:
                     steer = f'refactory steer --run {root} --verdict {gate_id}=<verdict> [--note "..."]'
                     resume_cmd = _resume_command(root)
                     if resume_cmd == _graph_resume(root):
-                        # One command answers the gate and resumes the run (C26).
                         lines.append(f"Next: {steer} --resume")
                     else:
-                        # `steer --resume` is the graph control's; a walked run is
-                        # continued by its own main.
                         lines.append(f"Next: {steer}")
                         lines.append(f"      {resume_cmd}")
                 else:
-                    lines.append(f"Next: refactory graph-control resume --run {root}")
+                    lines.append(f"Next: {_actual_next(root)}")
             else:
-                lines.append(f"Next: refactory graph-control resume --run {root}")
+                lines.append(f"Next: {_actual_next(root)}")
     else:
         # Optimizer run.
         lines.append(f"Run {payload.get('run_id', '')}  {payload.get('mode', '')}")
@@ -136,6 +142,13 @@ def format_status(payload: dict[str, Any]) -> str:
         lines.append(f"Epoch {epoch}, generation {generation}, {evaluations} evaluation(s).")
 
     return '\n'.join(lines)
+
+
+def _actual_next(root: Any) -> str:
+    """The command that will actually work, using recovery's own preconditions."""
+    from refactory_dsh.recovery import next_resume_command
+    cmd = next_resume_command(Path(root)) if root else ''
+    return cmd or _graph_resume(root)
 
 
 def _graph_resume(root: Any) -> str:

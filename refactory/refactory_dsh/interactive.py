@@ -264,9 +264,8 @@ def prepare(
                     steering.for_run(workflow, stage_dir or workdir, omit_steering=omit_steering),
                     workdir, model_context, lowering.node_declarations(state)),
                 runtime="spine",
-                command="refactory ceo",
+                command="refactory run",
                 resume_command=f"refactory graph-control resume --run {workdir}",
-                fast=identifier.endswith("_fast"),
                 worker_backend=model_context.get("worker_backend", "dsh"),
                 resource_limits=resource_limits,
                 project=project,
@@ -353,6 +352,35 @@ def default_workdir(identifier: str) -> Path:
 
     base = trusted_project() or Path.cwd()
     return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
+
+
+def _write_token_summary(workdir: Path) -> None:
+    """Persist per-step token breakdown to run-summary.json at run end."""
+    import json as _json
+    from refactory_dsh.console import _authoring, _spine
+
+    spine = _spine(workdir)
+    if not spine:
+        return
+    authoring = _authoring(workdir, spine)
+    step_tokens = authoring.get("step_tokens")
+    breakdown = authoring.get("step_token_breakdown")
+    total = authoring.get("total_tokens")
+    if not step_tokens and not breakdown:
+        return
+    from refactory_dsh.workers import RUN_SUMMARY
+    summary_path = workdir / RUN_SUMMARY
+    try:
+        existing = _json.loads(summary_path.read_text()) if summary_path.is_file() else {}
+    except (OSError, _json.JSONDecodeError):
+        existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
+    existing["step_tokens"] = step_tokens
+    existing["step_token_breakdown"] = breakdown
+    existing["total_tokens"] = total
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(_json.dumps(existing, indent=2) + "\n")
 
 
 def run(
@@ -569,6 +597,11 @@ def run(
         # A killed Python parent must not free the directory while its DSH child
         # continues. POSIX inherits this one descriptor, not ambient open files.
         inherited = {"pass_fds": (owner,)} if os.name != "nt" else {}
+        from refactory_dsh.workers import RUN_SUMMARY
+        summary_path = workdir / RUN_SUMMARY
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_file = open(summary_path, 'w')
+        inherited["stdout"] = summary_file
         env = dict(os.environ)
         from refactory_dsh.workers import environment
         env.update(environment(model_context))
@@ -619,9 +652,14 @@ def run(
                     code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
                                      stop_condition=stop_condition, **inherited).returncode
         finally:
+            summary_file.close()
             if budget is not None:
                 budget.pause()
     # ── dm-94: ownership released; inline supervision runs outside ──
+    try:
+        _write_token_summary(workdir)
+    except Exception:
+        pass  # token summary is best-effort
     # dm-95: promote ready+last_failure to run-level failed before any reader
     # (status, supervisor) sees an unretried node failure as still active.
     try:
@@ -629,6 +667,13 @@ def run(
         promote_unretried_failure(workdir)
     except Exception:
         pass  # promotion is best-effort; do not mask the run's exit code
+    # The spine is authoritative: when it says "done", the graph completed
+    # regardless of the DSH process's exit code (the model's last turn may
+    # have been aborted after the graph finished, or shutdown timed out).
+    if code != 0:
+        from refactory_dsh.run_state import spine_status as _spine_status
+        if _spine_status(workdir) == 'done':
+            code = 0
     # The spine run's end, once its DSH child has exited however the run ended:
     # no builder probe's warm clone and no agent's workspace outlives it. One left on
     # disk is named.
@@ -646,6 +691,8 @@ def run(
         logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
     # In headless mode, when the run stopped at a user gate, print the exact
     # command a person uses to answer it and resume. Printed once, only here.
+    # The human-facing ending leads with the actionable lines; the gate's
+    # prompt and CEO notes follow, so the commands are never buried.
     if headless and code != 0:
         try:
             from refactory_dsh import console
@@ -655,14 +702,6 @@ def run(
                 prompt = gate_info.get("prompt", "")
                 verdicts = gate_info.get("verdicts", [])
                 verdicts_str = ", ".join(verdicts)
-                print(f"refactory: {gate_id} is waiting for a person.", file=sys.stderr)
-                if prompt:
-                    for line in prompt.splitlines():
-                        print(f"  {line}", file=sys.stderr)
-                if gate_info.get("ceo_notes"):
-                    print(f"  CEO observation:", file=sys.stderr)
-                    for ceo_line in gate_info["ceo_notes"].splitlines():
-                        print(f"    {ceo_line}", file=sys.stderr)
                 # Read the resume command from run-config.json when available.
                 graph_resume = f"refactory graph-control resume --run {workdir}"
                 resume_cmd = graph_resume
@@ -675,25 +714,25 @@ def run(
                     except (OSError, ValueError):
                         pass
                 steer = f"refactory steer --run {workdir} --verdict {gate_id}="
+                plan = workdir / "design.md"
+                plan_path = str(plan) if plan.is_file() else str(workdir)
+                print(f"Waiting for your approval of the plan: {plan_path}", file=sys.stderr)
                 if resume_cmd != graph_resume:
-                    # `steer --resume` is the graph control's resume; a run another
-                    # command continues is answered, then continued with that command.
-                    print(f"  Answer it with one of {verdicts_str} (add --note \"...\" to correct the design before it is built):", file=sys.stderr)
-                    print(f"    {steer}<verdict>", file=sys.stderr)
-                    print(f"  Then continue the run:", file=sys.stderr)
-                    print(f"    {resume_cmd}", file=sys.stderr)
-                    continue
-                # One command answers the gate and continues the run: the verdict, then
-                # the note, are in the ledger before the run reads them.
-                approve = "proceed" if "proceed" in verdicts else "<verdict>"
-                act = "Approve" if approve == "proceed" else "Answer"
-                print(f"  {act} it and continue the run:", file=sys.stderr)
-                print(f"    {steer}{approve} --resume", file=sys.stderr)
-                print(f"  {act} it with a correction for the design and continue the run:", file=sys.stderr)
-                print(f"    {steer}{approve} --note \"...\" --resume", file=sys.stderr)
-                print(f"  Accepted verdicts: {verdicts_str}; give another in place of {approve} to answer differently.", file=sys.stderr)
-                print(f"  Or say it in your own words, which answers it and continues the run:", file=sys.stderr)
-                print(f"    refactory steer --run {workdir} \"looks good, but ...\"", file=sys.stderr)
+                    print(f"Approve:        {steer}proceed", file=sys.stderr)
+                    print(f"Give feedback:  {steer}reloop --note \"...\"", file=sys.stderr)
+                    print(f"Then resume:    {resume_cmd}", file=sys.stderr)
+                else:
+                    print(f"Approve:        {steer}proceed --resume", file=sys.stderr)
+                    print(f"Give feedback:  {steer}reloop --note \"...\" --resume", file=sys.stderr)
+                print(f"Accepted verdicts: {verdicts_str}", file=sys.stderr)
+                if prompt:
+                    print(file=sys.stderr)
+                    for line in prompt.splitlines():
+                        print(f"  {line}", file=sys.stderr)
+                if gate_info.get("ceo_notes"):
+                    print(f"  CEO observation:", file=sys.stderr)
+                    for ceo_line in gate_info["ceo_notes"].splitlines():
+                        print(f"    {ceo_line}", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
         # A run that stopped short of its end names the nodes it never reached;
@@ -777,12 +816,10 @@ def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = Fals
 
 
 def run_summary(workdir: Path) -> str:
-    """One line of what a finished run recorded, read from the run's own facts.
+    """One plain-language line of what a finished run produced.
 
-    DSH's own report is the agent's final word. The facts — where a package went, what
-    it scored, whether a revision regressed — are in `facts.json`, and a person should
-    not have to open it to find out what they just ran. Only keys that are present are
-    shown, so a mode that records none of them prints nothing extra.
+    The full facts stay in ``facts.json`` in the run folder; this line names the
+    package, how many files it has, and whether the checks passed.
     """
     import json
 
@@ -793,13 +830,39 @@ def run_summary(workdir: Path) -> str:
         recorded = json.loads(facts.read_text())
     except (OSError, json.JSONDecodeError):
         return ""
-    shown = {
-        key: recorded[key] for key in SUMMARY_KEYS
-        if recorded.get(key) not in (None, "", [])
-    }
-    if not shown:
-        return ""
-    return "refactory: what the run recorded — " + json.dumps(shown, default=str)
+    name = recorded.get("name") or ""
+    files = recorded.get("files") or []
+    file_count = len(files) if isinstance(files, list) else 0
+    smoke = recorded.get("smoke_score")
+    pr = recorded.get("pull_request") or ""
+    revision = recorded.get("revision_of") or ""
+
+    parts: list[str] = []
+    if file_count:
+        parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
+    if smoke is not None:
+        if smoke == 1.0:
+            parts.append("all checks passed")
+        else:
+            parts.append(f"checks scored {smoke}")
+    detail = f" ({', '.join(parts)})" if parts else ""
+
+    if revision and name:
+        line = f"refactory: revised {revision} as {name}{detail}"
+    elif name:
+        line = f"refactory: package {name} installed{detail}"
+    else:
+        shown = {key: recorded[key] for key in SUMMARY_KEYS
+                 if recorded.get(key) not in (None, "", [])}
+        if not shown:
+            return ""
+        line = "refactory: run finished"
+        if shown.get("delivery_result"):
+            line += f" — {shown['delivery_result']}"
+
+    if pr:
+        line += f" — PR: {pr}"
+    return line
 
 
 def run_warnings(workdir: Path) -> str:
@@ -813,14 +876,21 @@ def run_warnings(workdir: Path) -> str:
     from refactory_dsh import live
 
     records, _ = live.events(Path(workdir))
-    # Once each: a step that reloops repeats the warnings it printed the first time.
     lines = list(dict.fromkeys(
-        f"  {record.get('node_id')}: {record['summary']}" for record in records
+        f"  Warning: {_clean_warning(record['summary'])}" for record in records
         if record.get("kind") == "run_warning" and record.get("summary")
     ))
     if not lines:
         return ""
-    return "\n".join(["refactory: what the run warned about —", *lines])
+    return "\n".join(lines)
+
+
+def _clean_warning(text: str) -> str:
+    """Strip stacked prefixes from a run warning summary."""
+    import re
+    text = re.sub(r'^(?:[\w.-]+:\s*)?(?:refactory:\s*)?(?:run warning:\s*)?(?:advisory:\s*)?',
+                  '', text, count=1, flags=re.IGNORECASE).strip()
+    return text[0].upper() + text[1:] if text else text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -833,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("mode", help="the mode to run, as <package>/<name>")
     from refactory_dsh import run_flags
-    # A run's flags, as `refactory ceo` spells them: one definition, so they cannot drift.
+    # A run's flags, as `refactory run` spells them: one definition, so they cannot drift.
     run_flags.add_run_arguments(parser)
     parser.add_argument("--resume", action="store_true", help="recover a stopped known boundary, preserving completed stages")
     args = parser.parse_args(argv)
