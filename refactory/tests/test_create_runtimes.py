@@ -188,11 +188,31 @@ def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
     return made
 
 
+def _send_back_reason(world: World) -> str:
+    """The gate's or check verdict's reason, for the assertion message."""
+    for name in ("check-verdict.json", "check-record.json"):
+        path = world.run / name
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text())
+                reason = data.get("reason") or data.get("must_fix") or data.get("verdict")
+                if reason:
+                    text = json.dumps(reason, default=str)
+                    return f"{name}: {text[:1500]}"
+            except (OSError, json.JSONDecodeError):
+                continue
+    check = world.run / "check.txt"
+    if check.is_file():
+        return f"check.txt: {check.read_text()[:1500]}"
+    return "(no verdict files found)"
+
+
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     world = worlds[runtime]
     nodes = [call["node"] for call in world.calls()]
-    assert nodes.count("emit") == 1, f"emit={nodes.count('emit')} nodes={nodes}"
+    assert nodes.count("emit") == 1, (
+        f"emit={nodes.count('emit')} nodes={nodes}\n{_send_back_reason(world)}")
     for reviewer in ("code_reviewer", "qa_director", "overwatch"):
         assert nodes.count(reviewer) == 1, (reviewer, nodes)
     # The builder worked in its workspace, a clone of the run's scratch repository.

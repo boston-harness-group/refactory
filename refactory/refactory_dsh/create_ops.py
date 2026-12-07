@@ -155,6 +155,7 @@ The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 `ctx.read_text`, `ctx.exists`, `ctx.set_fact(name, value)`, `ctx.facts`,
 `ctx.task` (what the run was started with), `ctx.workdir`, `ctx.iteration` and
 `ctx.model`.
+After an agent node runs, `ctx.facts["{node_id}_reply"]` holds its conversational reply (set automatically; no declaration needed).
 
 Missing input is an error, never a reason to invent one. When the input a run is
 given is missing or empty -- an input folder with no files, an empty file, a Task item

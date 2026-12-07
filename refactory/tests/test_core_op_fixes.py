@@ -1355,6 +1355,59 @@ def test_agent_reply_fact_is_set_on_the_walker(tmp_path, monkeypatch):
     assert result.facts.get("solve_reply") == "AGENT-DIRECT-REPLY"
 
 
+@needs_spine
+def test_agent_reply_fact_is_set_on_the_spine(tmp_path, monkeypatch):
+    """The spine records each agent's conversational reply as ``{node_id}_reply``."""
+    _patch_task(monkeypatch)
+    spine_dir = tmp_path / "reply-spine"
+    rc = _spine(_single_agent_graph(), spine_dir, tmp_path,
+                agent_responses={"solve": "SPINE-REPLY"})
+    assert rc == 0
+    assert _facts(spine_dir).get("solve_reply") == "SPINE-REPLY"
+
+
+def _forked_agent_graph():
+    """Two agents in parallel (a fork with no data node)."""
+    from refactory_dsh.nn.graph import Graph, Node
+
+    g = Graph()
+    g.add(Node("fork1", "fork", targets=("left", "right")))
+    g.add(Node("left", "agent", prompt_template="Left."))
+    g.add(Node("right", "agent", prompt_template="Right."))
+    g.add(Node("join1", "join", sources=("left", "right")))
+    g.connect("fork1", "join1")
+    g.connect("left", "join1")
+    g.connect("right", "join1")
+    return g
+
+
+def test_reply_fact_survives_a_fork_on_the_walker(tmp_path, monkeypatch):
+    """Agent _reply facts from fork branches are merged back to the parent."""
+    from refactory_dsh.nn.executor import execute
+
+    _patch_task(monkeypatch)
+    workdir = tmp_path / "fork-reply"
+    workdir.mkdir(parents=True)
+    model = _StepModel({"left": "LEFT-REPLY", "right": "RIGHT-REPLY"})
+    result = execute(_forked_agent_graph(), workdir, model=model, enforce_writes=False)
+    assert result.exit_ok, result.error
+    assert result.facts.get("left_reply") == "LEFT-REPLY"
+    assert result.facts.get("right_reply") == "RIGHT-REPLY"
+
+
+@needs_spine
+def test_reply_fact_survives_a_fork_on_the_spine(tmp_path, monkeypatch):
+    """Agent _reply facts from fork branches survive on the spine."""
+    _patch_task(monkeypatch)
+    spine_dir = tmp_path / "fork-reply-spine"
+    rc = _spine(_forked_agent_graph(), spine_dir, tmp_path,
+                agent_responses={"left": "LEFT-REPLY", "right": "RIGHT-REPLY"})
+    assert rc == 0
+    facts = _facts(spine_dir)
+    assert facts.get("left_reply") == "LEFT-REPLY"
+    assert facts.get("right_reply") == "RIGHT-REPLY"
+
+
 def test_agent_reply_fact_mutation(tmp_path, monkeypatch):
     """Mutation: without _internal_fact, the _reply fact would not exist."""
     from refactory_dsh.nn.executor import execute
