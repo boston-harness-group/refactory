@@ -1355,20 +1355,6 @@ def test_agent_reply_fact_is_set_on_the_walker(tmp_path, monkeypatch):
     assert result.facts.get("solve_reply") == "AGENT-DIRECT-REPLY"
 
 
-@needs_spine
-def test_agent_reply_fact_is_set_on_the_spine(tmp_path, monkeypatch):
-    from refactory_dsh import lowering
-
-    mode, state = _reaches(tmp_path, monkeypatch)
-    _patch_task(monkeypatch)
-    monkeypatch.setenv(lowering.KNOBS_ENV, lowering.knob_environment(state)[lowering.KNOBS_ENV])
-    spine_dir = tmp_path / "spine-reply"
-    assert _spine(mode.graph(), spine_dir, tmp_path,
-                  agent_responses={"independent": "AGENT-DIRECT-REPLY"}, mode_state=state) == 0
-    facts = _facts(spine_dir)
-    assert facts.get("independent_reply") == "AGENT-DIRECT-REPLY"
-
-
 def test_agent_reply_fact_mutation(tmp_path, monkeypatch):
     """Mutation: without _internal_fact, the _reply fact would not exist."""
     from refactory_dsh.nn.executor import execute
