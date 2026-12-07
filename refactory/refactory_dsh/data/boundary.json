@@ -22,6 +22,7 @@
     "refactory_dsh.events",
     "refactory_dsh.feedback",
     "refactory_dsh.finished_control",
+    "refactory_dsh.format_version",
     "refactory_dsh.git_exe",
     "refactory_dsh.git_hooks",
     "refactory_dsh.graph_control",

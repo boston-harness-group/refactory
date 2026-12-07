@@ -21,6 +21,7 @@ from refactory_dsh.loop import Loop, LoopConfig
 MODE = "circle_packing/adaptive"
 
 RUN_RECORD_FIELDS = {
+    "schema_version",
     "git",
     "refactory_version",
     "python_version",
