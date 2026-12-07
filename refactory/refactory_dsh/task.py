@@ -470,20 +470,24 @@ def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(out) if refs else None
 
 
-def _grader_field_strings(state: dict[str, Any], *, part: str | None = None) -> set[str]:
-    """All string values from grader-only fields minus those from visible fields."""
+def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """The values only the grader may see, for content search: for each data node's
+    Task, each item's grader-only field values (strings of 8+ characters, and the strings
+    inside a mapping or a list) that no node-visible field of the same item also holds.
+    ``part`` picks the items (``Task.instances(part=...)``); a Task that cannot be loaded
+    contributes nothing. The outer loop refuses code that contains one (``E-secret``)."""
     from refactory_dsh.nn.graph import Graph
 
     def strings(value: Any) -> set[str]:
         if isinstance(value, str):
-            return {value}
+            return {value} if len(value) >= 8 else set()
         if isinstance(value, dict):
             return set().union(*(strings(v) for v in value.values())) if value else set()
         if isinstance(value, (list, tuple)):
             return set().union(*(strings(v) for v in value)) if value else set()
         return set()
 
-    out: set[str] = set()
+    secrets: set[str] = set()
     graph = Graph.from_state(state.get("graph") or {})
     refs = sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref})
     for ref in refs:
@@ -496,24 +500,45 @@ def _grader_field_strings(state: dict[str, Any], *, part: str | None = None) -> 
         for instance in instances:
             visible = strings({k: v for k, v in instance.metadata.items() if k not in hidden})
             for name in hidden:
-                out |= strings(instance.metadata.get(name)) - visible
-    return out
+                secrets |= strings(instance.metadata.get(name)) - visible
+    return secrets
 
 
-def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
-    """The values only the grader may see, for content search: for each data node's
-    Task, each item's grader-only field values (strings of 8+ characters, and the strings
-    inside a mapping or a list) that no node-visible field of the same item also holds.
-    ``part`` picks the items (``Task.instances(part=...)``); a Task that cannot be loaded
-    contributes nothing. The outer loop refuses code that contains one (``E-secret``)."""
-    return {s for s in _grader_field_strings(state, part=part) if len(s) >= 8}
+def grader_short_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """Short grader-only values (< 8 chars) that no visible field of ANY instance holds.
 
+    Unlike ``grader_secrets`` (which subtracts per-instance visible values), this uses
+    the union of visible values across all instances so a short string that is a
+    legitimate visible choice in any item is never flagged. This avoids false positives
+    when one item's gold label happens to be another item's visible choice."""
+    from refactory_dsh.nn.graph import Graph
 
-def grader_gold_labels(state: dict[str, Any], *, part: str | None = None) -> set[str]:
-    """Short grader-only values (< 8 chars) the content search cannot find: gold labels
-    and short answers from grader-only fields that no visible field of the same item
-    also holds, for targeted structural checks (``check_grader``)."""
-    return {s for s in _grader_field_strings(state, part=part) if 0 < len(s) < 8}
+    def strings(value: Any) -> set[str]:
+        if isinstance(value, str):
+            return {value} if 0 < len(value) < 8 else set()
+        if isinstance(value, dict):
+            return set().union(*(strings(v) for v in value.values())) if value else set()
+        if isinstance(value, (list, tuple)):
+            return set().union(*(strings(v) for v in value)) if value else set()
+        return set()
+
+    all_visible: set[str] = set()
+    all_grader: set[str] = set()
+    graph = Graph.from_state(state.get("graph") or {})
+    refs = sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref})
+    for ref in refs:
+        try:
+            task = load_task(ref)
+            instances = task.instances(part=part) if part else task.instances()
+        except Exception:  # noqa: BLE001
+            continue
+        hidden = set(getattr(task, "grader_fields", ()) or ())
+        for instance in instances:
+            all_visible |= strings({k: v for k, v in instance.metadata.items()
+                                    if k not in hidden})
+            for name in hidden:
+                all_grader |= strings(instance.metadata.get(name))
+    return all_grader - all_visible
 
 
 def offers_train_feedback(state: dict[str, Any]) -> bool:

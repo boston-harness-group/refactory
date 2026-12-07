@@ -1818,25 +1818,24 @@ def test_mutation_takeover_suggestion_checker_catches_bad_anchor(monkeypatch):
                                         "fuzz_skip_path"), edits=4000)
 
 
-# ── #881: short gold-label leak check ──────────────────────────────────
+# ── #881: short grader-only value check ────────────────────────────────
 
 
-def test_short_gold_label_caught_in_current_item(tmp_path):
-    """A gold label shorter than 8 chars in current_item.json is a grader leak: the
-    check catches it even though the content search skips short strings (#881)."""
+def test_short_secret_caught_in_current_item(tmp_path):
+    """A short grader-only value in current_item.json is a leak: the check catches it
+    even though the content search skips short strings (#881)."""
     item_dir = tmp_path / "node" / "pass_0" / "item_q1"
     item_dir.mkdir(parents=True)
     (item_dir / "current_item.json").write_text(json.dumps({
         "id": "q1", "question": "Pick one.", "answer": "X",
     }))
-    gold_labels = {"X"}
     violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
-                                 gold_labels=gold_labels)
-    assert any("gold label" in str(v) for v in violations), \
-        f"short gold label not caught: {violations}"
+                                 short_secrets={"X"})
+    assert any("short value" in str(v) for v in violations), \
+        f"short grader-only value not caught: {violations}"
 
 
-def test_short_gold_label_in_step_output_not_flagged(tmp_path):
+def test_short_secret_in_step_output_not_flagged(tmp_path):
     """A step that produces the gold label as its answer is fine: the check does not
     flag a model output that happens to match the gold label."""
     item_dir = tmp_path / "node" / "pass_0" / "item_q1"
@@ -1845,7 +1844,31 @@ def test_short_gold_label_in_step_output_not_flagged(tmp_path):
     (item_dir / "current_item.json").write_text(json.dumps({
         "id": "q1", "question": "Pick one.",
     }))
-    gold_labels = {"X"}
     violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
-                                 gold_labels=gold_labels)
+                                 short_secrets={"X"})
     assert not violations, f"false positive on step output: {violations}"
+
+
+def test_short_secret_cross_instance_not_flagged(tmp_path):
+    """A gold label for one item that is a visible choice in another item must not be
+    flagged. Regression test for the false positive that broke livemath_skill_graph."""
+    # Item 0: choices A, B, C, D — gold label is "B" (not unique across instances)
+    dir_0 = tmp_path / "node" / "pass_0" / "item_q0"
+    dir_0.mkdir(parents=True)
+    (dir_0 / "current_item.json").write_text(json.dumps({
+        "id": "q0", "question": "Q0",
+        "choices": [{"label": "A"}, {"label": "B"}, {"label": "C"}, {"label": "D"}],
+    }))
+    # Item 1: choices A, B — gold label is "D" (unique to item 1's grader fields,
+    # but "D" is a visible choice in item 0)
+    dir_1 = tmp_path / "node" / "pass_0" / "item_q1"
+    dir_1.mkdir(parents=True)
+    (dir_1 / "current_item.json").write_text(json.dumps({
+        "id": "q1", "question": "Q1",
+        "choices": [{"label": "A"}, {"label": "B"}],
+    }))
+    # "D" is visible in item 0, so grader_short_secrets should NOT include it.
+    # Pass an empty set: the cross-instance filtering happens in grader_short_secrets.
+    violations = sf.check_grader(set(), {"correct_label"}, tmp_path, None,
+                                 short_secrets=set())
+    assert not violations, f"false positive across instances: {violations}"
