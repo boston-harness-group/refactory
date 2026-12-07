@@ -210,13 +210,15 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
     created = json.loads((world.run / "create.json").read_text())
     assert created["installed"] is True and created["install_result"] == "installed"
     assert created["smoke_score"] == 3.0
-    # The API, the reference and the survey are run-directory files the prompts point at
-    # (C36-4): written before their first reader, which each runtime requires of a
-    # declared read, and never pasted whole into a prompt.
+    # The API, the reference and the survey are run-directory files; prepare_research
+    # pre-reads them into the research_director's prompt (source_context fact), so only
+    # that node's prompt may contain the API text.
     from refactory_dsh.create_ops import API, API_FILE, REFERENCE_FILE, SURVEY_FILE
     assert (world.run / API_FILE).read_text() == API
     assert (world.run / REFERENCE_FILE).is_file() and (world.run / SURVEY_FILE).is_file()
     for call in world.calls():
+        if call["node"] == "research_director":
+            continue
         assert "You are writing a package for the refactory mode library" not in call["prompt"]
     research = next(call for call in world.calls() if call["node"] == "research_director")
     assert f"`{API_FILE}`" in research["prompt"] and f"`{SURVEY_FILE}`" in research["prompt"]

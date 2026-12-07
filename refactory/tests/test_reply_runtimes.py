@@ -96,7 +96,7 @@ def test_on_the_spine_steer_in_words_answers_a_stopped_run_and_continues_it(tmp_
     world = _world(tmp_path / "spine-steer", [])
     first = _ceo(world)
     assert first.returncode != 0 and _status(world) == "refused", first.stderr[-5000:]
-    assert "own words" in first.stderr
+    assert "approval" in first.stderr
     payload = _steer_words(world)
     assert f'Understood: approve, with 1 correction ("{CORRECTION}")' in payload["text"]
     resumed = payload["reply"]["applied"]["resumed"]
