@@ -1548,6 +1548,8 @@ class Executor:
                     # Binary/directory delivery has no textual fact to substitute.
                     pass
             self.ctx.set_fact(node.produces[0], value)
+        if node.kind == "agent" and output:
+            self.ctx._internal_fact(f"{node.id}_reply", output)
 
     def _answered_verdict(self, node: Node) -> str:
         """The verdict for a gate a person or an agent answers.

@@ -1739,3 +1739,59 @@ def test_user_package_agent_with_tools_is_confined_on_each_runtime(runtime, proj
         assert not any(r.get("id") == "sandbox" for r in rows), "mutation: no runner without mark_run"
         assert not any("insert" in r and r["insert"][0].get("id") == "refactory-run-fence"
                        for r in rows), "mutation: no fence without mark_run"
+
+
+# ── cd-then-relative and interpreter inline (w12 bug 1) ────────────────────
+
+
+def test_cd_into_own_subfolder_with_interpreter_inline_is_not_a_finding(tmp_path):
+    """D2 shape: ``cd sub && python3 -c '..with ..inside..'`` inside the run's
+    own tree must not flag the ``..`` as a climb — it is code, not a path."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    sub = run / "workdir"
+    sub.mkdir(parents=True)
+    _log(run, {"tool": "bash",
+               "arguments": {"command":
+                   f"cd {sub} && python3 -c 'import os; os.path.join(\"..\", \"x\")'"},
+               "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert found == [], f"interpreter inline '..' should not be a finding, got: {found}"
+
+
+def test_cd_into_run_then_climb_to_another_run_is_a_finding(tmp_path):
+    """``cd`` into a subfolder, then ``../../other/facts.json`` — the effective
+    cwd after ``cd`` must be tracked so the relative climb resolves into the
+    other run's folder."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    sub = run / "deep"
+    sub.mkdir(parents=True)
+    _log(run, {"tool": "bash",
+               "arguments": {"command":
+                   f"cd {sub} && cat ../../other/facts.json"},
+               "cwd": str(run)})
+    found = reach_scan.findings(run)
+    assert any("another run" in f for f in found), (
+        f"climb after cd should land in another run, got: {found}")
+
+
+def test_cd_interpreter_mutation(tmp_path):
+    """Mutation: reverting _strip_interpreter_code makes the D2-shape test fail;
+    reverting _effective_cwd makes the cd-then-climb test miss the finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    sub = run / "workdir"
+    sub.mkdir(parents=True)
+    cmd = f"cd {sub} && python3 -c 'import os; os.path.join(\"..\", \"x\")'"
+    stripped = reach_scan._strip_interpreter_code(cmd)
+    assert ".." not in stripped, "stripping must remove the interpreter code"
+    raw_climbs = reach_scan._CLIMBS.findall(cmd)
+    assert raw_climbs, "without stripping, the raw command DOES match '..'"
+
+    deep = run / "deep"
+    deep.mkdir(parents=True)
+    cmd2 = f"cd {deep} && cat ../../other/facts.json"
+    ecwd = reach_scan._effective_cwd(cmd2, run)
+    assert ecwd == deep.resolve(), "effective_cwd must follow the cd"
+    resolved_naive = reach_scan._resolved(str(run / "../../other/facts.json"))
+    resolved_cd = reach_scan._resolved(str(ecwd / "../../other/facts.json"))
+    assert resolved_naive != resolved_cd, "cd changes where the climb lands"

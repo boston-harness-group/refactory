@@ -627,6 +627,11 @@ def run(
             if budget is not None:
                 budget.pause()
     # ── dm-94: ownership released; inline supervision runs outside ──
+    try:
+        from refactory_dsh.workers import write_token_summary
+        write_token_summary(workdir)
+    except Exception:
+        pass  # token summary is best-effort
     # dm-95: promote ready+last_failure to run-level failed before any reader
     # (status, supervisor) sees an unretried node failure as still active.
     try:

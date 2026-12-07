@@ -72,6 +72,37 @@ _SUBPROCESS_RE = re.compile(
     r"|subprocess\.check_output|subprocess\.Popen|os\.system)",
 )
 
+#: Inline code passed to an interpreter: ``python3 -c '...'`` or ``python3 -c "..."``.
+#: A ``..`` there is code, not a path argument.
+_INTERPRETER_INLINE = re.compile(
+    r"""(?:python3?|ruby|perl|node)\s+-[^\s]*c\s+(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""",
+)
+
+#: A ``cd <dir>`` at the start of a shell segment: captures the directory.
+_CD_PREFIX = re.compile(r"""^cd\s+("[^"]*"|'[^']*'|\S+)""")
+
+
+def _effective_cwd(command: str, cwd: Path) -> Path:
+    """The directory a bash command is in after its ``cd`` chain."""
+    for segment in re.split(r"&&|\|\||[;\n]", command):
+        segment = segment.strip()
+        m = _CD_PREFIX.match(segment)
+        if m:
+            target = m.group(1).strip("\"'")
+            if target.startswith("/"):
+                cwd = Path(target)
+            else:
+                cwd = cwd / target
+    try:
+        return cwd.resolve()
+    except (OSError, RuntimeError):
+        return cwd
+
+
+def _strip_interpreter_code(command: str) -> str:
+    """Remove inline interpreter code from a shell command for path scanning."""
+    return _INTERPRETER_INLINE.sub("", command)
+
 
 def _remediation(found: list[str]) -> str:
     """Specific guidance for the builder, keyed to what the findings actually say."""
@@ -243,9 +274,12 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 add(f"{entry['tool']} {args['file_path']} writes outside the run folder")
                 continue
         for text in _path_strings(args):
-            raws = [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
+            scan_text = _strip_interpreter_code(text) if entry.get("tool") == "bash" else text
+            resolve_cwd = (_effective_cwd(text, cwd)
+                           if entry.get("tool") == "bash" else cwd)
+            raws = [*_ABSOLUTE.findall(scan_text), *_CLIMBS.findall(scan_text)]
             for raw in raws:
-                path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
+                path = _resolved(raw if raw.startswith("/") else str(resolve_cwd / raw))
                 if _inside(path, run) or any(_inside(path, root) for root in allowed):
                     continue
                 if (other := _another_run(path, run)) is not None:

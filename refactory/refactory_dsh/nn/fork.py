@@ -208,6 +208,8 @@ def run_fork(executor: Executor, node: Node, *,
         try:
             error = child._walk_branch(target, barrier)
             allowed = {key for member in branches[index] for key in member.produces}
+            allowed |= {f"{member.id}_reply" for member in branches[index]
+                        if member.kind == "agent"}
             changed = {key for key in ctx.facts.keys() | child.ctx.facts.keys()
                        if key not in ctx.facts or key not in child.ctx.facts
                        or ctx.facts[key] != child.ctx.facts[key]}
@@ -287,6 +289,8 @@ def run_fork(executor: Executor, node: Node, *,
     if error is None:
         for index, child in enumerate(children):
             produced = {key for member in branches[index] for key in member.produces}
+            produced |= {f"{member.id}_reply" for member in branches[index]
+                         if member.kind == "agent"}
             for key in sorted(produced):
                 if key in child.ctx.facts:
                     ctx.facts[key] = child.ctx.facts[key]

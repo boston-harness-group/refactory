@@ -1650,3 +1650,65 @@ def test_graph_control_resume_follows_run(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     payload = json.loads(out)
     assert payload.get('pid') == 4242 or payload.get('owner', {}).get('pid') == 4242
+
+
+# ── w12 bug 4: write_token_summary persists breakdown ──────────────────────
+
+
+def test_write_token_summary_persists_breakdown(tmp_path):
+    """write_token_summary writes step_tokens and step_token_breakdown to
+    run-summary.json, merging with existing content."""
+    from refactory_dsh.workers import RUN_SUMMARY, write_token_summary
+
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'research',
+        'usage': {'status': 'measured', 'tokens': 5000,
+                  'input_tokens': 2500, 'output_tokens': 1000,
+                  'cache_read_tokens': 1000, 'cache_write_tokens': 500},
+    }))
+    spine = {'status': 'done', 'completed': ['research']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    summary_path = tmp_path / RUN_SUMMARY
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps({"existing_key": "kept"}) + "\n")
+    write_token_summary(tmp_path)
+    result = json.loads(summary_path.read_text())
+    assert result["existing_key"] == "kept"
+    assert result["step_tokens"]["research"] == 5000
+    assert result["step_token_breakdown"]["research"]["input_tokens"] == 2500
+    assert result["total_tokens"] == 5000
+
+
+def test_write_token_summary_noop_without_workers(tmp_path):
+    """No workers → write_token_summary does not create run-summary.json."""
+    from refactory_dsh.workers import RUN_SUMMARY, write_token_summary
+
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    spine = {'status': 'done', 'completed': []}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    write_token_summary(tmp_path)
+    assert not (tmp_path / RUN_SUMMARY).exists()
+
+
+def test_write_token_summary_mutation(tmp_path):
+    """Mutation: removing write_token_summary call leaves run-summary.json without
+    step_tokens — the data exists in _authoring but is never persisted."""
+    directory = tmp_path / '.refactory'
+    directory.mkdir()
+    workers_dir = directory / 'workers'
+    workers_dir.mkdir()
+    (workers_dir / 'w1.json').write_text(json.dumps({
+        'worker_id': 'w1', 'node_id': 'step_a',
+        'usage': {'status': 'measured', 'tokens': 3000},
+    }))
+    spine = {'status': 'done', 'completed': ['step_a']}
+    (directory / 'spine-status.json').write_text(json.dumps(spine))
+    authoring = console._authoring(tmp_path, spine)
+    assert authoring['step_tokens']['step_a'] == 3000, "data IS in _authoring"
+    assert not (tmp_path / '.refactory' / 'run-summary.json').exists(), (
+        "without write_token_summary the data is not persisted")

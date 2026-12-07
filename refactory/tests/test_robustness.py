@@ -1611,3 +1611,45 @@ def test_builder_guidance_mentions_crash_semantics():
     assert "MUST raise an error" in BUILT_TOOL_RULES or "MUST" in BUILT_TOOL_RULES
     assert "outcomes" in BUILT_TOOL_RULES
     assert "t.crashed" in BUILT_TOOL_RULES or "s.crashed" in BUILT_TOOL_RULES
+
+
+def test_adversarial_already_fixed_case_names_not_reproducible():
+    """A case about a defect already fixed gets ``outcomes.not_reproducible`` advice,
+    not the crash-detection advice."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "defect_already_fixed", "expect": "fail",
+            "why": "a defect that is not reproducible must be reported as not reproducible"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "not_reproducible" in reason
+    assert "crashed" not in reason
+
+
+def test_adversarial_other_family_has_no_crash_advice():
+    """A case that is not about crashes or already-fixed defects gets no specific
+    API advice — only the ``why`` tail."""
+    from refactory_dsh.adversarial import verdict
+
+    case = {"name": "wrong_format_accepted", "expect": "fail",
+            "why": "accepting malformed input is a false success"}
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
+                             smoke_score=1.0)
+    assert status == "finding"
+    assert "crashed" not in reason
+    assert "not_reproducible" not in reason
+    assert "malformed input" in reason
+
+
+def test_adversarial_case_fix_mutation():
+    """Mutation: reverting _case_fix to hardcoded crash advice makes the
+    already-fixed case mention 'crashed' and the other-family case mention 'crashed'."""
+    from refactory_dsh.adversarial import _case_fix
+
+    crash_case = {"name": "crashes_on_import", "why": "a crash is not success"}
+    fixed_case = {"name": "defect_already_fixed", "why": "not reproducible"}
+    other_case = {"name": "wrong_format", "why": "bad format"}
+    assert "crashed" in _case_fix(crash_case)
+    assert "not_reproducible" in _case_fix(fixed_case)
+    assert _case_fix(other_case) == ""

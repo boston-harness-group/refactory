@@ -240,6 +240,8 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
                 pass
         # Only this fact: a sibling branch may have written others since this one began.
         update_facts(workdir, {produces[0]: value})
+    if output:
+        update_facts(workdir, {f"{node}_reply": output})
     return receipt
 
 

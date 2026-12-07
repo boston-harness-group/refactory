@@ -1313,6 +1313,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None) -> 'None'` |
+| function | `write_token_summary` | `(workdir: 'Path') -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --
@@ -1337,6 +1338,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`session_store_choice`** — ``run`` or ``shared``: an explicit value, else `SESSIONS_ENV`, else ``run``.
 - **`session_store_rows`** — Point DSH's session log and its storage domains (the projection cache) at ``store``.
 - **`write_patch`** — Compose installed DSH services, never a parallel agent wire protocol.
+- **`write_token_summary`** — Persist per-step token breakdown to run-summary.json at run end.
 
 
 <a id="refactory_dsh-profiles"></a>

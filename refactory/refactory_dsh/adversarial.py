@@ -218,6 +218,18 @@ def _has_fixture(case: dict[str, Any]) -> bool:
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
 
 
+def _case_fix(case: dict[str, Any]) -> str:
+    """Advice specific to this case's family, or empty when the ``why`` suffices."""
+    text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
+    if "crash" in text:
+        return ("; use `outcomes.run_tests(...).crashed` or "
+                "`outcomes.run_script(...).crashed` to detect a crash, "
+                "and raise an error (non-zero exit) when it is True")
+    if "already fixed" in text or "not reproducible" in text:
+        return "; use `outcomes.not_reproducible` to report that the defect is gone"
+    return ""
+
+
 def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             score: float | None, smoke_score: float | None,
             returncode: int | None = None,
@@ -254,8 +266,7 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
-    fix = ("; use `outcomes.run_tests(...).crashed` or `outcomes.run_script(...).crashed` "
-           "to detect a crash, and raise an error (non-zero exit) when it is True")
+    fix = _case_fix(case)
     tail = (f" ({why})" if why else "") + fix
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.

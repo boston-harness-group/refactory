@@ -1328,3 +1328,56 @@ def test_a_rewire_with_text_on_a_step_with_a_mode_prompt_knob_sets_that_knob():
     assert ("prompt_template", "review_task") in review.field_bindings
     assert "review__task" not in out.state["knobs"]
     assert sf.check_state(applier, out.state, walker=True) == []
+
+
+# ── w12 bug 3: agent {node_id}_reply fact ────────────────────────────────
+
+
+def _single_agent_graph():
+    """A one-node graph: agent 'solve'. No data node, no fork."""
+    from refactory_dsh.nn.graph import Graph, Node
+
+    g = Graph()
+    g.add(Node("solve", "agent", prompt_template="Solve this."))
+    return g
+
+
+def test_agent_reply_fact_is_set_on_the_walker(tmp_path, monkeypatch):
+    """The walker records each agent's conversational reply as ``{node_id}_reply``."""
+    from refactory_dsh.nn.executor import execute
+
+    _patch_task(monkeypatch)
+    workdir = tmp_path / "reply-walker"
+    workdir.mkdir(parents=True)
+    model = _StepModel({"solve": "AGENT-DIRECT-REPLY"})
+    result = execute(_single_agent_graph(), workdir, model=model, enforce_writes=False)
+    assert result.exit_ok, result.error
+    assert result.facts.get("solve_reply") == "AGENT-DIRECT-REPLY"
+
+
+@needs_spine
+def test_agent_reply_fact_is_set_on_the_spine(tmp_path, monkeypatch):
+    from refactory_dsh import lowering
+
+    mode, state = _reaches(tmp_path, monkeypatch)
+    _patch_task(monkeypatch)
+    monkeypatch.setenv(lowering.KNOBS_ENV, lowering.knob_environment(state)[lowering.KNOBS_ENV])
+    spine_dir = tmp_path / "spine-reply"
+    assert _spine(mode.graph(), spine_dir, tmp_path,
+                  agent_responses={"independent": "AGENT-DIRECT-REPLY"}, mode_state=state) == 0
+    facts = _facts(spine_dir)
+    assert facts.get("independent_reply") == "AGENT-DIRECT-REPLY"
+
+
+def test_agent_reply_fact_mutation(tmp_path, monkeypatch):
+    """Mutation: without _internal_fact, the _reply fact would not exist."""
+    from refactory_dsh.nn.executor import execute
+
+    _patch_task(monkeypatch)
+    workdir = tmp_path / "reply-mut"
+    workdir.mkdir(parents=True)
+    model = _StepModel({"solve": "REPLY-TEXT"})
+    result = execute(_single_agent_graph(), workdir, model=model, enforce_writes=False)
+    assert result.exit_ok, result.error
+    assert "solve_reply" in result.facts, (
+        "the reply fact must be present — removing _internal_fact loses it")
