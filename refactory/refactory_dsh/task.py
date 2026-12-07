@@ -683,6 +683,7 @@ DEFAULT_HOLDOUT = 0.3
 
 #: An explicit id-list manifest for three-way partitioning.
 MANIFEST = "parts.json"
+MANIFEST_SCHEMA_VERSION = 1
 
 
 def _item_key(item: dict[str, Any], index: int) -> str:
@@ -739,7 +740,7 @@ def make_manifest(
     test_ids: list[str] | None = None,
 ) -> Path:
     """Write an explicit id-list manifest for three-way partitioning."""
-    manifest: dict[str, list[str]] = {"train": list(train_ids)}
+    manifest: dict[str, Any] = {"schema_version": MANIFEST_SCHEMA_VERSION, "train": list(train_ids)}
     if val_ids is not None:
         manifest["val"] = list(val_ids)
     if test_ids is not None:
@@ -903,6 +904,10 @@ def select_subset(
     if manifest_path.exists() and part:
         try:
             manifest = json.loads(manifest_path.read_text())
+            if isinstance(manifest, dict):
+                from refactory_dsh.format_version import check_schema_version
+                check_schema_version(manifest, current=MANIFEST_SCHEMA_VERSION,
+                                     origin=str(manifest_path))
             ids = manifest_part_ids(manifest, part) if isinstance(manifest, dict) else None
             if ids is not None:
                 allowed_ids = set(ids)

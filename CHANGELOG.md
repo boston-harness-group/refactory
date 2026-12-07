@@ -6,6 +6,8 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Behaviour changes
 - **`refactory ceo` is now `refactory run`.** The command that starts a run of any mode is `refactory run`. `refactory ceo` still works as a hidden alias and prints one line (`\`refactory ceo\` is now \`refactory run\``). Help, docs, tutorials, endings, and generated references all say `run`. Internal names (`--channel ceo`, the CEO session, the `ceo` preset, module names) are unchanged.
+- **TOML task cards warn on unknown keys.** A card with a key the loader does not recognise prints one warning per key, naming the key and the file. The card still loads.
+- **On-disk formats refuse files from a newer refactory.** The parts manifest, task cards, workers config and run record now carry a `schema_version` field. A file whose version is higher than the running refactory's is refused with a clear message ("written by a newer refactory; upgrade"). Existing files without the field keep working (missing = version 1). See [On-disk format compatibility](refactory/docs/compatibility.md).
 
 ### Added
 - **Edit route setting (`LoopConfig.edit_route`).** A run chooses `"code"` (default, patches `mode.py` source) or `"graph"` (edits graph state via `nn_edits.apply`). Both routes keep every check. The route is recorded in `config.json`, the journal and the report; a resume that asks for a different route is refused. Routing logic lives in one module (`loop/edit_route.py`).

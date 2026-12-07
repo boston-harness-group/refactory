@@ -186,6 +186,9 @@ class _ResumeMixin:
             # input, route and contract. Runtime addressing is deliberately absent.
             if previous.get("context_hash") != snapshot.get("context_hash"):
                 old_settings = (previous.get("settings") or {})
+                # The parsimony key was removed within the same schema version;
+                # a version number can't express a single removed setting, and
+                # the specific message helps anyone who hits this migration.
                 if "parsimony" in old_settings and "parsimony" not in (snapshot.get("settings") or {}):
                     raise LoopError(
                         "this run was started before scores stopped including "

@@ -253,57 +253,109 @@ def _make_optimizer(route_name: str) -> Optimizer:
     return opt
 
 
-def _collect_operator_cases() -> list[tuple[str, dict, dict]]:
-    """Collect (op_name, edit, state) for every operator that can be sampled on
-    a shipped mode.  Uses circle_packing and sympy_pack."""
+import textwrap
+
+_TOY_SOURCE = textwrap.dedent("""\
+    from refactory_dsh import nn
+    from refactory_dsh.nn import Node, Graph, Knob
+
+    class Toy(nn.Mode):
+        name = "toy"
+
+        @classmethod
+        def declare(cls):
+            return {
+                "prompt": nn.Knob("Do it.", "str", description="prompt"),
+            }
+
+        def build(self):
+            graph = nn.Graph()
+            graph.add(Node("start", "op", call="test_ops:step", writes=("task.json",)))
+            graph.add(Node("middle", "op", call="test_ops:step", writes=("mid.json",)))
+            graph.add(Node("work", "op", call="test_ops:step",
+                           writes=("work.json",), knobs=("prompt",)))
+            graph.add(Node("finish", "op", call="test_ops:step", writes=("out.json",)))
+            graph.connect("start", "middle")
+            graph.connect("middle", "work")
+            graph.connect("work", "finish")
+            return graph
+
+        def score(self, run):
+            return 0.0
+""")
+
+
+_ROUTE_ERRORS = ("E-code-source", "E-internal", "NoCodeToPlanOn")
+
+_SHIPPED_MODES = [
+    ("circle_packing", "CirclePacking", "mode.py"),
+    ("sympy_pack", "Exact", "mode.py"),
+    ("banking77", "Route", "mode.py"),
+    ("counting_pack", "RandomWalk", "mode.py"),
+    ("lean_pack", "Prover", "mode.py"),
+    ("livemath", "SolverJudge", "mode.py"),
+]
+
+_MODE_CLS_MAP: dict[str, str] = {
+    "circle_packing": "CirclePacking",
+    "sympy_pack": "Exact",
+    "banking77": "Route",
+    "counting_pack": "RandomWalk",
+    "lean_pack": "Prover",
+    "livemath": "SolverJudge",
+    "toy": "Toy",
+}
+
+
+def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, str]]:
+    """Collect one (label, edit, state, pkg, cls, src_file, expect) per operator in
+    ``nn_edits._specs()``.  ``expect`` is ``"accept"`` (both routes should produce
+    a Candidate with the same graph) or ``"refuse"`` (both routes should refuse,
+    with overlapping error codes).
+
+    Strategy: CORE_OPS are sampled across shipped modes.  Non-core operators use
+    hand-written edits on shipped modes or the in-test toy mode."""
     from refactory_dsh.code_edits import load_mode_from_source
     from refactory_dsh.nn.core_ops import CORE_OPS, sample as core_sample
 
-    modes = [
-        ("circle_packing", "CirclePacking", "mode.py"),
-        ("sympy_pack", "Exact", "mode.py"),
-    ]
-    cases: list[tuple[str, dict, dict]] = []
-    seen_ops: set[str] = set()
+    CaseRow = tuple[str, dict, dict, str, str, str, str]
+    cases: list[CaseRow] = []
+    covered: set[str] = set()
+
+    states: dict[str, dict] = {}
 
     with on_graph_data():
-        for pkg, cls, src_file in modes:
+        # ── load shipped modes ──
+        for pkg, cls, src_file in _SHIPPED_MODES:
             source = _mode_source(pkg, src_file)
             package = f"refactory_packages.{pkg}"
             try:
                 _mode, state = load_mode_from_source(source, cls, package=package)
             except Exception:
                 continue
-            # set_knob
-            if "set_knob" not in seen_ops:
-                for name, entry in state.get("knobs", {}).items():
-                    spec = entry.get("spec", {})
-                    if spec.get("frozen"):
-                        continue
-                    kind = spec.get("kind", "str")
-                    if kind == "int":
-                        v = max(spec.get("lo", 0), min(spec.get("hi", 100),
-                                                        (entry["value"] or 0) + 1))
-                    elif kind == "enum":
-                        vals = spec.get("enum", [])
-                        v = next((x for x in vals if x != entry["value"]), entry["value"])
-                    else:
-                        continue
-                    edit = {"op": "set_knob", "name": name, "value": v}
-                    try:
-                        nn_edits.apply(edit, state)
-                    except Exception:
-                        continue
-                    cases.append((f"set_knob/{pkg}", edit, dict(state)))
-                    seen_ops.add("set_knob")
-                    break
+            states[pkg] = dict(state)
 
-            # structural ops
+        # ── load toy mode ──
+        _mode, toy_state = load_mode_from_source(_TOY_SOURCE, "Toy")
+        states["toy"] = dict(toy_state)
+
+        # ── set_knob (circle_packing, change grid) ──
+        cp = states["circle_packing"]
+        cases.append(("set_knob/circle_packing",
+                       {"op": "set_knob", "name": "grid", "value": 14},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("set_knob")
+
+        # ── CORE_OPS via sampler (verify through Optimizer.attempt) ──
+        for pkg, cls, src_file in _SHIPPED_MODES:
+            if pkg not in states:
+                continue
+            state = states[pkg]
             for op_name in sorted(CORE_OPS):
-                if op_name in seen_ops:
+                if op_name in covered:
                     continue
-                for attempt in range(10):
-                    rng = random.Random(42 + attempt + hash(pkg) % 100)
+                for attempt_i in range(30):
+                    rng = random.Random(42 + attempt_i + hash(pkg) % 100)
                     edit = core_sample(op_name, state, rng)
                     reason = nn_edits.precheck(edit, state)
                     if reason is not None:
@@ -314,97 +366,228 @@ def _collect_operator_cases() -> list[tuple[str, dict, dict]]:
                         continue
                     if validate_state(result, resolve_calls=False):
                         continue
-                    cases.append((f"{op_name}/{pkg}", edit, dict(state)))
-                    seen_ops.add(op_name)
+                    seed = Candidate.from_state(state)
+                    opt = Optimizer()
+                    opt.edit_route = EditRoute("graph")
+                    out = opt.attempt(
+                        Proposal(edit=edit, parent=seed.id), seed, (), True, (),
+                        seed_state=state)
+                    if not isinstance(out, Candidate):
+                        continue
+                    cases.append((f"{op_name}/{pkg}", edit, dict(state),
+                                  pkg, cls, src_file, "accept"))
+                    covered.add(op_name)
                     break
+
+        # ── hand-written non-core ops ──
+
+        # add_node: circle_packing, insert after generate
+        cp = states["circle_packing"]
+        _cp_call = "refactory_packages.circle_packing.ops:evaluate_candidate"
+        cases.append(("add_node/circle_packing",
+                       {"op": "add_node",
+                        "node": {"id": "verify", "kind": "op",
+                                 "call": _cp_call,
+                                 "reads": [], "writes": ["verify.json"]},
+                        "position": {"after": "generate"}},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("add_node")
+
+        # insert_before: circle_packing, before eval
+        cases.append(("insert_before/circle_packing",
+                       {"op": "insert_before", "target": "eval",
+                        "node": {"id": "pre_eval", "kind": "op",
+                                 "call": _cp_call,
+                                 "reads": [], "writes": ["pre.json"]}},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("insert_before")
+
+        # insert_after: circle_packing, after eval
+        cases.append(("insert_after/circle_packing",
+                       {"op": "insert_after", "target": "eval",
+                        "node": {"id": "post_eval", "kind": "op",
+                                 "call": _cp_call,
+                                 "reads": [], "writes": ["post.json"]}},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("insert_after")
+
+        # wrap: circle_packing, wrap eval
+        cases.append(("wrap/circle_packing",
+                       {"op": "wrap", "target": "eval",
+                        "node": {"id": "eval_wrap", "kind": "op",
+                                 "call": _cp_call,
+                                 "reads": [], "writes": ["wrap.json"]}},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("wrap")
+
+        # duplicate: circle_packing, duplicate eval
+        cases.append(("duplicate/circle_packing",
+                       {"op": "duplicate", "target": "eval", "new_id": "eval_copy"},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("duplicate")
+
+        # parallel: circle_packing, parallel generate with op branches
+        cases.append(("parallel/circle_packing",
+                       {"op": "parallel", "target": "generate",
+                        "branches": [
+                            {"id": "gen_a", "kind": "op",
+                             "call": _cp_call,
+                             "writes": ["cand_a.json"]},
+                            {"id": "gen_b", "kind": "op",
+                             "call": _cp_call,
+                             "writes": ["cand_b.json"]},
+                        ]},
+                       cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
+        covered.add("parallel")
+
+        # add_edge: counting_pack, gate 'check' gets a 3rd condition
+        rw = states["counting_pack"]
+        cases.append(("add_edge/counting_pack",
+                       {"op": "add_edge", "source": "check", "target": "start",
+                        "condition": "reset"},
+                       rw, "counting_pack", "RandomWalk", "mode.py", "accept"))
+        covered.add("add_edge")
+
+        # bypass: toy mode, bypass middle (no knobs, no downstream reads)
+        toy = states["toy"]
+        cases.append(("bypass/toy",
+                       {"op": "bypass", "target": "middle"},
+                       toy, "toy", "Toy", "", "accept"))
+        covered.add("bypass")
+
+        # ── CORE_OPS that always hit E-unread (both routes refuse identically) ──
+        _unread_modes: dict[str, tuple[str, str, str]] = {
+            "insert": ("circle_packing", "CirclePacking", "mode.py"),
+            "map": ("circle_packing", "CirclePacking", "mode.py"),
+            "route": ("circle_packing", "CirclePacking", "mode.py"),
+            "parallelize": ("banking77", "Route", "mode.py"),
+            "branch": ("livemath", "SolverJudge", "mode.py"),
+        }
+        for op_name, (upkg, ucls, usrc) in _unread_modes.items():
+            if op_name in covered:
+                continue
+            ustate = states[upkg]
+            for attempt_i in range(100):
+                rng = random.Random(attempt_i)
+                edit = core_sample(op_name, ustate, rng)
+                reason = nn_edits.precheck(edit, ustate)
+                if reason is not None:
+                    continue
+                try:
+                    result = nn_edits.apply(edit, ustate)
+                except Exception:
+                    continue
+                if validate_state(result, resolve_calls=False):
+                    continue
+                cases.append((f"{op_name}/{upkg}", edit, dict(ustate),
+                              upkg, ucls, usrc, "refuse"))
+                covered.add(op_name)
+                break
+
+        # ── refuse cases: both routes refuse, same error codes ──
+
+        # remove_node: toy mode, breaks connectivity (V2)
+        cases.append(("remove_node/toy",
+                       {"op": "remove_node", "id": "middle"},
+                       toy, "toy", "Toy", "", "refuse"))
+        covered.add("remove_node")
+
+        # remove_edge: toy mode, disconnects chain (V2)
+        cases.append(("remove_edge/toy",
+                       {"op": "remove_edge", "source": "start", "target": "middle"},
+                       toy, "toy", "Toy", "", "refuse"))
+        covered.add("remove_edge")
+
+        # add_knob: toy mode, unused knob (V7)
+        cases.append(("add_knob/toy",
+                       {"op": "add_knob", "name": "unused",
+                        "spec": {"kind": "str", "default": "x",
+                                 "description": "unused"}},
+                       toy, "toy", "Toy", "", "refuse"))
+        covered.add("add_knob")
+
+        # remove_knob: toy mode, undeclared knob consumed (V7)
+        cases.append(("remove_knob/toy",
+                       {"op": "remove_knob", "name": "prompt"},
+                       toy, "toy", "Toy", "", "refuse"))
+        covered.add("remove_knob")
+
+        # reorder: toy mode, start -> middle breaks connectivity (V2)
+        cases.append(("reorder/toy",
+                       {"op": "reorder", "first": "start", "second": "middle"},
+                       toy, "toy", "Toy", "", "refuse"))
+        covered.add("reorder")
+
     return cases
 
 
-_OPERATOR_CASES = _collect_operator_cases()
-_OPERATOR_IDS = [name for name, _e, _s in _OPERATOR_CASES]
+_ALL_CASES = _collect_all_operator_cases()
+_ALL_IDS = [row[0] for row in _ALL_CASES]
 
 
-_ROUTE_ERRORS = ("E-code-source", "E-internal", "NoCodeToPlanOn")
-
-
-@pytest.mark.parametrize("case_name,edit,state", _OPERATOR_CASES, ids=_OPERATOR_IDS)
-def test_structural_edit_through_optimizer_graph(case_name, edit, state):
-    """Every sampled structural edit applied through Optimizer.attempt on the graph
-    route either produces a valid candidate or is refused for a non-route reason.
-    It must never fail with E-code-source, E-internal or NoCodeToPlanOn."""
-    seed = _seed_candidate(state)
-    opt = _make_optimizer("graph")
-    outcome = opt.attempt(
-        Proposal(edit=edit, parent=seed.id), seed, (), True, (),
-        seed_state=state,
-    )
-    if isinstance(outcome, Candidate):
-        assert validate_state(outcome.state, resolve_calls=False) == []
+def _run_on_route(route: str, edit: dict, state: dict,
+                  pkg: str, cls: str, src_file: str) -> Candidate | list:
+    if pkg == "toy":
+        source = _TOY_SOURCE if route == "code" else ""
     else:
-        reasons = " ".join(str(r) for r in outcome)
-        for err in _ROUTE_ERRORS:
-            assert err not in reasons, (
-                f"graph route hit route-specific error for {case_name}: {outcome}"
-            )
-
-
-@pytest.mark.parametrize("case_name,edit,state", _OPERATOR_CASES, ids=_OPERATOR_IDS)
-def test_structural_edit_through_optimizer_code(case_name, edit, state):
-    """Every sampled structural edit applied through Optimizer.attempt on the code
-    route either produces a valid candidate or is refused for a non-route reason."""
-    pkg = case_name.split("/")[-1]
-    source = _mode_source(pkg)
-    cls = {"circle_packing": "CirclePacking", "sympy_pack": "Exact"}[pkg]
-    seed = _seed_candidate(state, source=source, class_name=cls,
-                           package=f"refactory_packages.{pkg}")
-    opt = _make_optimizer("code")
-    outcome = opt.attempt(
-        Proposal(edit=edit, parent=seed.id), seed, (), True, (),
+        source = _mode_source(pkg, src_file) if route == "code" else ""
+    seed = _seed_candidate(
+        state,
+        source=source,
+        class_name=cls if route == "code" else "",
+        package=(f"refactory_packages.{pkg}" if route == "code" and pkg != "toy" else ""),
+    )
+    opt = _make_optimizer(route)
+    resolve = pkg != "toy"
+    return opt.attempt(
+        Proposal(edit=edit, parent=seed.id), seed, (), resolve, (),
         seed_state=state,
     )
-    if isinstance(outcome, Candidate):
-        assert validate_state(outcome.state, resolve_calls=False) == []
+
+
+@pytest.mark.parametrize(
+    "label,edit,state,pkg,cls,src_file,expect", _ALL_CASES, ids=_ALL_IDS)
+def test_operator_parity(label, edit, state, pkg, cls, src_file, expect):
+    """Both routes agree on every operator: same graph when accepted, or both refuse."""
+    graph_out = _run_on_route("graph", edit, state, pkg, cls, src_file)
+    code_out = _run_on_route("code", edit, state, pkg, cls, src_file)
+
+    graph_accepted = isinstance(graph_out, Candidate)
+    code_accepted = isinstance(code_out, Candidate)
+
+    if expect == "accept":
+        assert graph_accepted, (
+            f"graph route refused {label}: {graph_out}")
+        assert code_accepted, (
+            f"code route refused {label}: {code_out}")
+        assert graph_out.state["graph"] == code_out.state["graph"], (
+            f"graph mismatch for {label}")
+        for kn in graph_out.state.get("knobs", {}):
+            gv = graph_out.state["knobs"][kn]["value"]
+            cv = code_out.state["knobs"].get(kn, {}).get("value")
+            assert gv == cv, f"knob {kn!r} value mismatch: {gv!r} vs {cv!r}"
     else:
-        reasons = " ".join(str(r) for r in outcome)
-        for err in _ROUTE_ERRORS:
-            assert err not in reasons, (
-                f"code route hit route-specific error for {case_name}: {outcome}"
-            )
+        assert not graph_accepted and not code_accepted, (
+            f"expected both routes to refuse {label}; "
+            f"graph={'accepted' if graph_accepted else 'refused'}, "
+            f"code={'accepted' if code_accepted else 'refused'}")
+        graph_codes = {r.split(":")[0].strip() for r in graph_out
+                       if isinstance(r, str) and ":" in r}
+        code_codes = {r.split(":")[0].strip() for r in code_out
+                      if isinstance(r, str) and ":" in r}
+        assert graph_codes & code_codes, (
+            f"routes refused {label} with disjoint codes: "
+            f"graph={graph_codes}, code={code_codes}")
 
 
-@pytest.mark.parametrize("case_name,edit,state", _OPERATOR_CASES, ids=_OPERATOR_IDS)
-def test_both_routes_produce_same_graph(case_name, edit, state):
-    """When both routes accept an edit, they produce the same graph."""
-    pkg = case_name.split("/")[-1]
-    source = _mode_source(pkg)
-    cls = {"circle_packing": "CirclePacking", "sympy_pack": "Exact"}[pkg]
-
-    seed_graph = _seed_candidate(state)
-    opt_graph = _make_optimizer("graph")
-    graph_outcome = opt_graph.attempt(
-        Proposal(edit=edit, parent=seed_graph.id), seed_graph, (), True, (),
-        seed_state=state,
-    )
-
-    seed_code = _seed_candidate(state, source=source, class_name=cls,
-                                package=f"refactory_packages.{pkg}")
-    opt_code = _make_optimizer("code")
-    code_outcome = opt_code.attempt(
-        Proposal(edit=edit, parent=seed_code.id), seed_code, (), True, (),
-        seed_state=state,
-    )
-
-    if not isinstance(graph_outcome, Candidate) or not isinstance(code_outcome, Candidate):
-        pytest.skip(f"one route refused: graph={type(graph_outcome).__name__}, "
-                    f"code={type(code_outcome).__name__}")
-
-    assert graph_outcome.state["graph"] == code_outcome.state["graph"], (
-        f"graph mismatch for {case_name}"
-    )
-    for kn in graph_outcome.state.get("knobs", {}):
-        gv = graph_outcome.state["knobs"][kn]["value"]
-        cv = code_outcome.state["knobs"].get(kn, {}).get("value")
-        assert gv == cv, f"knob {kn!r} value mismatch: {gv!r} vs {cv!r}"
+def test_all_specs_covered():
+    """Every operator in ``nn_edits._specs()`` has a test case; a new operator
+    without one fails this test."""
+    all_ops = set(nn_edits._specs().keys())
+    tested_ops = {label.split("/")[0] for label, *_ in _ALL_CASES}
+    missing = all_ops - tested_ops
+    assert not missing, (
+        f"operators in _specs() with no test case: {sorted(missing)}")
 
 
 # ── structural-edit E2E with scripted proposer ───────────────────────────
