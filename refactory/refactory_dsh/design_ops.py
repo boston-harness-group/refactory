@@ -2079,13 +2079,6 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
 
         merged = []
         result = package_check.check(ctx, attempt=check_attempt or "")
-        try:
-            with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _df:
-                _reused = result.payload.get("reused_from", "") if hasattr(result, "payload") else ""
-                _df.write(f"_full_check: package_check.check ok={result.ok} "
-                          f"reused={_reused!r} stdout={result.stdout[:200]!r}\n")
-        except Exception:
-            pass
     else:
         merged = _mergeable_passes(ctx, command, check_timeout) if beside_reviews else []
         run_command, merged = base_check.with_deselected(command, merged)
@@ -2639,15 +2632,20 @@ def _prepare_attempt(ctx: Any) -> Any:
     # (_seed_node_modules), the install is a fast validation; the overlap hides what
     # remains (generate/setup commands).  A failure here is benign: check_beside_reviews
     # retries _check_copy and surfaces the failure as the check's.
+    #
+    # Package checks do not use the check copy (package_check.check runs in its own
+    # view), so skip it: the concurrent git-worktree-add contends with the self-check's
+    # git-archive on the same repo under load.
     import concurrent.futures
 
     copy_future = None
-    try:
-        copy_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        copy_future = copy_executor.submit(
-            repo_change.prepare_check_copy, ctx, check_timeout)
-    except Exception:
-        pass
+    if not _package(ctx):
+        try:
+            copy_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            copy_future = copy_executor.submit(
+                repo_change.prepare_check_copy, ctx, check_timeout)
+        except Exception:
+            pass
     try:
         verdict = _fixup_self_check(ctx, command, check_timeout, prev_record,
                                     saved_base_unavailable, attempt)
@@ -3222,15 +3220,6 @@ def check_beside_reviews(ctx: Any) -> dict[str, Any]:
     """
     from refactory_dsh.budgets import BudgetExhausted
 
-    def _diag(msg: str) -> None:
-        import sys as _sys
-        print(f"refactory: check_beside_reviews: {msg}", file=_sys.stderr)
-        try:
-            with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
-                _f.write(f"check_beside_reviews: {msg}\n")
-        except Exception:
-            pass
-
     attempt = _prepared_attempt(ctx)
     if not attempt:
         raise ValueError("the check was not prepared for this attempt; prepare_check runs "
@@ -3245,11 +3234,9 @@ def check_beside_reviews(ctx: Any) -> dict[str, Any]:
     except BudgetExhausted:
         raise
     except Exception as exc:  # recorded for gate_check to raise, not retried here
-        _diag(f"exception {type(exc).__name__}: {exc}")
         ctx.write_json(CHECK_VERDICT, {"attempt": attempt, "command": str(ctx.facts["check"]),
                                        "error": str(exc), "error_type": type(exc).__name__})
         return {}
-    _diag(f"verdict={str(verdict)!r} attempt={attempt!r} reason={getattr(verdict, 'reason', '')[:300]!r}")
     _record_check_verdict(ctx, attempt, verdict)
     return {}
 
@@ -3310,14 +3297,6 @@ def _gate_check(ctx: Any) -> Any:
     if not attempt:
         raise ValueError("the check was not prepared for the attempt the run is at; "
                          "prepare_check runs before the review fork")
-    def _diag(msg: str) -> None:
-        import sys as _sys
-        print(f"refactory: gate_check: {msg}", file=_sys.stderr)
-        try:
-            with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
-                _f.write(f"{msg}\n")
-        except Exception:
-            pass
     decided = _decided(ctx, attempt)
     if decided:
         if decided.get("error_type"):
@@ -3332,15 +3311,8 @@ def _gate_check(ctx: Any) -> Any:
         label = str(decided.get("verdict") or "")
         if label == "proceed" and not damaged:
             return "proceed"
-        # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
-        _diag(f"send-back (decided path): verdict={label!r} damaged={damaged!r} "
-              f"reason={reason[:200]!r} attempt={attempt!r}")
         return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
-    _diag(f"no decision for attempt={attempt!r} "
-          f"command={str(ctx.facts.get('check') or '')!r} "
-          f"verdict_file_exists={ctx.exists(CHECK_VERDICT)} "
-          f"verdict_raw={ctx.read_json(CHECK_VERDICT, {}) if ctx.exists(CHECK_VERDICT) else 'MISSING'}")
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)
                   else {}).get("validation", {})
     if (validation.get("status") == "skipped" and validation.get("source") == "person"
@@ -3355,10 +3327,8 @@ def _gate_check(ctx: Any) -> Any:
     _record_check_verdict(ctx, attempt, verdict)
     damaged = _reviews_input_damage(ctx, attempt)
     if str(verdict) == "proceed" and not damaged:
-        _diag("inline check passed (proceed)")
         return "proceed"
     reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
-    _diag(f"send-back (inline check path): verdict={str(verdict)!r} damaged={damaged!r}")
     return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
 
 

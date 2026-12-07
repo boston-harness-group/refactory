@@ -964,42 +964,12 @@ def _reusable(ctx: Any, guard: Path) -> dict[str, Any] | None:
     kept = _json(Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS)
     key = _run_key(ctx)
     if not kept or key is None or kept.get("key") != key or not kept.get("windows"):
-        import sys as _sys
-        _why = []
-        if not kept:
-            _why.append("no self-check pass file")
-        if key is None:
-            _why.append("_run_key returned None")
-        if kept and key is not None and kept.get("key") != key:
-            _kept_key = kept.get("key", {})
-            for _k in set(list((_kept_key or {}).keys()) + list((key or {}).keys())):
-                if (_kept_key or {}).get(_k) != (key or {}).get(_k):
-                    _why.append(f"key mismatch on {_k!r}: "
-                                f"kept={str((_kept_key or {}).get(_k))[:100]!r} "
-                                f"now={str((key or {}).get(_k))[:100]!r}")
-        if kept and not kept.get("windows"):
-            _why.append("no windows in self-check pass")
-        _msg = f"refactory: _reusable: not reusable: {'; '.join(_why)}"
-        print(_msg, file=_sys.stderr)
-        try:
-            with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
-                _f.write(f"{_msg}\n")
-        except Exception:
-            pass
         return None
     for stage, found in kept["windows"].items():
         inputs = input_guard._load_inputs(Path(ctx.workdir), at=Path(found["window"]))
         window = guard / "reuse" / stage
         window.mkdir(parents=True, exist_ok=True)
         if input_guard.window_baseline(Path(ctx.workdir), window, inputs) != found["inputs"]:
-            import sys as _sys
-            _msg = f"refactory: _reusable: window baseline mismatch for stage={stage!r}"
-            print(_msg, file=_sys.stderr)
-            try:
-                with open(Path(ctx.workdir) / ".refactory" / "gate-check-diag.log", "a") as _f:
-                    _f.write(f"{_msg}\n")
-            except Exception:
-                pass
             return None
     return kept
 
