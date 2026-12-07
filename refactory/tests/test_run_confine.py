@@ -1837,18 +1837,15 @@ def test_confined_agent_gets_dsh_home_with_profiles(tmp_path, monkeypatch):
 
 
 def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
-    """The run-local DSH home has profiles but no .env, sessions, storages,
-    .plugin-manager, or credential-named files — at any depth inside
-    ``profiles/``.  ``.credentials.yaml`` IS copied at the root level
-    (the DSH runtime needs it for authentication) but not inside profiles.
+    """The run-local DSH home has profiles but no .env, .credentials.yaml,
+    sessions, storages, .plugin-manager, or credential-named files — at any
+    depth including the root.
 
     Mutation: dropping the ignore filter in ``prepare_dsh_home`` →
     the planted secrets appear in the copy and the asserts fail.
     """
     real_home = Path(os.environ["DSH_HOME"])
-    # Root-level secrets (outside profiles/) — .credentials.yaml is
-    # intentionally copied (item 6) so excluded from this check.
-    root_secrets = (".env", "sessions")
+    root_secrets = (".env", ".credentials.yaml", "sessions")
     for name in root_secrets:
         path = real_home / name
         if not path.exists():
@@ -1857,10 +1854,6 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
                 (path / "some-session.json").write_text("{}")
             else:
                 path.write_text("SECRET_DATA=do_not_copy\n")
-    # Ensure .credentials.yaml exists so we can verify it IS copied
-    cred_store = real_home / ".credentials.yaml"
-    if not cred_store.exists():
-        cred_store.write_text("refs:\n  DEEPSEEK_API_KEY: sk-test\n")
     # Secrets planted INSIDE a profile directory
     profile_dir = real_home / "profiles" / "headless"
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -1886,12 +1879,9 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     dsh_local = Path(call.env["DSH_HOME"])
-    # Root-level exclusion (env, sessions — NOT .credentials.yaml)
+    # Root-level exclusion
     for name in root_secrets:
         assert not (dsh_local / name).exists(), f"{name} must not be in the sanitized DSH home"
-    # .credentials.yaml must be copied for authentication
-    assert (dsh_local / ".credentials.yaml").is_file(), \
-        ".credentials.yaml must be present in the sanitized DSH home for auth"
     # In-profile exclusion
     local_profile = dsh_local / "profiles" / "headless"
     assert local_profile.is_dir(), "profile directory itself must still be copied"
@@ -2332,7 +2322,12 @@ def test_missing_api_key_raises(tmp_path, monkeypatch):
     running without authentication.
     """
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-    # Remove credentials from both DSH_HOME and REFACTORY_MODEL_DSH_HOME
+    # Unset Vertex and proxy env vars so credential_source reports nothing.
+    for name in ("CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_BASE_URL",
+                 "OPENAI_BASE_URL", "REFACTORY_MODEL_BASE_URL",
+                 "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    # Remove credential files from both DSH_HOME and REFACTORY_MODEL_DSH_HOME
     homes = {Path(os.environ["DSH_HOME"])}
     if os.environ.get("REFACTORY_MODEL_DSH_HOME"):
         homes.add(Path(os.environ["REFACTORY_MODEL_DSH_HOME"]))
@@ -2350,3 +2345,143 @@ def test_missing_api_key_raises(tmp_path, monkeypatch):
         for p, content in saved:
             if content is not None:
                 p.write_text(content)
+
+
+# ── credential store isolation (review item 1) ──────────────────────────────
+
+
+def test_credential_store_not_copied_into_sanitized_home(tmp_path, monkeypatch):
+    """With a store holding keys for two providers, the sanitized homes
+    contain no .credentials.yaml and no file containing either fake key.
+    Only the run provider's env var is granted.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    store = real_home / ".credentials.yaml"
+    old_store = store.read_text() if store.exists() else None
+    fake_deepseek = "sk-deepseek-fake-00000000"
+    fake_anthropic = "sk-ant-fake-11111111"
+    store.write_text(
+        f"version: 1\nrefs:\n"
+        f"  DEEPSEEK_API_KEY: {fake_deepseek}\n"
+        f"  ANTHROPIC_API_KEY: {fake_anthropic}\n"
+    )
+    store.chmod(0o600)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    try:
+        call = run_confine.apply(
+            confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
+            runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+
+        dsh_local = Path(call.env["DSH_HOME"])
+        model_local = Path(call.env["REFACTORY_MODEL_DSH_HOME"])
+
+        # No .credentials.yaml anywhere in the run
+        for home in (dsh_local, model_local):
+            assert not (home / ".credentials.yaml").exists(), \
+                f".credentials.yaml must not be in the sanitized home {home}"
+
+        # No file in the entire run folder contains either fake key
+        for path in confinement.run.rglob("*"):
+            if path.is_file():
+                try:
+                    content = path.read_text(errors="replace")
+                except Exception:
+                    continue
+                assert fake_deepseek not in content, \
+                    f"DeepSeek key leaked to {path}"
+                assert fake_anthropic not in content, \
+                    f"Anthropic key leaked to {path}"
+
+        # Only the run provider's key is granted as an env var
+        assert call.env.get("DEEPSEEK_API_KEY") == fake_deepseek
+        assert "ANTHROPIC_API_KEY" not in call.env or call.env.get("ANTHROPIC_API_KEY") is None
+    finally:
+        if old_store is not None:
+            store.write_text(old_store)
+        else:
+            store.unlink(missing_ok=True)
+
+
+# ── proxy and Vertex routes (review item 2) ──────────────────────────────────
+
+
+def test_proxy_route_without_key_does_not_raise(tmp_path, monkeypatch):
+    """A base-URL proxy authenticates without an API key; _confined_api_key
+    must return None, not raise.
+    """
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:8080/v1")
+    homes = {Path(os.environ["DSH_HOME"])}
+    if os.environ.get("REFACTORY_MODEL_DSH_HOME"):
+        homes.add(Path(os.environ["REFACTORY_MODEL_DSH_HOME"]))
+    saved: list[tuple[Path, str | None]] = []
+    for home in homes:
+        for name in (".env", ".credentials.yaml"):
+            p = home / name
+            saved.append((p, p.read_text() if p.exists() else None))
+            p.unlink(missing_ok=True)
+    try:
+        result = run_confine._confined_api_key({"provider": "anthropic"})
+        assert result is None
+    finally:
+        for p, content in saved:
+            if content is not None:
+                p.write_text(content)
+
+
+def test_vertex_route_without_key_does_not_raise(tmp_path, monkeypatch):
+    """Vertex authentication uses CLAUDE_CODE_USE_VERTEX, not an API key."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("REFACTORY_MODEL_BASE_URL", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
+    homes = {Path(os.environ["DSH_HOME"])}
+    if os.environ.get("REFACTORY_MODEL_DSH_HOME"):
+        homes.add(Path(os.environ["REFACTORY_MODEL_DSH_HOME"]))
+    saved: list[tuple[Path, str | None]] = []
+    for home in homes:
+        for name in (".env", ".credentials.yaml"):
+            p = home / name
+            saved.append((p, p.read_text() if p.exists() else None))
+            p.unlink(missing_ok=True)
+    try:
+        result = run_confine._confined_api_key({"provider": "anthropic"})
+        assert result is None
+    finally:
+        for p, content in saved:
+            if content is not None:
+                p.write_text(content)
+
+
+# ── credential store parse error (review item 3) ────────────────────────────
+
+
+def test_malformed_credential_store_raises_loudly(tmp_path, monkeypatch):
+    """A malformed .credentials.yaml must raise with the filename, not
+    be silently swallowed.
+    """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    real_home = Path(os.environ["DSH_HOME"])
+    store = real_home / ".credentials.yaml"
+    old_store = store.read_text() if store.exists() else None
+    store.write_text("version: 1\nrefs:\n  bad: [this is not valid yaml\n")
+    try:
+        with pytest.raises(RuntimeError, match="cannot parse credential store"):
+            run_confine._confined_api_key({"provider": "deepseek-official"})
+    finally:
+        if old_store is not None:
+            store.write_text(old_store)
+        else:
+            store.unlink(missing_ok=True)

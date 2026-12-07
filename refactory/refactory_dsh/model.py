@@ -1543,11 +1543,13 @@ class DshModelClient:
         fence: Path | None = None
         in_run = False
         if confined is not None:
+            profile_key_env = (self._provider_config or {}).get(self._provider, {}).get("apiKeyEnv")
             call = run_confine.apply(confined, route=self.route(), runtime_root=self._runtime_root,
                                      workdir=run_dir, cwd=cwd,
                                      confine=bool(confine or seal is not None), env=env,
                                      sealed=seal is not None,
-                                     dsh_home=self._dsh_home)
+                                     dsh_home=self._dsh_home,
+                                     api_key_env=profile_key_env)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
         else:

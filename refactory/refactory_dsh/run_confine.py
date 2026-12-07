@@ -192,16 +192,6 @@ def _allowed_symlink_roots() -> tuple[Path, ...]:
     return (root / "packages", root / "node_modules")
 
 
-def _copy_credential_store(real_home: Path, local: Path) -> None:
-    """Copy the DSH credential store so the nested runtime can authenticate."""
-    import shutil
-    store = real_home / ".credentials.yaml"
-    if store.is_file():
-        dst = local / ".credentials.yaml"
-        shutil.copy2(store, dst)
-        dst.chmod(0o600)
-
-
 def _copy_dsh_profiles(real_home: Path, local: Path) -> None:
     """Copy profiles from *real_home* into *local*, creating the ``profiles/`` dir."""
     profiles_dst = local / "profiles"
@@ -238,16 +228,12 @@ def prepare_dsh_home(run: Path, *, dsh_home: Path | None = None) -> tuple[Path, 
     local.mkdir(parents=True, exist_ok=True)
     _copy_dsh_profiles(real_dsh, local)
 
-    # The DSH credential store is needed for authentication; copy it when present.
-    _copy_credential_store(real_dsh, local)
-
     if real_dsh.resolve() == real_model.resolve():
         return local, local
 
     model_local = run / AGENT / "model-home"
     model_local.mkdir(parents=True, exist_ok=True)
     _copy_dsh_profiles(real_model, model_local)
-    _copy_credential_store(real_model, model_local)
     return local, model_local
 
 
@@ -275,12 +261,56 @@ def _read_dotenv_key(dotenv_path: Path, key: str) -> str | None:
     return None
 
 
-def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None) -> tuple[str, str] | None:
+def _read_credential_store_key(store: Path, env_name: str) -> str | None:
+    """Read one key from a ``.credentials.yaml`` (version-1 ``refs`` section)."""
+    import yaml
+    try:
+        data = yaml.safe_load(store.read_text()) or {}
+    except yaml.YAMLError as exc:
+        raise RuntimeError(
+            f"refactory: cannot parse credential store {store}: {exc}"
+        ) from exc
+    refs = data.get("refs") or {}
+    value = refs.get(env_name)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _profile_api_key_env(home: Path, provider: str) -> str | None:
+    """The ``apiKeyEnv`` the headless profile declares for *provider*, or ``None``."""
+    import yaml
+    patch = home / "profiles" / "headless" / "cordis.patch.yml"
+    try:
+        rows = yaml.safe_load(patch.read_text()) or []
+    except (OSError, yaml.YAMLError):
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("id") != "llm-pi-ai":
+            continue
+        providers = (row.get("config") or {}).get("providers") or {}
+        entry = providers.get(provider) or {}
+        name = entry.get("apiKeyEnv")
+        return name if isinstance(name, str) and name.strip() else None
+    return None
+
+
+def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
+                      api_key_env: str | None = None) -> tuple[str, str] | None:
     """The provider API key env var name and value for a confined run, or ``None``.
 
     Reads from the parent's environment, then the real DSH home's ``.env``,
-    then the credential store (``.credentials.yaml``).
-    Raises ``RuntimeError`` when the provider is known but no key is found anywhere.
+    then the credential store (``.credentials.yaml``).  When *api_key_env* is
+    given (the profile's ``apiKeyEnv`` for this provider), that ref name is
+    tried first at every step — the standard provider env var is a fallback.
+    When *api_key_env* is not given, the profile's ``cordis.patch.yml`` is read
+    to discover it.
+
+    Returns ``None`` (no key needed) when ``credential_source`` reports Vertex
+    or a base-URL proxy — those authenticate without an API key.
+
+    Raises ``RuntimeError`` when the provider is known and no authentication
+    source is configured at all.
     """
     from refactory_dsh.model import PROVIDER_KEY_BY_ROUTE
 
@@ -288,33 +318,36 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None) ->
     env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
     if not env_name:
         return None
-    value = (os.environ.get(env_name) or "").strip()
-    if value:
-        return env_name, value
     from refactory_dsh import dsh_profile
-    homes = dict.fromkeys(
+    homes = list(dict.fromkeys(
         str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
-    )
+    ))
+    if not api_key_env:
+        for home_str in homes:
+            api_key_env = _profile_api_key_env(Path(home_str), provider)
+            if api_key_env:
+                break
+    names = list(dict.fromkeys(filter(None, [api_key_env, env_name])))
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return name, value
     for home_str in homes:
         real_home = Path(home_str)
-        value = _read_dotenv_key(real_home / ".env", env_name)
-        if value:
-            return env_name, value
+        for name in names:
+            value = _read_dotenv_key(real_home / ".env", name)
+            if value:
+                return name, value
         store = real_home / ".credentials.yaml"
         if store.is_file():
-            try:
-                import yaml
-                data = yaml.safe_load(store.read_text()) or {}
-                refs = data.get("refs") or {}
-                value = refs.get(env_name)
-                if isinstance(value, str) and value.strip():
-                    return env_name, value.strip()
-            except Exception:
-                pass
-            # The credential store exists; the DSH runtime reads it directly
-            # via its own apiKeyEnv reference, so we don't need to grant the
-            # key as an env var.
-            return None
+            for name in names:
+                value = _read_credential_store_key(store, name)
+                if value:
+                    return name, value
+    from refactory_dsh.model import credential_source
+    cred = credential_source(home=dsh_home)
+    if cred.get("configured"):
+        return None
     raise RuntimeError(
         f"refactory: confined agent needs {env_name} for provider {provider!r}, "
         f"but it is not in the environment, in .env, "
@@ -742,7 +775,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
           workdir: Path, cwd: Path | None, confine: bool,
           env: dict[str, str | None] | None, sealed: bool = False,
-          dsh_home: Path | None = None) -> Call:
+          dsh_home: Path | None = None,
+          api_key_env: str | None = None) -> Call:
     """How one model call of a confined run works: in ``workdir`` (the run or a pass of it)
     unless a workspace gives ``cwd``, confined there, with the run's temporary folder and
     caches, behind the run fence.
@@ -769,7 +803,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
             existing_granted.append(name)
     # Grant the run's provider key so the confined agent can authenticate.
     api_grant: tuple[str, ...] = ()
-    api_key = _confined_api_key(route, dsh_home=dsh_home)
+    api_key = _confined_api_key(route, dsh_home=dsh_home, api_key_env=api_key_env)
     if api_key is not None:
         key_name, key_value = api_key
         merged[key_name] = key_value
