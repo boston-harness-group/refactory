@@ -121,10 +121,15 @@ def test_d1_the_op_gets_copies_and_the_persons_folder_is_untouched(project, pers
     assert (run / "inputs" / "data_dir" / "written.txt").is_file(), "the script wrote into the copy"
     assert _listing(folder) == before and script.read_text() == script_before
     record = (run / run_inputs.RECORD).read_text()
-    # The run holds no original: they are kept outside it, for delivery only (C45 re-review).
+    # The inputs record (inputs.json) holds no original path; the originals are
+    # kept in a separate file the fence denies reads to (inputs-originals.json).
     assert str(folder.resolve()) not in record and str(script.resolve()) not in record
+    originals_file = run / run_inputs.ORIGINALS
+    assert originals_file.is_file(), "per-run originals store must exist"
+    non_originals = [p for p in run.rglob("*")
+                     if p.is_file() and p != originals_file]
     assert not any(str(folder.resolve()) in path.read_text(errors="replace")
-                   for path in run.rglob("*") if path.is_file())
+                   for path in non_originals)
     assert run_inputs.original(run, "data_dir") == str(folder.resolve())
     assert run_inputs.original(run / "passes" / "x", "script") == str(script.resolve())
 

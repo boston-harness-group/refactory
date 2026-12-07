@@ -112,7 +112,7 @@ def test_every_send_back_that_went_to_a_planning_step_goes_through_a_router():
     assert edges[("gate_design_review", "reloop")] == "route_redesign"
     assert edges[("scope_reloop", "document")] == "route_redesign"
     assert edges[("scope_reloop", "approach")] == "route_plan"
-    assert edges[("scope_reloop", "research")] == "research_director"
+    assert edges[("scope_reloop", "research")] == "prepare_research"
     assert edges[("plan", None)] == "check_codespec"
     assert edges[("check_codespec", None)] == "review"
     assert edges[("synthesize_strategy", None)] == "review"

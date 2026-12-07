@@ -182,7 +182,7 @@ def test_worker_patch_carries_declared_provider_profiles(tmp_path):
     workers.write_patch(tmp_path / 'with-provider.json', tmp_path, route, provider_config={'gateway': gateway})
     rows = json.loads((tmp_path / 'with-provider.json').read_text())
     row = next(entry for entry in rows if entry.get('id') == 'llm-pi-ai')
-    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None}
+    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}
     assert row['config'] == {'providers': {'gateway': patched_gateway}}
     # Without a declaration the patch composes exactly what it did before.
     workers.write_patch(tmp_path / 'without-provider.json', tmp_path, DshModelClient().route())
@@ -214,7 +214,7 @@ def test_a_declared_opencode_session_header_is_kept_exactly():
 def test_other_provider_routes_get_no_opencode_entry():
     config = {'anthropic': {'apiKeyEnv': 'ANTHROPIC_API_KEY'}}
     rows = workers.provider_rows({'worker_backend': 'dsh', 'provider': 'anthropic'}, config)
-    assert rows[0]['config']['providers'] == {'anthropic': {**config['anthropic'], 'streamIdleTimeoutMs': None}}
+    assert rows[0]['config']['providers'] == {'anthropic': {**config['anthropic'], 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}}
 
 
 def test_opencode_session_header_uses_correct_credential_name():
@@ -251,7 +251,7 @@ def test_coordinator_patch_carries_declared_provider_profiles(tmp_path):
     telemetry = workers.GraphTelemetry(tmp_path, context, None)
     rows = json.loads(telemetry.patch.read_text())
     row = next(entry for entry in rows if entry.get('id') == 'llm-pi-ai')
-    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None}
+    patched_gateway = {**gateway, 'streamIdleTimeoutMs': None, 'cacheRetention': 'short'}
     assert row['config'] == {'providers': {'gateway': patched_gateway}}
     # Without a declaration the coordinator patch composes exactly what it did.
     telemetry = workers.GraphTelemetry(tmp_path, DshModelClient().context(), None)

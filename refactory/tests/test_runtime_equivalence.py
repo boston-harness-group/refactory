@@ -119,9 +119,13 @@ SCRIPT: dict[str, list[Any]] = {
                                                "new_items": [], "shared_engine": []},
                                  "cross_cutting": []}])],
     "research_director": [{"text": LEAN_RESEARCH, "files": {"pitfalls.json": PITFALLS_ANSWER, "pitfalls.md": "# Pitfalls\n\n(scripted)\n"}}],
-    "synthesize_strategy": [{"text": "one plan", "files": {
+    "write_perspectives": [{"text": "Wrote perspectives.", "files": {
+        "strategy-plan.json": json.dumps([
+            {"perspective": "simplest", "slug": "simplest", "ids": ["FND-simplest-1"]},
+            {"perspective": "criteria", "slug": "criteria", "ids": ["FND-criteria-1"]}]),
         "strategy/simplest.md": "### FND-simplest-1 — the simplest thing\n\n# simplest\n\nDetails.\n",
         "strategy/criteria.md": "### FND-criteria-1 — the criteria check\n\n# criteria\n\nDetails.\n"}}],
+    "synthesize_strategy": ["one plan"],
     "design": [DESIGN_DOC_ANSWER],
     "apply_corrections": [DESIGN_DOC_ANSWER.replace("## Changes\n\n- tool.py\n",
                                                     "## Changes\n\n- tool.py, with a NAME constant\n")],
@@ -735,9 +739,9 @@ def test_each_run_went_through_the_whole_scenario(runs, runtime):
     assert visits.count("research_director: completed") == 1, visits
     assert "synthesize_strategy: completed" in visits, visits
     calls = [json.loads(line) for line in (runs["worlds"][runtime].dsh / "calls.jsonl").read_text().splitlines()]
-    [strategy] = [call["prompt"] for call in calls if call["node"] == "synthesize_strategy"]
-    assert "Before research: scoped — touches 1 existing function(s)" in strategy
-    assert "A small, contained change usually needs few perspectives" in strategy
+    [perspectives] = [call["prompt"] for call in calls if call["node"] == "write_perspectives"]
+    assert "Before research: scoped — touches 1 existing function(s)" in perspectives
+    assert "A small, contained change usually needs few perspectives" in perspectives
     assert "NAME constant" in observed["artifacts"]["design.md"]
     [patch] = observed["commits"].values()
     assert "+VERSION = 2" in patch and "+NAME = 'tool'" in patch and "assert tool.VERSION == 2" in patch

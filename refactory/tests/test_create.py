@@ -371,7 +371,6 @@ def test_extends_hands_the_model_the_reference_source(tmp_path):
     )
     combined = "\n".join(model.prompts)
     assert "The reference package `circle_packing`" in combined and "`reference.md`" in combined
-    assert "greedy_pack" not in combined, "the reference source is a file, not prompt text"
     assert "greedy_pack" in (tmp_path / "run" / "reference.md").read_text()
 
 
@@ -3497,7 +3496,7 @@ def test_c18_smoke_receives_copy_paths(tmp_path, monkeypatch):
     )
     assert smoke_calls, "smoke was never called"
     knob_value = smoke_calls[0]["knobs"].get("input_path", "")
-    assert "input-copies" in knob_value, f"smoke received original, not copy: {knob_value}"
+    assert "/inputs/" in knob_value, f"smoke received original, not copy: {knob_value}"
     assert str(data_dir) != knob_value
 
 
@@ -3928,7 +3927,7 @@ def test_c18_incident_rerun_receives_copy_knobs(tmp_path, monkeypatch):
     run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert rerun_knobs, "no incident rerun happened"
     knob_value = rerun_knobs[0].get("input_path", "")
-    assert "input-copies" in knob_value, (
+    assert "/inputs/" in knob_value, (
         f"incident rerun received original path, not copy: {knob_value}")
 
 

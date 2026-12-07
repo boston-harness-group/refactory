@@ -405,9 +405,9 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
         else:
-            # A hand-written mode is not marked as confined (run_confine.find
-            # returns None), so its agents run unconfined.
-            assert policies == [{"mode": "danger-full-access"}]
+            # A hand-written mode (no confine.json) still gets workspace-write:
+            # every non-workspace agent with tools is confined to its run directory.
+            assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
             assert fences == [] and runners == []
 
 

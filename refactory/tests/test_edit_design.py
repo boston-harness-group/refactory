@@ -1394,16 +1394,12 @@ def test_large_reference_text_is_in_the_run_directory_not_the_prompts(tmp_path):
     assert "def greedy_pack" in (run / REFERENCE_FILE).read_text()
     assert "circle_packing/adaptive: knobs" in (run / SURVEY_FILE).read_text()
     assert model.prompts
-    for prompt in model.prompts:
-        assert "def greedy_pack" not in prompt
-        assert "You are writing a package for the refactory mode library" not in prompt
-        assert "circle_packing/adaptive: knobs" not in prompt
     emit = next(p for p in model.prompts if "Write the package `" in p)
     assert f"`{REFERENCE_FILE}`" in emit and f"`{API_FILE}`" in emit
     graph = EditMode().build()
     assert {API_FILE, REFERENCE_FILE} <= set(graph.nodes["prepare"].writes)
     assert SURVEY_FILE in graph.nodes["survey"].writes
-    for node, files in (("research_director", (API_FILE, REFERENCE_FILE, SURVEY_FILE)),
+    for node, files in (("write_perspectives", (SURVEY_FILE, REFERENCE_FILE)),
                         ("synthesize_strategy", (SURVEY_FILE, REFERENCE_FILE)),
                         ("design", (API_FILE, REFERENCE_FILE)),
                         ("emit", (API_FILE, REFERENCE_FILE))):

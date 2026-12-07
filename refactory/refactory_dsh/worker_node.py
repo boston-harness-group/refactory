@@ -175,16 +175,9 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
                 "route does not support a system-prompt channel"
             )
 
-    # A non-workspace agent with tools in a confined run is confined to the run
-    # directory, so its shell and file tools cannot write outside it
-    # (`workers.permission_patch`).  Authoring-loop agents (overwatch,
-    # code_reviewer, qa_director) run platform validation code that writes to
-    # paths outside the run (`run_confine.inputs_store`), so they are confined
-    # only when the run itself is a confined built-mode run (`run_confine.find`).
-    from refactory_dsh import run_confine as _rc
-    _confine_to_run = (not tool_policies.no_effect(tool_policy)
-                       and not spec.get('workspace')
-                       and _rc.find(workdir) is not None)
+    # A non-workspace agent with tools is confined to the run directory, so its
+    # file tools cannot write outside it (`workers.permission_patch`).
+    _confine_to_run = not tool_policies.no_effect(tool_policy) and not spec.get('workspace')
     if _confine_to_run:
         _run_tmp = Path(workdir) / ".refactory" / "agent" / "tmp"
         _run_tmp.mkdir(parents=True, exist_ok=True)

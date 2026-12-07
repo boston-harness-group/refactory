@@ -1481,12 +1481,9 @@ class Executor:
         if self.ctx.budget is not None and not callable(getattr(client, "with_budget", None)):
             self.ctx.budget.require_usage_capability(False)
 
-        # A non-workspace agent with tools in a confined run is confined to
-        # the run directory.  Authoring-loop agents need platform access.
-        from refactory_dsh import run_confine as _rc
+        # A non-workspace agent with tools is confined to the run directory.
         _confine_to_run = (not tool_policies.no_effect(tool_policy)
-                           and not node.workspace
-                           and _rc.find(self.ctx.workdir) is not None)
+                           and not node.workspace)
         if _confine_to_run:
             _run_tmp = Path(self.ctx.workdir) / ".refactory" / "agent" / "tmp"
             _run_tmp.mkdir(parents=True, exist_ok=True)

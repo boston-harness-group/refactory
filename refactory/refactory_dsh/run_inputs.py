@@ -136,8 +136,16 @@ def _record(workdir: Path) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+ORIGINALS = Path(".refactory") / "inputs-originals.json"
+
+
 def _store(workdir: Path) -> Path:
-    """Where the run's originals are kept: outside it, named by its path."""
+    """Where the run's originals are kept: inside the run, so a confined agent can write it."""
+    return Path(workdir) / ORIGINALS
+
+
+def _legacy_store(workdir: Path) -> Path:
+    """The global store from before originals moved per-run; read-only fallback."""
     import hashlib
 
     from refactory_dsh.run_confine import inputs_store
@@ -147,8 +155,11 @@ def _store(workdir: Path) -> Path:
 
 
 def _originals(workdir: Path) -> dict[str, str]:
+    path = _store(workdir)
+    if not path.exists():
+        path = _legacy_store(workdir)
     try:
-        found = json.loads(_store(workdir).read_text())
+        found = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
     return {str(k): str(v) for k, v in (found.get("originals") or {}).items()} if isinstance(found, dict) else {}
