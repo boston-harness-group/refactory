@@ -350,6 +350,9 @@ directory>`.
 - `traces/<candidate-id>/...` — every evaluated item's full trace, a file per model
   call; written only, read by nothing in the run (`outer-loop.md`, "Item traces as files").
 
+See [On-disk format compatibility](compatibility.md) for each format's version
+field, what happens with older and newer files, and the compatibility rule.
+
 The exception worth knowing: `report.json`'s `best` is a `describe()` — id, parent,
 score, edits — and carries **no state dict**. To get a candidate's architecture you
 read the journal. That is a known gap; see §11.
