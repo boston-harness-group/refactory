@@ -1837,16 +1837,18 @@ def test_confined_agent_gets_dsh_home_with_profiles(tmp_path, monkeypatch):
 
 
 def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
-    """The run-local DSH home has profiles but no .env, .credentials.yaml,
-    sessions, storages, .plugin-manager, or credential-named files — at any
-    depth inside ``profiles/``.
+    """The run-local DSH home has profiles but no .env, sessions, storages,
+    .plugin-manager, or credential-named files — at any depth inside
+    ``profiles/``.  ``.credentials.yaml`` IS copied at the root level
+    (the DSH runtime needs it for authentication) but not inside profiles.
 
     Mutation: dropping the ignore filter in ``prepare_dsh_home`` →
     the planted secrets appear in the copy and the asserts fail.
     """
     real_home = Path(os.environ["DSH_HOME"])
-    # Root-level secrets (outside profiles/)
-    root_secrets = (".env", ".credentials.yaml", "sessions")
+    # Root-level secrets (outside profiles/) — .credentials.yaml is
+    # intentionally copied (item 6) so excluded from this check.
+    root_secrets = (".env", "sessions")
     for name in root_secrets:
         path = real_home / name
         if not path.exists():
@@ -1855,6 +1857,10 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
                 (path / "some-session.json").write_text("{}")
             else:
                 path.write_text("SECRET_DATA=do_not_copy\n")
+    # Ensure .credentials.yaml exists so we can verify it IS copied
+    cred_store = real_home / ".credentials.yaml"
+    if not cred_store.exists():
+        cred_store.write_text("refs:\n  DEEPSEEK_API_KEY: sk-test\n")
     # Secrets planted INSIDE a profile directory
     profile_dir = real_home / "profiles" / "headless"
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -1880,9 +1886,12 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     dsh_local = Path(call.env["DSH_HOME"])
-    # Root-level exclusion
+    # Root-level exclusion (env, sessions — NOT .credentials.yaml)
     for name in root_secrets:
         assert not (dsh_local / name).exists(), f"{name} must not be in the sanitized DSH home"
+    # .credentials.yaml must be copied for authentication
+    assert (dsh_local / ".credentials.yaml").is_file(), \
+        ".credentials.yaml must be present in the sanitized DSH home for auth"
     # In-profile exclusion
     local_profile = dsh_local / "profiles" / "headless"
     assert local_profile.is_dir(), "profile directory itself must still be copied"
@@ -2151,3 +2160,193 @@ def test_provider_api_key_not_written_to_disk(tmp_path, monkeypatch):
                 continue
             assert key_value not in content, \
                 f"API key value leaked to disk at {path}"
+
+
+# ── separate model home (item 1) ───────────────────────────────────────────
+
+
+def test_separate_model_home_gets_its_own_sanitized_copy(tmp_path, monkeypatch):
+    """When REFACTORY_MODEL_DSH_HOME differs from DSH_HOME, both get
+    separate sanitized copies so the model home's adapter config is
+    visible to the nested runtime.
+
+    Mutation: always setting REFACTORY_MODEL_DSH_HOME = DSH_HOME →
+    the model home's profiles are lost.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    model_home_dir = tmp_path / "model-home"
+    model_home_dir.mkdir()
+    (model_home_dir / "profiles" / "headless").mkdir(parents=True)
+    (model_home_dir / "profiles" / "headless" / "package.json").write_text("{}")
+    (model_home_dir / "profiles" / "headless" / "cordis.patch.yml").write_text(
+        "- id: llm-pi-ai\n  config:\n    providers:\n      anthropic:\n        apiKeyEnv: TEST\n"
+    )
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(model_home_dir))
+
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    confinement = _confined(tmp_path / "run-parent")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    dsh_local = Path(call.env["DSH_HOME"])
+    model_local = Path(call.env["REFACTORY_MODEL_DSH_HOME"])
+    assert dsh_local != model_local, "separate homes must yield separate sanitized copies"
+    assert (model_local / "profiles" / "headless" / "cordis.patch.yml").is_file(), \
+        "model home's adapter config must be in the model-home copy"
+    assert model_local.is_relative_to(confinement.run), "model-home copy must live inside the run"
+
+
+# ── symlink rename leak (item 2) ───────────────────────────────────────────
+
+
+def test_symlink_to_checkout_env_via_rename_is_blocked(tmp_path, monkeypatch):
+    """A symlink named ``innocent`` pointing at ``<checkout>/.env`` is blocked
+    because the resolved target's name matches the exclude filter.
+
+    Mutation: not checking the target's name → the secret is copied.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    target_dir = ROOT / "packages" / "_confine_test_tmp"
+    target_dir.mkdir(exist_ok=True)
+    env_file = target_dir / ".env"
+    env_file.write_text("DEEPSEEK_API_KEY=sk-rename-leak-test-12345678\n")
+    link = profiles_src / "innocent"
+    link.symlink_to(env_file)
+
+    try:
+        confinement = _confined(tmp_path / "run-parent")
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                                 workdir=confinement.run, cwd=None, confine=False, env=None)
+        dsh_local = Path(call.env["DSH_HOME"])
+        local_profile = dsh_local / "profiles" / "headless"
+        assert not (local_profile / "innocent").exists(), \
+            "symlink to .env via rename must not appear in sanitized copy"
+    finally:
+        link.unlink(missing_ok=True)
+        env_file.unlink(missing_ok=True)
+        target_dir.rmdir()
+
+
+def test_symlink_to_checkout_root_is_blocked(tmp_path, monkeypatch):
+    """A symlink targeting ``<checkout>/.env`` (outside packages/ and
+    node_modules/) is blocked by the narrowed allowlist.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    target = ROOT / "README.md"
+    if not target.exists():
+        pytest.skip("README.md not in checkout root")
+    link = profiles_src / "readme-link"
+    link.symlink_to(target)
+
+    try:
+        confinement = _confined(tmp_path / "run-parent")
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                                 workdir=confinement.run, cwd=None, confine=False, env=None)
+        dsh_local = Path(call.env["DSH_HOME"])
+        local_profile = dsh_local / "profiles" / "headless"
+        assert not (local_profile / "readme-link").exists(), \
+            "symlink outside packages/node_modules must not be followed"
+    finally:
+        link.unlink(missing_ok=True)
+
+
+# ── symlink loop (item 3) ─────────────────────────────────────────────────
+
+
+def test_symlink_loop_does_not_crash(tmp_path, monkeypatch):
+    """A symlink loop (a -> b -> a) does not crash ``apply()``.
+
+    ``Path.resolve(strict=True)`` raises RuntimeError on Python 3.12
+    for loops; the code must catch it.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    link_a = profiles_src / "loop-a"
+    link_b = profiles_src / "loop-b"
+    link_a.symlink_to(link_b)
+    link_b.symlink_to(link_a)
+
+    try:
+        confinement = _confined(tmp_path / "run-parent")
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                                 workdir=confinement.run, cwd=None, confine=False, env=None)
+        dsh_local = Path(call.env["DSH_HOME"])
+        local_profile = dsh_local / "profiles" / "headless"
+        assert not (local_profile / "loop-a").exists()
+        assert not (local_profile / "loop-b").exists()
+    finally:
+        link_a.unlink(missing_ok=True)
+        link_b.unlink(missing_ok=True)
+
+
+# ── dotenv export prefix (item 4) ─────────────────────────────────────────
+
+
+def test_read_dotenv_key_with_export_prefix(tmp_path, monkeypatch):
+    """``_read_dotenv_key`` must handle the ``export`` prefix."""
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("export DEEPSEEK_API_KEY=sk-exported-key-12345678\n")
+    value = run_confine._read_dotenv_key(dotenv, "DEEPSEEK_API_KEY")
+    assert value == "sk-exported-key-12345678"
+
+
+# ── missing key fails loudly (item 6) ─────────────────────────────────────
+
+
+def test_missing_api_key_raises(tmp_path, monkeypatch):
+    """When the provider is known but no key is found anywhere,
+    ``_confined_api_key`` raises RuntimeError rather than silently
+    running without authentication.
+    """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    # Remove credentials from both DSH_HOME and REFACTORY_MODEL_DSH_HOME
+    homes = {Path(os.environ["DSH_HOME"])}
+    if os.environ.get("REFACTORY_MODEL_DSH_HOME"):
+        homes.add(Path(os.environ["REFACTORY_MODEL_DSH_HOME"]))
+    saved: list[tuple[Path, str | None]] = []
+    for home in homes:
+        for name in (".env", ".credentials.yaml"):
+            p = home / name
+            saved.append((p, p.read_text() if p.exists() else None))
+            p.unlink(missing_ok=True)
+
+    try:
+        with pytest.raises(RuntimeError, match="confined agent needs DEEPSEEK_API_KEY"):
+            run_confine._confined_api_key({"provider": "deepseek-official"})
+    finally:
+        for p, content in saved:
+            if content is not None:
+                p.write_text(content)

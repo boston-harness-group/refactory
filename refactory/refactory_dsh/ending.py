@@ -429,15 +429,7 @@ def _provider_error(error: str) -> str | None:
     lowered = error.lower()
 
     # ── provider name and key variable, when the error names one ──
-    _KEY_VARS = {
-        "DeepSeek": "DEEPSEEK_API_KEY",
-        "Anthropic": "ANTHROPIC_API_KEY",
-        "OpenAI": "OPENAI_API_KEY",
-        "Google": "GOOGLE_API_KEY",
-        "OpenRouter": "OPENROUTER_API_KEY",
-        "Fireworks": "FIREWORKS_API_KEY",
-        "Together": "TOGETHER_API_KEY",
-    }
+    from refactory_dsh.model import PROVIDER_KEY_BY_DISPLAY as _KEY_VARS
     provider = "model provider"
     key_var = ""
     for name, markers in (

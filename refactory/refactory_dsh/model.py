@@ -209,6 +209,23 @@ class ModelChoiceError(Exception):
         super().__init__(message or NO_MODEL_CHOICE_MESSAGE)
 
 
+# ── provider key env var mapping ────────────────────────────────────────────
+# Shared by run_confine (grant) and ending (error messages).
+# Keys: (route_name, display_name, env_var).
+_PROVIDER_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("deepseek-official", "DeepSeek", "DEEPSEEK_API_KEY"),
+    ("anthropic", "Anthropic", "ANTHROPIC_API_KEY"),
+    ("openai", "OpenAI", "OPENAI_API_KEY"),
+    ("google", "Google", "GOOGLE_API_KEY"),
+    ("openrouter", "OpenRouter", "OPENROUTER_API_KEY"),
+    ("fireworks", "Fireworks", "FIREWORKS_API_KEY"),
+    ("together", "Together", "TOGETHER_API_KEY"),
+)
+
+PROVIDER_KEY_BY_ROUTE: dict[str, str] = {r: e for r, _, e in _PROVIDER_KEYS}
+PROVIDER_KEY_BY_DISPLAY: dict[str, str] = {d: e for _, d, e in _PROVIDER_KEYS}
+
+
 def credential_source(home: str | Path | None = None,
                       workdir: str | Path | None = None) -> dict[str, Any]:
     """Where a nested model command finds its credential, naming sources only.
@@ -1529,7 +1546,8 @@ class DshModelClient:
             call = run_confine.apply(confined, route=self.route(), runtime_root=self._runtime_root,
                                      workdir=run_dir, cwd=cwd,
                                      confine=bool(confine or seal is not None), env=env,
-                                     sealed=seal is not None)
+                                     sealed=seal is not None,
+                                     dsh_home=self._dsh_home)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
         else:
