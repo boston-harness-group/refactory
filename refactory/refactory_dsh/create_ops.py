@@ -2449,6 +2449,30 @@ def install_conflict(ctx: Any, project: Path, kept: str) -> None:
         )
 
 
+def _staging_lock(shared: Path):
+    """A file lock that serialises the conflict-check-to-swap window (#908).
+
+    Returns a context manager.  The lock file sits next to the shared package
+    directory so two installs of the same package name never overlap.
+    """
+    import contextlib
+    import fcntl
+
+    lock_path = shared.parent / f".{shared.name}.install.lock"
+
+    @contextlib.contextmanager
+    def _lock():
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+    return _lock()
+
+
 def swap_in(source: Path, shared: Path) -> None:
     """Put a copy of ``source`` at ``shared`` atomically: copy it to a sibling temporary
     directory, rename the old package aside, rename the new one in, then delete the old.
@@ -2492,11 +2516,18 @@ def _origin_run_id(shared: Path) -> str:
     return ""
 
 
+_fallback_run_ids: dict[str, str] = {}
+
+
 def _invocation_run_id(workdir: Path) -> str:
-    """The run's invocation id, or the workdir basename as fallback.
+    """The run's invocation id, or a per-process random id as fallback.
 
     Uses the same source as ``repo_change._run_id``: the ``invocation.json``
     file the spine writes into the run directory before the first node runs.
+
+    When no invocation file exists (console create/edit verbs), a random 12-hex
+    id is generated once per workdir and reused for the lifetime of the process,
+    so two runs of the same package get distinct ids (#907).
     """
     from refactory_dsh import worktree as _wt
     inv_path = Path(workdir) / _wt.INVOCATION
@@ -2508,7 +2539,11 @@ def _invocation_run_id(workdir: Path) -> str:
                 return found[:12]
         except (json.JSONDecodeError, OSError):
             pass
-    return Path(workdir).name
+    key = str(Path(workdir).resolve())
+    if key not in _fallback_run_ids:
+        import secrets
+        _fallback_run_ids[key] = secrets.token_hex(6)
+    return _fallback_run_ids[key]
 
 
 def _dir_hash(root: Path) -> str:

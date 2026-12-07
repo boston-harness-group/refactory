@@ -1835,6 +1835,11 @@ def _read_cache(run: Path, key: str) -> BaseCheckResult | None:
     return None
 
 
+def _is_signal_exit(exit_code: int) -> bool:
+    """Whether ``exit_code`` is a shell-wrapped signal (128+N, N > 0)."""
+    return 129 <= exit_code <= 255
+
+
 def _write_cache(run: Path, key: str, result: BaseCheckResult,
                  *, base_clean: bool = True) -> None:
     # Never cache a crash result — R2: later checks get a fresh attempt.
@@ -1842,6 +1847,8 @@ def _write_cache(run: Path, key: str, result: BaseCheckResult,
     # and the next attempt do not re-prepare the base (v5 correction 2).
     if getattr(result, '_crashed', False):
         return  # pragma: no cover — guarded by run_base_check
+    if _is_signal_exit(result.exit_code):
+        return
     if not base_clean:
         target_guard.warn("skipping base-check cache write (base was dirty)")
         return

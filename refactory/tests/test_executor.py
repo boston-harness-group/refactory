@@ -1981,3 +1981,90 @@ def test_resume_mid_pass_continues_in_same_pass_directory(tmp_path):
     assert (b_pass / ".done").exists(), "item 'b' should have .done after resume"
     c_pass = passes_dir / "c_2"
     assert (c_pass / ".done").exists(), "item 'c' should have .done after resume"
+
+
+# ── optional node failure visibility (#925) ───────────────────────────────────
+
+def test_a_failed_optional_node_emits_a_missing_event(tmp_path):
+    """A failed optional node must emit a live event with state='missing' (#925).
+
+    Without the fix, only node_started and node_failed are emitted; there is
+    no event that records the node was handled as optional and went missing.
+    """
+    graph = nn.Graph()
+    graph.add(nn.Node("fork", "fork",
+                      targets=("failing", "ok"),
+                      optional_targets=("failing",)))
+    graph.add(nn.Node("failing", "op",
+                      call="loop_ops:stdout_then_raise",
+                      produces=("never",)))
+    graph.add(nn.Node("ok", "op",
+                      call="loop_ops:write_number",
+                      writes=("number.json",), produces=("value",),
+                      knobs=("step",)))
+    graph.add(nn.Node("join", "join", sources=("ok",)))
+    graph.connect("fork", "join")
+    graph.connect("failing", "join")
+    graph.connect("ok", "join")
+    graph.add(nn.Node("done", "op",
+                      call="loop_ops:write_best",
+                      writes=("best.json",), produces=("best",)))
+    graph.connect("join", "done")
+
+    result = nn.execute(graph, tmp_path, knobs={"step": 1})
+    assert result.exit_ok, result.error
+
+    events_path = tmp_path / ".refactory" / "events.jsonl"
+    events = ([json.loads(line) for line in events_path.read_text().splitlines()]
+              if events_path.exists() else [])
+    missing_events = [e for e in events
+                      if e.get("node_id") == "failing" and e.get("state") == "missing"]
+    assert missing_events, (
+        "a failed optional node must emit a live event with state='missing'; "
+        f"got events: {[e.get('kind') for e in events if e.get('node_id') == 'failing']}"
+    )
+
+    missing_file = tmp_path / "reviews" / "failing-missing.txt"
+    assert missing_file.exists(), "the missing-output marker file must exist"
+
+
+def test_a_failed_optional_op_on_the_spine_prints_the_missing_marker(tmp_path):
+    """The spine runtime must print OPTIONAL_MISSING_MARKER to stderr for a
+    failed optional op, so the spine records the node as failed (#925)."""
+    import subprocess
+    import sys
+
+    from refactory_dsh import lowering, run, workers
+    from refactory_dsh.model import DshModelClient
+
+    graph = nn.Graph()
+    graph.add(nn.Node("failing", "op",
+                      call="loop_ops:stdout_then_raise",
+                      produces=("never",)))
+    state = {"graph": graph.to_state(), "knobs": {}}
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    lowering.write_declarations(state, workdir)
+    decl_path = workdir / lowering.DECLARATIONS
+    decls = json.loads(decl_path.read_text())
+    decls["failing"]["optional"] = True
+    decl_path.write_text(json.dumps(decls))
+
+    env = {**{k: v for k, v in __import__("os").environ.items()
+              if k != "REFACTORY_WORKER_CONTEXT"},
+           "REFACTORY_WORKDIR": str(workdir),
+           run.NODE_ENV: json.dumps({
+               "id": "failing", "type": "FnNode",
+               "reads": [], "writes": [],
+           })}
+    done = subprocess.run(
+        [sys.executable, "-m", "refactory_dsh.run",
+         "loop_ops:stdout_then_raise"],
+        cwd=str(workdir), env=env,
+        capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, f"optional op should exit 0: {done.stderr}"
+    assert run.OPTIONAL_MISSING_MARKER in done.stderr, (
+        f"spine must print OPTIONAL_MISSING_MARKER; got stderr: {done.stderr!r}"
+    )
+    missing_file = workdir / "reviews" / "failing-missing.txt"
+    assert missing_file.exists(), "the missing-output marker file must exist"

@@ -15,6 +15,7 @@ from refactory_dsh.base_check import (
     CACHE_FILE,
     BaseCheckResult,
     _read_cache,
+    _write_cache,
 )
 
 
@@ -314,3 +315,32 @@ def test_base_unavailable_all_failures_listed(tmp_path):
     assert not filtered.new_failures
     # Failures are listed in the detail for the builder to see
     assert test_a in (filtered.new_failure_detail or "")
+
+
+# ── signal exit caching (#924) ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("exit_code", [137, 143, 134, 135, 139, 129, 130])
+def test_signal_exit_is_not_cached(cache_dir, exit_code):
+    """A result with a signal exit code (128+N) must not be cached (#924).
+
+    Exit 137 (SIGKILL, usually OOM) is the most common case; 143 (SIGTERM)
+    and others are equally non-deterministic.
+    """
+    result = BaseCheckResult(
+        ok=False, failures={"tests/test_a.py::test_x"},
+        output="killed", exit_code=exit_code,
+    )
+    _write_cache(cache_dir, "test-key", result)
+    assert not (cache_dir / CACHE_FILE).exists(), (
+        f"exit {exit_code} is a signal exit (128+{exit_code - 128}) and must not be cached"
+    )
+
+
+def test_normal_failure_exit_is_still_cached(cache_dir):
+    """A normal failure (exit 1) is still cached after the signal-exit fix."""
+    result = BaseCheckResult(
+        ok=False, failures={"tests/test_a.py::test_x"},
+        output="FAILED tests/test_a.py::test_x", exit_code=1,
+    )
+    _write_cache(cache_dir, "test-key", result)
+    assert (cache_dir / CACHE_FILE).exists(), "exit 1 is not a signal and should be cached"
