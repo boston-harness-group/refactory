@@ -469,8 +469,8 @@ def _provider_error(error: str) -> str | None:
         "permission_error", "invalid_grant", "invalid_client",
         "forbidden", "not logged in",
     )):
-        fix = f"set {key_var} to a valid key" if key_var else "check that the key is valid"
-        return f"the {provider} key was refused. " + fix.capitalize()
+        fix = f"Set {key_var} to a valid key" if key_var else "Check that the key is valid"
+        return f"the {provider} key was refused. " + fix
     # ── rate limit ──
     if "rate limit" in lowered or "rate_limit" in lowered or re.search(r'(?<!\d)429(?!\d)', lowered):
         return (f"the {provider} API is rate-limiting this account. "
