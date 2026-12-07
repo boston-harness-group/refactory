@@ -10,6 +10,7 @@ from typing import Any
 from refactory_dsh.workers import ROUTE_FIELDS as _ALL_ROUTE_FIELDS, resolve_route, validate_route
 
 FILENAME = "refactory.workers.json"
+SCHEMA_VERSION = 1
 ROUTE_FIELDS = tuple(sorted(_ALL_ROUTE_FIELDS))
 
 #: Environment variables that override route fields; model.py uses these too.
@@ -109,7 +110,7 @@ def validate_code_graph(section: Any, *, origin: str = FILENAME) -> dict[str, An
 def validate(settings: dict[str, Any]) -> None:
     """Validate partial defaults and each override without dispatching a worker."""
     # The code graph's settings share the project file but are not routing (`code_graph`).
-    unknown = set(settings) - set(FIELDS) - {"code_graph"}
+    unknown = set(settings) - set(FIELDS) - {"code_graph", "schema_version"}
     if unknown:
         raise ValueError(f"{FILENAME}: unknown routing fields {sorted(unknown)}; credentials belong in native stores")
     base = validate_route({key: settings[key] for key in ROUTE_FIELDS if key in settings})
@@ -171,6 +172,9 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                 settings = json.loads(raw)
                 if not isinstance(settings, dict):
                     raise ValueError("expected a JSON object")
+                from refactory_dsh.format_version import check_schema_version
+                check_schema_version(settings, current=SCHEMA_VERSION,
+                                     origin=str(path))
                 # Stripped first: a value an untrusted file may not set at all, valid or
                 # not, is left out rather than failing every command run from the folder.
                 if _found_not_trusted(project):

@@ -59,6 +59,8 @@ from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVE
 import hashlib
 import subprocess
 
+RUN_RECORD_SCHEMA_VERSION = 1
+
 
 def _refactory_version() -> str:
     """The installed refactory distribution's version, or "unknown"."""
@@ -620,6 +622,7 @@ class _ReportMixin:
         except (OSError, json.JSONDecodeError):
             pass
         return {
+            "schema_version": RUN_RECORD_SCHEMA_VERSION,
             "git": _git_identity(self.project),
             "refactory_version": _refactory_version(),
             "profile_schema_version": profile.get("schema_version"),
