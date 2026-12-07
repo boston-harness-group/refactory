@@ -288,7 +288,7 @@ def test_emit_writes_its_file_blocks_into_emit_txt():
     prompt = node.prompt_template
     assert node.workspace == {"kind": "clone", "of": "attempt", "collect": "diff"}
     assert "Your workspace is a prepared clone of the last attempt" in prompt
-    assert "run `refactory-package-check`" in prompt
+    assert "run `refactory-self-check`" in prompt
     for gone in ("Write every file into emit.txt", "Do not create the files themselves",
                  "Answer with file blocks"):
         assert gone not in prompt

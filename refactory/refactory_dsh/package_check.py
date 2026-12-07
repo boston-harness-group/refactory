@@ -52,12 +52,13 @@ builder. What no repair can fix is raised, as the smoke gate raises it: `BuildLo
 for an input that cannot be copied, a repeated write into it or a smoke that did not
 finish, and the unrepairable stop's `ValueError` for a model that cannot be reached.
 
-The builder runs the structural part itself before it hands over: ``refactory-package-check``
-(`COMMAND`) is put on its clone's PATH (`install`, called by `clones.prepare`) and checks
-the clone's working tree the same way, in seconds. The run then runs the whole check on
-each attempt as its self-check, before any review (`design_ops._package_self_check`), so a
-mode that fails on the brief's samples or on one of its adversarial cases goes back to the
-builder as a fix-up.
+The builder runs ``refactory-self-check`` before it stops: the full package check on one
+sample (structure, smoke, empty input, adversarial cases) in a sandbox, the same code path
+as the post-stop check. ``refactory-package-check`` (`COMMAND`) is also on its clone's PATH
+(`install`, called by `clones.prepare`) for the structural part alone. The run then runs
+the whole check on each attempt as its self-check, before any review
+(`design_ops._package_self_check`), so a mode that fails on the brief's samples or on one
+of its adversarial cases goes back to the builder as a fix-up.
 """
 
 from __future__ import annotations

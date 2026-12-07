@@ -1005,14 +1005,52 @@ def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch
     assert "is not a git repository" in verdict.reason
     assert ctx.facts["self_check_fixup_count"] == 1 and "attempts_used" not in ctx.facts
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
-    assert verdict.reason.startswith("self-check fix-up 2 of 2: the package check found "
+    assert verdict.reason.startswith("self-check fix-up 1 of 2: the package check found "
                                      "problems in its structure")
+    assert ctx.facts["self_check_fixup_count"] == 1, "structure fixup must not increment the counter"
     assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3") == "proceed"
     assert labels == ["a1.self", "a2.self", "a3.self"]
     entries = design_ops._self_checks(ctx)
     assert [(e["outcome"], e["stage"]) for e in entries] == [
         ("fixup", "smoke"), ("fixup", "structure"), ("pass", "pass")]
     assert entries[-1]["selection"] == [package_check.COMMAND]
+
+
+def test_structure_fixup_is_exempt_from_per_attempt_budget(tmp_path, monkeypatch):
+    """When smoke and adversarial fixups exhaust the per-attempt budget, a structure
+    failure still gets a free fixup instead of spending the attempt: structure failures
+    are instant regressions the builder introduced during a prior fixup."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    outcomes = [
+        (False, "dsh run failed (exit 1): ValueError: feedback key 'brief'", "smoke"),
+        (False, "case 'check_crashes_on_import' (100s): the mode finished", "adversarial"),
+        (False, package_check.problems_text(["adversarial_samples.json: case changed"]), "structure"),
+        (True, "the package check passed", "pass"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "reloop" and ctx.facts["self_check_fixup_count"] == 1
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop" and ctx.facts["self_check_fixup_count"] == 2
+    v3 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3")
+    assert v3 == "reloop", "structure failure must get a free fixup, not spend the attempt"
+    assert ctx.facts["self_check_fixup_count"] == 2, "structure fixup must not increment the counter"
+    v4 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a4")
+    assert v4 == "proceed"
+    entries = design_ops._self_checks(ctx)
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup", "smoke"), ("fixup", "adversarial"), ("fixup", "structure"), ("pass", "pass")]
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):

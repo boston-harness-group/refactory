@@ -2967,9 +2967,11 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
     entry = {**entry, "failing_ids": failing, "inherited_filtered": inherited, "base": base,
              **({"unparsed": unparsed} if unparsed else {}),
              **({"not_built": _not_built_lines(not_built)} if not_built else {})}
+    is_structure = entry.get("stage") == "structure"
     if failing or unparsed or not_built:
-        if used < allowed and run_used < run_cap:
-            return _self_check_fixup(ctx, prepass, entry, used + 1, allowed, run_used + 1, base,
+        if (used < allowed or is_structure) and run_used < run_cap:
+            number = used if is_structure else used + 1
+            return _self_check_fixup(ctx, prepass, entry, number, allowed, run_used + 1, base,
                                      not_built=not_built, unparsed=unparsed)
         why = (f"{used} of {allowed} fix-ups used on this attempt" if used >= allowed
                else f"{run_used} of {run_cap} fix-ups used on this run")

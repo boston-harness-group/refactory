@@ -62,7 +62,11 @@ def refill(workdir: Path, keys: Iterable[str], values: dict[str, Any]) -> tuple[
             updated[key] = initial[key]
             refilled.append(key)
             continue
-        # 3. Refuse
+        # 3. Skip keys the platform does not manage (no gate file mapping):
+        #    a built mode may declare a feedback_key the refill has no path for.
+        if key not in _GATE_FILES:
+            continue
+        # 4. Refuse: a platform-managed key whose gate file is missing.
         raise ValueError(
             f"feedback key {key!r} is unfilled and cannot be re-derived: no gate file "
             f"and no initial record exist. This typically happens when a redo clears "

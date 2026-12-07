@@ -85,7 +85,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The builder worked in a clone of the run's own scratch repository.
     builder_index = model.prompts.index(_builder_prompts(model)[0])
     assert model.cwds[builder_index] is not None
-    assert "refactory-package-check" in _builder_prompts(model)[0]
+    assert "refactory-self-check" in _builder_prompts(model)[0]
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
     assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]

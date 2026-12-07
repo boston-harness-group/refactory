@@ -486,8 +486,9 @@ PLAN_PROMPT = (
 
 #: What every package builder runs before it stops (`package_check.COMMAND`).
 _PACKAGE_STRUCTURE_CHECK = (
-    "Before you stop, run `refactory-package-check` and fix what it reports: it checks "
-    "the package's files, README, graph and contracts without running it. "
+    "Before you stop, run `refactory-self-check` and fix what it reports: it checks "
+    "the package's files, README, graph and contracts, then runs the mode on one sample "
+    "in a sandbox (the same code path as the post-stop check). "
 )
 _SAMPLES_AS_GIVEN = (
     "So write it to take the brief's samples as they are, in the form the brief gives "
@@ -503,8 +504,7 @@ _SAMPLES_AS_GIVEN = (
 #: (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "It also runs the mode on one sample in a sandbox. "
-    "After you stop, the run runs the mode on all samples (on "
+    + "After you stop, the run runs the mode on all samples (on "
     "copies, with a model), with its input empty, on its adversarial cases and with its "
     "input scripts swapped for a probe, all at once, before any review: a mode that fails "
     "there, reports success on one of its cases, runs a script on the person's folder or "
@@ -512,6 +512,19 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
+#: The fast builder's: ``refactory-self-check`` runs the static check, import probe, then
+#: one sample in a sandbox before the builder stops; the focused check
+#: (`fast_ops.focused_check`, the whole `package_check.check`) then runs all samples, the
+#: empty input and the adversarial cases at once, before its focused QA.
+PACKAGE_SELF_CHECK_FAST = (
+    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
+    + "After you stop, the focused check runs the mode on all samples "
+    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
+    "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
+    "reports success on one of its cases, runs a script on the person's folder or whose "
+    "agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    + "Never run the mode on the person's input itself.\n"
+)
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
 GRAPH_OP_GUIDANCE = (

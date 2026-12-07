@@ -217,7 +217,7 @@ def test_a_create_run_builds_once_checks_reviews_and_installs(worlds, runtime):
         assert nodes.count(reviewer) == 1, (reviewer, nodes)
     # The builder worked in its workspace, a clone of the run's scratch repository.
     emit = next(call for call in world.calls() if call["node"] == "emit")
-    assert "refactory-package-check" in emit["prompt"]
+    assert "refactory-self-check" in emit["prompt"]
     assert (world.run / "package-repo" / ".git").is_dir()
     # The package check ran beside the reviews, and the reviewed package is installed.
     assert json.loads((world.run / "smoke.json").read_text())["status"] == "pass"
