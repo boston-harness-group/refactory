@@ -482,9 +482,14 @@ class Task(_BaseTask):
             if n > 0:
                 first = dataset[0]
                 visible = set(dataset.inputs) | {"id"}
-                self.grader_fields = tuple(
-                    k for k in first if k not in visible
-                )
+                hidden = [k for k in first if k not in visible]
+                # instances() auto-fills label/label_text from the answer field;
+                # include them now so grader_fields is complete before instances().
+                if dataset.answer and dataset.answer in first and "label" not in first:
+                    for derived in ("label", "label_text"):
+                        if derived not in visible and derived not in hidden:
+                            hidden.append(derived)
+                self.grader_fields = tuple(hidden)
 
     def instances(
         self, *, part: str | None = None, seed: int | None = None,
