@@ -352,6 +352,9 @@ class Optimizer:
     #: with ``E-too-many-edits``.
     max_edits: int = MAX_EDITS_PER_PROPOSAL
 
+    #: Which edit route this run uses (`loop.edit_route.EditRoute`). The loop sets it.
+    edit_route: Any = None
+
     #: Whether an edit may add a code node (`refactory_dsh.snippet`); one that does
     #: otherwise is refused with ``E-code-nodes``. The loop sets it from
     #: ``allow_code_nodes``.
@@ -741,7 +744,8 @@ class Optimizer:
                 check_hints=False, dry_run_code=False))
         refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state,
                                    parent_source=parent.source, parent_class_name=parent.class_name,
-                                   parent_package=parent.package)
+                                   parent_package=parent.package,
+                                   edit_route=self.edit_route)
         if refusal:
             return refusal
         frozen = set(frozen or ())
@@ -790,46 +794,37 @@ class Optimizer:
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
             before_source = source
-            # The operator plans on the candidate's code (`code_edits.simulate_with_code`),
-            # never by editing graph data.
-            from refactory_dsh.code_edits import simulate_with_code
-
-            try:
-                with simulate_with_code(source, parent.class_name, package=parent.package,
-                                        knob_values=run_inputs or None):
-                    reason = nn_edits.precheck(edit, state)
-            except ValueError as exc:  # a plan the code cannot take (EditError, AnchorError,
-                # GraphError) is refused; any other exception is an operator bug and raises
-                reason = str(exc) or type(exc).__name__
+            route = self.edit_route
+            if route is None:
+                from refactory_dsh.loop.edit_route import EditRoute
+                route = EditRoute("code")
+            reason = route.precheck_edit(edit, state, source, parent.class_name,
+                                         parent.package, knob_values=run_inputs or None)
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
-                if source:
-                    before_inputs = run_inputs
-                    state, source, reports, run_inputs = _apply_via_code(
-                        edit, state, source, parent.class_name, parent.package,
-                        knob_values=run_inputs or None,
+                if route.is_code and not source:
+                    refused = route.refuse_no_source(index, steps)
+                    if refused:
+                        return refused
+                before_inputs = run_inputs
+                state, source, reports, run_inputs = route.apply_edit(
+                    edit, state, source, parent.class_name, parent.package,
+                    knob_values=run_inputs or None,
+                    source_file=parent.source_file)
+                defaulted = (core_ops.default_item_inputs(edit, before_step, state)
+                             if getattr(self, "new_step_tools", True) else None)
+                if defaulted is not None:
+                    first_reports = reports
+                    edit, reports = defaulted, []
+                    state, source, reports, run_inputs = route.apply_edit(
+                        edit, before_step, before_source,
+                        parent.class_name, parent.package,
+                        knob_values=before_inputs or None,
                         source_file=parent.source_file)
-                    defaulted = (core_ops.default_item_inputs(edit, before_step, state)
-                                 if getattr(self, "new_step_tools", True) else None)
-                    if defaulted is not None:
-                        first_reports = reports
-                        edit, reports = defaulted, []
-                        state, source, reports, run_inputs = _apply_via_code(
-                            edit, before_step, before_source,
-                            parent.class_name, parent.package,
-                            knob_values=before_inputs or None,
-                            source_file=parent.source_file)
-                        reports = first_reports + reports
-                else:
-                    # The harness's code is its only source of truth: an edit is a code
-                    # patch, never a change to graph data. A candidate without code has
-                    # nothing to patch.
-                    return [_at("E-code-source: this candidate carries no source code, so "
-                                "the edit has nothing to patch (edits change the harness's "
-                                "code, never its graph)", index, steps)]
+                    reports = first_reports + reports
             except nn_edits.EditError as exc:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"{exc.code}: {exc}", cause, steps)]
@@ -862,7 +857,8 @@ class Optimizer:
         # A bundle that changes nothing at all is refused below as one no-op.
         dead = (_dead_edit(applied, parent.state, state, source=parent.source,
                           class_name=parent.class_name, package=parent.package,
-                          knob_values=parent.run_inputs or None)
+                          knob_values=parent.run_inputs or None,
+                          edit_route=self.edit_route)
                 if candidate_id(state) != parent.id else None)
         if dead is not None:
             return [_at(f"E-noop: {applied[dead].get('op')} has no effect on the result: the "
@@ -874,7 +870,8 @@ class Optimizer:
         # would be refused). Then it is not made, and the validator says why (V15).
         wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
             parent.state, state, source=source, class_name=parent.class_name,
-            package=parent.package, knob_values=run_inputs or None)
+            package=parent.package, knob_values=run_inputs or None,
+            edit_route=self.edit_route)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
             if wired_source:

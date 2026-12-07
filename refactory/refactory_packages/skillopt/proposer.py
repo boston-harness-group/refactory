@@ -151,6 +151,7 @@ class SkillOptProposer:
         self.rollout_order = rollout_order
         self.patch_order = patch_order
         self.trace: TraceRecorder | None = None
+        self.edit_route: Any = None
         self.env: SkillOptEnv = SkillOptEnv()
         # State carried across epochs.
         self.meta_skill: str = ""
@@ -243,8 +244,7 @@ class SkillOptProposer:
         """
         if not self.multi:
             return [(self.knob, list(range(len(ranked))))], []
-        if not parent.source:
-            # No code to patch, so no edit can apply (``attempt_patch`` refuses the step).
+        if not parent.source and not (self.edit_route is not None and self.edit_route.is_graph):
             return [], [_refusal(index, _op_to_kind(edit) if isinstance(edit, dict) else edit,
                                  CODE_SOURCE) for index, edit in enumerate(ranked)]
         state, source, run_inputs = parent.state, parent.source, dict(parent.run_inputs or {})
@@ -262,7 +262,7 @@ class SkillOptProposer:
             try:
                 state, source, run_inputs, _ = _on_code(
                     self.patch([edit], parent, "", knob=name).edit, parent,
-                    state, source, run_inputs)
+                    state, source, run_inputs, edit_route=self.edit_route)
             except nn_edits.EditError:
                 # ``Run.attempt`` refuses that knob's patch the same way.
                 pass
@@ -288,8 +288,7 @@ class SkillOptProposer:
         Seam: a structural edit (typed blocks) would be attempted here, after the
         text patches and at most one per round (:meth:`structural_proposal`).
         """
-        if not parent.source:
-            # An edit is a patch to the harness's code; refused as ``Run.attempt`` does.
+        if not parent.source and not (self.edit_route is not None and self.edit_route.is_graph):
             return [f"{CODE_SOURCE}: {CODE_SOURCE_MESSAGE}"], None
         if not self.multi:
             proposal = self.patch(ranked, parent, rationale)
@@ -299,7 +298,7 @@ class SkillOptProposer:
                     return outcome, None
                 try:
                     reports = _on_code(proposal.edit, parent, parent.state, parent.source,
-                                       parent.run_inputs)[3]
+                                       parent.run_inputs, edit_route=self.edit_route)[3]
                 except nn_edits.EditError:
                     reports = []
                 return outcome, reports[0] if reports else None
@@ -324,7 +323,8 @@ class SkillOptProposer:
             knob_reports: list[dict[str, Any]] = []
             try:
                 after, _, _, knob_reports = _on_code(proposal.edit, current, current.state,
-                                                     current.source, current.run_inputs)
+                                                     current.source, current.run_inputs,
+                                                     edit_route=self.edit_route)
             except nn_edits.EditError:
                 after = None  # ``run.attempt`` below refuses it and says why
             rows = knob_reports[0]["outcomes"] if knob_reports else []
@@ -341,7 +341,7 @@ class SkillOptProposer:
                 # A knob's patch that reaches a state the search holds continues
                 # from that candidate; if no later knob changes it, the step's
                 # result is a duplicate, refused below as with one knob.
-                duplicate = _held_duplicate(run, outcome, proposal, current)
+                duplicate = _held_duplicate(run, outcome, proposal, current, edit_route=self.edit_route)
                 if duplicate is None:
                     return outcome, None
                 duplicate_reasons, outcome = outcome, duplicate
@@ -981,14 +981,14 @@ def only_noop(reasons: list[str]) -> bool:
 
 
 def _held_duplicate(run: Any, reasons: list[str], proposal: Proposal,
-                    parent: Candidate) -> Candidate | None:
+                    parent: Candidate, edit_route: Any = None) -> Candidate | None:
     """The candidate the search already holds when one knob's patch, part of a
     multi-knob step, reaches an existing state (``E-duplicate``); else ``None``."""
     if not all(str(reason).startswith("E-duplicate") for reason in reasons):
         return None
     try:
         state = _on_code(proposal.edit, parent, parent.state, parent.source,
-                         parent.run_inputs)[0]
+                         parent.run_inputs, edit_route=edit_route)[0]
     except nn_edits.EditError:
         return None
     return run.candidate(candidate_id(state))
@@ -997,14 +997,19 @@ def _held_duplicate(run: Any, reasons: list[str], proposal: Proposal,
 def _on_code(
     edit: dict[str, Any], candidate: Candidate, state: dict[str, Any], source: str,
     run_inputs: dict[str, Any] | None,
+    edit_route: Any = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any], list[dict[str, Any]]]:
     """``edit`` applied as a patch to ``source`` (``candidate``'s code, or that code
     after earlier edits, building ``state`` with ``run_inputs``), exactly as
     ``Run.attempt`` applies it: ``(state, source, run_inputs, edit reports)`` after it.
 
     Raises ``nn_edits.EditError`` when the patch is refused, and ``E-code-source`` when
-    there is no code: the proposer plans on the code, never by editing graph data.
+    there is no code on the code route. On the graph route, applies via nn_edits.
     """
+    if edit_route is not None and edit_route.is_graph:
+        reports: list[dict[str, Any]] = []
+        state = nn_edits.apply(edit, state, edit_reports=reports)
+        return state, source, dict(run_inputs or {}), reports
     if not source:
         raise nn_edits.EditError(CODE_SOURCE_MESSAGE, code=CODE_SOURCE)
     state, source, reports, run_inputs = _apply_via_code(

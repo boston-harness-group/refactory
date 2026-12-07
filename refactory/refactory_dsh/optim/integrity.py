@@ -1062,25 +1062,32 @@ def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
              source: str = "", class_name: str = "",
              package: str = "",
              knob_values: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """What the parent's CODE builds with ``edits`` applied as code patches; ``None``
-    when one is refused or there is no code to patch.
+    """``parent_state`` with ``edits`` applied; ``None`` when one fails.
 
-    The parent's code is the source of truth: a state is never derived by editing
-    graph data, nor by turning graph data back into code."""
-    from refactory_dsh.code_edits import Refusal, apply_code_op
-
-    if parent_state is None or not source or not class_name:
+    Uses the code path when the parent carries source code, the graph path otherwise
+    (a graph-route run's candidates carry no code)."""
+    if parent_state is None:
         return None
-    state: Any = parent_state
-    src = source
+    if source and class_name:
+        from refactory_dsh.code_edits import Refusal, apply_code_op
+        state: Any = parent_state
+        src = source
+        try:
+            for edit in edits:
+                r = apply_code_op(src, class_name, edit, package=package,
+                                  knob_values=knob_values)
+                if isinstance(r, Refusal):
+                    return None
+                state, src = r.state, r.source
+        except Exception:  # noqa: BLE001 - an edit the code cannot take leaves no state
+            return None
+        return dict(state)
+    from refactory_dsh.nn import edits as nn_edits
+    state = parent_state
     try:
         for edit in edits:
-            r = apply_code_op(src, class_name, edit, package=package,
-                              knob_values=knob_values)
-            if isinstance(r, Refusal):
-                return None
-            state, src = r.state, r.source
-    except Exception:  # noqa: BLE001 - an edit the code cannot take leaves no state
+            state = nn_edits.apply(edit, state)
+    except Exception:  # noqa: BLE001
         return None
     return dict(state)
 

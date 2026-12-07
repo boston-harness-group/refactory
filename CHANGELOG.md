@@ -8,6 +8,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **`refactory ceo` is now `refactory run`.** The command that starts a run of any mode is `refactory run`. `refactory ceo` still works as a hidden alias and prints one line (`\`refactory ceo\` is now \`refactory run\``). Help, docs, tutorials, endings, and generated references all say `run`. Internal names (`--channel ceo`, the CEO session, the `ceo` preset, module names) are unchanged.
 
 ### Added
+- **Edit route setting (`LoopConfig.edit_route`).** A run chooses `"code"` (default, patches `mode.py` source) or `"graph"` (edits graph state via `nn_edits.apply`). Both routes keep every check. The route is recorded in `config.json`, the journal and the report; a resume that asks for a different route is refused. Routing logic lives in one module (`loop/edit_route.py`).
 - **Per-package SECRETS opt-in.** A package declares `SECRETS = ("SLACK_TOKEN",)` beside `PACKAGE` in its `__init__.py` to receive specific API keys at run time. At run start the driver reads the matching values from the launching environment; only that package's ops and agent shells receive them, and they are never written to any run file. `secrets.mask(text)` replaces granted values with `***<NAME>***` at every persistent sink, and a backstop sweep at run end redacts any that slipped through. The outer loop refuses to run a package with SECRETS (proposer-written code must not hold live keys). `Unreachable` outcome for dummy-mode self-checks. See [SECRETS](refactory/docs/concepts.md#secrets).
 
 ### New

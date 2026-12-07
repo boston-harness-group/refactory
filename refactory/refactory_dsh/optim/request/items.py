@@ -30,11 +30,15 @@ TRAJECTORY_INPUT_KEYS = ("question", "problem", "task_description", "instruction
 
 
 #: The code of the candidate a request is written for, as ``(source, class_name, package,
-#: run_inputs)``: an example edit is tried as a patch of that code (an attempt takes it so),
-#: never on graph data. Set while a request renders (``ProposalContext.render``); ``None``
-#: when the candidate has no code, and then no example is tried or shown.
+#: run_inputs)``: an example edit is tried as a patch of that code (an attempt takes it so).
+#: Set while a request renders (``ProposalContext.render``); ``None`` when the candidate
+#: has no code (a graph-route run), and then examples are tried via nn_edits.apply.
 EXAMPLE_CODE: "contextvars.ContextVar[tuple[str, str, str, dict[str, Any]] | None]" = \
     contextvars.ContextVar("EXAMPLE_CODE", default=None)
+
+#: The edit route of the run whose request is being rendered.  ``None`` defaults to code.
+EXAMPLE_ROUTE: "contextvars.ContextVar[Any]" = \
+    contextvars.ContextVar("EXAMPLE_ROUTE", default=None)
 
 
 def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
@@ -48,26 +52,34 @@ def _completed(state: Mapping[str, Any], bundle: list[dict[str, Any]]
     knobs' values (which say what a prompt takes) returns it as it is."""
     from refactory_dsh.nn import core_ops
 
-    from refactory_dsh.code_edits import Refusal, example_apply
-
     bundle = [dict(edit) for edit in bundle]
     if not state.get("knobs"):
         return bundle
+    route = EXAMPLE_ROUTE.get()
+    use_graph = route is not None and route.is_graph
     code = EXAMPLE_CODE.get()
-    if code is None:
-        # No candidate code to patch: the example is not tried, so not shown.
+    if code is None and not use_graph:
         return None
-    src, cls_name, pkg, run_inputs = code
+    src = cls_name = pkg = ""
+    run_inputs: dict[str, Any] = {}
+    if code is not None:
+        src, cls_name, pkg, run_inputs = code
     for _ in range(2 * len(bundle) + 2):
         states, current = [], dict(state)
         cur_src = src
         try:
             for edit in bundle:
-                r = example_apply(cur_src, cls_name, edit, package=pkg,
-                                  knob_values=run_inputs or None)
-                if isinstance(r, Refusal):
-                    raise nn_edits.EditError(r.message, code=r.code)
-                current, cur_src = r.state, r.source
+                if use_graph:
+                    from refactory_dsh.nn.core_ops import on_graph_data
+                    with on_graph_data():
+                        current = nn_edits.apply(edit, current)
+                else:
+                    from refactory_dsh.code_edits import Refusal, example_apply
+                    r = example_apply(cur_src, cls_name, edit, package=pkg,
+                                      knob_values=run_inputs or None)
+                    if isinstance(r, Refusal):
+                        raise nn_edits.EditError(r.message, code=r.code)
+                    current, cur_src = r.state, r.source
                 states.append(current)
         except nn_edits.EditError as exc:
             return None if exc.code == "E-precondition" else bundle

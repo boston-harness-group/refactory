@@ -592,21 +592,31 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
                              "frozen": name in frozen}}
              for name, entry in (state.get("knobs") or {}).items()}
     state = {**state, "knobs": knobs}
-    from refactory_dsh.code_edits import Refusal, example_apply
+    from .items import EXAMPLE_CODE, EXAMPLE_ROUTE
 
-    from .items import EXAMPLE_CODE
+    route = EXAMPLE_ROUTE.get()
+    use_graph = route is not None and route.is_graph
     code = EXAMPLE_CODE.get()
-    if code is None:
+    if code is None and not use_graph:
         return "the candidate has no code to patch"
-    src, cls_name, pkg, run_inputs = code
+    src = cls_name = pkg = ""
+    run_inputs: dict[str, Any] = {}
+    if code is not None:
+        src, cls_name, pkg, run_inputs = code
     states, current = [], dict(state)
     try:
         for edit in bundle:
-            r = example_apply(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
-                              knob_values=run_inputs or None)
-            if isinstance(r, Refusal):
-                return r.message
-            current, src = r.state, r.source
+            if use_graph:
+                from refactory_dsh.nn.core_ops import on_graph_data
+                with on_graph_data():
+                    current = nn_edits.apply(edit, current)
+            else:
+                from refactory_dsh.code_edits import Refusal, example_apply
+                r = example_apply(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
+                                  knob_values=run_inputs or None)
+                if isinstance(r, Refusal):
+                    return r.message
+                current, src = r.state, r.source
             states.append(current)
     except Exception as exc:  # noqa: BLE001 - a refused example is said, not shown
         return str(exc)
@@ -682,11 +692,17 @@ _REPLACE_HINT = "replace it with "
 
 def _code_precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | None:
     """``nn.edits.precheck`` with the operator planning on the request's candidate code
-    (``items.EXAMPLE_CODE``), never on graph data; a reason when there is no code."""
+    (or on graph data for a graph-route run); a reason when there is no code and the
+    route is code."""
+    from .items import EXAMPLE_CODE, EXAMPLE_ROUTE
+
+    route = EXAMPLE_ROUTE.get()
+    if route is not None and route.is_graph:
+        from refactory_dsh.nn import edits as _nn_edits
+        from refactory_dsh.nn.core_ops import on_graph_data
+        with on_graph_data():
+            return _nn_edits.precheck(edit, state or {})
     from refactory_dsh.code_edits import example_precheck
-
-    from .items import EXAMPLE_CODE
-
     code = EXAMPLE_CODE.get()
     if code is None:
         return "the candidate has no code to plan on"
