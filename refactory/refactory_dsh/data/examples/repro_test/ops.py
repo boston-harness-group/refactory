@@ -129,7 +129,7 @@ def judge(ctx: Any) -> Any:
         return "proceed"
     fixed = Path(ctx.workdir) / "fixed-copy"
     shutil.rmtree(fixed, ignore_errors=True)
-    shutil.copytree(copy, fixed, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(copy, fixed, ignore=shutil.ignore_patterns(".git", "__pycache__"))
     # A plain folder, not a repository: git must not find the run's enclosing one.
     worktree.git(fixed, "apply", str(Path(ctx.workdir) / "fix.patch"),
                  env={**os.environ, "GIT_CEILING_DIRECTORIES": str(fixed.parent)})

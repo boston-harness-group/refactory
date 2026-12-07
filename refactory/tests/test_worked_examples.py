@@ -112,7 +112,9 @@ def _check_ctx(tmp_path: Path, monkeypatch, name: str) -> nn.RunContext:
     for knob, value in case["samples"].items():
         if value.startswith("fixtures/"):
             copied = person / knob
-            (shutil.copytree if (source / value).is_dir() else shutil.copyfile)(source / value, copied)
+            (shutil.copytree(source / value, copied,
+                             ignore=shutil.ignore_patterns("__pycache__"))
+             if (source / value).is_dir() else shutil.copyfile(source / value, copied))
             value = str(copied)
         samples[knob] = value
     inputs = [knob for knob, value in case["samples"].items() if value.startswith("fixtures/")]
@@ -192,7 +194,8 @@ def installed(tmp_path, project, monkeypatch):
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
 
     def install(name: str) -> dict[str, str]:
-        shutil.copytree(examples.root() / name, project / ".factory" / "packages" / name)
+        shutil.copytree(examples.root() / name, project / ".factory" / "packages" / name,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         return {knob: f"./{value}" if value.startswith("fixtures/") else value
                 for knob, value in CASES[name]["samples"].items()}
     return install
@@ -345,15 +348,20 @@ def _ops(name: str):
     import importlib
     import importlib.util
 
-    package = f"_worked_example_{name}"
-    if package not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            package, examples.root() / name / "__init__.py",
-            submodule_search_locations=[str(examples.root() / name)])
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[package] = module
-        spec.loader.exec_module(module)
-    return importlib.import_module(f"{package}.ops")
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        package = f"_worked_example_{name}"
+        if package not in sys.modules:
+            spec = importlib.util.spec_from_file_location(
+                package, examples.root() / name / "__init__.py",
+                submodule_search_locations=[str(examples.root() / name)])
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[package] = module
+            spec.loader.exec_module(module)
+        return importlib.import_module(f"{package}.ops")
+    finally:
+        sys.dont_write_bytecode = saved
 
 
 def test_a_quote_must_be_a_whole_line_of_a_file_in_the_folder(tmp_path):
@@ -549,3 +557,45 @@ def test_the_builder_prompts_point_at_reference_md_in_one_line():
     # Design mode is not given the examples.
     from refactory_dsh.design import DesignMode
     assert create.REFERENCE_LINE not in DesignMode().graph().nodes["emit"].prompt_template
+
+
+# ── bytecode hygiene ──────────────────────────────────────────────────────────
+
+
+def _pyc_under(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*")
+                  if p.suffix == ".pyc" or p.name == "__pycache__")
+
+
+def test_no_bytecode_after_walker_and_package_check(tmp_path, project, installed, monkeypatch):
+    """Running fix_repro twice — once on the walker, once through package_check — leaves
+    no .pyc or __pycache__ under the example's source fixtures."""
+    source = examples.root() / "fix_repro"
+    before = _pyc_under(source)
+    assert not before, f"stale bytecode before the test: {before}"
+
+    sample = installed("fix_repro")
+    _walk(project, tmp_path / "walker-run", "fix_repro", sample)
+    assert not _pyc_under(source), "walker left bytecode in the source"
+
+    scenario = _fake_model(tmp_path / "model", monkeypatch)
+    _scenario_for(scenario, "fix_repro")
+    ctx = _check_ctx(tmp_path, monkeypatch, "fix_repro")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    assert not _pyc_under(source), "package_check left bytecode in the source"
+
+
+def test_fixture_copy_skips_pycache(tmp_path):
+    """A copytree of a fixture with a stale __pycache__ must leave it out."""
+    src = tmp_path / "src"
+    (src / "tests" / "__pycache__").mkdir(parents=True)
+    (src / "tests" / "test_calc.py").write_text("def test_add(): assert 1 + 1 == 2\n")
+    (src / "tests" / "__pycache__" / "test_calc.cpython-312.pyc").write_bytes(b"stale")
+    (src / "calc.py").write_text("def add(a, b): return a + b\n")
+    dest = tmp_path / "dest"
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    assert (dest / "tests" / "test_calc.py").is_file()
+    assert (dest / "calc.py").is_file()
+    assert not (dest / "tests" / "__pycache__").exists()
+    assert not list(dest.rglob("*.pyc"))

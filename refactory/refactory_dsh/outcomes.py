@@ -723,7 +723,8 @@ def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     if baseline.exists():
         return
     try:
-        shutil.copytree(cwd, str(baseline))
+        shutil.copytree(cwd, str(baseline),
+                        ignore=shutil.ignore_patterns("__pycache__"))
     except OSError:
         pass
 

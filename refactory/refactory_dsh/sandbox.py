@@ -227,6 +227,7 @@ _ALLOWED_ENV = (
     # HOME is overridden to workdir; without PYTHONUSERBASE the subprocess loses
     # user-installed packages that the driver can import (e.g. structlog).
     "PYTHONUSERBASE",
+    "PYTHONDONTWRITEBYTECODE",
 )
 
 

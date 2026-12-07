@@ -2462,7 +2462,8 @@ def swap_in(source: Path, shared: Path) -> None:
     try:
         dest = temp / name
         # Links stay links: the staged package holds only links inside itself.
-        shutil.copytree(source, dest, symlinks=True)
+        shutil.copytree(source, dest, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
         if shared.exists():
             old_aside = shared.with_name(f".{name}-old-{os.getpid()}")
             shared.rename(old_aside)

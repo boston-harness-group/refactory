@@ -493,7 +493,8 @@ def _subject(case: Path, spec: dict[str, Any], workdir: Path, scratch: Path) -> 
     target = scratch / knob
     if target.exists():
         shutil.rmtree(target)
-    shutil.copytree(case / str(relative), target, symlinks=True)
+    shutil.copytree(case / str(relative), target, symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
     patch = platform_cases.find_patch(Path(workdir))
     if patch is not None and patch.read_text(errors="replace").strip():
         try:

@@ -118,7 +118,7 @@ def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
             f"run = outcomes.rerun({invocation!r}, inactivity_s=120)\n"
             "print(json.dumps(run.to_json() if run else None))\n")
     workdir.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     inv_cwd = str(invocation.get("cwd") or "")
     if inv_cwd:
         existing = env.get("PYTHONPATH", "")

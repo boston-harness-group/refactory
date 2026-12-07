@@ -84,7 +84,7 @@ _SKIP_NAMES = frozenset({".factory", ".git"})
 #: What ``copy()`` leaves out. ``.git`` is copied (a mode that takes a repository needs
 #: its history, branches and status) but not hashed: git rewrites its own files (the
 #: index on any ``git status``), and the copy keeps those writes away from the person.
-_COPY_SKIP_NAMES = frozenset({".factory"})
+_COPY_SKIP_NAMES = frozenset({".factory", "__pycache__"})
 
 
 def resolve(
