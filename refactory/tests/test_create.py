@@ -4456,3 +4456,10 @@ def test_test_rules_render_correctly_for_both_targets():
     rendered_other = render(TEST_RULES, other_ctx)
     assert "spine or walker" not in rendered_other
     assert "Run the repo" in rendered_other
+
+
+def test_revision_of_uninstalled_package_says_so():
+    """``--revise`` on a package whose create run never finished gives a plain
+    message instead of the raw ImportError."""
+    with pytest.raises(ValueError, match="is not installed"):
+        create_ops._revision_source("nonexistent_pkg_zz/solve")

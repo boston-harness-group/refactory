@@ -84,6 +84,11 @@ ORIGIN = "origin"
 #: hand, not built by create, and not trusted until someone says so; confined.
 IMPORTED = "imported"  # registry.IMPORTED
 
+#: DSH env vars a confined agent's commands need: they point at the run-local sanitized
+#: copy, not the person's real home, so they carry no credentials.
+_DSH_GRANT = ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME")
+_DSH_HOME_DIR = "dsh-home"
+
 #: The files a run keeps in its ``.refactory`` folder, on either runtime: a folder holding
 #: one is a run's (the fence and `reach_scan` use the same list).
 RUN_MARKERS = ("run-config.json", "spine-status.json", "progress.json", "invocation.json",
@@ -132,6 +137,31 @@ class Confinement:
                 "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
                 "npm_config_store_dir": str(cache / "pnpm-store"),
                 **dict.fromkeys(SOCKET_ENV)}
+
+
+def prepare_dsh_home(run: Path) -> Path:
+    """A sanitized DSH home in the run: profiles and model config, no credentials.
+
+    Copies profile directories from the person's real DSH home so confined agents
+    can resolve profiles and the model choice.  The copy carries no ``.env``,
+    ``.credentials.yaml`` or session data.
+    """
+    from refactory_dsh import dsh_profile
+
+    real_home = dsh_profile.dsh_home()
+    local = run / AGENT / _DSH_HOME_DIR
+    profiles_dst = local / "profiles"
+    if profiles_dst.is_dir():
+        return local
+    local.mkdir(parents=True, exist_ok=True)
+    profiles_src = real_home / "profiles"
+    if profiles_src.is_dir():
+        import shutil
+
+        shutil.copytree(profiles_src, profiles_dst, dirs_exist_ok=True)
+    else:
+        profiles_dst.mkdir()
+    return local
 
 
 # ── which runs ────────────────────────────────────────────────────────────────
@@ -566,6 +596,19 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     from refactory_dsh.workspace import confinement as runner_for
 
     merged: dict[str, str | None] = {**confinement.environment(), **(env or {})}
+    # A sanitized DSH home so confined commands can find profiles and the model
+    # choice without reaching the person's credentials or sessions.
+    dsh_local = prepare_dsh_home(confinement.run)
+    merged["DSH_HOME"] = str(dsh_local)
+    merged["REFACTORY_MODEL_DSH_HOME"] = str(dsh_local)
+    # Keep them through the Python-side credential drop (`run.py:main`).
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    existing_granted = [n for n in (os.environ.get(GRANTED_ENV) or "").split(":") if n]
+    for name in _DSH_GRANT:
+        if name not in existing_granted:
+            existing_granted.append(name)
+    merged[GRANTED_ENV] = ":".join(existing_granted)
     in_run = cwd is None
     where = Path(workdir) if cwd is None else Path(cwd)
     kind, why = runner_for(route, runtime_root)
@@ -577,7 +620,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     shield_method = "seal" if sealed else ""
     if confine and not sealed:
         shielded, why = shield(kind, runtime_root, confinement, where,
-                               granted=confinement.granted_secrets)
+                               granted=(*confinement.granted_secrets, *_DSH_GRANT, GRANTED_ENV))
         confine = shielded is not None
         shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:

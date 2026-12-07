@@ -1795,3 +1795,129 @@ def test_cd_interpreter_mutation(tmp_path):
     resolved_naive = reach_scan._resolved(str(run / "../../other/facts.json"))
     resolved_cd = reach_scan._resolved(str(ecwd / "../../other/facts.json"))
     assert resolved_naive != resolved_cd, "cd changes where the climb lands"
+
+
+# ── confined agents get a sanitized DSH home ──────────────────────────────────
+
+
+def test_confined_agent_gets_dsh_home_with_profiles(tmp_path, monkeypatch):
+    """A confined run's environment points DSH_HOME at a sanitized copy that
+    carries the profiles, so ``dsh_profile.dsh_home()`` resolves inside it.
+
+    Mutation: removing the DSH_HOME assignment in ``apply()`` → the env
+    has no DSH_HOME and profile resolution falls back to ~/.dsh (which the
+    shield covers), reproducing the ProfileError.
+    """
+    from refactory_dsh import dsh_profile
+
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles"
+    if not profiles_src.is_dir():
+        profiles_src.mkdir(parents=True)
+        (profiles_src / "headless" / "package.json").parent.mkdir(parents=True)
+        (profiles_src / "headless" / "package.json").write_text("{}")
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    dsh_local = Path(call.env["DSH_HOME"])
+    assert dsh_local != real_home, "must not point at the person's real home"
+    assert dsh_local.is_relative_to(confinement.run), "must live inside the run"
+    assert (dsh_local / "profiles").is_dir(), "profiles directory must exist"
+    assert call.env["REFACTORY_MODEL_DSH_HOME"] == call.env["DSH_HOME"]
+    resolved = dsh_profile.dsh_home(dsh_local)
+    assert resolved == dsh_local.resolve()
+
+
+def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
+    """The run-local DSH home has profiles but no .env, .credentials.yaml, or
+    sessions — nothing a confined agent could read to reach credentials.
+
+    Mutation: copying the whole DSH home instead of only ``profiles/`` →
+    credential files appear and this test fails.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    secret_names = (".env", ".credentials.yaml", "sessions")
+    for name in secret_names:
+        path = real_home / name
+        if not path.exists():
+            if name == "sessions":
+                path.mkdir(exist_ok=True)
+                (path / "some-session.json").write_text("{}")
+            else:
+                path.write_text("SECRET_DATA=do_not_copy\n")
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    dsh_local = Path(call.env["DSH_HOME"])
+    for name in secret_names:
+        assert not (dsh_local / name).exists(), f"{name} must not be in the sanitized DSH home"
+
+
+def test_dsh_home_granted_through_shield(tmp_path, monkeypatch):
+    """The shield call receives DSH_HOME and REFACTORY_MODEL_DSH_HOME in its
+    granted tuple, so ``run_shield.sh``'s ``dropped()`` keeps them.
+
+    Mutation: removing the DSH grant names from the shield call → the granted
+    tuple no longer includes them and the assert fails.
+    """
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    captured_granted = {}
+
+    def spy_shield(kind, root, conf, where, *, granted=()):
+        captured_granted["names"] = granted
+        return ("/bin/bash", "shield", "refactory-shield", "landlock"), ""
+
+    monkeypatch.setattr(run_confine, "shield", spy_shield)
+    run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                      workdir=confinement.run, cwd=None, confine=False, env=None)
+    names = captured_granted["names"]
+    assert "DSH_HOME" in names, f"DSH_HOME not granted: {names}"
+    assert "REFACTORY_MODEL_DSH_HOME" in names, f"REFACTORY_MODEL_DSH_HOME not granted: {names}"
+    assert "REFACTORY_GRANTED_SECRETS" in names, f"REFACTORY_GRANTED_SECRETS not granted: {names}"
+
+
+def test_dsh_home_survives_python_side_credential_drop(tmp_path, monkeypatch):
+    """REFACTORY_GRANTED_SECRETS in the confinement env includes DSH_HOME, so
+    ``run.py:main``'s ``drop_credentials`` saves and restores it.
+
+    Mutation: removing the GRANTED_ENV assignment in apply() → the new process
+    has no REFACTORY_GRANTED_SECRETS carrying DSH_HOME, and drop_credentials
+    strips it.
+    """
+    from refactory_dsh.sandbox import drop_credentials
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    granted_raw = call.env.get(GRANTED_ENV, "")
+    assert "DSH_HOME" in granted_raw.split(":"), f"DSH_HOME not in {GRANTED_ENV}: {granted_raw}"
+    sim_env = {"DSH_HOME": call.env["DSH_HOME"],
+               "REFACTORY_MODEL_DSH_HOME": call.env["REFACTORY_MODEL_DSH_HOME"],
+               GRANTED_ENV: granted_raw,
+               "PATH": "/usr/bin"}
+    saved = {}
+    for name in granted_raw.split(":"):
+        if name and name in sim_env:
+            saved[name] = sim_env[name]
+    clean = drop_credentials(sim_env)
+    clean.update(saved)
+    assert "DSH_HOME" in clean, "DSH_HOME must survive drop_credentials via GRANTED_ENV"
+    assert clean["DSH_HOME"] == call.env["DSH_HOME"]
