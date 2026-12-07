@@ -411,53 +411,84 @@ def test_no_expected_answers_when_brief_does_not_name_siblings(tmp_path, monkeyp
     assert "expected_answers" not in prompt_text
 
 
-def _expected_answer_case_files(case_id: str, given: dict[str, str], done: dict[str, str],
-                                 *, oracle: str = ORACLE) -> dict[str, str]:
-    """An expected_answer case: like case_files but with family expected_answer."""
-    files = {f"cases/{case_id}/oracle.py": oracle,
-             f"cases/{case_id}/case.json": json.dumps({
-                 "id": case_id, "output": "changes_code", "family": "expected_answer",
-                 "brief_quote": "every call of the old API is migrated",
-                 "form": "the unchanged sample with the brief's answers",
-                 "knobs": {"repo": "input/repo"}, "subject": "patched_input",
-                 "validate": [{"subject": "input/repo", "expect": "fail"},
-                              {"subject": "refs/expected/repo", "expect": "pass"}]})}
-    files.update({f"cases/{case_id}/input/repo/{rel}": text for rel, text in given.items()})
-    files.update({f"cases/{case_id}/refs/expected/repo/{rel}": text for rel, text in done.items()})
-    return files
+#: An oracle that also checks for a ``# migrated`` marker the MIGRATOR never adds,
+#: so the case *fails* even when call_old is replaced.  Used to test the fix-up path
+#: for expected-answer cases.
+STRICT_ORACLE = '''\
+import os
+import sys
+
+subject = os.environ["CASE_SUBJECT"]
+app = open(os.path.join(subject, "app.py")).read()
+if "call_old" in app:
+    print("missing: app.py still uses call_old")
+    sys.exit(1)
+if "# migrated" not in app:
+    print("missing: app.py line 1 should have # migrated comment")
+    sys.exit(1)
+sys.exit(0)
+'''
+
+CALLS_MIGRATED = {**CALLS, "app.py": '# migrated\n"""The app."""\nfrom legacy import call_new\n'
+                                      '\n\ndef run():\n    return call_new(2)\n'}
 
 
 def test_expected_answer_miss_is_a_fixup_not_advisory(tmp_path, monkeypatch, stub):
-    """Fix 2: a tool that fails an expected_answer case gets a fix-up; a correct tool
-    passes; synthetic cases stay advisory."""
+    """The platform detects the expected-answer case by content (unchanged sample input),
+    not by the author's family label.  A wrong label still binds; the fix-up text carries
+    the oracle's output naming the missing rows."""
     sample = _folder(tmp_path / "person-repo", CALLS)
     ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
                declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
-    # One expected_answer case the tool fails, one synthetic case the tool passes.
-    folder = _authored(ctx, {**_expected_answer_case_files("ea", ALIASED, ALIASED_DONE),
-                             **case_files("syn", MODULE, MODULE_DONE)})
+    ea_files = case_files("ea", CALLS, CALLS_MIGRATED, oracle=STRICT_ORACLE,
+                          form="the unchanged sample")
+    ea_spec = json.loads(ea_files["cases/ea/case.json"])
+    ea_spec["family"] = "contract"
+    ea_files["cases/ea/case.json"] = json.dumps(ea_spec)
+    folder = _authored(ctx, {**ea_files, **case_files("syn", MODULE, MODULE_DONE)})
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
     stub.write_text(json.dumps([]))
     result = package_check.check(ctx, attempt="a1")
-    # The expected_answer case failed: the check should fail (not advisory).
     assert not result.ok, "expected-answer miss should be a fix-up, not advisory"
     receipt = ctx.read_json(success_author.RECEIPT)
     assert not receipt["advisory"]
     rows = {row["id"]: row for row in receipt["cases"]}
     assert rows["ea"]["status"] == "finding"
     assert rows["syn"]["status"] == "pass"
+    assert "missing" in rows["ea"]["reason"]
 
 
-def test_correct_tool_passes_expected_answer_case(tmp_path, monkeypatch, stub):
-    """Fix 2: a correct tool passes the expected_answer case without a fix-up."""
+def test_expected_answer_b_variant_stays_advisory(tmp_path, monkeypatch, stub):
+    """A -b re-instance has modified input (not the unchanged sample), so its finding
+    stays advisory even when expected_answers/ exists."""
     sample = _folder(tmp_path / "person-repo", CALLS)
-    # MODULE is what the tool will see; MODULE_DONE is correct for the oracle.
-    # Use MODULE as input (not ALIASED which the tool won't fix correctly).
     ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
                declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
-    # expected_answer case with MODULE input: the migrator fixes it, oracle passes.
-    folder = _authored(ctx, _expected_answer_case_files("ea", MODULE, MODULE_DONE))
+    folder = _authored(ctx, case_files("ea-b", ALIASED, ALIASED_DONE))
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    stub.write_text(json.dumps([]))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, "a -b variant's finding should stay advisory"
+    receipt = ctx.read_json(success_author.RECEIPT)
+    assert receipt["advisory"]
+    rows = {row["id"]: row for row in receipt["cases"]}
+    assert rows["ea-b"]["status"] == "finding"
+
+
+def test_correct_tool_passes_expected_answer_case(tmp_path, monkeypatch, stub):
+    """A correct tool passes the expected-answer case (unchanged sample, expected_answers
+    present) without a fix-up."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    folder = _authored(ctx, case_files("ea", CALLS, MODULE_DONE))
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
     stub.write_text(json.dumps([]))
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout

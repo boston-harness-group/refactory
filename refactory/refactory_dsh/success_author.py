@@ -174,9 +174,10 @@ def prompt(request: dict[str, Any]) -> str:
         names = ", ".join(f"`expected_answers/{name}`" for name in sorted(expected))
         expected_note = (
             f"The brief's expected answers are in {names} (read-only). Write one "
-            "`expected_answer` case that runs the tool on the unchanged sample and compares "
+            "case that runs the tool on the unchanged sample and compares "
             "its result with those answers, using a comparer of your own (never the tool's "
-            "`score()`), and the brief's tolerance where it gives one.\n"
+            "`score()`), and the brief's tolerance where it gives one. The oracle must print "
+            "each differing row (missed, extra or wrong) in plain words before exiting 1.\n"
         )
     return PROMPT.format(brief=request.get("brief", ""),
                          success_check=request.get("card", ""),
@@ -219,6 +220,36 @@ def _copy_expected_answers(copied: dict[str, str], brief_text: str,
             os.chmod(dest, 0o444 if dest.is_file() else 0o555)
             expected[sibling.name] = str(sibling)
     return expected
+
+
+def _trees_match(a: Path, b: Path) -> bool:
+    a_files = sorted(p.relative_to(a) for p in a.rglob("*") if p.is_file()
+                     and "__pycache__" not in p.parts)
+    b_files = sorted(p.relative_to(b) for p in b.rglob("*") if p.is_file()
+                     and "__pycache__" not in p.parts)
+    if a_files != b_files:
+        return False
+    return all((a / rel).read_bytes() == (b / rel).read_bytes() for rel in a_files)
+
+
+def _is_expected_answer_case(case_path: Path, workspace: Path) -> bool:
+    if not (workspace / "expected_answers").is_dir():
+        return False
+    try:
+        spec = json.loads((case_path / "case.json").read_text())
+    except (OSError, ValueError):
+        return False
+    knobs = spec.get("knobs") or {}
+    if not knobs:
+        return False
+    for knob, relative in knobs.items():
+        case_input = case_path / str(relative)
+        sample_input = workspace / "sample" / knob
+        if not case_input.is_dir() or not sample_input.is_dir():
+            return False
+        if not _trees_match(case_input, sample_input):
+            return False
+    return True
 
 
 # ── starting it ───────────────────────────────────────────────────────────────────────
@@ -364,7 +395,9 @@ def run_oracle(case: Path, subject: Path) -> tuple[str, str]:
                          inactivity_s=ORACLE_INACTIVITY_S)
     if outcome.crashed:
         return "crash", outcome.summary
-    return ("pass" if outcome.returncode == 0 else "fail"), outcome.summary
+    tail = "\n".join(outcome.stdout.strip().splitlines()[-5:])
+    detail = tail or outcome.summary
+    return ("pass" if outcome.returncode == 0 else "fail"), detail
 
 
 def _tree(path: Path) -> dict[str, list[str]]:
@@ -566,9 +599,15 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
     if leaked:
         (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         request_instance(folder, leaked)
-    expected_findings = [row for row in rows
-                         if row.get("status") == "finding"
-                         and row.get("family") == "expected_answer"]
+    workspace = folder / "workspace"
+    expected_findings = []
+    if (workspace / "expected_answers").is_dir():
+        for row in rows:
+            if row.get("status") != "finding":
+                continue
+            entry = next((e for e in manifest if e["id"] == row["id"]), None)
+            if entry and _is_expected_answer_case(Path(entry["path"]), workspace):
+                expected_findings.append(row)
     statuses = {row["status"] for row in rows}
     receipt = {"status": ("finding" if "finding" in statuses else "none" if not rows else
                           "pass" if statuses == {"pass"} else "partial"),
