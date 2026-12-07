@@ -810,6 +810,14 @@ def grader_secrets(seed: Seed, state: dict[str, Any]) -> set[str]:
         return task_grader_secrets(state)
 
 
+def grader_gold_labels(seed: Seed, state: dict[str, Any]) -> set[str]:
+    """Short gold labels the content search skips (`task.grader_gold_labels`)."""
+    from refactory_dsh.task import grader_gold_labels as task_grader_gold_labels
+
+    with livemath_fixture() if seed.livemath else contextlib.nullcontext():
+        return task_grader_gold_labels(state)
+
+
 def _strings_in(value: Any) -> list[str]:
     if isinstance(value, dict):
         return [s for v in value.values() for s in _strings_in(v)]
@@ -850,10 +858,13 @@ def _grader_side_writes(seed: Seed, state: dict[str, Any]) -> tuple[set[str], se
 
 def check_grader(secrets: set[str], hidden: set[str], workdir: Path,
                  model: "ScriptedModel | None", *, grader_side: set[str] = frozenset(),
-                 grader_files: set[str] = frozenset()) -> list[Violation]:
+                 grader_files: set[str] = frozenset(),
+                 gold_labels: set[str] = frozenset()) -> list[Violation]:
     """No file a node can read and no prompt outside the grader side holds a grader-only
     value or anything the grading produced (by content: ``secrets`` and
-    ``grade_secrets``), and no ``current_item.json`` names a grader-only field."""
+    ``grade_secrets``), no ``current_item.json`` names a grader-only field, and no
+    ``current_item.json`` carries a short gold label (``gold_labels``) the content
+    search cannot find."""
     secrets = set(secrets) | grade_secrets(workdir)
     out: list[Violation] = []
     for path in sorted(p for p in workdir.rglob("*") if p.is_file()):
@@ -875,6 +886,16 @@ def check_grader(secrets: set[str], hidden: set[str], workdir: Path,
                 named = []
             if named:
                 out.append(Violation("grader", f"{rel} names grader-only {named}"))
+            if gold_labels:
+                try:
+                    leaf_values = set(_strings_in(json.loads(text)))
+                except (ValueError, TypeError):
+                    leaf_values = set()
+                leaked_labels = sorted(gold_labels & leaf_values)
+                if leaked_labels:
+                    out.append(Violation(
+                        "grader",
+                        f"{rel} carries gold label {leaked_labels[0]!r}"))
     for node, prompt, system in (model.log if model is not None else ()):
         if node in grader_side:
             continue
@@ -923,7 +944,8 @@ def check_walker(seed: Seed, state: dict[str, Any], workdir: Path) -> tuple[list
               for name in getattr(_task(seed, n.task_ref), "grader_fields", ())}
     side, side_files = _grader_side_writes(seed, state)
     seen = check_grader(grader_secrets(seed, state), hidden, workdir, model, grader_side=side,
-                        grader_files=side_files) + check_slots(state, model)
+                        grader_files=side_files,
+                        gold_labels=grader_gold_labels(seed, state)) + check_slots(state, model)
     seen += check_routes_ran(state, model)
     if not result.exit_ok and failed_only_at_marked_code(graph, state, result):
         # Code that passes V18 and fails at run time on purpose (it raises, or returns an
@@ -1551,7 +1573,9 @@ def check_state(applier: Applier, state: dict[str, Any], *, walker: bool = True,
             side, side_files = _grader_side_writes(applier.seed, state)
             found += [v for v in check_grader(grader_secrets(applier.seed, state), hidden,
                                               tmp / "spine", None, grader_side=side,
-                                              grader_files=side_files) if "grader" in only]
+                                              grader_files=side_files,
+                                              gold_labels=grader_gold_labels(applier.seed, state))
+                      if "grader" in only]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return found

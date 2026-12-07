@@ -1816,3 +1816,36 @@ def test_mutation_takeover_suggestion_checker_catches_bad_anchor(monkeypatch):
     patch_core_op(monkeypatch, "_placement_anchors", bad_anchors)
     _finds("refusal_suggestion", seeds=("fuzz_data_pass", "fuzz_gates",
                                         "fuzz_skip_path"), edits=4000)
+
+
+# ── #881: short gold-label leak check ──────────────────────────────────
+
+
+def test_short_gold_label_caught_in_current_item(tmp_path):
+    """A gold label shorter than 8 chars in current_item.json is a grader leak: the
+    check catches it even though the content search skips short strings (#881)."""
+    item_dir = tmp_path / "node" / "pass_0" / "item_q1"
+    item_dir.mkdir(parents=True)
+    (item_dir / "current_item.json").write_text(json.dumps({
+        "id": "q1", "question": "Pick one.", "answer": "X",
+    }))
+    gold_labels = {"X"}
+    violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
+                                 gold_labels=gold_labels)
+    assert any("gold label" in str(v) for v in violations), \
+        f"short gold label not caught: {violations}"
+
+
+def test_short_gold_label_in_step_output_not_flagged(tmp_path):
+    """A step that produces the gold label as its answer is fine: the check does not
+    flag a model output that happens to match the gold label."""
+    item_dir = tmp_path / "node" / "pass_0" / "item_q1"
+    item_dir.mkdir(parents=True)
+    (item_dir / "answer.txt").write_text("X")
+    (item_dir / "current_item.json").write_text(json.dumps({
+        "id": "q1", "question": "Pick one.",
+    }))
+    gold_labels = {"X"}
+    violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
+                                 gold_labels=gold_labels)
+    assert not violations, f"false positive on step output: {violations}"

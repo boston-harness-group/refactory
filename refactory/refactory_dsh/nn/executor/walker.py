@@ -244,7 +244,7 @@ class Executor:
                     # A Task bound to the node supplies the items when the node names
                     # none, and judges each pass. Loading it is what makes `task_ref` a
                     # binding rather than a line in a prompt.
-                    from refactory_dsh.task import instance_of, load_task
+                    from refactory_dsh.task import instance_of, load_task, record_metadata
                     from refactory_dsh.items import make_item_record
 
                     task = load_task(node.task_ref, self.ctx.workdir) if node.task_ref else None
@@ -499,7 +499,7 @@ class Executor:
                         break
                       except _ItemDeadlineError as exc:
                         # Deadline exceeded: record as timeout, not retryable.
-                        metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+                        metadata = record_metadata(item, task)
                         record = make_item_record(
                             item_id, None, error=exc,
                             exchanges=list(self._item_exchanges),
@@ -519,7 +519,7 @@ class Executor:
                       except _BranchFailed as exc:
                         # Wrap in RuntimeError so error_kind matches the
                         # spine's "RuntimeError" for subgraph failures.
-                        metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+                        metadata = record_metadata(item, task)
                         record = make_item_record(
                             item_id, None, error=RuntimeError(str(exc)),
                             exchanges=list(self._item_exchanges),
@@ -538,7 +538,7 @@ class Executor:
                         _pass_completed = True
                         continue
                       except Exception as exc:
-                        metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+                        metadata = record_metadata(item, task)
                         record = make_item_record(
                             item_id, None, error=exc,
                             exchanges=list(self._item_exchanges),
@@ -556,7 +556,7 @@ class Executor:
                         _pass_completed = True
                         continue
                       else:
-                        metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+                        metadata = record_metadata(item, task)
                         # Prediction comes from VerifyResult.prediction whenever
                         # the Task sets it (both pass and fail).  Fall back to
                         # verdict.details on pass and "" on fail only when the

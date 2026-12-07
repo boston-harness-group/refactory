@@ -424,3 +424,136 @@ def test_prediction_from_task_on_fail(tmp_path):
     assert beta_record["prediction"] == "beta_prediction", (
         f"failing item with Task prediction should use it, got {beta_record['prediction']!r}"
     )
+
+
+# ── grader-only fields must not appear in item records (#880) ──────────────
+
+
+class GraderFieldTask(task_module.Task):
+    """A Task whose items carry grader-only fields."""
+
+    name = "grader_field_probe"
+    grader_fields = ("correct_choice", "theorem")
+
+    def instances(self):
+        return [
+            task_module.TaskInstance(
+                id="q1",
+                metadata={
+                    "question": "What is 2+2?",
+                    "choices": [{"label": "A", "text": "3"}, {"label": "B", "text": "4"}],
+                    "correct_choice": {"label": "B", "text": "4"},
+                    "theorem": "arithmetic identity",
+                },
+            ),
+        ]
+
+    def verify(self, instance, workspace, **kwargs):
+        return task_module.VerifyResult(passed=True, score=1.0)
+
+
+task_module.register_task("grader_field_probe", GraderFieldTask)
+
+
+def test_grader_fields_absent_from_item_record_metadata():
+    """Item records must not carry the Task's grader-only fields in metadata (#880)."""
+    from refactory_dsh.task import record_metadata
+
+    task = GraderFieldTask()
+    item = {"id": "q1", "question": "What?", "correct_choice": "B", "theorem": "thm"}
+    meta = record_metadata(item, task)
+    assert "correct_choice" not in meta
+    assert "theorem" not in meta
+    assert meta["question"] == "What?"
+    assert "id" not in meta
+
+
+def test_grader_fields_absent_from_walker_item_scores(tmp_path):
+    """Walker item_scores fact must not contain grader-only fields (#880)."""
+    from refactory_dsh.evaluators import WalkerEvaluator
+
+    class GraderFieldProbe(nn.Mode):
+        name = "grader_field_probe_mode"
+
+        def build(self) -> nn.Graph:
+            return _probe_graph_for_records("grader_field_probe")
+
+        def score(self, run: nn.RunResult) -> float:
+            scores = [e["score"] for e in run.facts.get("item_scores", [])]
+            return sum(scores) / len(scores) if scores else 0.0
+
+    mode = GraderFieldProbe()
+    state = mode.state_dict()
+    evaluator = WalkerEvaluator(project=Path("."), max_steps=2000)
+    workdir = tmp_path / "walk"
+    result = evaluator.evaluate(mode, state, workdir)
+
+    assert result.item_records, "no item records"
+    for record in result.item_records:
+        meta = record.get("metadata") or {}
+        assert "correct_choice" not in meta, \
+            f"grader-only 'correct_choice' leaked into item record metadata: {meta}"
+        assert "theorem" not in meta, \
+            f"grader-only 'theorem' leaked into item record metadata: {meta}"
+
+    facts = json.loads((workdir / "facts.json").read_text())
+    for entry in facts.get("item_scores", []):
+        meta = entry.get("metadata") or {}
+        assert "correct_choice" not in meta, \
+            f"grader-only 'correct_choice' leaked into facts.json item_scores: {meta}"
+        assert "theorem" not in meta, \
+            f"grader-only 'theorem' leaked into facts.json item_scores: {meta}"
+
+    for path in workdir.rglob(".item_record.json"):
+        record = json.loads(path.read_text())
+        meta = record.get("metadata") or {}
+        assert "correct_choice" not in meta, \
+            f"grader-only 'correct_choice' leaked into {path}: {meta}"
+        assert "theorem" not in meta, \
+            f"grader-only 'theorem' leaked into {path}: {meta}"
+
+
+def test_grader_fields_absent_from_spine_item_scores(tmp_path):
+    """Spine command_end must not write grader-only fields into records (#880)."""
+    from refactory_dsh.items import command_begin, command_end
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data", subgraph_entry="work", subgraph_exit="work",
+        task_ref="grader_field_probe", writes=("current_item.json",),
+        produces=("item_scores",),
+    ))
+    graph.add(nn.Node(
+        "work", "op", call="loop_ops:record_item",
+        reads=("current_item.json",), writes=("seen.json",), produces=("seen",),
+    ))
+    graph.connect("data", "data")
+
+    data_node = graph.nodes["data"]
+    workdir = tmp_path / "spine"
+    workdir.mkdir(parents=True, exist_ok=True)
+    task_module.write_subset(workdir, "train", 0.0)
+    task_module.make_manifest(workdir, train_ids=["q1"])
+    decl = {data_node.id: {
+        "kind": "data",
+        "task_ref": data_node.task_ref,
+        "produces": list(data_node.produces),
+        "data": {"task_ref": data_node.task_ref},
+    }}
+    (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+    (workdir / ".refactory" / "declarations.json").write_text(json.dumps(decl))
+
+    command_begin(data_node, workdir, 0)
+    record = command_end(data_node, workdir, 0)
+    meta = record.get("metadata") or {}
+    assert "correct_choice" not in meta, \
+        f"grader-only 'correct_choice' leaked into spine record: {meta}"
+    assert "theorem" not in meta, \
+        f"grader-only 'theorem' leaked into spine record: {meta}"
+
+    facts = json.loads((workdir / "facts.json").read_text())
+    for entry in facts.get("item_scores", []):
+        meta = entry.get("metadata") or {}
+        assert "correct_choice" not in meta, \
+            f"grader-only field leaked into facts.json: {meta}"

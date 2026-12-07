@@ -470,24 +470,20 @@ def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(out) if refs else None
 
 
-def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
-    """The values only the grader may see, for content search: for each data node's
-    Task, each item's grader-only field values (strings of 8+ characters, and the strings
-    inside a mapping or a list) that no node-visible field of the same item also holds.
-    ``part`` picks the items (``Task.instances(part=...)``); a Task that cannot be loaded
-    contributes nothing. The outer loop refuses code that contains one (``E-secret``)."""
+def _grader_field_strings(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """All string values from grader-only fields minus those from visible fields."""
     from refactory_dsh.nn.graph import Graph
 
     def strings(value: Any) -> set[str]:
         if isinstance(value, str):
-            return {value} if len(value) >= 8 else set()
+            return {value}
         if isinstance(value, dict):
             return set().union(*(strings(v) for v in value.values())) if value else set()
         if isinstance(value, (list, tuple)):
             return set().union(*(strings(v) for v in value)) if value else set()
         return set()
 
-    secrets: set[str] = set()
+    out: set[str] = set()
     graph = Graph.from_state(state.get("graph") or {})
     refs = sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref})
     for ref in refs:
@@ -500,8 +496,24 @@ def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str
         for instance in instances:
             visible = strings({k: v for k, v in instance.metadata.items() if k not in hidden})
             for name in hidden:
-                secrets |= strings(instance.metadata.get(name)) - visible
-    return secrets
+                out |= strings(instance.metadata.get(name)) - visible
+    return out
+
+
+def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """The values only the grader may see, for content search: for each data node's
+    Task, each item's grader-only field values (strings of 8+ characters, and the strings
+    inside a mapping or a list) that no node-visible field of the same item also holds.
+    ``part`` picks the items (``Task.instances(part=...)``); a Task that cannot be loaded
+    contributes nothing. The outer loop refuses code that contains one (``E-secret``)."""
+    return {s for s in _grader_field_strings(state, part=part) if len(s) >= 8}
+
+
+def grader_gold_labels(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """Short grader-only values (< 8 chars) the content search cannot find: gold labels
+    and short answers from grader-only fields that no visible field of the same item
+    also holds, for targeted structural checks (``check_grader``)."""
+    return {s for s in _grader_field_strings(state, part=part) if 0 < len(s) < 8}
 
 
 def offers_train_feedback(state: dict[str, Any]) -> bool:
@@ -652,6 +664,14 @@ def node_item(item: dict[str, Any], task: Task | None) -> dict[str, Any]:
     hidden = set(getattr(task, "grader_fields", ()) or ())
     if not hidden:
         return item
+    return {key: value for key, value in item.items() if key not in hidden}
+
+
+def record_metadata(item: dict[str, Any], task: Task | None) -> dict[str, Any]:
+    """The item's metadata for a per-item record: without ``id``, ``path`` and the Task's
+    grader-only fields. Item records travel in ``item_scores`` (a node-visible fact) and
+    in per-pass ``.item_record.json``, so they must not carry the answer."""
+    hidden = {"id", "path"} | set(getattr(task, "grader_fields", ()) or ())
     return {key: value for key, value in item.items() if key not in hidden}
 
 

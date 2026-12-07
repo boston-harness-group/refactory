@@ -205,10 +205,12 @@ def _live_alias(run_workdir: Path, node_id: str, pass_dir: Path) -> Path:
     return alias
 
 
-def _metadata_fields(item: dict[str, Any], instance: Any) -> dict[str, Any]:
+def _metadata_fields(item: dict[str, Any], instance: Any, task: Any = None) -> dict[str, Any]:
+    from refactory_dsh.task import record_metadata
+
     meta = instance.metadata
     return {
-        "metadata": {k: v for k, v in item.items() if k not in ("id", "path")},
+        "metadata": record_metadata(item, task),
         "label": str(meta.get("label", "")) if meta.get("label") is not None else None,
         "label_text": str(meta.get("label_text", "")) if meta.get("label_text") is not None else None,
     }
@@ -308,7 +310,7 @@ def run_data_concurrent(
             child._run_workdir = run_workdir  # noqa: SLF001
             result.child = child
             item_task = copy.deepcopy(task) if task is not None else None
-            fields = _metadata_fields(item, instance)
+            fields = _metadata_fields(item, instance, task)
             record: dict[str, Any] | None = None
             finished = False
 
