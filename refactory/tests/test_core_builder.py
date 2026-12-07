@@ -292,14 +292,43 @@ def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch):
 def test_post_stop_check_is_unchanged():
     """The post-stop self-check (`design_ops._package_self_check`) still calls the
     full `package_check.check` and runs all samples, the empty input, adversarial
-    cases and probes — the in-session self-check runs ONE sample; the post-stop
-    runs all (both runtimes)."""
+    cases and probes (both runtimes)."""
     from refactory_dsh import design_ops, package_check
     import inspect
 
     src = inspect.getsource(design_ops._package_self_check)
     assert "package_check.check(ctx" in src
     assert "package_check.self_check(ctx" in src
+
+
+def test_in_session_check_uses_default_smoke_items():
+    """The in-session self-check must NOT restrict smoke_items: its RunContext
+    knobs must not set smoke_items, so the smoke runs the same number of samples
+    as the post-stop self-check.
+
+    Mutation: re-adding ``"smoke_items": 1`` to the knobs dict in _run_sample
+    makes this fail.
+    """
+    import inspect
+    from refactory_dsh import self_check_command
+
+    src = inspect.getsource(self_check_command._run_sample)
+    assert "smoke_items" not in src, (
+        "_run_sample must not set smoke_items in knobs — "
+        "the in-session check runs the same samples as the post-stop check"
+    )
+
+
+def test_api_text_mentions_tmpdir():
+    """The builder API text tells the builder that agents must use $TMPDIR, never
+    hard-code /tmp.
+
+    Mutation: removing the TMPDIR line from the API string makes this fail.
+    """
+    from refactory_dsh.create_ops import API
+
+    assert "TMPDIR" in API
+    assert "/tmp" in API
 
 
 def test_plain_command_runs_sample_and_surfaces_crash(tmp_path, monkeypatch):
@@ -695,7 +724,6 @@ def test_self_check_run_calls_package_check():
     from refactory_dsh import self_check_command
     src = inspect.getsource(self_check_command._run_sample)
     assert "package_check.check(" in src, "_run_sample must call package_check.check"
-    assert "smoke_items" in src, "_run_sample must set smoke_items knob"
     assert "stage_says" in src, "_run_sample must report failures with stage_says"
 
 
