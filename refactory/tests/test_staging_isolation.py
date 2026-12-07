@@ -654,3 +654,44 @@ def test_staging_lock_serialises_concurrent_installs(tmp_path):
     refused = [k for k, v in results.items() if v.startswith("conflict")]
     assert len(installed) == 1, f"exactly one install should succeed: {results}"
     assert len(refused) == 1, f"exactly one install should be refused: {results}"
+
+
+def test_install_package_enters_staging_lock(tmp_path, monkeypatch):
+    """install_package wraps the conflict-check-to-swap window with _staging_lock (#908).
+
+    Mutation check: removing the ``with _staging_lock(shared):`` from
+    install_package makes this test fail because the lock is never entered.
+    """
+    import contextlib
+
+    from refactory_dsh.create_ops import _staging_lock as _real_staging_lock
+
+    project = _make_project(tmp_path)
+    monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.sandbox.describe_package", _mock_describe)
+    monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {
+        "name": "mypkg", "brief": "test lock usage",
+    })
+
+    ctx = _run(tmp_path, "run1")
+    _attempt(ctx, {"__init__.py": "# content\n"})
+
+    lock_entries: list[str] = []
+
+    def _recording_lock(shared):
+        @contextlib.contextmanager
+        def _wrapper():
+            lock_entries.append(str(shared))
+            with _real_staging_lock(shared):
+                yield
+        return _wrapper()
+
+    monkeypatch.setattr("refactory_dsh.create_ops._staging_lock", _recording_lock)
+
+    result = package_delivery.install_package(ctx)
+    assert result["install_result"] == "installed"
+    assert len(lock_entries) == 1, (
+        "_staging_lock must be entered during install_package; "
+        f"got {len(lock_entries)} entries"
+    )
