@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from refactory_dsh import nn, package_delivery, registry, repo_change, sandbox
-from refactory_dsh.create_ops import _dir_hash, install_conflict, prepare_create, swap_in
+from refactory_dsh.create_ops import _dir_hash, _invocation_run_id, install_conflict, prepare_create, swap_in
 from refactory_dsh.paths import project_for_nodes
 from tests_support import git_repo
 
@@ -147,13 +147,14 @@ def test_two_parallel_creates_both_build_second_install_refuses(tmp_path, monkey
     # Run 1 installs.
     assert package_delivery.install_package(run1)["install_result"] == "installed"
     assert (shared / "__init__.py").read_text() == "# run1\n"
-    assert json.loads((shared / ".origin.json").read_text()).get("run_id") == "run1"
+    run1_id = json.loads((shared / ".origin.json").read_text()).get("run_id")
+    assert run1_id, "the origin must record a non-empty run_id"
 
     # Run 2 refuses because the shared package appeared, naming run 1.
     refused = package_delivery.install_package(run2)
     assert refused["install_result"] == "conflict"
     assert "did not exist when this run's prepare" in refused["install_note"]
-    assert "registered by run run1" in refused["install_note"]
+    assert f"registered by run {run1_id}" in refused["install_note"]
     assert run2.facts["branch"] in refused["install_note"]
     # Run 1's package is intact.
     assert (shared / "__init__.py").read_text() == "# run1\n"
@@ -215,9 +216,10 @@ def test_a_reinstall_by_the_same_run_does_not_refuse_itself(tmp_path, monkeypatc
         "source_existed": False,
     })
     shared = registry.workspace_root(project) / "mypkg"
+    own_id = _invocation_run_id(run1)
     # The first install, stamped with this run's id as the install stamps it.
     install_conflict(ctx, project, str(staging))
-    (staging / ".origin.json").write_text(json.dumps({"origin": "create-mode", "run_id": "run1"}))
+    (staging / ".origin.json").write_text(json.dumps({"origin": "create-mode", "run_id": own_id}))
     swap_in(staging, shared)
     assert (shared / "__init__.py").read_text() == "# attempt 1\n"
 
@@ -568,3 +570,128 @@ def test_spine_install_writes_the_stated_project_and_refuses_the_checkout(tmp_pa
     assert done.returncode == 0, done.stderr
     assert (project / ".factory" / "packages" / name / "__init__.py").exists()
     assert not (REPO_ROOT / ".factory" / "packages" / name).exists()
+
+
+# ── run-id collision (#907) ───────────────────────────────────────────────────
+
+def test_two_runs_without_invocation_get_distinct_ids(tmp_path):
+    """Two workdirs with the same basename must get distinct run ids (#907).
+
+    Without a fix, _invocation_run_id falls back to the workdir basename,
+    so two console runs of the same package share a run id and collide.
+    """
+    parent_a = tmp_path / "a" / "run"
+    parent_b = tmp_path / "b" / "run"
+    parent_a.mkdir(parents=True)
+    parent_b.mkdir(parents=True)
+    id_a = _invocation_run_id(parent_a)
+    id_b = _invocation_run_id(parent_b)
+    assert id_a != id_b, (
+        f"two workdirs named 'run' got the same fallback run id {id_a!r}; "
+        "runs without an invocation id must each get a unique id"
+    )
+
+
+def test_invocation_run_id_is_stable_within_one_run(tmp_path):
+    """The same workdir returns the same id on repeated calls."""
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    assert _invocation_run_id(workdir) == _invocation_run_id(workdir)
+
+
+# ── staging lock (#908) ───────────────────────────────────────────────────────
+
+def test_staging_lock_serialises_concurrent_installs(tmp_path):
+    """Two threads installing the same package: the lock makes the second see
+    the first's install and refuse, instead of silently replacing it (#908)."""
+    from refactory_dsh.create_ops import _staging_lock
+
+    project = _make_project(tmp_path)
+    shared = registry.workspace_root(project) / "mypkg"
+
+    from refactory_dsh import worktree as _wt
+
+    run1 = tmp_path / "run1"
+    run1.mkdir()
+    staging1 = _make_staged_package(run1, "mypkg", "# run1\n")
+    ctx1 = FakeCtx(run1, facts={
+        "name": "mypkg", "source_hash": "", "source_existed": False,
+    })
+    (run1 / _wt.INVOCATION).parent.mkdir(parents=True, exist_ok=True)
+    (run1 / _wt.INVOCATION).write_text(json.dumps({"id": "aabbccddeeff"}))
+
+    run2 = tmp_path / "run2"
+    run2.mkdir()
+    staging2 = _make_staged_package(run2, "mypkg", "# run2\n")
+    ctx2 = FakeCtx(run2, facts={
+        "name": "mypkg", "source_hash": "", "source_existed": False,
+    })
+    (run2 / _wt.INVOCATION).parent.mkdir(parents=True, exist_ok=True)
+    (run2 / _wt.INVOCATION).write_text(json.dumps({"id": "112233445566"}))
+
+    results: dict[str, str] = {}
+
+    def install(ctx, staging, label):
+        with _staging_lock(shared):
+            try:
+                install_conflict(ctx, project, str(staging))
+            except ValueError as exc:
+                results[label] = f"conflict: {exc}"
+                return
+            (staging / ".origin.json").write_text(json.dumps(
+                {"origin": "create-mode", "run_id": _invocation_run_id(ctx.workdir)}))
+            swap_in(staging, shared)
+            results[label] = "installed"
+
+    t1 = threading.Thread(target=install, args=(ctx1, staging1, "run1"))
+    t2 = threading.Thread(target=install, args=(ctx2, staging2, "run2"))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    installed = [k for k, v in results.items() if v == "installed"]
+    refused = [k for k, v in results.items() if v.startswith("conflict")]
+    assert len(installed) == 1, f"exactly one install should succeed: {results}"
+    assert len(refused) == 1, f"exactly one install should be refused: {results}"
+
+
+def test_install_package_enters_staging_lock(tmp_path, monkeypatch):
+    """install_package wraps the conflict-check-to-swap window with _staging_lock (#908).
+
+    Mutation check: removing the ``with _staging_lock(shared):`` from
+    install_package makes this test fail because the lock is never entered.
+    """
+    import contextlib
+
+    from refactory_dsh.create_ops import _staging_lock as _real_staging_lock
+
+    project = _make_project(tmp_path)
+    monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.sandbox.describe_package", _mock_describe)
+    monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {
+        "name": "mypkg", "brief": "test lock usage",
+    })
+
+    ctx = _run(tmp_path, "run1")
+    _attempt(ctx, {"__init__.py": "# content\n"})
+
+    lock_entries: list[str] = []
+
+    def _recording_lock(shared):
+        @contextlib.contextmanager
+        def _wrapper():
+            lock_entries.append(str(shared))
+            with _real_staging_lock(shared):
+                yield
+        return _wrapper()
+
+    monkeypatch.setattr("refactory_dsh.create_ops._staging_lock", _recording_lock)
+
+    result = package_delivery.install_package(ctx)
+    assert result["install_result"] == "installed"
+    assert len(lock_entries) == 1, (
+        "_staging_lock must be entered during install_package; "
+        f"got {len(lock_entries)} entries"
+    )
