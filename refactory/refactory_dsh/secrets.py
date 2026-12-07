@@ -174,6 +174,11 @@ def activate(granted: dict[str, str]) -> None:
     _active.update(granted)
 
 
+def add_masked(name: str, value: str) -> None:
+    """Register one additional value for masking without clearing existing state."""
+    _active[name] = value
+
+
 def mask(text: str) -> str:
     """Replace each granted value with ``***<NAME>***``."""
     for name, value in _active.items():

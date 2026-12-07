@@ -1956,3 +1956,198 @@ def test_dsh_home_survives_python_side_credential_drop(tmp_path, monkeypatch):
     clean.update(saved)
     assert "DSH_HOME" in clean, "DSH_HOME must survive drop_credentials via GRANTED_ENV"
     assert clean["DSH_HOME"] == call.env["DSH_HOME"]
+
+
+# ── symlink security in profile copy ────────────────────────────────────────
+
+
+def test_symlink_outside_checkout_is_skipped(tmp_path, monkeypatch):
+    """A symlink inside profiles/ whose target is outside the checkout is not
+    followed: a planted ``link-to-env -> ~/.dsh/.env`` copies no content.
+
+    Mutation: removing the ``is_relative_to(checkout_root)`` check in
+    ``_safe_copytree`` → the symlink is followed and the secret appears.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    secret_file = tmp_path / "secret-env"
+    secret_file.write_text("DEEPSEEK_API_KEY=sk-outsidecheckout-do-not-copy\n")
+    link = profiles_src / "link-to-env"
+    link.symlink_to(secret_file)
+
+    try:
+        confinement = _confined(tmp_path / "run-parent")
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                                 workdir=confinement.run, cwd=None, confine=False, env=None)
+        dsh_local = Path(call.env["DSH_HOME"])
+        local_profile = dsh_local / "profiles" / "headless"
+        assert not (local_profile / "link-to-env").exists(), \
+            "symlink to file outside checkout must not appear in sanitized copy"
+        for path in local_profile.rglob("*"):
+            if path.is_file():
+                assert "sk-outsidecheckout-do-not-copy" not in path.read_text(), \
+                    f"secret content leaked into {path.name}"
+    finally:
+        link.unlink(missing_ok=True)
+
+
+def test_symlink_inside_checkout_is_followed(tmp_path, monkeypatch):
+    """A symlink whose resolved target is inside the checkout (profile bundle
+    links into ``packages/bundle/``) is followed and its content is copied.
+
+    Mutation: making ``_safe_copytree`` skip ALL symlinks → bundle content
+    is missing and the assert fails.
+    """
+    real_home = Path(os.environ["DSH_HOME"])
+    profiles_src = real_home / "profiles" / "headless"
+    profiles_src.mkdir(parents=True, exist_ok=True)
+    if not (profiles_src / "package.json").exists():
+        (profiles_src / "package.json").write_text("{}")
+
+    bundle_target = ROOT / "packages" / "bundle"
+    if not bundle_target.is_dir():
+        pytest.skip("packages/bundle not present in checkout")
+    link = profiles_src / "test-bundle-link"
+    link.symlink_to(bundle_target)
+
+    try:
+        confinement = _confined(tmp_path / "run-parent")
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                                 workdir=confinement.run, cwd=None, confine=False, env=None)
+        dsh_local = Path(call.env["DSH_HOME"])
+        local_profile = dsh_local / "profiles" / "headless"
+        assert (local_profile / "test-bundle-link").exists(), \
+            "symlink to checkout's packages/bundle must be followed and content copied"
+    finally:
+        link.unlink(missing_ok=True)
+
+
+# ── provider API key grant ──────────────────────────────────────────────────
+
+
+def test_confined_agent_gets_provider_api_key(tmp_path, monkeypatch):
+    """A confined run whose route names a known provider gets ONLY that
+    provider's API key env var, read from the parent's environment.
+
+    Mutation: removing the ``_confined_api_key`` call in ``apply()`` →
+    no API key in the env and the assert fails.
+    """
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-confined-grant-deadbeef")
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    captured_granted = {}
+
+    def spy_shield(kind, root, conf, where, *, granted=()):
+        captured_granted["names"] = granted
+        return ("/bin/bash", "shield", "refactory-shield", "landlock"), ""
+
+    monkeypatch.setattr(run_confine, "shield", spy_shield)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
+                             runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert call.env.get("DEEPSEEK_API_KEY") == "sk-test-confined-grant-deadbeef"
+    assert "DEEPSEEK_API_KEY" in captured_granted["names"]
+    granted_env = call.env.get("REFACTORY_GRANTED_SECRETS", "")
+    assert "DEEPSEEK_API_KEY" in granted_env.split(":")
+    assert call.env.get("ANTHROPIC_API_KEY") is None, "only the route's provider key is granted"
+
+
+def test_provider_api_key_read_from_dotenv(tmp_path, monkeypatch):
+    """When the parent's environment has no API key, the value is read from
+    the real DSH home's ``.env`` file.
+
+    Mutation: removing the ``.env`` fallback in ``_confined_api_key`` →
+    no key found, no grant.
+    """
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    real_home = Path(os.environ["DSH_HOME"])
+    dotenv = real_home / ".env"
+    had_dotenv = dotenv.exists()
+    old_content = dotenv.read_text() if had_dotenv else None
+    dotenv.write_text("DEEPSEEK_API_KEY=sk-from-dotenv-file-deadcafe\n")
+
+    try:
+        confinement = _confined(tmp_path)
+        monkeypatch.delenv(OPT_OUT[0], raising=False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+        monkeypatch.setattr(run_confine, "shield",
+                            lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+        call = run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
+                                 runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+        assert call.env.get("DEEPSEEK_API_KEY") == "sk-from-dotenv-file-deadcafe"
+    finally:
+        if old_content is not None:
+            dotenv.write_text(old_content)
+        elif dotenv.exists():
+            dotenv.unlink()
+
+
+def test_provider_api_key_is_masked(tmp_path, monkeypatch):
+    """The granted API key is registered for masking so the scrubber
+    replaces its value with ``***DEEPSEEK_API_KEY***``.
+
+    Mutation: removing the ``add_masked`` call → ``mask()`` does not
+    replace the key value.
+    """
+    from refactory_dsh.secrets import mask
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-mask-test-value-12345678")
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
+                      runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+    text = "some output with sk-mask-test-value-12345678 in it"
+    assert mask(text) == "some output with ***DEEPSEEK_API_KEY*** in it"
+
+
+def test_provider_api_key_not_written_to_disk(tmp_path, monkeypatch):
+    """The API key is in the confined env but never written to any file
+    inside the sanitized DSH home or the run folder.
+
+    Mutation: writing the key to ``.env`` in the sanitized home → the
+    key is found on disk.
+    """
+    key_value = "sk-no-disk-write-test-00112233"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", key_value)
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
+                             runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+    dsh_local = Path(call.env["DSH_HOME"])
+    for path in dsh_local.rglob("*"):
+        if path.is_file():
+            try:
+                content = path.read_text(errors="replace")
+            except OSError:
+                continue
+            assert key_value not in content, \
+                f"API key value leaked to disk at {path}"
+    for path in confinement.run.rglob("*"):
+        if path.is_file():
+            try:
+                content = path.read_text(errors="replace")
+            except OSError:
+                continue
+            assert key_value not in content, \
+                f"API key value leaked to disk at {path}"
