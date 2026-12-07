@@ -139,12 +139,23 @@ class Confinement:
                 **dict.fromkeys(SOCKET_ENV)}
 
 
+_DSH_EXCLUDED_DIRS = {"sessions", "storages", ".plugin-manager"}
+_DSH_EXCLUDED_FILE_RE = __import__("re").compile(r"^\.env($|\.)|credential", __import__("re").IGNORECASE)
+
+
+def _dsh_copy_ignore(directory: str, entries: list[str]) -> set[str]:
+    """Ignore filter for ``shutil.copytree``: drop secrets at any depth."""
+    return {e for e in entries
+            if e in _DSH_EXCLUDED_DIRS or _DSH_EXCLUDED_FILE_RE.search(e)}
+
+
 def prepare_dsh_home(run: Path) -> Path:
     """A sanitized DSH home in the run: profiles and model config, no credentials.
 
     Copies profile directories from the person's real DSH home so confined agents
-    can resolve profiles and the model choice.  The copy carries no ``.env``,
-    ``.credentials.yaml`` or session data.
+    can resolve profiles and the model choice.  The copy drops ``.env`` / ``.env.*``,
+    any name containing ``credential`` (case-insensitive), ``sessions/``,
+    ``storages/`` and ``.plugin-manager/`` at every depth.
     """
     from refactory_dsh import dsh_profile
 
@@ -158,7 +169,8 @@ def prepare_dsh_home(run: Path) -> Path:
     if profiles_src.is_dir():
         import shutil
 
-        shutil.copytree(profiles_src, profiles_dst, dirs_exist_ok=True)
+        shutil.copytree(profiles_src, profiles_dst, ignore=_dsh_copy_ignore,
+                        dirs_exist_ok=True)
     else:
         profiles_dst.mkdir()
     return local

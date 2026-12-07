@@ -400,7 +400,9 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             # with no network: the package declares none.
             assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
             assert runners[0][-2] == "none"  # network
-            assert runners[0][-1] == ""  # granted (none for this package)
+            granted = set(runners[0][-1].split(":")) - {""}
+            assert granted == {"DSH_HOME", "REFACTORY_MODEL_DSH_HOME",
+                               "REFACTORY_GRANTED_SECRETS"}, f"unexpected granted: {granted}"
             assert Path(call["cwd"]).resolve().is_relative_to(run.resolve())
             assert [fence["config"]["run"] for fence in fences] == [str(run.resolve())]
             assert tmp.is_relative_to(run.resolve()) and tmp.is_dir()
@@ -1835,15 +1837,17 @@ def test_confined_agent_gets_dsh_home_with_profiles(tmp_path, monkeypatch):
 
 
 def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
-    """The run-local DSH home has profiles but no .env, .credentials.yaml, or
-    sessions — nothing a confined agent could read to reach credentials.
+    """The run-local DSH home has profiles but no .env, .credentials.yaml,
+    sessions, storages, .plugin-manager, or credential-named files — at any
+    depth inside ``profiles/``.
 
-    Mutation: copying the whole DSH home instead of only ``profiles/`` →
-    credential files appear and this test fails.
+    Mutation: dropping the ignore filter in ``prepare_dsh_home`` →
+    the planted secrets appear in the copy and the asserts fail.
     """
     real_home = Path(os.environ["DSH_HOME"])
-    secret_names = (".env", ".credentials.yaml", "sessions")
-    for name in secret_names:
+    # Root-level secrets (outside profiles/)
+    root_secrets = (".env", ".credentials.yaml", "sessions")
+    for name in root_secrets:
         path = real_home / name
         if not path.exists():
             if name == "sessions":
@@ -1851,6 +1855,22 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
                 (path / "some-session.json").write_text("{}")
             else:
                 path.write_text("SECRET_DATA=do_not_copy\n")
+    # Secrets planted INSIDE a profile directory
+    profile_dir = real_home / "profiles" / "headless"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    if not (profile_dir / "package.json").exists():
+        (profile_dir / "package.json").write_text("{}")
+    planted: list[tuple[str, Path]] = []
+    for name in (".env", ".env.local", ".credentials.yaml",
+                 "my_credential_store.json"):
+        p = profile_dir / name
+        p.write_text("DEEPSEEK_API_KEY=sk-test-do-not-copy\n")
+        planted.append((name, p))
+    for dirname in ("sessions", "storages", ".plugin-manager"):
+        d = profile_dir / dirname
+        d.mkdir(exist_ok=True)
+        (d / "token").write_text("secret-token\n")
+        planted.append((dirname, d))
 
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
@@ -1860,8 +1880,23 @@ def test_sanitized_dsh_home_carries_no_secrets(tmp_path, monkeypatch):
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     dsh_local = Path(call.env["DSH_HOME"])
-    for name in secret_names:
+    # Root-level exclusion
+    for name in root_secrets:
         assert not (dsh_local / name).exists(), f"{name} must not be in the sanitized DSH home"
+    # In-profile exclusion
+    local_profile = dsh_local / "profiles" / "headless"
+    assert local_profile.is_dir(), "profile directory itself must still be copied"
+    assert (local_profile / "package.json").exists(), "non-secret files must be kept"
+    for name, _ in planted:
+        assert not (local_profile / name).exists(), (
+            f"{name} must not be in the sanitized profile copy")
+
+    # Cleanup planted files so they don't pollute the sealed DSH home fixture
+    for _, p in planted:
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
 
 
 def test_dsh_home_granted_through_shield(tmp_path, monkeypatch):
