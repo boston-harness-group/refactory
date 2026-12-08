@@ -543,8 +543,8 @@ Adopt a run's winner as a mode of its own.
 | class | `AdoptionError` | `` |
 | function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `best` | `(run_root: 'Path') -> 'dict[str, Any]'` |
-| function | `chain_aware_adopt_source` | `(winner_state: 'dict[str, Any]', original_components: 'list[dict[str, Any]]', class_name: 'str' = 'Adopted', mode_name: 'str' = 'adopted', *, component_modes_kwarg: 'str' = '') -> 'str'` |
-| function | `render_chain_mode_source` | `(winner_state: 'dict[str, Any]', components_meta: 'list[dict[str, Any]]', chain_level_node_states: 'list[dict[str, Any]]', chain_level_edge_refs: 'list[dict[str, Any]]', chain_declare: 'str', class_name: 'str', mode_name: 'str', *, component_modes_kwarg: 'str' = '') -> 'str'` |
+| function | `chain_aware_adopt_source` | `(winner_state: 'dict[str, Any]', original_components: 'list[dict[str, Any]]', class_name: 'str' = 'Adopted', mode_name: 'str' = 'adopted', *, component_modes_kwarg: 'str' = '', base_module: 'str' = '', base_class: 'str' = '') -> 'str'` |
+| function | `render_chain_mode_source` | `(winner_state: 'dict[str, Any]', components_meta: 'list[dict[str, Any]]', chain_level_node_states: 'list[dict[str, Any]]', chain_level_edge_refs: 'list[dict[str, Any]]', chain_declare: 'str', class_name: 'str', mode_name: 'str', *, component_modes_kwarg: 'str' = '', base_module: 'str' = '', base_class: 'str' = '') -> 'str'` |
 
 - **`AdoptionError`** — A winner cannot be adopted. Always names what is wrong.
 - **`adopt`** — Write the winner as a new package, honoring a legacy pending selection.

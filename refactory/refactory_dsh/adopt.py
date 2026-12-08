@@ -40,6 +40,7 @@ from typing import Any
 
 from refactory_dsh import registry
 from refactory_dsh.loop.config import _tiebreak_key
+from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -778,6 +779,28 @@ def _group_by_provenance(
     return components, chain_level
 
 
+def _component_subgraph(
+    graph: Graph,
+    nids: list[str],
+) -> Graph:
+    """Build a subgraph from a component's nodes and their internal edges."""
+    nid_set = set(nids)
+    sub = Graph()
+    for nid in sorted(nids):
+        sub.add(graph.nodes[nid])
+    for e in graph.edges:
+        if e.source in nid_set and e.target in nid_set:
+            sub.connect(e.source, e.target, e.condition)
+    has_internal_incoming = set()
+    for e in sub.edges:
+        has_internal_incoming.add(e.target)
+    for nid in sorted(nids):
+        if nid not in has_internal_incoming:
+            sub.start = nid
+            break
+    return sub
+
+
 def _chain_level_edges(
     state: dict[str, Any],
     component_nodes: dict[str, list[str]],
@@ -786,8 +809,8 @@ def _chain_level_edges(
     """Edges that must be rendered as explicit ``chain.connect`` calls.
 
     Excludes edges within a single component (those come from the
-    component's own build) and the sequential wiring edge between
-    consecutive components (created by ``_wire_sequential``).
+    component's own build) and the sequential wiring edges that
+    ``_wire_sequential`` would create (terminal[0] → start of the next).
     """
     graph_state = state.get("graph") or {}
     edges = graph_state.get("edges") or []
@@ -798,16 +821,21 @@ def _chain_level_edges(
 
     sequential: set[tuple[str, str]] = set()
     if original_components:
-        from refactory_dsh.nn.chain import SEP
+        graph = Graph.from_state(graph_state)
         for i in range(len(original_components) - 1):
             curr_name = original_components[i]["name"]
             nxt_name = original_components[i + 1]["name"]
             curr_nodes = component_nodes.get(curr_name, [])
             nxt_nodes = component_nodes.get(nxt_name, [])
-            if curr_nodes and nxt_nodes:
-                for src_id in curr_nodes:
-                    for tgt_id in nxt_nodes:
-                        sequential.add((src_id, tgt_id))
+            if not curr_nodes or not nxt_nodes:
+                continue
+            curr_sub = _component_subgraph(graph, curr_nodes)
+            curr_terminals = curr_sub.terminals()
+            if not curr_terminals:
+                continue
+            nxt_sub = _component_subgraph(graph, nxt_nodes)
+            if curr_terminals[0] in graph.nodes and nxt_sub.start in graph.nodes:
+                sequential.add((curr_terminals[0], nxt_sub.start))
 
     result = []
     for edge in edges:
@@ -865,8 +893,14 @@ def render_chain_mode_source(
     mode_name: str,
     *,
     component_modes_kwarg: str = "",
+    base_module: str = "",
+    base_class: str = "",
 ) -> str:
-    """Render a complete chain mode.py file for adoption."""
+    """Render a complete chain mode.py file for adoption.
+
+    When *base_module* and *base_class* are given, the generated class
+    subclasses them (inheriting ``score()``); otherwise it subclasses ``nn.Mode``.
+    """
     from refactory_dsh.render_mode import render_chain_build
 
     build_src = render_chain_build(
@@ -875,14 +909,24 @@ def render_chain_mode_source(
         component_modes_kwarg=component_modes_kwarg,
     )
 
-    return (
+    imports = (
         "from __future__ import annotations\n\n"
         "from refactory_dsh import nn\n"
         "from refactory_dsh.nn.graph import Graph, Node\n"
         "from refactory_dsh.nn.knob import Knob\n"
-        "from refactory_dsh.nn.chain import Chain, Component\n\n\n"
-        f"class {class_name}(nn.Mode):\n"
-        f"    name = {mode_name!r}\n\n"
+        "from refactory_dsh.nn.chain import Chain, Component\n"
+    )
+    if base_module and base_class:
+        imports += f"from {base_module} import {base_class}\n"
+        parent = base_class
+    else:
+        parent = "nn.Mode"
+
+    return (
+        f"{imports}\n\n"
+        f"class {class_name}({parent}):\n"
+        f"    name = {mode_name!r}\n"
+        f"    adopted = True\n\n"
         f"{chain_declare}\n\n"
         f"{build_src}\n"
     )
@@ -895,12 +939,17 @@ def chain_aware_adopt_source(
     mode_name: str = "adopted",
     *,
     component_modes_kwarg: str = "",
+    base_module: str = "",
+    base_class: str = "",
 ) -> str:
     """Build the adopted chain mode source from the winner's flat state.
 
     Groups nodes by provenance; each component that equals its original stays
     a reference. Chain-level nodes and cross-component edges are rendered
     directly. Returns the full mode.py source.
+
+    When *base_module* and *base_class* are given, the generated class
+    subclasses them (inheriting ``score()``).
 
     ``original_components`` is ``[{"name": ..., "mode_id": ..., "knobs": {...},
     "wire": {...}}]`` from the original chain.
@@ -940,4 +989,6 @@ def chain_aware_adopt_source(
         winner_state, comp_meta, chain_node_states, edge_refs,
         declare_src, class_name, mode_name,
         component_modes_kwarg=component_modes_kwarg,
+        base_module=base_module,
+        base_class=base_class,
     )

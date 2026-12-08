@@ -1791,8 +1791,15 @@ def _apply_code_primitive(
     op = prim.get("op")
     source = _ensure_build_override(source, class_name)
     source = _ensure_declare_override(source, class_name)
-    if op in ("add_node", "remove_node", "add_edge", "remove_edge"):
+    is_chain = _is_chain_source(source, class_name)
+
+    if not is_chain and op in ("add_node", "remove_node", "add_edge", "remove_edge"):
         source = _ensure_graph_var(source, class_name)
+
+    if is_chain and op in ("add_node", "remove_node", "add_edge", "remove_edge",
+                           "set_knob"):
+        return _apply_chain_code_primitive(source, class_name, prim, running_state,
+                                          package=package)
 
     if op == "add_node":
         return _code_add_node(source, class_name, prim, running_state, package=package)
@@ -1973,6 +1980,59 @@ def _code_add_node(
             source = add_knob(source, class_name, knob_name, knob_obj)
 
     return source
+
+
+def _chain_edge_ref(source: str, class_name: str, node_id: str) -> str:
+    """Resolve a prefixed node id to the reference used in chain.connect().
+
+    Chain source uses component names (``"alpha"``) for components'
+    terminal/start nodes. If ``node_id`` looks like ``comp__inner`` and
+    there is a Component named ``comp`` in the source, return ``comp``.
+    Chain-level nodes keep their id as-is.
+    """
+    from refactory_dsh.nn.chain import SEP
+    if SEP in node_id:
+        comp_name = node_id.split(SEP, 1)[0]
+        try:
+            _find_component_stmt(source, class_name, comp_name)
+            return comp_name
+        except AnchorError:
+            pass
+    return node_id
+
+
+def _apply_chain_code_primitive(
+    source: str,
+    class_name: str,
+    prim: dict[str, Any],
+    running_state: dict[str, Any],
+    *,
+    package: str = "",
+) -> str:
+    """Dispatch a code primitive on a chain source to chain-level AST edits."""
+    op = prim.get("op")
+    if op == "add_node":
+        node_state = prim.get("node") or {}
+        return chain_add_node(source, class_name, node_state)
+    if op == "remove_node":
+        return chain_remove_node(source, class_name, prim["id"])
+    if op == "add_edge":
+        src = _chain_edge_ref(source, class_name, prim["source"])
+        dst = _chain_edge_ref(source, class_name, prim["target"])
+        return chain_connect(source, class_name, src, dst,
+                             prim.get("condition"))
+    if op == "remove_edge":
+        src = _chain_edge_ref(source, class_name, prim["source"])
+        dst = _chain_edge_ref(source, class_name, prim["target"])
+        return chain_disconnect(source, class_name, src, dst,
+                                prim.get("condition"))
+    if op == "set_knob":
+        name = prim["name"]
+        if "value" in prim:
+            return set_knob_default(source, class_name, name, prim["value"],
+                                    package=package)
+        return source
+    raise ValueError(f"unsupported chain primitive {op!r}")
 
 
 def _declared_knob_names(source: str, class_name: str, *, package: str = "") -> list[str]:
@@ -2353,81 +2413,6 @@ def _find_specific_chain_connect(
         f"chain edge {src!r} -> {dst!r} (condition={condition!r}) "
         f"not found in {class_name}.build()"
     )
-
-
-def _node_targets_component(
-    state: dict[str, Any], node_id: str,
-) -> str | None:
-    """Return the component name if ``node_id`` is inside a component, else None."""
-    graph_state = state.get("graph") or {}
-    nodes = graph_state.get("nodes") or {}
-    node_state = nodes.get(node_id) or {}
-    prov = node_state.get("provenance")
-    if prov and isinstance(prov, dict):
-        comp = prov.get("component", "")
-        if comp and "." not in comp:
-            return comp
-    return None
-
-
-def refuse_chain_component_internal(
-    state: dict[str, Any], edit: dict[str, Any],
-) -> Refusal | None:
-    """Refuse an edit that targets a node inside a component (stage 1 only).
-    Returns a Refusal or None if the edit is chain-level."""
-    op_name = edit.get("op")
-    target_node: str | None = None
-
-    if op_name == "set_knob":
-        name = edit.get("name", "")
-        from refactory_dsh.nn.chain import SEP
-        if SEP in name:
-            comp = name.split(SEP, 1)[0]
-            graph_state = state.get("graph") or {}
-            for nid, ns in (graph_state.get("nodes") or {}).items():
-                prov = (ns or {}).get("provenance")
-                if prov and isinstance(prov, dict) and prov.get("component") == comp:
-                    return Refusal(
-                        "E-chain-component-internal",
-                        f"knob {name!r} belongs to component {comp!r}; "
-                        "stage 1 does not edit inside a component"
-                    )
-        return None
-
-    if op_name in ("add_node", "insert_op"):
-        pos = edit.get("position", {})
-        if isinstance(pos, dict):
-            ref = pos.get("after") or pos.get("before") or ""
-        elif isinstance(pos, str):
-            ref = pos
-        else:
-            ref = ""
-        if ref:
-            target_node = ref
-    elif op_name in ("remove_node",):
-        target_node = edit.get("id")
-    elif op_name in ("add_edge", "remove_edge"):
-        src_nid = edit.get("source")
-        tgt_nid = edit.get("target")
-        src_comp = _node_targets_component(state, src_nid) if src_nid else None
-        tgt_comp = _node_targets_component(state, tgt_nid) if tgt_nid else None
-        if src_comp and tgt_comp and src_comp == tgt_comp:
-            return Refusal(
-                "E-chain-component-internal",
-                f"both endpoints are inside component {src_comp!r}; "
-                "stage 1 does not edit inside a component"
-            )
-        return None
-
-    if target_node:
-        comp = _node_targets_component(state, target_node)
-        if comp:
-            return Refusal(
-                "E-chain-component-internal",
-                f"node {target_node!r} is inside component {comp!r}; "
-                "stage 1 does not edit inside a component"
-            )
-    return None
 
 
 def chain_add_node(

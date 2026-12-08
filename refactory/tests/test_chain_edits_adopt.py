@@ -37,7 +37,6 @@ from refactory_dsh.code_edits import (
     chain_disconnect,
     chain_set_component_knob,
     chain_set_wire,
-    refuse_chain_component_internal,
     load_mode_from_source,
     apply_code_op,
     parse_source,
@@ -88,6 +87,26 @@ class StepB(nn.Mode):
 
     def score(self, run):
         return float(run.facts.get("score", 0.0))
+
+
+class Pipeline(nn.Mode):
+    name = "pipeline_test"
+
+    @classmethod
+    def declare(cls):
+        return {"qc_threshold": nn.Knob(0.8, "float", lo=0.0, hi=1.0)}
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("alpha", "test_pkg/step_a",
+                            knobs={"threshold": "qc_threshold"}))
+        chain.add(Component("beta", "test_pkg/step_b"))
+        return chain.compile(component_modes={
+            "alpha": StepA(), "beta": StepB(),
+        })
+
+    def score(self, run):
+        return run.facts.get("beta__score", 0.0)
 
 
 CHAIN_SOURCE = textwrap.dedent("""\
@@ -273,98 +292,60 @@ class TestChainCodePrimitives:
         assert "alpha.accuracy" in new_source
 
 
-# ── 3. E-chain-component-internal refusal ───────────────────────────────
+# ── 3. Chain dispatch (apply_code_op on chain source) ─────────────────
 
 
-class TestChainComponentInternalRefusal:
+class TestChainDispatch:
 
-    def _chain_state(self):
-        """Build a chain state with provenance."""
-        chain = Chain(StepA())
-        chain.add(Component("alpha", "test_pkg/step_a"))
-        chain.add(Component("beta", "test_pkg/step_b"))
-        g = chain.compile(component_modes={
-            "alpha": StepA(), "beta": StepB(),
-        })
-        mode = StepA()
-        mode._graph_cache = g
-        return mode.state_dict()
-
-    def _make_state_with_provenance(self):
-        """Build state dict with provenance on nodes."""
-        state = {
-            "graph": {
-                "nodes": {
-                    "alpha__run": {
-                        "id": "alpha__run", "kind": "op",
-                        "provenance": {"component": "alpha", "mode_id": "test_pkg/step_a"},
-                    },
-                    "beta__process": {
-                        "id": "beta__process", "kind": "op",
-                        "provenance": {"component": "beta", "mode_id": "test_pkg/step_b"},
-                    },
-                    "gate1": {
-                        "id": "gate1", "kind": "gate",
-                    },
-                },
-                "edges": [],
-            },
-            "knobs": {
-                "alpha__threshold": {
-                    "value": 0.5,
-                    "spec": {"kind": "float", "default": 0.5},
-                },
-            },
+    def test_add_node_dispatches_to_chain(self):
+        """apply_code_op on chain source dispatches add_node to chain_add_node."""
+        edit = {
+            "op": "add_node",
+            "node": Node("gate1", "gate", evaluator="json:dumps",
+                         max_iterations=3).to_state(),
         }
-        return state
+        result = apply_code_op(CHAIN_SOURCE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
+        assert "gate1" in result.state["graph"]["nodes"]
+        assert "chain.add(Node(" in result.source or 'chain.add(Node("gate1"' in result.source
 
-    def test_refuse_edit_inside_component_remove_node(self):
-        state = self._make_state_with_provenance()
-        edit = {"op": "remove_node", "id": "alpha__run"}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is not None
-        assert result.code == "E-chain-component-internal"
-        assert "alpha" in result.message
+    def test_remove_node_dispatches_to_chain(self):
+        edit = {"op": "remove_node", "id": "check_quality"}
+        result = apply_code_op(CHAIN_SOURCE_WITH_GATE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
+        assert "check_quality" not in result.state["graph"]["nodes"]
 
-    def test_allow_edit_on_chain_level_node(self):
-        state = self._make_state_with_provenance()
-        edit = {"op": "remove_node", "id": "gate1"}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is None
+    def test_add_edge_dispatches_to_chain(self):
+        edit = {"op": "add_edge", "source": "alpha", "target": "beta",
+                "condition": "ready"}
+        result = apply_code_op(CHAIN_SOURCE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
 
-    def test_refuse_set_knob_inside_component(self):
-        state = self._make_state_with_provenance()
-        edit = {"op": "set_knob", "name": "alpha__threshold", "value": 0.7}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is not None
-        assert result.code == "E-chain-component-internal"
+    def test_remove_edge_dispatches_to_chain(self):
+        edit = {"op": "remove_edge", "source": "alpha", "target": "check_quality"}
+        result = apply_code_op(CHAIN_SOURCE_WITH_GATE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
 
-    def test_allow_set_knob_chain_level(self):
-        state = self._make_state_with_provenance()
-        state["knobs"]["qc_threshold"] = {
-            "value": 0.8, "spec": {"kind": "float", "default": 0.8},
+    def test_set_knob_dispatches_to_chain(self):
+        edit = {"op": "set_knob", "name": "qc_threshold", "value": 0.3}
+        result = apply_code_op(CHAIN_SOURCE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
+        assert result.state["knobs"]["qc_threshold"]["value"] == pytest.approx(0.3)
+
+    def test_no_graph_var_in_chain_add_node(self):
+        """add_node on a chain source must NOT insert a graph variable."""
+        edit = {
+            "op": "add_node",
+            "node": Node("g2", "gate", evaluator="json:dumps",
+                         max_iterations=1).to_state(),
         }
-        edit = {"op": "set_knob", "name": "qc_threshold", "value": 0.9}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is None
-
-    def test_refuse_add_edge_inside_component(self):
-        state = self._make_state_with_provenance()
-        state["graph"]["nodes"]["alpha__check"] = {
-            "id": "alpha__check", "kind": "op",
-            "provenance": {"component": "alpha", "mode_id": "test_pkg/step_a"},
-        }
-        edit = {"op": "add_edge", "source": "alpha__run",
-                "target": "alpha__check"}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is not None
-        assert result.code == "E-chain-component-internal"
-
-    def test_allow_add_edge_chain_level(self):
-        state = self._make_state_with_provenance()
-        edit = {"op": "add_edge", "source": "gate1", "target": "beta__process"}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is None
+        result = apply_code_op(CHAIN_SOURCE, "Pipeline", edit)
+        assert not isinstance(result, Refusal), result
+        assert "graph = " not in result.source.split("chain = Chain")[0]
+        for line in result.source.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("graph = ") and "Graph()" in stripped:
+                pytest.fail(f"chain source got a graph variable: {stripped}")
 
 
 # ── 4. Provenance grouping ──────────────────────────────────────────────
@@ -422,6 +403,15 @@ class TestProvenanceGrouping:
         }
         state = {
             "graph": {
+                "start": "alpha__run",
+                "nodes": {
+                    "alpha__run": {"id": "alpha__run", "kind": "op",
+                                   "call": "json:dumps", "writes": ["out.json"]},
+                    "gate1": {"id": "gate1", "kind": "gate",
+                              "evaluator": "json:dumps", "max_iterations": 1},
+                    "beta__process": {"id": "beta__process", "kind": "op",
+                                      "call": "json:dumps", "writes": ["r.json"]},
+                },
                 "edges": [
                     {"source": "alpha__run", "target": "gate1"},
                     {"source": "gate1", "target": "beta__process"},
@@ -434,10 +424,11 @@ class TestProvenanceGrouping:
             {"name": "beta", "mode_id": "pkg/b"},
         ]
         cl_edges = _chain_level_edges(state, comp_nodes, original)
-        # alpha→beta sequential edge should be excluded
+        # alpha__run→beta__process is the sequential wiring edge — excluded
+        # alpha__run→gate1 and gate1→beta__process are chain-level — kept
         assert len(cl_edges) == 2
         srcs = [e["source"] for e in cl_edges]
-        assert "alpha__run" in srcs  # the gate1 edge
+        assert "alpha__run" in srcs
         assert "gate1" in srcs
 
 
@@ -445,6 +436,11 @@ class TestProvenanceGrouping:
 
 
 class TestChainAwareAdopt:
+
+    _COMP_MODES_KWARG = (
+        '{"alpha": __import__("test_chain_edits_adopt").StepA(), '
+        '"beta": __import__("test_chain_edits_adopt").StepB()}'
+    )
 
     def test_adopt_renders_chain_source(self):
         """A chain winner is adopted as a chain (Component references, not flat)."""
@@ -476,10 +472,7 @@ class TestChainAwareAdopt:
         source = chain_aware_adopt_source(
             state, original_components,
             class_name="Adopted", mode_name="adopted",
-            component_modes_kwarg=(
-                '{"alpha": __import__("test_chain_edits_adopt").StepA(), '
-                '"beta": __import__("test_chain_edits_adopt").StepB()}'
-            ),
+            component_modes_kwarg=self._COMP_MODES_KWARG,
         )
         assert "Component" in source
         assert "Chain" in source
@@ -522,10 +515,7 @@ class TestChainAwareAdopt:
         source = chain_aware_adopt_source(
             state, original_components,
             class_name="Adopted", mode_name="gated_chain",
-            component_modes_kwarg=(
-                '{"alpha": __import__("test_chain_edits_adopt").StepA(), '
-                '"beta": __import__("test_chain_edits_adopt").StepB()}'
-            ),
+            component_modes_kwarg=self._COMP_MODES_KWARG,
         )
         assert "check_quality" in source
         assert "Component" in source
@@ -551,6 +541,61 @@ class TestChainAwareAdopt:
         )
         assert "chain.compile()" in source or "chain.compile(component_modes=" in source
         assert "Component(" in source
+
+    def test_adopt_inherits_score(self):
+        """Adopted chain subclasses the searched mode, inheriting score()."""
+        _mode, state = _load_chain(CHAIN_SOURCE)
+
+        source = chain_aware_adopt_source(
+            state,
+            [{"name": "alpha", "mode_id": "test_pkg/step_a",
+              "knobs": {"threshold": "qc_threshold"}},
+             {"name": "beta", "mode_id": "test_pkg/step_b"}],
+            class_name="Adopted", mode_name="pipeline_test",
+            component_modes_kwarg=self._COMP_MODES_KWARG,
+            base_module="test_chain_edits_adopt",
+            base_class="Pipeline",
+        )
+        assert "class Adopted(Pipeline):" in source
+        assert "from test_chain_edits_adopt import Pipeline" in source
+        adopted_mode, _st = load_mode_from_source(source, "Adopted")
+        assert hasattr(adopted_mode, "score")
+
+    def test_extra_cross_component_edge_survives_adopt(self):
+        """A non-sequential cross-component edge is preserved in adopt."""
+        chain = Chain(StepA())
+        chain.add(Component("alpha", "test_pkg/step_a",
+                            knobs={"threshold": "qc_threshold"}))
+        chain.add(Component("beta", "test_pkg/step_b"))
+        chain.connect("alpha", "beta", condition="extra")
+        g = chain.compile(component_modes={
+            "alpha": StepA(), "beta": StepB(),
+        })
+
+        class ChainMode(nn.Mode):
+            name = "extra_edge"
+            @classmethod
+            def declare(cls):
+                return {"qc_threshold": nn.Knob(0.8, "float", lo=0.0, hi=1.0)}
+            def build(self):
+                return g
+
+        state = ChainMode().state_dict()
+        original_components = [
+            {"name": "alpha", "mode_id": "test_pkg/step_a",
+             "knobs": {"threshold": "qc_threshold"}},
+            {"name": "beta", "mode_id": "test_pkg/step_b"},
+        ]
+        source = chain_aware_adopt_source(
+            state, original_components,
+            class_name="Adopted", mode_name="extra_edge",
+            component_modes_kwarg=self._COMP_MODES_KWARG,
+        )
+        assert 'chain.connect(' in source
+        _m, adopted_state = load_mode_from_source(source, "Adopted")
+        edges = adopted_state["graph"]["edges"]
+        cond_edges = [e for e in edges if e.get("condition") == "extra"]
+        assert len(cond_edges) == 1
 
 
 # ── 6. Parity table: code route == graph route ──────────────────────────
@@ -672,56 +717,64 @@ class TestParityTable:
         _mode, state = _load_chain(CHAIN_SOURCE_WITH_GATE)
         return CHAIN_SOURCE_WITH_GATE, state
 
-    def test_parity_insert_chain_node(self, chain_state_and_source):
-        source, state = chain_state_and_source
-        node_state = Node("new_gate", "gate", evaluator="json:dumps",
-                          max_iterations=1).to_state()
-        new_source = chain_add_node(source, "Pipeline", node_state)
-        _m, code_state = _load_chain(new_source)
-        assert "new_gate" in code_state["graph"]["nodes"]
+    def _code_route(self, source, edit):
+        result = apply_code_op(source, "Pipeline", edit)
+        assert not isinstance(result, Refusal), f"code route refused: {result}"
+        return result.state
+
+    def _graph_route(self, state, edit):
+        from refactory_dsh.nn import edits as nn_edits
+        return nn_edits.apply(edit, state)
 
     def test_parity_remove_chain_node(self, chain_state_and_source):
         source, state = chain_state_and_source
-        new_source = chain_remove_node(source, "Pipeline", "check_quality")
-        _m, code_state = _load_chain(new_source)
-        assert "check_quality" not in code_state["graph"]["nodes"]
-        # Graph route: same edit
-        from refactory_dsh.nn import edits as nn_edits
-        graph_state = nn_edits.apply(
-            {"op": "remove_node", "id": "check_quality"}, state)
-        assert "check_quality" not in graph_state["graph"]["nodes"]
+        edit = {"op": "remove_node", "id": "check_quality"}
+        code_state = self._code_route(source, edit)
+        graph_state = self._graph_route(state, edit)
+        assert code_state["graph"] == graph_state["graph"]
 
     def test_parity_add_chain_edge(self, chain_state_and_source):
         source, state = chain_state_and_source
-        new_source = chain_connect(
-            source, "Pipeline", "check_quality", "alpha",
-            condition="retry")
-        _m, code_state = _load_chain(new_source)
-        code_edges = {(e["source"], e["target"], e.get("condition"))
-                      for e in code_state["graph"]["edges"]}
-        assert ("check_quality", "alpha__run", "retry") in code_edges
+        edit = {"op": "add_edge", "source": "check_quality",
+                "target": "alpha__run", "condition": "retry"}
+        code_state = self._code_route(source, edit)
+        graph_state = self._graph_route(state, edit)
+        assert code_state["graph"] == graph_state["graph"]
 
     def test_parity_remove_chain_edge(self, chain_state_and_source):
         source, state = chain_state_and_source
-        new_source = chain_disconnect(
-            source, "Pipeline", "alpha", "check_quality")
-        _m, code_state = _load_chain(new_source)
-        code_edges = {(e["source"], e["target"])
-                      for e in code_state["graph"]["edges"]}
-        assert ("alpha__run", "check_quality") not in code_edges
+        edit = {"op": "remove_edge", "source": "alpha__run",
+                "target": "check_quality"}
+        code_state = self._code_route(source, edit)
+        graph_state = self._graph_route(state, edit)
+        assert code_state["graph"] == graph_state["graph"]
 
-    def test_parity_set_component_knob(self, chain_state_and_source):
+    def test_parity_set_knob(self, chain_state_and_source):
         source, state = chain_state_and_source
-        new_source = chain_set_component_knob(
-            source, "Pipeline", "alpha",
-            "threshold", "my_threshold")
-        # Also add the knob to declare
-        from refactory_dsh.code_edits import add_knob
-        new_source = add_knob(new_source, "Pipeline", "my_threshold",
-                              Knob(0.6, "float", lo=0.0, hi=1.0))
-        _m, code_state = _load_chain(new_source)
-        alpha_node = code_state["graph"]["nodes"]["alpha__run"]
-        assert "my_threshold" in alpha_node["knobs"]
+        edit = {"op": "set_knob", "name": "qc_threshold", "value": 0.3}
+        code_state = self._code_route(source, edit)
+        graph_state = self._graph_route(state, edit)
+        assert code_state["knobs"]["qc_threshold"]["value"] == \
+            graph_state["knobs"]["qc_threshold"]["value"]
+
+    def test_parity_multi_generation(self, chain_state_and_source):
+        """Two edits in sequence produce the same state on both routes."""
+        source, state = chain_state_and_source
+        edit1 = {"op": "remove_edge", "source": "alpha__run",
+                 "target": "check_quality"}
+        edit2 = {"op": "add_edge", "source": "alpha__run",
+                 "target": "beta__process", "condition": "fast"}
+        # Code route: apply both edits
+        r1 = apply_code_op(source, "Pipeline", edit1)
+        assert not isinstance(r1, Refusal)
+        r2 = apply_code_op(r1.source, "Pipeline", edit2)
+        assert not isinstance(r2, Refusal)
+        code_state = r2.state
+        # Graph route: apply both edits
+        from refactory_dsh.nn import edits as nn_edits
+        g1 = nn_edits.apply(edit1, state)
+        g2 = nn_edits.apply(edit2, g1)
+        assert code_state["graph"] == g2["graph"]
 
 
 # ── 10. Structural winner adopt + verify_round_trip ─────────────────────
@@ -841,15 +894,13 @@ class TestMutationChecks:
         assert len(comp_nodes) == 0
         assert len(chain_level) == 2
 
-    def test_chain_internal_refusal_requires_provenance(self):
-        """Without provenance, the refusal cannot detect component membership."""
-        state = {
-            "graph": {
-                "nodes": {
-                    "alpha__run": {"id": "alpha__run", "kind": "op"},
-                },
-            },
+    def test_revert_dispatch_breaks_chain(self):
+        """Without the chain dispatch, add_node on a chain source inserts graph.add."""
+        edit = {
+            "op": "add_node",
+            "node": Node("g2", "gate", evaluator="json:dumps",
+                         max_iterations=1).to_state(),
         }
-        edit = {"op": "remove_node", "id": "alpha__run"}
-        result = refuse_chain_component_internal(state, edit)
-        assert result is None  # no provenance => no refusal
+        result = apply_code_op(CHAIN_SOURCE, "Pipeline", edit)
+        assert not isinstance(result, Refusal)
+        assert "chain.add(Node(" in result.source or "chain.add(Node(\"g2\"" in result.source
