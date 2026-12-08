@@ -174,8 +174,10 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             entry["read_renames"] = dict(node.renames["reads"])
         if (node.renames or {}).get("files"):
             entry["write_renames"] = dict(node.renames["files"])
-        if (node.renames or {}).get("facts"):
-            entry["fact_renames"] = dict(node.renames["facts"])
+        _fr = dict((node.renames or {}).get("facts") or {})
+        _fr.update((node.renames or {}).get("fact_reads") or {})
+        if _fr:
+            entry["fact_renames"] = _fr
         if node_id in blind:
             entry["blind_reloops"] = blind[node_id]
         verdicts = sorted({condition for gate, _target, condition in reloops if gate == node_id})

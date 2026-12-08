@@ -514,6 +514,9 @@ def _apply_single_wire(
                 namespaced_source if i == namespaced_local else i
                 for i in node.inputs
             )
+            fact_reads = dict(renames.get("fact_reads") or {})
+            fact_reads[local_input] = namespaced_source
+            renames["fact_reads"] = fact_reads
             changed = True
 
         if changed:

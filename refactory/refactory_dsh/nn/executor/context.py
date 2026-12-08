@@ -10,6 +10,45 @@ from refactory_dsh import activity
 
 from .failures import ExecutionError
 
+
+class _RenamedFactsDict(dict):
+    """A dict that resolves bare-name lookups through fact_renames.
+
+    Stores only namespaced keys. When a bare name is looked up, it checks
+    the renames mapping first. All mutation goes through the base dict
+    unchanged so snapshots, deepcopy, and iteration work normally.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._renames: dict[str, str] = {}
+
+    def _resolve(self, key: str) -> str:
+        return self._renames.get(key, key)
+
+    def __getitem__(self, key: str) -> Any:
+        try:
+            return super().__getitem__(key)
+        except KeyError:
+            mapped = self._renames.get(key)
+            if mapped is not None and mapped in self:
+                return super().__getitem__(mapped)
+            raise
+
+    def __contains__(self, key: object) -> bool:
+        if super().__contains__(key):
+            return True
+        if isinstance(key, str):
+            mapped = self._renames.get(key)
+            return mapped is not None and super().__contains__(mapped)
+        return False
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
 # Sentinel for SWEEP-6 refilled feedback cleanup.
 _SENTINEL = object()
 
@@ -60,7 +99,7 @@ class RunContext:
         self.workdir = Path(workdir)
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.knobs: dict[str, Any] = dict(knobs or {})
-        self.facts: dict[str, Any] = dict(facts or {})
+        self.facts: _RenamedFactsDict = _RenamedFactsDict(facts or {})
         #: Verdicts for gates a person or an agent answers, by node id. Empty in a
         #: headless run, which is why such a gate stops rather than deciding.
         self.verdicts: dict[str, str] = dict(verdicts or {})
@@ -88,14 +127,33 @@ class RunContext:
         self.write_renames: dict[str, str] = {}
         #: Maps an op's original fact name to its namespaced declared name
         #: (chain compilation). The op produces the original; the runtime
-        #: stores it under the declared name (and the original, as an alias
-        #: for templates in the same component).
-        self.fact_renames: dict[str, str] = {}
+        #: stores it under the declared name. Reads resolve bare names through
+        #: this mapping so components never collide on bare names.
+        self._fact_renames: dict[str, str] = {}
         self._produced: set[str] = set()
         self.writes_made: list[str] = []
         #: A code or verdict node's declaration (`refactory_dsh.snippet.spec`): its code,
         #: inputs and out-edge labels. ``None`` for every other node.
         self.snippet: dict[str, Any] | None = None
+
+    @property
+    def fact_renames(self) -> dict[str, str]:
+        return self._fact_renames
+
+    @fact_renames.setter
+    def fact_renames(self, value: dict[str, str]) -> None:
+        self._fact_renames = value
+        if isinstance(self.facts, _RenamedFactsDict):
+            self.facts._renames = value
+
+    def facts_view(self) -> dict[str, Any]:
+        """The current node's view of facts: namespaced facts plus bare-name
+        aliases for the current component's own renames."""
+        view = dict(self.facts)
+        for bare, namespaced in self.fact_renames.items():
+            if namespaced in self.facts:
+                view[bare] = self.facts[namespaced]
+        return view
 
     # ── knobs ──────────────────────────────────────────────────────────────
     def knob(self, name: str, default: Any = None) -> Any:
@@ -256,13 +314,12 @@ class RunContext:
         """Set a run fact. A node may only set facts it declares in ``produces``.
 
         When ``fact_renames`` maps the name (chain compilation), the fact is
-        stored under both the declared (namespaced) name and the original, so
-        templates within the same component resolve bare ``{{name}}`` slots.
+        stored only under the declared (namespaced) name. Reads resolve bare
+        names through the current node's renames, so two components that produce
+        the same bare name never collide.
         """
         actual = self.fact_renames.get(name, name)
         self.facts[actual] = value
-        if actual != name:
-            self.facts[name] = value
         self._produced.add(actual)
 
     def _internal_fact(self, name: str, value: Any) -> None:
@@ -346,10 +403,15 @@ def render(template: str, ctx: RunContext) -> str:
 
     Deliberately not :meth:`str.format`: a prompt is prose full of braces, and a
     single stray one must not be able to make an agent node unrunnable.
+
+    When a node has ``fact_renames`` (chain compilation), bare names in the
+    template resolve through the renames so a component's ``{{accuracy}}``
+    finds its own ``comp__accuracy`` without colliding with another component's
+    ``accuracy``.
     """
     import re
 
-    values = {**ctx.knobs, **ctx.facts}
+    values = {**ctx.knobs, **ctx.facts_view()}
 
     def replace(match: re.Match[str]) -> str:
         key = match.group(1).strip()

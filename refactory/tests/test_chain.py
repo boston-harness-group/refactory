@@ -300,8 +300,8 @@ class TestDuplicateWriters:
                 assert w not in all_writes, f"duplicate write: {w}"
                 all_writes.add(w)
 
-    def test_duplicate_fact_across_components_with_same_name_refused(self):
-        """Two components producing the same fact (after prefixing) is refused."""
+    def test_same_bare_fact_across_components_gets_distinct_namespaced_names(self):
+        """Two components producing the same bare fact get distinct namespaced names."""
         class DupMode(nn.Mode):
             name = "dup_mode"
             def build(self):
@@ -318,6 +318,8 @@ class TestDuplicateWriters:
         })
         x_produces = g.nodes["x__run"].produces
         x2_produces = g.nodes["x2__run"].produces
+        assert x_produces == ("x__val",)
+        assert x2_produces == ("x2__val",)
         assert x_produces != x2_produces
 
 
@@ -502,15 +504,18 @@ class TestRenames:
         ctx.write_text("output.json", '{"ok": true}')
         assert (tmp_path / "comp" / "output.json").exists()
 
-    def test_context_fact_renames_stores_both_keys(self, tmp_path):
-        """set_fact with fact_renames stores under both namespaced and original."""
+    def test_context_fact_renames_stores_only_namespaced(self, tmp_path):
+        """set_fact with fact_renames stores only under the namespaced name;
+        bare-name lookups resolve through renames for the current node."""
         from refactory_dsh.nn.executor.context import RunContext
         ctx = RunContext(tmp_path, enforce_writes=True)
         ctx._declared_facts = ("comp__accuracy",)
         ctx.fact_renames = {"accuracy": "comp__accuracy"}
         ctx.set_fact("accuracy", 0.95)
         assert ctx.facts["comp__accuracy"] == 0.95
+        assert list(ctx.facts.keys()) == ["comp__accuracy"]
         assert ctx.facts["accuracy"] == 0.95
+        assert ctx.facts.get("accuracy") == 0.95
         ctx._check_produces()
 
     def test_context_read_renames_resolves_path(self, tmp_path):
@@ -772,7 +777,7 @@ class TestNestedChains:
         assert node.produces == ("first__step__accuracy",)
 
 
-# ── 13. Walker execution of a chain ──────────────────────────────────────
+# ── 13. Execution helpers ────────────────────────────────────────────────
 
 def _write_op(ctx):
     """An op that writes a file and produces a fact."""
@@ -830,6 +835,70 @@ class _ChainRunMode(nn.Mode):
         return run.facts.get("reader__score", 0.0)
 
 
+def _counter_op(ctx):
+    """An op that increments a counter file and stores its own count as a fact."""
+    counter_file = ctx.path("counter.txt")
+    if counter_file.exists():
+        count = int(counter_file.read_text()) + 1
+    else:
+        count = 1
+    ctx.write_text("counter.txt", str(count))
+    ctx.set_fact("count", count)
+    return "done"
+
+
+def _read_own_fact_op(ctx):
+    """An op that reads its own component's 'count' fact and stores it."""
+    own_count = ctx.facts.get("count", -1)
+    ctx.write_text("result.json", json.dumps({"own_count": own_count}))
+    ctx.set_fact("verified", own_count)
+    return "done"
+
+
+class _CounterMode(nn.Mode):
+    name = "counter"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("run", "op",
+                       call="test_chain:_counter_op",
+                       writes=("counter.txt",), produces=("count",)))
+        return g
+
+
+class _VerifyMode(nn.Mode):
+    name = "verify"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("check", "op",
+                       call="test_chain:_read_own_fact_op",
+                       writes=("result.json",), produces=("verified",),
+                       inputs=("count",)))
+        return g
+
+
+class _SameComponentTwiceMode(nn.Mode):
+    """Uses the same component mode twice sequentially. Each instance must
+    see its own namespaced facts, not the other's."""
+    name = "same_twice"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("first", "pkg/counter"))
+        chain.add(Component("second", "pkg/counter"))
+        chain.add(Component("check_first", "pkg/verify",
+                            wire={"count": "first.count"}))
+        chain.add(Component("check_second", "pkg/verify",
+                            wire={"count": "second.count"}))
+        return chain.compile(component_modes={
+            "first": _CounterMode(),
+            "second": _CounterMode(),
+            "check_first": _VerifyMode(),
+            "check_second": _VerifyMode(),
+        })
+
+
 RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
 
 
@@ -874,7 +943,64 @@ class TestDualRuntimeExecution:
         assert read_data["processed"] is True
 
 
-# ── 14. Graph state round-trip ────────────────────────────────────────────
+# ── 14. Fact isolation (same component used twice) ───────────────────────
+
+class TestFactIsolation:
+
+    def test_same_component_twice_sequential_walker(self, tmp_path):
+        """Two instances of the same component, run sequentially on the walker,
+        each read their own namespaced fact, not the other's."""
+        mode = _SameComponentTwiceMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        assert result.facts["first__count"] == 1
+        assert result.facts["second__count"] == 1
+        assert result.facts["check_first__verified"] == 1
+        assert result.facts["check_second__verified"] == 1
+        assert "count" not in result.facts
+
+    @needs_spine
+    def test_same_component_twice_sequential_spine(self, tmp_path):
+        """Same test on the TS spine."""
+        mode = _SameComponentTwiceMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts["first__count"] == 1
+        assert facts["second__count"] == 1
+        assert facts["check_first__verified"] == 1
+        assert facts["check_second__verified"] == 1
+        assert "count" not in facts
+
+    def test_agent_template_resolves_own_component_fact(self, tmp_path):
+        """An agent template {{count}} resolves to its own component's
+        namespaced fact when another component produces the same bare name."""
+        from refactory_dsh.nn.executor.context import RunContext, render
+        ctx = RunContext(tmp_path, enforce_writes=False,
+                         facts={"a__count": 10, "b__count": 20})
+        ctx.fact_renames = {"count": "a__count"}
+        result = render("count is {{count}}", ctx)
+        assert result == "count is 10"
+        ctx.fact_renames = {"count": "b__count"}
+        result = render("count is {{count}}", ctx)
+        assert result == "count is 20"
+
+    def test_gate_reads_renamed_fact(self, tmp_path):
+        """A gate evaluator reading a fact through the renamed facts dict
+        resolves the bare name through the current node's renames."""
+        from refactory_dsh.nn.executor.context import RunContext
+        ctx = RunContext(tmp_path, enforce_writes=False,
+                         facts={"comp__metric": 0.9})
+        ctx.fact_renames = {"metric": "comp__metric"}
+        assert ctx.facts["metric"] == 0.9
+        assert ctx.facts["comp__metric"] == 0.9
+        assert list(ctx.facts.keys()) == ["comp__metric"]
+
+
+# ── 15. Graph state round-trip ────────────────────────────────────────────
 
 class TestStateRoundTrip:
 

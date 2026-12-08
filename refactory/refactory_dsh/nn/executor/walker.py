@@ -18,6 +18,14 @@ from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
+
+
+def _node_fact_renames(node: Node) -> dict[str, str]:
+    """Merge a node's produce renames and wire input read renames."""
+    renames = node.renames or {}
+    merged = dict(renames.get("facts") or {})
+    merged.update(renames.get("fact_reads") or {})
+    return merged
 from .failures import (
     ExecutionError,
     GateStop,
@@ -448,6 +456,7 @@ class Executor:
                         # As authored, as the spine hands them to its ops (`graph.op_io`).
                         self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
                         self.ctx._produced = set()  # noqa: SLF001
+                        self.ctx.fact_renames = _node_fact_renames(node)
                         # The nodes read the item without its grader-only fields.
                         from refactory_dsh.task import node_item
 
@@ -635,6 +644,7 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
             step_started = time.time()
             verdict: str | None = None
             try:
@@ -817,6 +827,7 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
             started = time.time()
             verdict: str | None = None
             try:
@@ -1080,7 +1091,7 @@ class Executor:
             "produces": op_io(node)[2],
             "read_renames": dict((node.renames or {}).get("reads") or {}),
             "write_renames": dict((node.renames or {}).get("files") or {}),
-            "fact_renames": dict((node.renames or {}).get("facts") or {}),
+            "fact_renames": _node_fact_renames(node),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
             "attempt": self.ctx.attempt,
@@ -1407,7 +1418,7 @@ class Executor:
         client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
-        values = {**self.ctx.knobs, **self.ctx.facts}
+        values = {**self.ctx.knobs, **self.ctx.facts_view()}
         values, refilled_keys = fill_feedback(
             self.ctx.workdir, node.id, values,
             feedback_keys=node.feedback_keys if node.feedback_keys else None,
@@ -1464,7 +1475,7 @@ class Executor:
         if _st_s >= 0 and _st_e >= _st_s:
             _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
         _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
-        _vals = {**self.ctx.knobs, **self.ctx.facts}
+        _vals = {**self.ctx.knobs, **self.ctx.facts_view()}
         _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
                        and k not in (refilled_keys or [])]
         if _unresolved:
