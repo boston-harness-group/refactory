@@ -899,7 +899,7 @@ def wire_build_loop(
                            "self_check_fixup_count", "total_self_check_fixups_used",
                            "builder_tests", "draft_delivery",
                            "finish_rounds", "fix_now",
-                           "resume_session_of", "_inline_sc_last")
+                           "resume_session_of", "_inline_sc_seen")
     graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
         resource_role="final_validation",

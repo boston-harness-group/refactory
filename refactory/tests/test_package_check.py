@@ -1089,6 +1089,94 @@ def test_inline_fixup_no_progress_falls_through(tmp_path, monkeypatch):
         ("fixup_inline", "smoke"), ("fixup", "smoke")]
 
 
+def test_inline_no_progress_ignores_free_text(tmp_path, monkeypatch):
+    """The no-progress key uses only (stage, failing_ids), not the free text that
+    varies between rounds (temp paths, timings, model wording).
+
+    Mutation guard: keying on unparsed text makes the second round return ``fixup``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    call = iter([
+        (False, "ValueError: /tmp/run-1234/plates is not a git repository", "smoke"),
+        (False, "ValueError: /tmp/run-5678/plates is not a git repository", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop", "same stage, different text → still no progress"
+
+
+def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
+    """A → B → A falls through on the second A because A was already seen.
+
+    Mutation guard: comparing only with the LAST round makes the second A return
+    ``fixup`` instead of falling through."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    call = iter([
+        (False, "fail", "smoke"),
+        (False, "fail", "adversarial"),
+        (False, "fail", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "A: first time"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "B: new finding"
+    v3 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3")
+    assert v3 == "reloop", "A again: already seen → no progress"
+
+
+def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatch):
+    """The safety-net cap (8) fires when every round produces a genuinely new finding.
+
+    Mutation guard: removing the cap makes this loop forever."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    counter = iter(range(20))
+
+    def check(ctx, *, attempt=""):
+        n = next(counter)
+        return SandboxResult(ok=False, returncode=1, stdout=f"fail-{n}",
+                             payload={"stage": f"stage_{n}"})
+
+    monkeypatch.setattr(package_check, "check", check)
+    verdicts = []
+    for i in range(10):
+        v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", f"c{i}")
+        verdicts.append(v)
+        if v != "fixup":
+            break
+    assert verdicts[-1] == "reloop", "backstop must fire"
+    assert len(verdicts) == design_ops._INLINE_SC_CAP + 1, \
+        f"expected {design_ops._INLINE_SC_CAP} fixups then fallthrough"
+
+
 def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatch):
     """W15 (c): a passing inline self-check returns ``proceed`` immediately, consumes no
     fix-up budget, and records the pass so that the check beside the reviews can reuse the

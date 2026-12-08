@@ -2668,7 +2668,7 @@ def _end_fixups(ctx: Any) -> None:
     """The attempt goes on to the fork or is spent: the next emission is a new attempt."""
     if _fixups_used(ctx):
         ctx.set_fact("self_check_fixup_count", 0)
-    ctx.set_fact("_inline_sc_last", "")
+    ctx.set_fact("_inline_sc_seen", "")
 
 
 
@@ -3120,17 +3120,24 @@ def _record_self_check(ctx: Any, entry: dict[str, Any]) -> None:
           file=sys.stderr)
 
 
+_INLINE_SC_CAP = 8
+
+
 def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
-    """Whether the inline self-check loop has stalled: same finding twice in a row."""
-    unparsed = entry.get("unparsed", "")
+    """Whether the inline self-check loop has stalled: a finding whose stable key
+    (stage + failing test ids) was already seen in any earlier inline round of this
+    attempt, or the safety-net cap has been reached."""
     stage = entry.get("stage", "")
-    key = json.dumps({"unparsed": unparsed, "stage": stage,
-                       "failing": entry.get("failing_ids", [])}, sort_keys=True)
-    last = str(ctx.facts.get("_inline_sc_last") or "")
-    if key == last:
-        ctx.set_fact("_inline_sc_last", "")
+    key = json.dumps({"stage": stage,
+                       "failing": sorted(entry.get("failing_ids", []))},
+                      sort_keys=True)
+    seen_raw = str(ctx.facts.get("_inline_sc_seen") or "")
+    seen: list[str] = json.loads(seen_raw) if seen_raw else []
+    if key in seen or len(seen) >= _INLINE_SC_CAP:
+        ctx.set_fact("_inline_sc_seen", "")
         return True
-    ctx.set_fact("_inline_sc_last", key)
+    seen.append(key)
+    ctx.set_fact("_inline_sc_seen", json.dumps(seen))
     return False
 
 
