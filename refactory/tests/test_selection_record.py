@@ -12,7 +12,7 @@ evaluator (scripted train scores via ``ScenarioProbe``) and
 
 Regenerate the record on purpose::
 
-    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record -x -q
+    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record_keys -x -q
 
 Sabotage checks verify that specific mutations in the REAL selection code
 cause the record test to fail.  Each sabotage test generates only the 1–2
@@ -29,6 +29,7 @@ from unittest.mock import patch
 import pytest
 
 from selection_record import (
+    all_record_keys,
     generate_record,
     load_record,
     save_record,
@@ -37,7 +38,7 @@ from refactory_dsh.loop import Loop
 
 
 # ---------------------------------------------------------------------------
-# The record test
+# The record tests (parametrized per key)
 # ---------------------------------------------------------------------------
 
 
@@ -68,30 +69,38 @@ def _diff_decisions(
     return diffs
 
 
-def test_selection_record():
-    """Rerun all scenarios and diff against the committed record."""
+def test_selection_record_keys():
+    """The set of generated keys equals the committed record's keys.
+
+    Also the regen entry point: ``SELECTION_RECORD_REGEN=1`` regenerates
+    the full record and skips.
+    """
     if os.environ.get("SELECTION_RECORD_REGEN") == "1":
         record = generate_record()
         save_record(record)
         pytest.skip("record regenerated")
 
-    expected = load_record()
-    actual = generate_record()
+    expected_keys = set(load_record())
+    actual_keys = set(all_record_keys())
+    new = sorted(actual_keys - expected_keys)
+    removed = sorted(expected_keys - actual_keys)
+    assert not new and not removed, (
+        f"Record key mismatch — new: {new}, removed: {removed}"
+    )
 
-    all_diffs: list[str] = []
-    for key in sorted(set(expected) | set(actual)):
-        if key not in expected:
-            all_diffs.append(f"  NEW: {key}")
-            continue
-        if key not in actual:
-            all_diffs.append(f"  REMOVED: {key}")
-            continue
-        all_diffs.extend(_diff_decisions(key, expected[key], actual[key]))
 
-    assert not all_diffs, (
-        f"Selection decisions changed ({len(all_diffs)} difference(s)):\n"
-        + "\n".join(all_diffs[:50])
-        + ("\n  ... and more" if len(all_diffs) > 50 else "")
+_RECORD_KEYS = all_record_keys()
+_COMMITTED_RECORD: dict[str, Any] = load_record()
+
+
+@pytest.mark.parametrize("key", _RECORD_KEYS, ids=_RECORD_KEYS)
+def test_selection_record(key: str):
+    """Rerun one scenario|mode|picker|batch and diff against the committed record."""
+    assert key in _COMMITTED_RECORD, f"key {key!r} not in committed record"
+    actual = generate_record(keys={key})
+    diffs = _diff_decisions(key, _COMMITTED_RECORD[key], actual[key])
+    assert not diffs, (
+        f"Selection decisions changed:\n" + "\n".join(diffs)
     )
 
 

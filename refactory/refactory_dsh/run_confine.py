@@ -84,6 +84,11 @@ ORIGIN = "origin"
 #: hand, not built by create, and not trusted until someone says so; confined.
 IMPORTED = "imported"  # registry.IMPORTED
 
+#: DSH env vars a confined agent's commands need: they point at the run-local sanitized
+#: copy, not the person's real home, so they carry no credentials.
+_DSH_GRANT = ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME")
+_DSH_HOME_DIR = "dsh-home"
+
 #: The files a run keeps in its ``.refactory`` folder, on either runtime: a folder holding
 #: one is a run's (the fence and `reach_scan` use the same list).
 RUN_MARKERS = ("run-config.json", "spine-status.json", "progress.json", "invocation.json",
@@ -132,6 +137,222 @@ class Confinement:
                 "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
                 "npm_config_store_dir": str(cache / "pnpm-store"),
                 **dict.fromkeys(SOCKET_ENV)}
+
+
+_DSH_EXCLUDED_DIRS = {"sessions", "storages", ".plugin-manager"}
+_DSH_EXCLUDED_FILE_RE = __import__("re").compile(r"^\.env($|\.)|credential", __import__("re").IGNORECASE)
+
+
+def _dsh_copy_ignore(directory: str, entries: list[str]) -> set[str]:
+    """Ignore filter for ``shutil.copytree``: drop secrets at any depth."""
+    return {e for e in entries
+            if e in _DSH_EXCLUDED_DIRS or _DSH_EXCLUDED_FILE_RE.search(e)}
+
+
+def _safe_copytree(src: Path, dst: Path, *, allowed_roots: tuple[Path, ...]) -> None:
+    """Copy a directory tree, following symlinks only when safe.
+
+    A symlink is followed only when its resolved target is inside one of
+    *allowed_roots* (the checkout's ``packages/`` and ``node_modules/``)
+    **and** the resolved target's basename passes the name filter.
+    All other symlinks are skipped and logged.
+    """
+    import shutil
+    import sys
+
+    dst.mkdir(parents=True, exist_ok=True)
+    ignored = _dsh_copy_ignore(str(src), [e.name for e in src.iterdir()])
+    for entry in sorted(src.iterdir()):
+        if entry.name in ignored:
+            continue
+        dest = dst / entry.name
+        if entry.is_symlink():
+            try:
+                target = entry.resolve(strict=True)
+            except (OSError, RuntimeError):
+                continue
+            if not any(target.is_relative_to(r) for r in allowed_roots):
+                print(f"refactory: confined-dsh: skipping symlink "
+                      f"{entry.name} -> {target}", file=sys.stderr)
+                continue
+            if _DSH_EXCLUDED_FILE_RE.search(target.name):
+                print(f"refactory: confined-dsh: skipping symlink "
+                      f"{entry.name} (target name {target.name!r} excluded)",
+                      file=sys.stderr)
+                continue
+        if entry.is_dir():
+            _safe_copytree(entry, dest, allowed_roots=allowed_roots)
+        elif entry.is_file():
+            shutil.copy2(entry, dest)
+
+
+def _allowed_symlink_roots() -> tuple[Path, ...]:
+    from refactory_dsh.paths import REPO_ROOT
+    root = REPO_ROOT.resolve()
+    return (root / "packages", root / "node_modules")
+
+
+def _copy_dsh_profiles(real_home: Path, local: Path) -> None:
+    """Copy profiles from *real_home* into *local*, creating the ``profiles/`` dir."""
+    profiles_dst = local / "profiles"
+    profiles_src = real_home / "profiles"
+    if profiles_src.is_dir():
+        _safe_copytree(profiles_src, profiles_dst,
+                       allowed_roots=_allowed_symlink_roots())
+    else:
+        profiles_dst.mkdir(parents=True, exist_ok=True)
+
+
+def prepare_dsh_home(run: Path, *, dsh_home: Path | None = None) -> tuple[Path, Path]:
+    """A sanitized DSH home (and model home) in the run, with no credentials.
+
+    Returns ``(dsh_local, model_local)`` — the same path when ``dsh_home()``
+    and ``model_home()`` resolve to the same directory, two separate copies
+    otherwise. Copies profile directories and the model-choice file from each
+    home.  Drops ``.env`` / ``.env.*``, ``credential*``, ``sessions/``,
+    ``storages/`` and ``.plugin-manager/`` at every depth.  Symlinks are
+    followed only when their target is inside the checkout's ``packages/``
+    or ``node_modules/`` and the target's own name passes the filter.
+    """
+    from refactory_dsh import dsh_profile
+
+    real_dsh = dsh_profile.dsh_home(dsh_home)
+    real_model = dsh_profile.model_home(dsh_home)
+    local = run / AGENT / _DSH_HOME_DIR
+    if (local / "profiles").is_dir():
+        model_local = run / AGENT / "model-home"
+        if real_dsh.resolve() != real_model.resolve() and (model_local / "profiles").is_dir():
+            return local, model_local
+        return local, local
+
+    local.mkdir(parents=True, exist_ok=True)
+    _copy_dsh_profiles(real_dsh, local)
+
+    if real_dsh.resolve() == real_model.resolve():
+        return local, local
+
+    model_local = run / AGENT / "model-home"
+    model_local.mkdir(parents=True, exist_ok=True)
+    _copy_dsh_profiles(real_model, model_local)
+    return local, model_local
+
+
+# ── provider API key for confined agents ─────────────────────────────────────
+
+
+def _read_dotenv_key(dotenv_path: Path, key: str) -> str | None:
+    """Read a single key from a dotenv file (supports ``export`` prefix)."""
+    try:
+        for line in dotenv_path.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.partition("=")
+            name = name.strip()
+            if name.startswith("export "):
+                name = name[7:].strip()
+            if name == key:
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                    value = value[1:-1]
+                return value
+    except OSError:
+        pass
+    return None
+
+
+def _read_credential_store_key(store: Path, env_name: str) -> str | None:
+    """Read one key from a ``.credentials.yaml`` (version-1 ``refs`` section)."""
+    import yaml
+    try:
+        data = yaml.safe_load(store.read_text()) or {}
+    except yaml.YAMLError as exc:
+        raise RuntimeError(
+            f"refactory: cannot parse credential store {store}: {exc}"
+        ) from exc
+    refs = data.get("refs") or {}
+    value = refs.get(env_name)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _profile_api_key_env(home: Path, provider: str) -> str | None:
+    """The ``apiKeyEnv`` the headless profile declares for *provider*, or ``None``."""
+    import yaml
+    patch = home / "profiles" / "headless" / "cordis.patch.yml"
+    try:
+        rows = yaml.safe_load(patch.read_text()) or []
+    except (OSError, yaml.YAMLError):
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("id") != "llm-pi-ai":
+            continue
+        providers = (row.get("config") or {}).get("providers") or {}
+        entry = providers.get(provider) or {}
+        name = entry.get("apiKeyEnv")
+        return name if isinstance(name, str) and name.strip() else None
+    return None
+
+
+def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
+                      api_key_env: str | None = None) -> tuple[str, str] | None:
+    """The provider API key env var name and value for a confined run, or ``None``.
+
+    Reads from the parent's environment, then the real DSH home's ``.env``,
+    then the credential store (``.credentials.yaml``).  When *api_key_env* is
+    given (the profile's ``apiKeyEnv`` for this provider), that ref name is
+    tried first at every step — the standard provider env var is a fallback.
+    When *api_key_env* is not given, the profile's ``cordis.patch.yml`` is read
+    to discover it.
+
+    Returns ``None`` (no key needed) when ``credential_source`` reports Vertex
+    or a base-URL proxy — those authenticate without an API key.
+
+    Raises ``RuntimeError`` when the provider is known and no authentication
+    source is configured at all.
+    """
+    from refactory_dsh.model import PROVIDER_KEY_BY_ROUTE
+
+    provider = route.get("provider", "")
+    env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
+    if not env_name:
+        return None
+    from refactory_dsh import dsh_profile
+    homes = list(dict.fromkeys(
+        str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
+    ))
+    if not api_key_env:
+        for home_str in homes:
+            api_key_env = _profile_api_key_env(Path(home_str), provider)
+            if api_key_env:
+                break
+    names = list(dict.fromkeys(filter(None, [api_key_env, env_name])))
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return name, value
+    for home_str in homes:
+        real_home = Path(home_str)
+        for name in names:
+            value = _read_dotenv_key(real_home / ".env", name)
+            if value:
+                return name, value
+        store = real_home / ".credentials.yaml"
+        if store.is_file():
+            for name in names:
+                value = _read_credential_store_key(store, name)
+                if value:
+                    return name, value
+    from refactory_dsh.model import credential_source
+    cred = credential_source(home=dsh_home)
+    if cred.get("configured"):
+        return None
+    raise RuntimeError(
+        f"refactory: confined agent needs {env_name} for provider {provider!r}, "
+        f"but it is not in the environment, in .env, "
+        f"or in .credentials.yaml under any DSH home; set it in one of those"
+    )
 
 
 # ── which runs ────────────────────────────────────────────────────────────────
@@ -553,7 +774,9 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
           workdir: Path, cwd: Path | None, confine: bool,
-          env: dict[str, str | None] | None, sealed: bool = False) -> Call:
+          env: dict[str, str | None] | None, sealed: bool = False,
+          dsh_home: Path | None = None,
+          api_key_env: str | None = None) -> Call:
     """How one model call of a confined run works: in ``workdir`` (the run or a pass of it)
     unless a workspace gives ``cwd``, confined there, with the run's temporary folder and
     caches, behind the run fence.
@@ -566,6 +789,30 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     from refactory_dsh.workspace import confinement as runner_for
 
     merged: dict[str, str | None] = {**confinement.environment(), **(env or {})}
+    # A sanitized DSH home so confined commands can find profiles and the model
+    # choice without reaching the person's credentials or sessions.
+    dsh_local, model_local = prepare_dsh_home(confinement.run, dsh_home=dsh_home)
+    merged["DSH_HOME"] = str(dsh_local)
+    merged["REFACTORY_MODEL_DSH_HOME"] = str(model_local)
+    # Keep them through the Python-side credential drop (`run.py:main`).
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    existing_granted = [n for n in (os.environ.get(GRANTED_ENV) or "").split(":") if n]
+    for name in _DSH_GRANT:
+        if name not in existing_granted:
+            existing_granted.append(name)
+    # Grant the run's provider key so the confined agent can authenticate.
+    api_grant: tuple[str, ...] = ()
+    api_key = _confined_api_key(route, dsh_home=dsh_home, api_key_env=api_key_env)
+    if api_key is not None:
+        key_name, key_value = api_key
+        merged[key_name] = key_value
+        api_grant = (key_name,)
+        if key_name not in existing_granted:
+            existing_granted.append(key_name)
+        from refactory_dsh.secrets import add_masked
+        add_masked(key_name, key_value)
+    merged[GRANTED_ENV] = ":".join(existing_granted)
     in_run = cwd is None
     where = Path(workdir) if cwd is None else Path(cwd)
     kind, why = runner_for(route, runtime_root)
@@ -577,7 +824,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     shield_method = "seal" if sealed else ""
     if confine and not sealed:
         shielded, why = shield(kind, runtime_root, confinement, where,
-                               granted=confinement.granted_secrets)
+                               granted=(*confinement.granted_secrets, *_DSH_GRANT, *api_grant, GRANTED_ENV))
         confine = shielded is not None
         shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:

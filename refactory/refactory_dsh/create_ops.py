@@ -665,6 +665,13 @@ def _revision_source(identifier: str) -> str:
     try:
         package, mode_class = registry.resolve(project_for_nodes(), identifier)
     except PackageError as exc:
+        pkg_name = registry.split(identifier)[0]
+        project = project_for_nodes()
+        if not (registry.where(pkg_name, project)):
+            raise ValueError(
+                f"{pkg_name} is not installed (its create run did not finish); "
+                "run create again or pass an installed mode"
+            ) from exc
         raise ValueError(f"cannot revise {identifier!r}: {exc}") from exc
     root = registry.where(package.name, project_for_nodes())
     if root is None:

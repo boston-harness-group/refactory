@@ -343,6 +343,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | function | `graded_files` | `(state: 'Mapping[str, Any]') -> 'tuple[str, ...] \| None'` |
 | function | `grader_outputs` | `(ref: 'str') -> 'tuple[str, ...]'` |
 | function | `grader_secrets` | `(state: 'dict[str, Any]', *, part: 'str \| None' = None) -> 'set[str]'` |
+| function | `grader_short_secrets` | `(state: 'dict[str, Any]', *, part: 'str \| None' = None) -> 'set[str]'` |
 | function | `instance_of` | `(item: 'dict[str, Any]') -> 'TaskInstance'` |
 | function | `integrity_declaration` | `(state: 'dict[str, Any]') -> 'dict[str, dict[str, str]]'` |
 | function | `item_metadata_reader` | `(state: 'dict[str, Any]', *, context: 'bool' = False) -> 'Any'` |
@@ -355,6 +356,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | function | `partition` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `pass_tool_environment` | `(workdir: 'Path') -> 'tuple[str, ToolEnvironment] \| None'` |
 | function | `read_subset` | `(workdir: 'Path') -> 'dict[str, Any]'` |
+| function | `record_metadata` | `(item: 'dict[str, Any]', task: 'Task \| None') -> 'dict[str, Any]'` |
 | function | `register_task` | `(name: 'str', cls: 'type[Task]') -> 'None'` |
 | function | `reply_judge` | `(state: 'dict[str, Any]') -> 'Any'` |
 | function | `resolve_part_ids` | `(items: 'Sequence[dict[str, Any]]', part: 'str', *, manifest: 'Mapping[str, Any] \| None' = None, holdout: 'float' = 0.3) -> 'list[str] \| None'` |
@@ -377,6 +379,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 - **`graded_files`** — The files the state's Tasks score (``Task.graded_files``), or ``None`` when one of
 - **`grader_outputs`** — A Task's ``grader_outputs``, read from its class without building it (a Task may
 - **`grader_secrets`** — The values only the grader may see, for content search: for each data node's
+- **`grader_short_secrets`** — Short grader-only values (< 8 chars) that no visible field of ANY instance holds.
 - **`instance_of`** — The Task instance one loaded item describes.
 - **`integrity_declaration`** — What the graph's Tasks declare for the integrity judge: ``{"policy": {...},
 - **`item_metadata_reader`** — How a train record's declared metadata is read (``Task.item_metadata``,
@@ -389,6 +392,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 - **`partition`** — Split items into a train part and a holdout part, by sorted instance id.
 - **`pass_tool_environment`** — ``(task ref, its tool environment)`` for the item's pass ``workdir`` is, read from
 - **`read_subset`** — The part a run directory names, or ``{}`` when it names none.
+- **`record_metadata`** — The item's metadata for a per-item record: without ``id``, ``path`` and the Task's
 - **`register_task`** — Make a Task resolvable by name, and return nothing.
 - **`reply_judge`** — How a step's reply is read as an item's answer for the graph's Tasks
 - **`resolve_part_ids`** — The item ids for ``part``, using the manifest when given, else the holdout
