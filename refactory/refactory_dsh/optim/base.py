@@ -814,7 +814,8 @@ class Optimizer:
                     if refused:
                         return refused
                 before_inputs = run_inputs
-                state, source, reports, run_inputs = route.apply_edit(
+                _apply = _apply_via_code if route.is_code else route.apply_edit
+                state, source, reports, run_inputs = _apply(
                     edit, state, source, parent.class_name, parent.package,
                     knob_values=run_inputs or None,
                     source_file=parent.source_file)
@@ -823,7 +824,7 @@ class Optimizer:
                 if defaulted is not None:
                     first_reports = reports
                     edit, reports = defaulted, []
-                    state, source, reports, run_inputs = route.apply_edit(
+                    state, source, reports, run_inputs = _apply(
                         edit, before_step, before_source,
                         parent.class_name, parent.package,
                         knob_values=before_inputs or None,
