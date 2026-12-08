@@ -1094,17 +1094,14 @@ def _cmd_chain(args: argparse.Namespace) -> int:
     if args.chain_command == "validate":
         from refactory_dsh.nn.chain import validate_chain, Chain
 
-        # Try to get the chain object from the mode's build method.
         try:
-            state = mode.state_dict()
-            graph = mode.graph()
-            # Basic validation: does the graph compile cleanly?
-            from refactory_dsh.nn.validate import validate_state
-            errors = validate_state(state)
+            chain = Chain(mode)
+            errors = validate_chain(chain)
             if errors:
                 for err in errors:
                     print(f"  error: {err}", file=sys.stderr)
                 return 1
+            graph = mode.graph()
             print(f"chain mode {mode_id!r}: valid ({len(graph.nodes)} nodes)")
         except Exception as exc:
             print(f"refactory chain validate: {exc}", file=sys.stderr)

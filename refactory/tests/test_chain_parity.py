@@ -45,6 +45,18 @@ test_package_ecosystem.py:
   TestB5LoopProceedEdge::test_loop_has_proceed_edge → TestChainLoop::test_loop_has_proceed_edge
   TestB5LoopProceedEdge::test_loop_exit_node_is_not_gate → TestChainLoop::test_loop_exit_not_gate
 
+  TestB3SerializationKnobs::test_round_trip_preserves_knob_values
+    → N/A: RF's B3 tests Workflow.to_dict/from_dict preserving knob_values, knob_bounds
+      and knob_expandable fields. Chains have no Workflow IR of their own; knobs live on
+      nn.Knob in graph nodes and are covered by test_chain.py::TestStateRoundTrip.
+  TestB3SerializationKnobs::test_round_trip_empty_knobs
+    → N/A: same reason; empty-knobs round-trip is covered in test_chain.py.
+
+  TestB6DeterministicHash::test_deterministic_across_calls
+    → N/A: RF's B6 tests outer_loop.similarity.compute_features determinism, which is an
+      outer-loop concern unrelated to composition. Chains do not have their own feature
+      hash; the graph they compile is hashed by the outer loop the same way any mode is.
+
   TestB8ConditionalBranchLabels → N/A: chain.when uses proceed/halt, not custom labels
 
   TestConditionalKnobPropagation → N/A: chain knobs are on Component, propagated by compile
@@ -660,3 +672,308 @@ class TestChainErrors:
         node = nn.Node("not_gate", "op", call="json:dumps")
         with pytest.raises(ChainError, match="gate"):
             loop(Component("x", "pkg/x"), node)
+
+    def test_parallel_all_must_pass_requires_produces(self):
+        with pytest.raises(ChainError, match="contract.produces"):
+            parallel(
+                Component("a", "pkg/a"),
+                Component("b", "pkg/b"),
+                join="all_must_pass",
+            )
+
+    def test_parallel_best_score_requires_produces(self):
+        with pytest.raises(ChainError, match="contract.produces"):
+            parallel(
+                Component("a", "pkg/a"),
+                Component("b", "pkg/b"),
+                join="best_score",
+            )
+
+
+# ── 12. Aggregation across specs (fix 1-3) ────────────────────────────
+
+
+class _ProtectedMode(nn.Mode):
+    name = "protected"
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("run", "op", call="json:dumps",
+                       writes=("output.json",), produces=("score",)))
+        return g
+    def protected_nodes(self):
+        return ("run",)
+    def grader_nodes(self):
+        return ("run",)
+    def invariants(self):
+        from refactory_dsh.nn.validate import Invariant
+        return (Invariant(name="check", description="test", check=lambda g, v: []),)
+    def memory_declarations(self):
+        from refactory_dsh.nn.declarations import Memory
+        return (Memory(namespace="log", kind="log", retention="run", description="test"),)
+
+
+class TestAggregationAcrossSpecs:
+
+    def _chain_with_all_specs(self):
+        gate = nn.Node("quality_gate", "gate", evaluator="json:dumps", max_iterations=1)
+        loop_gate = nn.Node("loop_gate", "gate", evaluator="json:dumps")
+        chain = Chain(_owner())
+        chain.add(Component("seq", "pkg/a"))
+        chain.add(parallel(
+            Component("par_a", "pkg/a"),
+            Component("par_b", "pkg/b"),
+        ))
+        chain.add(when(gate, then=Component("cond_then", "pkg/a"),
+                       else_=Component("cond_else", "pkg/b")))
+        chain.add(loop(Component("loop_body", "pkg/a"), loop_gate, max_iterations=3))
+        chain.compile(component_modes={
+            "seq": _ProtectedMode(), "par_a": _ProtectedMode(),
+            "par_b": StepB(), "cond_then": _ProtectedMode(),
+            "cond_else": StepB(), "loop_body": _ProtectedMode(),
+        })
+        return chain
+
+    def test_protected_nodes_includes_nested(self):
+        chain = self._chain_with_all_specs()
+        protected = chain.protected_nodes()
+        assert "seq__run" in protected
+        assert "par_a__run" in protected
+        assert "cond_then__run" in protected
+        assert "loop_body__run" in protected
+
+    def test_grader_nodes_includes_nested(self):
+        chain = self._chain_with_all_specs()
+        graders = chain.grader_nodes()
+        assert "par_a__run" in graders
+        assert "cond_then__run" in graders
+        assert "loop_body__run" in graders
+
+    def test_invariants_includes_nested(self):
+        chain = self._chain_with_all_specs()
+        invs = chain.invariants()
+        names = {inv.name for inv in invs}
+        assert "seq__check" in names
+        assert "par_a__check" in names
+        assert "cond_then__check" in names
+        assert "loop_body__check" in names
+
+    def test_memory_declarations_includes_nested(self):
+        chain = self._chain_with_all_specs()
+        mems = chain.memory_declarations()
+        namespaces = {m["namespace"] for m in mems}
+        assert "seq__log" in namespaces
+        assert "par_a__log" in namespaces
+        assert "cond_then__log" in namespaces
+        assert "loop_body__log" in namespaces
+
+    def test_contract_in_spec_validated(self):
+        """A parallel component that requires something nothing produces is refused."""
+        chain = Chain(_owner())
+        chain.add(parallel(
+            Component("a", "pkg/a",
+                       contract=StateContract(produces=frozenset({"x"}))),
+            Component("b", "pkg/b",
+                       contract=StateContract(requires=frozenset({"missing"}))),
+        ))
+        with pytest.raises(ChainError, match="requires.*'missing'"):
+            chain.compile(component_modes={"a": StepA(), "b": StepB()})
+
+    def test_validate_chain_catches_nested_contract(self):
+        chain = Chain(_owner())
+        chain.add(parallel(
+            Component("a", "pkg/a"),
+            Component("b", "pkg/b",
+                       contract=StateContract(requires=frozenset({"missing"}))),
+        ))
+        errors = validate_chain(chain, component_modes={"a": StepA(), "b": StepB()})
+        assert any("requires" in e for e in errors)
+
+
+# ── 13. Join strategies ────────────────────────────────────────────────
+
+
+def _verdict_op(ctx):
+    """An op that sets a verdict fact based on a file."""
+    verdict_file = ctx.path("verdict.txt")
+    if verdict_file.exists():
+        v = verdict_file.read_text().strip()
+    else:
+        v = "pass"
+    ctx.set_fact("verdict", v)
+    return {"verdict": v}
+
+
+class _VerdictMode(nn.Mode):
+    name = "verdict_mode"
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("run", "op",
+                       call="test_chain_parity:_verdict_op",
+                       reads=("verdict.txt",), writes=("verdict.txt",),
+                       produces=("verdict",)))
+        return g
+
+
+def _score_op(ctx):
+    """An op that sets a score fact."""
+    score_file = ctx.path("score.txt")
+    if score_file.exists():
+        s = float(score_file.read_text().strip())
+    else:
+        s = 0.0
+    ctx.set_fact("score", s)
+    return {"score": s}
+
+
+class _ScoreMode(nn.Mode):
+    name = "score_mode"
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("run", "op",
+                       call="test_chain_parity:_score_op",
+                       reads=("score.txt",), writes=("score.txt",),
+                       produces=("score",)))
+        return g
+
+
+class _ConcatMode(nn.Mode):
+    name = "concat_chain"
+    def build(self):
+        chain = Chain(self)
+        chain.add(parallel(
+            Component("a", "pkg/a",
+                       contract=StateContract(produces=frozenset({"verdict"}))),
+            Component("b", "pkg/b",
+                       contract=StateContract(produces=frozenset({"verdict"}))),
+        ))
+        return chain.compile(component_modes={
+            "a": _VerdictMode(), "b": _VerdictMode()})
+
+
+class _AllMustPassChainMode(nn.Mode):
+    name = "all_must_pass_chain"
+    def build(self):
+        chain = Chain(self)
+        chain.add(parallel(
+            Component("a", "pkg/a",
+                       contract=StateContract(produces=frozenset({"verdict"}))),
+            Component("b", "pkg/b",
+                       contract=StateContract(produces=frozenset({"verdict"}))),
+            join="all_must_pass",
+        ))
+        return chain.compile(component_modes={
+            "a": _VerdictMode(), "b": _VerdictMode()})
+
+
+class _BestScoreChainMode(nn.Mode):
+    name = "best_score_chain"
+    def build(self):
+        chain = Chain(self)
+        chain.add(parallel(
+            Component("a", "pkg/a",
+                       contract=StateContract(produces=frozenset({"score"}))),
+            Component("b", "pkg/b",
+                       contract=StateContract(produces=frozenset({"score"}))),
+            join="best_score",
+        ))
+        return chain.compile(component_modes={
+            "a": _ScoreMode(), "b": _ScoreMode()})
+
+
+class TestJoinStrategies:
+
+    def test_concatenate_compiles(self):
+        mode = _ConcatMode()
+        g = mode.graph()
+        fork_nodes = [n for n in g.nodes.values() if n.kind == "fork"]
+        join_nodes = [n for n in g.nodes.values() if n.kind == "join"]
+        assert len(fork_nodes) == 1
+        assert len(join_nodes) == 1
+
+    def test_all_must_pass_compiles_with_gate(self):
+        mode = _AllMustPassChainMode()
+        g = mode.graph()
+        gate_nodes = [n for n in g.nodes.values()
+                      if n.kind == "gate" and "all_must_pass" in n.id]
+        assert len(gate_nodes) == 1
+        assert tuple(sorted(gate_nodes[0].inputs)) == ("a__verdict", "b__verdict")
+
+    def test_best_score_compiles_with_op(self):
+        mode = _BestScoreChainMode()
+        g = mode.graph()
+        best_nodes = [n for n in g.nodes.values()
+                      if n.kind == "op" and "best_score" in n.id]
+        assert len(best_nodes) == 1
+        assert tuple(sorted(best_nodes[0].inputs)) == ("a__score", "b__score")
+
+    def test_concatenate_walker(self, tmp_path):
+        mode = _ConcatMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        assert result.facts["a__verdict"] == "pass"
+        assert result.facts["b__verdict"] == "pass"
+
+    def test_all_must_pass_walker_proceed(self, tmp_path):
+        mode = _AllMustPassChainMode()
+        workdir = tmp_path / "walker"
+        workdir.mkdir(parents=True)
+        (workdir / "a").mkdir()
+        (workdir / "a" / "verdict.txt").write_text("pass")
+        (workdir / "b").mkdir()
+        (workdir / "b" / "verdict.txt").write_text("pass")
+        result = mode.run(workdir)
+        assert result.exit_ok
+
+    def test_all_must_pass_walker_halt(self, tmp_path):
+        mode = _AllMustPassChainMode()
+        workdir = tmp_path / "walker"
+        workdir.mkdir(parents=True)
+        (workdir / "a").mkdir()
+        (workdir / "a" / "verdict.txt").write_text("pass")
+        (workdir / "b").mkdir()
+        (workdir / "b" / "verdict.txt").write_text("")
+        result = mode.run(workdir)
+        assert not result.exit_ok
+
+    def test_best_score_walker(self, tmp_path):
+        mode = _BestScoreChainMode()
+        workdir = tmp_path / "walker"
+        workdir.mkdir(parents=True)
+        (workdir / "a").mkdir()
+        (workdir / "a" / "score.txt").write_text("0.7")
+        (workdir / "b").mkdir()
+        (workdir / "b" / "score.txt").write_text("0.9")
+        result = mode.run(workdir)
+        assert result.exit_ok
+        assert result.facts["best_branch"] == "b__score"
+        assert result.facts["best_score"] == 0.9
+
+    @needs_spine
+    def test_all_must_pass_spine_proceed(self, tmp_path):
+        mode = _AllMustPassChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        workdir.mkdir(parents=True)
+        (workdir / "a").mkdir()
+        (workdir / "a" / "verdict.txt").write_text("pass")
+        (workdir / "b").mkdir()
+        (workdir / "b" / "verdict.txt").write_text("pass")
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0
+
+    @needs_spine
+    def test_best_score_spine(self, tmp_path):
+        mode = _BestScoreChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        workdir.mkdir(parents=True)
+        (workdir / "a").mkdir()
+        (workdir / "a" / "score.txt").write_text("0.3")
+        (workdir / "b").mkdir()
+        (workdir / "b" / "score.txt").write_text("0.8")
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts["best_branch"] == "b__score"

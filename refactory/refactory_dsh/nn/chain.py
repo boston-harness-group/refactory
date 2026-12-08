@@ -161,10 +161,9 @@ class Chain:
         if not self._components:
             raise ChainError("a chain needs at least one component")
 
-        # Validate contracts on plain Component items only (specs validate internally).
-        plain_components = [c for c in self._components if isinstance(c, Component)]
-        if plain_components:
-            _validate_contracts(plain_components)
+        all_components = self._all_components()
+        if all_components:
+            _validate_contracts(all_components)
 
         graph = Graph()
         all_ids: set[str] = set()
@@ -225,9 +224,19 @@ class Chain:
 
     # ── aggregated metadata from components ──────────────────────────────
 
+    def _all_components(self) -> list[Component]:
+        """Flatten every Component from the items list (top-level and nested in specs)."""
+        result: list[Component] = []
+        for item in self._components:
+            if isinstance(item, Component):
+                result.append(item)
+            elif isinstance(item, (_ParallelSpec, _ConditionalSpec, _LoopSpec)):
+                result.extend(_spec_components(item))
+        return result
+
     def protected_nodes(self) -> tuple[str, ...]:
         result: list[str] = []
-        for comp in self._components:
+        for comp in self._all_components():
             mode = self._compiled_modes.get(comp.name)
             if mode is not None:
                 for nid in mode.protected_nodes():
@@ -236,7 +245,7 @@ class Chain:
 
     def grader_nodes(self) -> tuple[str, ...]:
         result: list[str] = []
-        for comp in self._components:
+        for comp in self._all_components():
             mode = self._compiled_modes.get(comp.name)
             if mode is not None:
                 for nid in mode.grader_nodes():
@@ -246,7 +255,7 @@ class Chain:
     def invariants(self) -> tuple:
         from .validate import Invariant
         result: list[Invariant] = []
-        for comp in self._components:
+        for comp in self._all_components():
             mode = self._compiled_modes.get(comp.name)
             if mode is not None:
                 for inv in mode.invariants():
@@ -268,7 +277,7 @@ class Chain:
     def memory_declarations(self) -> list[dict[str, Any]]:
         from .declarations import Memory
         result: list[dict[str, Any]] = []
-        for comp in self._components:
+        for comp in self._all_components():
             mode = self._compiled_modes.get(comp.name)
             if mode is not None:
                 for mem in mode.memory_declarations():
@@ -677,9 +686,20 @@ def parallel(
     """Declare components to run in parallel with a fork/join structure.
 
     Compiles to existing fork and join nodes; no runtime changes needed.
+    For ``all_must_pass``, each branch component must declare a verdict fact in
+    ``contract.produces`` (the first element is used).
+    For ``best_score``, each branch component must declare a score fact in
+    ``contract.produces`` (the first element is used).
     """
     if not components:
         raise ChainError("parallel() requires at least one component")
+    if join in ("all_must_pass", "best_score"):
+        for comp in components:
+            if not comp.contract.produces:
+                raise ChainError(
+                    f"parallel(join={join!r}): component {comp.name!r} must declare "
+                    f"at least one fact in contract.produces"
+                )
     return _ParallelSpec(list(components), join)
 
 
@@ -823,7 +843,56 @@ def _compile_parallel(
     for exit_id in branch_exits:
         graph.connect(exit_id, join_id)
 
-    return fork_id, join_id
+    final_exit = join_id
+
+    if spec.join == "all_must_pass":
+        verdict_facts = [
+            _prefixed_id(comp.name, sorted(comp.contract.produces)[0])
+            for comp in spec.components
+        ]
+        gate_id = f"gate_all_must_pass_{comp_names}"
+        exit_amp_id = f"exit_all_must_pass_{comp_names}"
+        if gate_id in all_ids or exit_amp_id in all_ids:
+            raise ChainError(f"gate id collision: {gate_id!r}")
+        all_ids.add(gate_id)
+        all_ids.add(exit_amp_id)
+        import json as _json
+        gate_node = Node(
+            gate_id, "gate", gate_kind="fn",
+            evaluator=ALL_MUST_PASS_CALL,
+            inputs=tuple(verdict_facts),
+            notes=_json.dumps({"verdict_facts": verdict_facts}),
+            max_iterations=1,
+        )
+        exit_node = Node(exit_amp_id, "op", call=NOOP_CALL, writes=())
+        graph.add(gate_node)
+        graph.add(exit_node)
+        graph.connect(join_id, gate_id)
+        graph.connect(gate_id, exit_amp_id, "proceed")
+        final_exit = exit_amp_id
+
+    elif spec.join == "best_score":
+        score_facts = [
+            _prefixed_id(comp.name, sorted(comp.contract.produces)[0])
+            for comp in spec.components
+        ]
+        op_id = f"best_score_{comp_names}"
+        if op_id in all_ids:
+            raise ChainError(f"op id collision: {op_id!r}")
+        all_ids.add(op_id)
+        import json as _json
+        best_node = Node(
+            op_id, "op",
+            call=BEST_SCORE_CALL,
+            inputs=tuple(score_facts),
+            notes=_json.dumps({"score_facts": score_facts}),
+            produces=("best_branch", "best_score"),
+        )
+        graph.add(best_node)
+        graph.connect(join_id, op_id)
+        final_exit = op_id
+
+    return fork_id, final_exit
 
 
 def _compile_conditional(
@@ -843,7 +912,7 @@ def _compile_conditional(
 
     comp_names = "cond"
     exit_id = f"join_{comp_names}_{gate.id}"
-    exit_node = Node(exit_id, "op", call="json:dumps", writes=())
+    exit_node = Node(exit_id, "op", call=NOOP_CALL, writes=())
     all_ids.add(exit_id)
     graph.add(exit_node)
 
@@ -883,7 +952,7 @@ def _compile_loop(
     graph.add(gate)
 
     exit_id = f"exit_{gate.id}"
-    exit_node = Node(exit_id, "op", call="json:dumps", writes=())
+    exit_node = Node(exit_id, "op", call=NOOP_CALL, writes=())
     all_ids.add(exit_id)
     graph.add(exit_node)
 
@@ -892,6 +961,52 @@ def _compile_loop(
     graph.connect(gate.id, exit_id, "proceed")
 
     return body_entry, exit_id
+
+
+# ── join strategy evaluators ─────────────────────────────────────────────
+
+ALL_MUST_PASS_CALL = "refactory_dsh.nn.chain:_all_must_pass_evaluator"
+BEST_SCORE_CALL = "refactory_dsh.nn.chain:_best_score_op"
+NOOP_CALL = "refactory_dsh.nn.chain:_noop_op"
+
+
+def _noop_op(ctx: Any) -> None:
+    """A no-op: does nothing, produces nothing."""
+    return None
+
+
+def _all_must_pass_evaluator(ctx: Any) -> Any:
+    """Gate evaluator for all_must_pass: proceed only if every branch verdict is truthy."""
+    from .executor.context import Verdict
+    verdict_facts = (ctx.snippet or {}).get("verdict_facts", [])
+    for fact_name in verdict_facts:
+        value = ctx.facts.get(fact_name)
+        if not value:
+            return Verdict("halt", reason=f"{fact_name} is falsy: {value!r}")
+    return Verdict("proceed", reason="all branches passed")
+
+
+_all_must_pass_evaluator.by_declaration = True  # type: ignore[attr-defined]
+
+
+def _best_score_op(ctx: Any) -> dict[str, Any]:
+    """Op for best_score: find the branch with the highest score and set best_branch."""
+    score_facts = (ctx.snippet or {}).get("score_facts", [])
+    best_name = None
+    best_val: float = float("-inf")
+    for fact_name in score_facts:
+        value = ctx.facts.get(fact_name)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            numeric = 0.0
+        if numeric > best_val:
+            best_val = numeric
+            best_name = fact_name
+    return {"best_branch": best_name or "", "best_score": best_val}
+
+
+_best_score_op.by_declaration = True  # type: ignore[attr-defined]
 
 
 # ── chain show / validate ────────────────────────────────────────────────
@@ -914,7 +1029,7 @@ def validate_chain(
     errors: list[str] = []
 
     try:
-        _validate_contracts(chain_instance._components)
+        _validate_contracts(chain_instance._all_components())
     except ChainError as exc:
         errors.append(str(exc))
 
