@@ -1002,10 +1002,6 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
                                                    class_name, value)
                     except AnchorError:
                         break  # fall through to add_knob path
-        knobs = _declared_knobs(source, class_name, package)
-        if knob_name in knobs:
-            new_knob = Knob.from_spec({**knobs[knob_name].spec(), "default": value})
-            return add_knob(source, class_name, knob_name, new_knob)
 
     knobs = _declared_knobs(source, class_name, package)
     if knob_name in knobs:

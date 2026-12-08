@@ -666,6 +666,43 @@ class TestReplayGuard:
 # ── resume and adopt guard integration ──────────────────────────────────
 
 
+def _make_candidate(source, class_name, *, tamper=False):
+    _m, state = load_mode_from_source(source, class_name)
+    if tamper:
+        state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
+    c = Candidate.from_state(state)
+    c.source = source
+    c.class_name = class_name
+    c.package = ""
+    c.run_inputs = {}
+    return c
+
+
+def test_resume_mixed_population_guard():
+    """Resume over [candidate-with-source, candidate-without-source] passes
+    the ``if c.source:`` guard.  A tampered-with-source candidate is still
+    caught."""
+    route = EditRoute("code")
+    valid = _make_candidate(_PARENT_SOURCE, "Parent")
+    no_source = _make_candidate(_PARENT_SOURCE, "Parent")
+    no_source.source = ""
+    population = [valid, no_source]
+
+    # Mixed population: guard skips the sourceless candidate, accepts the valid one
+    for c in population:
+        if c.source:
+            route.require_state_from_code(c)
+
+    # Without the guard, the sourceless candidate would be refused
+    with pytest.raises(StateNotFromCode):
+        route.require_state_from_code(no_source)
+
+    # A tampered candidate with source is still refused
+    tampered = _make_candidate(_PARENT_SOURCE, "Parent", tamper=True)
+    with pytest.raises(StateNotFromCode):
+        route.require_state_from_code(tampered)
+
+
 def test_resume_guard_refuses_tampered_journal(tmp_path):
     """EditRoute.require_state_from_code on resume rejects a tampered candidate."""
     source = _PARENT_SOURCE
