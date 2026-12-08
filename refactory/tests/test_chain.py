@@ -1,20 +1,23 @@
-"""Chain compilation: namespacing, provenance, validation, lowering round-trip.
-
-Tests that every field of a node is correctly prefixed, that the __ separator
-rule is enforced, that duplicate writers are refused, and that the flat graph
-round-trips through lowering and runs on the walker.
+"""Chain compilation: namespacing, provenance, validation, lowering round-trip,
+runtime name mapping, wire overrides, nested chains, protected/grader/invariant
+aggregation.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from refactory_dsh import nn
+from refactory_dsh import lowering, nn
 from refactory_dsh.nn.chain import Chain, ChainError, Component, SEP, _prefixed_id, _prefix_file
+from test_livemath_blocks import _spine, needs_spine
 
 
 class _StubOwner(nn.Mode):
@@ -61,7 +64,8 @@ class StepB(nn.Mode):
         graph = nn.Graph()
         graph.add(nn.Node("process", "op", call="json:dumps",
                           reads=("input.json",), writes=("result.json",),
-                          produces=("score",), knobs=("rounds",)))
+                          produces=("score",), knobs=("rounds",),
+                          inputs=("accuracy",)))
         return graph
 
     def score(self, run):
@@ -457,75 +461,420 @@ class TestSequentialWiring:
         assert ("check", "alpha__run", "reloop") in edge_pairs
 
 
-# ── 9. Mutation checks ───────────────────────────────────────────────────
+# ── 9. Node.renames populated at compile ─────────────────────────────────
 
-class TestMutationChecks:
+class TestRenames:
 
-    def test_stripping_provenance_breaks_provenance_test(self):
-        """Mutation: if we strip provenance from compiled nodes, the
-        provenance assertions fail."""
-        g = _chain_graph()
-        for node in g.nodes.values():
-            if node.provenance is not None:
-                # Verify provenance is present
-                assert node.provenance["component"] in ("alpha", "beta")
-        # Now mutate: strip provenance
-        from dataclasses import replace
-        mutated = nn.Graph()
-        for nid in sorted(g.nodes):
-            mutated.add(replace(g.nodes[nid], provenance=None))
-        for e in g.edges:
-            mutated.connect(e.source, e.target, e.condition)
-        mutated.start = g.start
-        # The provenance test must fail on the mutated graph
-        for node in mutated.nodes.values():
-            assert node.provenance is None
-
-    def test_dropping_fact_prefixing_breaks_produces(self):
-        """Mutation: if facts aren't prefixed, the produces won't have
-        the component prefix."""
+    def test_file_renames_map_original_to_namespaced(self):
         g = _chain_graph()
         alpha = g.nodes["alpha__run"]
-        assert alpha.produces[0].startswith("alpha__"), (
-            "fact should be prefixed with component name"
-        )
-        # Verify mutation would cause mismatch
-        assert alpha.produces[0] != "accuracy"
+        renames = alpha.renames or {}
+        assert renames.get("files", {}).get("output.json") == "alpha/output.json"
 
-    def test_dropping_file_prefixing_breaks_writes(self):
-        """Mutation: if files aren't prefixed with subfolder, the writes
-        won't have the component prefix."""
+    def test_read_renames_map_original_to_namespaced(self):
+        g = _chain_graph()
+        beta = g.nodes["beta__process"]
+        renames = beta.renames or {}
+        assert renames.get("reads", {}).get("input.json") == "beta/input.json"
+
+    def test_fact_renames_map_original_to_namespaced(self):
         g = _chain_graph()
         alpha = g.nodes["alpha__run"]
-        assert alpha.writes[0].startswith("alpha/"), (
-            "file should be prefixed with component subfolder"
-        )
-        assert alpha.writes[0] != "output.json"
+        renames = alpha.renames or {}
+        assert renames.get("facts", {}).get("accuracy") == "alpha__accuracy"
 
+    def test_renames_in_declarations(self):
+        from refactory_dsh.lowering import node_declarations
+        mode = ChainMode()
+        state = mode.state_dict()
+        decls = node_declarations(state)
+        alpha_decl = decls["alpha__run"]
+        assert alpha_decl.get("write_renames", {}).get("output.json") == "alpha/output.json"
+        assert alpha_decl.get("fact_renames", {}).get("accuracy") == "alpha__accuracy"
 
-# ── 10. Walker execution with subfolder files (spike) ─────────────────────
+    def test_context_write_renames_accepted(self, tmp_path):
+        """An op writing the original name is accepted when write_renames maps
+        it to the declared (namespaced) name."""
+        from refactory_dsh.nn.executor.context import RunContext
+        ctx = RunContext(tmp_path, enforce_writes=True)
+        ctx._declared = ("comp/output.json",)
+        ctx.write_renames = {"output.json": "comp/output.json"}
+        ctx.write_text("output.json", '{"ok": true}')
+        assert (tmp_path / "comp" / "output.json").exists()
 
-class TestSubfolderFiles:
+    def test_context_fact_renames_stores_both_keys(self, tmp_path):
+        """set_fact with fact_renames stores under both namespaced and original."""
+        from refactory_dsh.nn.executor.context import RunContext
+        ctx = RunContext(tmp_path, enforce_writes=True)
+        ctx._declared_facts = ("comp__accuracy",)
+        ctx.fact_renames = {"accuracy": "comp__accuracy"}
+        ctx.set_fact("accuracy", 0.95)
+        assert ctx.facts["comp__accuracy"] == 0.95
+        assert ctx.facts["accuracy"] == 0.95
+        ctx._check_produces()
 
-    def test_subfolder_file_path_accepted_by_context(self, tmp_path):
-        """RunContext.path() accepts subfolder paths and write_text creates
-        parent directories — the walker already supports component subfolders."""
+    def test_context_read_renames_resolves_path(self, tmp_path):
+        """path() uses read_renames to resolve the original name to the
+        namespaced path."""
         from refactory_dsh.nn.executor.context import RunContext
         ctx = RunContext(tmp_path, enforce_writes=False)
-        path = ctx.path("component/output.json")
-        assert str(path) == str(tmp_path / "component" / "output.json")
-        ctx.write_text("component/output.json", '{"ok": true}')
-        assert (tmp_path / "component" / "output.json").exists()
-
-    def test_subfolder_path_refused_when_escaping(self, tmp_path):
-        """Paths with .. are still refused."""
-        from refactory_dsh.nn.executor.context import RunContext
-        ctx = RunContext(tmp_path)
-        with pytest.raises(Exception, match="not a relative path"):
-            ctx.path("../escape.json")
+        ctx.read_renames = {"input.json": "comp/input.json"}
+        (tmp_path / "comp").mkdir()
+        (tmp_path / "comp" / "input.json").write_text("data")
+        assert ctx.read_text("input.json") == "data"
 
 
-# ── 11. Graph state round-trip ────────────────────────────────────────────
+# ── 10. wire= overrides ─────────────────────────────────────────────────
+
+class TestWireOverrides:
+
+    def test_wire_replaces_input_reference(self):
+        """wire={input: "comp.port"} replaces the namespaced input with the
+        source component's namespaced port."""
+        class Producer(nn.Mode):
+            name = "producer"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("gen", "op", call="json:dumps",
+                              writes=("data.json",), produces=("result",)))
+                return g
+
+        class Consumer(nn.Mode):
+            name = "consumer"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("use", "op", call="json:dumps",
+                              writes=("out.json",), inputs=("result",),
+                              reads=("data.json",)))
+                return g
+
+        chain = Chain(_owner())
+        chain.add(Component("prod", "pkg/producer"))
+        chain.add(Component("cons", "pkg/consumer",
+                            wire={"result": "prod.result",
+                                  "data.json": "prod.data.json"}))
+        g = chain.compile(component_modes={
+            "prod": Producer(), "cons": Consumer(),
+        })
+        cons_node = g.nodes["cons__use"]
+        assert "prod__result" in cons_node.inputs
+        assert "cons__result" not in cons_node.inputs
+        assert "prod/data.json" in cons_node.reads
+        assert "cons/data.json" not in cons_node.reads
+
+    def test_wire_bad_component_refused(self):
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "test_pkg/step_a"))
+        chain.add(Component("beta", "test_pkg/step_b",
+                            wire={"accuracy": "nonexistent.accuracy"}))
+        with pytest.raises(ChainError, match="does not exist"):
+            chain.compile(component_modes={
+                "alpha": StepA(), "beta": StepB(),
+            })
+
+    def test_wire_bad_port_refused(self):
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "test_pkg/step_a"))
+        chain.add(Component("beta", "test_pkg/step_b",
+                            wire={"accuracy": "alpha.nonexistent"}))
+        with pytest.raises(ChainError, match="not a declared output"):
+            chain.compile(component_modes={
+                "alpha": StepA(), "beta": StepB(),
+            })
+
+    def test_wire_bad_input_refused(self):
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "test_pkg/step_a"))
+        chain.add(Component("beta", "test_pkg/step_b",
+                            wire={"nonexistent": "alpha.accuracy"}))
+        with pytest.raises(ChainError, match="not a declared input"):
+            chain.compile(component_modes={
+                "alpha": StepA(), "beta": StepB(),
+            })
+
+    def test_wire_bad_format_refused(self):
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "test_pkg/step_a"))
+        chain.add(Component("beta", "test_pkg/step_b",
+                            wire={"accuracy": "no_dot"}))
+        with pytest.raises(ChainError, match="component.port"):
+            chain.compile(component_modes={
+                "alpha": StepA(), "beta": StepB(),
+            })
+
+    def test_wire_updates_read_renames(self):
+        """A wired read's renames point the original name at the source
+        component's namespaced file."""
+        class Producer(nn.Mode):
+            name = "producer"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("gen", "op", call="json:dumps",
+                              writes=("data.json",)))
+                return g
+
+        class Consumer(nn.Mode):
+            name = "consumer"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("use", "op", call="json:dumps",
+                              writes=("out.json",), reads=("data.json",)))
+                return g
+
+        chain = Chain(_owner())
+        chain.add(Component("prod", "pkg/producer"))
+        chain.add(Component("cons", "pkg/consumer",
+                            wire={"data.json": "prod.data.json"}))
+        g = chain.compile(component_modes={
+            "prod": Producer(), "cons": Consumer(),
+        })
+        cons_node = g.nodes["cons__use"]
+        renames = cons_node.renames or {}
+        assert renames.get("reads", {}).get("data.json") == "prod/data.json"
+
+
+# ── 11. Protected nodes, grader nodes, invariants, memory ────────────────
+
+class TestAggregation:
+
+    def test_protected_nodes_prefixed(self):
+        class ProtectedMode(nn.Mode):
+            name = "prot_mode"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps", writes=("out.json",)))
+                return g
+            def protected_nodes(self):
+                return ("run",)
+
+        chain = Chain(_owner())
+        chain.add(Component("p", "pkg/prot_mode"))
+        chain.compile(component_modes={"p": ProtectedMode()})
+        assert chain.protected_nodes() == ("p__run",)
+
+    def test_grader_nodes_prefixed(self):
+        class GraderMode(nn.Mode):
+            name = "grade_mode"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("judge", "op", call="json:dumps", writes=("out.json",)))
+                return g
+            def grader_nodes(self):
+                return ("judge",)
+
+        chain = Chain(_owner())
+        chain.add(Component("g", "pkg/grade_mode"))
+        chain.compile(component_modes={"g": GraderMode()})
+        assert chain.grader_nodes() == ("g__judge",)
+
+    def test_invariants_prefixed(self):
+        from refactory_dsh.nn.validate import Invariant
+
+        def _check(graph, values):
+            return None
+
+        class InvMode(nn.Mode):
+            name = "inv_mode"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps", writes=("out.json",)))
+                return g
+            def invariants(self):
+                return (Invariant(name="metric", description="test", check=_check),)
+
+        chain = Chain(_owner())
+        chain.add(Component("i", "pkg/inv_mode"))
+        chain.compile(component_modes={"i": InvMode()})
+        invs = chain.invariants()
+        assert len(invs) == 1
+        assert invs[0].name == "i__metric"
+        assert invs[0].description.startswith("[i]")
+
+    def test_memory_declarations_prefixed(self):
+        from refactory_dsh.nn.declarations import Memory
+
+        class MemMode(nn.Mode):
+            name = "mem_mode"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps", writes=("out.json",)))
+                return g
+            def memory_declarations(self):
+                return (Memory(namespace="log", kind="log", retention="run",
+                               description="run log"),)
+
+        chain = Chain(_owner())
+        chain.add(Component("m", "pkg/mem_mode"))
+        chain.compile(component_modes={"m": MemMode()})
+        mems = chain.memory_declarations()
+        assert len(mems) == 1
+        assert mems[0]["namespace"] == "m__log"
+
+
+# ── 12. Nested chains ───────────────────────────────────────────────────
+
+class TestNestedChains:
+
+    def test_nested_chain_compiles_flat(self):
+        """A chain used as a component of another chain flattens correctly."""
+        inner_chain = Chain(_owner())
+        inner_chain.add(Component("step", "pkg/step"))
+        inner_graph = inner_chain.compile(component_modes={"step": StepA()})
+
+        class InnerMode(nn.Mode):
+            name = "inner"
+            def build(self):
+                return inner_graph
+
+        outer_chain = Chain(_owner())
+        outer_chain.add(Component("first", "pkg/inner"))
+        outer_chain.add(Component("second", "test_pkg/step_b"))
+        g = outer_chain.compile(component_modes={
+            "first": InnerMode(), "second": StepB(),
+        })
+        assert "first__step__run" in g.nodes
+        assert "second__process" in g.nodes
+
+    def test_nested_provenance_records_full_path(self):
+        """Provenance on nested chain nodes records the full component path."""
+        inner_chain = Chain(_owner())
+        inner_chain.add(Component("step", "pkg/step"))
+        inner_graph = inner_chain.compile(component_modes={"step": StepA()})
+
+        class InnerMode(nn.Mode):
+            name = "inner"
+            def build(self):
+                return inner_graph
+
+        outer_chain = Chain(_owner())
+        outer_chain.add(Component("first", "pkg/inner"))
+        g = outer_chain.compile(component_modes={"first": InnerMode()})
+        node = g.nodes["first__step__run"]
+        assert node.provenance["component"] == "first.step"
+        assert node.provenance["mode_id"] == "pkg/step"
+
+    def test_nested_namespacing_is_correct(self):
+        """All fields in nested chain nodes are correctly double-prefixed."""
+        inner_chain = Chain(_owner())
+        inner_chain.add(Component("step", "pkg/step"))
+        inner_graph = inner_chain.compile(component_modes={"step": StepA()})
+
+        class InnerMode(nn.Mode):
+            name = "inner"
+            def build(self):
+                return inner_graph
+
+        outer_chain = Chain(_owner())
+        outer_chain.add(Component("first", "pkg/inner"))
+        g = outer_chain.compile(component_modes={"first": InnerMode()})
+        node = g.nodes["first__step__run"]
+        assert node.writes == ("first/step/output.json",)
+        assert node.produces == ("first__step__accuracy",)
+
+
+# ── 13. Walker execution of a chain ──────────────────────────────────────
+
+def _write_op(ctx):
+    """An op that writes a file and produces a fact."""
+    ctx.write_text("output.json", json.dumps({"value": 42}))
+    ctx.set_fact("accuracy", 0.95)
+    return "done"
+
+
+def _read_op(ctx):
+    """An op that reads another component's output (via wire) and produces a fact."""
+    data = ctx.read_json("input.json", default={})
+    ctx.write_text("result.json", json.dumps({"read": data, "processed": True}))
+    ctx.set_fact("score", data.get("value", 0) / 100.0)
+    return "done"
+
+
+class _WriterMode(nn.Mode):
+    name = "writer"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("run", "op",
+                       call="test_chain:_write_op",
+                       writes=("output.json",), produces=("accuracy",)))
+        return g
+
+
+class _ReaderMode(nn.Mode):
+    name = "reader"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("process", "op",
+                       call="test_chain:_read_op",
+                       reads=("input.json",), writes=("result.json",),
+                       produces=("score",), inputs=("accuracy",)))
+        return g
+
+
+class _ChainRunMode(nn.Mode):
+    name = "chain_run_test"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("writer", "test_pkg/writer"))
+        chain.add(Component("reader", "test_pkg/reader",
+                            wire={"input.json": "writer.output.json",
+                                  "accuracy": "writer.accuracy"}))
+        return chain.compile(component_modes={
+            "writer": _WriterMode(),
+            "reader": _ReaderMode(),
+        })
+
+    def score(self, run):
+        return run.facts.get("reader__score", 0.0)
+
+
+RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
+
+
+class TestDualRuntimeExecution:
+
+    def test_two_component_chain_runs_on_walker(self, tmp_path):
+        """A chain with two components runs on the walker. Component B reads
+        component A's output through a wire. Facts and files are at namespaced
+        paths."""
+        mode = _ChainRunMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        assert result.facts["writer__accuracy"] == 0.95
+        assert result.facts["reader__score"] == 0.42
+        assert (tmp_path / "walker" / "writer" / "output.json").exists()
+        assert (tmp_path / "walker" / "reader" / "result.json").exists()
+        read_data = json.loads(
+            (tmp_path / "walker" / "reader" / "result.json").read_text()
+        )
+        assert read_data["read"] == {"value": 42}
+        assert read_data["processed"] is True
+
+    @needs_spine
+    def test_two_component_chain_runs_on_spine(self, tmp_path):
+        """The same chain runs on the TS spine. Same facts, same namespaced
+        file paths, same wire behaviour."""
+        mode = _ChainRunMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine drain exited non-zero"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts["writer__accuracy"] == 0.95
+        assert facts["reader__score"] == 0.42
+        assert (workdir / "writer" / "output.json").exists()
+        assert (workdir / "reader" / "result.json").exists()
+        read_data = json.loads(
+            (workdir / "reader" / "result.json").read_text()
+        )
+        assert read_data["read"] == {"value": 42}
+        assert read_data["processed"] is True
+
+
+# ── 14. Graph state round-trip ────────────────────────────────────────────
 
 class TestStateRoundTrip:
 

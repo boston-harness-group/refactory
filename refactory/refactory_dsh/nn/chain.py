@@ -102,6 +102,7 @@ class Chain:
         self._component_names: set[str] = set()
         self._bare_nodes: list[Node] = []
         self._connections: list[tuple[str, str, str | None]] = []
+        self._compiled_modes: dict[str, Mode] = {}
 
     def add(self, item: Component | Node) -> None:
         if isinstance(item, Component):
@@ -148,6 +149,7 @@ class Chain:
             mode = component_modes_.get(comp.name)
             if mode is None:
                 mode = _load_component_mode(comp.mode_id)
+            self._compiled_modes[comp.name] = mode
             comp_graph = mode.graph()
             component_graphs[comp.name] = comp_graph
             _namespace_and_merge(graph, comp_graph, comp, all_ids)
@@ -161,6 +163,8 @@ class Chain:
             graph.add(node)
 
         _wire_sequential(graph, self._components, component_graphs)
+        _apply_wires(graph, self._components, self._component_names,
+                     component_graphs)
         _apply_explicit_connections(graph, self._connections, self._components,
                                    self._component_names, component_graphs)
         _validate_no_duplicate_writers(graph)
@@ -171,6 +175,64 @@ class Chain:
             graph.start = _prefixed_id(first_comp.name, first_graph.start)
 
         return graph
+
+    # ── aggregated metadata from components ──────────────────────────────
+
+    def protected_nodes(self) -> tuple[str, ...]:
+        result: list[str] = []
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                for nid in mode.protected_nodes():
+                    result.append(_prefixed_id(comp.name, nid))
+        return tuple(result)
+
+    def grader_nodes(self) -> tuple[str, ...]:
+        result: list[str] = []
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                for nid in mode.grader_nodes():
+                    result.append(_prefixed_id(comp.name, nid))
+        return tuple(result)
+
+    def invariants(self) -> tuple:
+        from .validate import Invariant
+        result: list[Invariant] = []
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                for inv in mode.invariants():
+                    prefix = comp.name
+                    original_check = inv.check
+
+                    def _make_check(orig_check, pfx):
+                        def check(graph, values):
+                            return orig_check(graph, values)
+                        return check
+
+                    result.append(Invariant(
+                        name=_prefixed_id(prefix, inv.name),
+                        description=f"[{prefix}] {inv.description}",
+                        check=_make_check(original_check, prefix),
+                    ))
+        return tuple(result)
+
+    def memory_declarations(self) -> list[dict[str, Any]]:
+        from .declarations import Memory
+        result: list[dict[str, Any]] = []
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                for mem in mode.memory_declarations():
+                    prefixed = Memory(
+                        namespace=_prefixed_id(comp.name, mem.namespace),
+                        kind=mem.kind,
+                        retention=mem.retention,
+                        description=f"[{comp.name}] {mem.description}",
+                    )
+                    result.append(prefixed.to_state())
+        return result
 
 
 # ── namespacing ───────────────────────────────────────────────────────────
@@ -255,7 +317,50 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
                 knob_map.get(k, _prefixed_id(prefix, k)) for k in knob_names
             )
 
-    provenance = {"component": comp.name, "mode_id": comp.mode_id}
+    # Build renames so the component's unchanged op code works with
+    # namespaced declarations. Maps original name → namespaced name.
+    # For nested chains, compose: if the inner chain already maps
+    # "accuracy" → "step__accuracy", the outer chain updates the
+    # value to "first__step__accuracy", keeping the original key.
+    old_renames: dict[str, dict[str, str | None]] = dict(node.renames or {})
+    old_file_map = dict(old_renames.get("files") or {})
+    old_read_map = dict(old_renames.get("reads") or {})
+    old_fact_map = dict(old_renames.get("facts") or {})
+    # Invert: old namespaced value → original key
+    inv_files = {v: k for k, v in old_file_map.items() if v is not None}
+    inv_reads = {v: k for k, v in old_read_map.items() if v is not None}
+    inv_facts = {v: k for k, v in old_fact_map.items() if v is not None}
+    file_renames: dict[str, str | None] = {}
+    read_renames: dict[str, str | None] = {}
+    fact_renames: dict[str, str | None] = {}
+    for orig, ns in zip(node.writes, new_writes):
+        if orig != ns:
+            original_key = inv_files.get(orig, orig)
+            file_renames[original_key] = ns
+    for orig, ns in zip(node.reads, new_reads):
+        if orig != ns:
+            original_key = inv_reads.get(orig, orig)
+            read_renames[original_key] = ns
+    for orig, ns in zip(node.produces, new_produces):
+        if orig != ns:
+            original_key = inv_facts.get(orig, orig)
+            fact_renames[original_key] = ns
+    built_renames: dict[str, dict[str, str | None]] = {}
+    if file_renames:
+        built_renames["files"] = file_renames
+    if read_renames:
+        built_renames["reads"] = read_renames
+    if fact_renames:
+        built_renames["facts"] = fact_renames
+
+    # Nested chains: compose the provenance path.
+    if node.provenance:
+        provenance = {
+            "component": f"{comp.name}.{node.provenance['component']}",
+            "mode_id": node.provenance["mode_id"],
+        }
+    else:
+        provenance = {"component": comp.name, "mode_id": comp.mode_id}
 
     return replace(
         node,
@@ -275,6 +380,7 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
         parallelism_knob=new_parallelism_knob,
         field_bindings=new_field_bindings,
         knob_outputs=new_knob_outputs,
+        renames=built_renames or None,
         provenance=provenance,
     )
 
@@ -299,6 +405,125 @@ def _wire_sequential(
         target = _prefixed_id(nxt.name, nxt_graph.start)
         if source in graph.nodes and target in graph.nodes:
             graph.connect(source, target)
+
+
+def _apply_wires(
+    graph: Graph,
+    components: list[Component],
+    component_names: set[str],
+    component_graphs: dict[str, Graph],
+) -> None:
+    """Apply ``wire=`` overrides: each entry maps a local input name to a
+    ``component.port`` that supplies the value."""
+    comp_outputs: dict[str, set[str]] = {}
+    for comp in components:
+        cg = component_graphs[comp.name]
+        outputs: set[str] = set()
+        for node in cg.nodes.values():
+            for w in node.writes:
+                outputs.add(w)
+            for p in node.produces:
+                outputs.add(p)
+        comp_outputs[comp.name] = outputs
+
+    for comp in components:
+        if not comp.wire:
+            continue
+        cg = component_graphs[comp.name]
+        all_inputs: set[str] = set()
+        for node in cg.nodes.values():
+            for r in node.reads:
+                all_inputs.add(r)
+            for inp in node.inputs:
+                all_inputs.add(inp)
+        for local_input, source_ref in comp.wire.items():
+            if local_input not in all_inputs:
+                raise ChainError(
+                    f"wire on component {comp.name!r}: {local_input!r} is not "
+                    f"a declared input (reads or inputs) of any node in "
+                    f"{comp.mode_id!r}"
+                )
+            if "." not in source_ref:
+                raise ChainError(
+                    f"wire on component {comp.name!r}: {source_ref!r} must be "
+                    f"'component.port'"
+                )
+            src_comp_name, src_port = source_ref.split(".", 1)
+            if src_comp_name not in component_names:
+                raise ChainError(
+                    f"wire on component {comp.name!r}: source component "
+                    f"{src_comp_name!r} does not exist"
+                )
+            if src_port not in comp_outputs[src_comp_name]:
+                raise ChainError(
+                    f"wire on component {comp.name!r}: port {src_port!r} is not "
+                    f"a declared output of component {src_comp_name!r}"
+                )
+            _apply_single_wire(graph, comp.name, local_input, src_comp_name,
+                               src_port, component_graphs)
+
+
+def _apply_single_wire(
+    graph: Graph,
+    target_comp: str,
+    local_input: str,
+    source_comp: str,
+    source_port: str,
+    component_graphs: dict[str, Graph],
+) -> None:
+    """Rewrite a single wire: replace each node's reference to the local input
+    with the source component's namespaced port."""
+    target_cg = component_graphs[target_comp]
+    source_cg = component_graphs[source_comp]
+
+    is_fact = source_port in {p for n in source_cg.nodes.values() for p in n.produces}
+    is_file = source_port in {w for n in source_cg.nodes.values() for w in n.writes}
+
+    namespaced_local = (_prefixed_id(target_comp, local_input) if is_fact
+                        else _prefix_file(target_comp, local_input))
+    namespaced_source = (_prefixed_id(source_comp, source_port) if is_fact
+                         else _prefix_file(source_comp, source_port))
+
+    for node_id in list(graph.nodes):
+        node = graph.nodes[node_id]
+        if not node_id.startswith(target_comp + SEP):
+            continue
+        changed = False
+        new_reads = node.reads
+        new_inputs = node.inputs
+        new_required_reads = node.required_reads
+        renames = dict(node.renames or {})
+
+        if is_file and namespaced_local in node.reads:
+            new_reads = tuple(
+                namespaced_source if r == namespaced_local else r
+                for r in node.reads
+            )
+            if namespaced_local in node.required_reads:
+                new_required_reads = tuple(
+                    namespaced_source if r == namespaced_local else r
+                    for r in node.required_reads
+                )
+            read_renames = dict(renames.get("reads") or {})
+            read_renames[local_input] = namespaced_source
+            renames["reads"] = read_renames
+            changed = True
+
+        if is_fact and namespaced_local in node.inputs:
+            new_inputs = tuple(
+                namespaced_source if i == namespaced_local else i
+                for i in node.inputs
+            )
+            changed = True
+
+        if changed:
+            graph.nodes[node_id] = replace(
+                node,
+                reads=new_reads,
+                inputs=new_inputs,
+                required_reads=new_required_reads,
+                renames=renames or None,
+            )
 
 
 def _apply_explicit_connections(

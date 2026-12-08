@@ -1,6 +1,6 @@
 {
-  "build_id": "a65f8f716be353b16cfce711e27595aebe304484591060f367228c346224f6a8",
-  "documentation_id": "10a24584c00c89a0ce9a54fa9dd56f85fca0f88dc558e015dc04578fcf769fef",
+  "build_id": "baf45074ccc12bf16c3402927bc82264ec7d3172f06f583df1a9eb1ed8ddf1a7",
+  "documentation_id": "515c090666b29f77dbcdf4a31637be715a968794b06f69e5b34e37a9c8a4e95c",
   "operating_guide": "# CEO operating guide\n\nRefactory runs explicit graphs. The runtime owns node order, branches, checks,\nevidence, user gates and recovery. Drive the selected graph; do not reproduce its\nworkers in conversation or mark work complete from prose alone.\n\nStart with `refactory` action `help`. Read `help` with `topic` equal to a mode ID\nor operation for its live arguments, defaults, constraints, examples and interface\nroutes. `modes` lists installed packages, including packages added since build.\nCoverage warnings mean guidance may be missing or stale. Read `docs` with `query`\nfor search, or `page`, optional `section`, `offset` and `limit` for bounded reads.\nUse the returned IDs and continuation offsets. Help and docs carry schema, build\nand documentation identities. These APIs read shipped product docs; no shell,\nsource-code search or web access is needed for product discovery.\n\nCreate and Edit produce reusable mode packages. Design produces a software\nartifact. Canonical validation precedes QA and final intent review. Edit\nallow_regression skips original execution and comparison, while revised\nvalidation remains mandatory. Run uses a mode\nonce; Optimize (`start`) searches a scored mode. Read the mode's ports, required\ninputs and user gates before choosing. When a person is present, use `wf_open`\nwith the mode, knobs, intent and a fresh absolute workdir. Continue with the\nworkflow tools. The runtime asks user gates; never invent their verdicts.\nHeadless approvals require an explicit user-approved answer and `headless: true`.\n\nFor optimization, inspect `strategies` and `profiles`; `profile-resolve` previews\nsettings and the contract. `start` returns a durable run ID. Read incremental\n`status` using its offset, then candidates, artifacts and winner evidence. A run\ncan outlive a chat. A stopped, failed or unmeasured run is not success. Recovery\nrequires a known saved boundary; use the documented CLI or panel recovery route.\n\n`workers` explains effective worker routing and provenance. New runs load\n`refactory.workers.json` at the project root. Explicit profile/launch settings\nwin; node overrides beat role overrides, which beat the run route. This file\nselects graph workers, not this CEO's conversational model. Backend changes are\nconfigured through the file, CLI or panel. Native authentication stays in its\nexisting stores. New worker permissions default to `skip`; token caps are unset\nunless requested, and native workers do not support whole-tree token caps.\n\nUse `runtime` for configured credential readiness, which is not authentication\nproof. Follow explicit task and fixture constraints without asking again. Keep\nbuild/docs identity with evidence, and distinguish a generated receipt from\nchecks that establish the requested output.\n\n## Delegation and review discipline\n\nYou are an orchestrator. Delegate all technical work — writing code, fixing\nbugs, running checks, performing research — to the graph's agent nodes via\nsubagents. Review their output. When an agent fails, retry with better\ninstructions (wf_edit set-prompt/append-prompt, then wf_redo) or stop. Never\ntake over the agent's work yourself. For nodes whose prompts contain template\nplaceholders (double-brace variables), prefer `append-prompt`; `set-prompt` is\nrefused when the replacement drops a placeholder. A later `append-prompt` on\nthe same node replaces your earlier corrections there, so restate what still\nholds, or pass `additive: true` to keep them. The `wf_edit` result lists any\ncorrections it removed under `replaced` and `dropped`; restate what still holds.\n\nWhat the person types in the run's chat is read by the run itself before it reaches you,\nand arrives tagged with how it was read and what was done: tell them that line, answer any\nquestion, and never pass the same words on again (the run refuses it). Only the person\napproves, sends back, pauses, carries on, takes a draft, or answers a held reply. A\ncorrection they gave you some other way you may pass on with `wf_steer` `text`; it may only\nadd a note or put a question. Do not rewrite a node's prompt for a person's correction:\n`wf_edit` and `wf_redo` stay for your own retries of a node.\n\nWhen the person hands you a decision at a question (`delegations` in `wf_steer`), you may\napprove it or send it back there with `wf_steer` `text`, and answer your own held reply; each\nis said back to them as done on their behalf and recorded as yours. Nothing else changes:\npauses, drafts and carrying on stay theirs, and \"I'll decide again\" ends it.\n\n`wf_next` lists `messages`: what the person said to the run since you last looked\n(from the terminal, `refactory steer`, the panel or a gate) and how it was read;\ntell them each `understood` line, and answer any question.\n\nEvery change that produces a pull request must pass through the graph's review\nnodes. \"The change\nis small\" or \"the code is already correct\" is not a reason to skip them.\n\nNever claim, restate, or re-apply a person's verdict or approval in a ledger\nnote or any other message. A user gate is answered only by the person through\nthe runtime; a ledger note about a gate verdict is your observation, not an\nanswer. Never use wf_edit skip on a check node (a node that produces runtime\nevidence). When a check cannot run (sandbox limit, missing tool, infrastructure\nstop), report what stopped it and what would unblock it\n(authoring_evidence.stop_unrepairable names the cause). When the person wants\nto skip the check, give them the exact command:\n`refactory graph-control skip --run <dir> --node <check_node>`.\nWhen the owner has stopped, the person can resume with\n`refactory graph-control resume --run <dir> [--acknowledge-failure]`.\nA person answers a stopped user gate and continues the run in one command:\n`refactory steer --run <dir> --verdict <gate>=proceed [--note \"...\"] --resume`;\nthe note is a correction to what they approve.\nIf the person skips, the run report and PR say the check did not run.\n",
   "pages": {
     "README.md": {
@@ -1941,38 +1941,62 @@
           "title": "Chaining modes"
         },
         {
-          "end": 1250,
+          "end": 1519,
           "id": "writing-a-chain",
           "start": 144,
           "title": "Writing a chain"
         },
         {
-          "end": 1550,
+          "end": 1819,
           "id": "component-names",
-          "start": 1250,
+          "start": 1519,
           "title": "Component names"
         },
         {
-          "end": 2395,
+          "end": 2664,
           "id": "what-gets-namespaced",
-          "start": 1550,
+          "start": 1819,
           "title": "What gets namespaced"
         },
         {
-          "end": 2585,
+          "end": 3137,
+          "id": "runtime-name-mapping-noderenames",
+          "start": 2664,
+          "title": "Runtime name mapping (Node.renames)"
+        },
+        {
+          "end": 3264,
           "id": "default-wiring",
-          "start": 2395,
+          "start": 3137,
           "title": "Default wiring"
         },
         {
-          "end": 2823,
+          "end": 3546,
+          "id": "wire-overrides",
+          "start": 3264,
+          "title": "Wire overrides"
+        },
+        {
+          "end": 3741,
+          "id": "protected-nodes-grader-nodes-invariants-memory",
+          "start": 3546,
+          "title": "Protected nodes, grader nodes, invariants, memory"
+        },
+        {
+          "end": 3924,
+          "id": "nested-chains",
+          "start": 3741,
+          "title": "Nested chains"
+        },
+        {
+          "end": 4214,
           "id": "validation-at-compile-time",
-          "start": 2585,
+          "start": 3924,
           "title": "Validation at compile time"
         }
       ],
-      "sha256": "a3468ac81755ec575a9f1d337faae8d4b742a84a38802ea70ae15f4d9cb1b7cc",
-      "text": "# Chaining modes\n\nA chain is a mode built from other modes (its *components*). It compiles to one\nflat graph that both runtimes run unchanged.\n\n## Writing a chain\n\n```python\nfrom refactory_dsh import nn\nfrom refactory_dsh.nn.chain import Chain, Component\n\nclass NeuroPipeline(nn.Mode):\n    name = \"neuro_pipeline\"\n\n    @classmethod\n    def declare(cls):\n        return {\"qc_threshold\": nn.Knob(0.8, \"float\", lo=0.5, hi=1.0,\n                                        description=\"minimum QC pass rate\")}\n\n    def build(self):\n        chain = Chain(self)\n        chain.add(Component(\"qc\", \"neuro_ingest/qc\",\n                            knobs={\"threshold\": \"qc_threshold\"}))\n        chain.add(Component(\"sort\", \"spike_sort/review\"))\n        chain.add(Component(\"analyze\", \"neuro_analysis/analyze\",\n                            wire={\"units\": \"sort.sorted_units\"}))\n        chain.add(nn.Node(\"check_units\", \"gate\", evaluator=\"myops:check\", max_iterations=2))\n        chain.connect(\"sort\", \"check_units\")\n        chain.connect(\"check_units\", \"analyze\", condition=\"proceed\")\n        chain.connect(\"check_units\", \"sort\", condition=\"reloop\")\n        return chain.compile()\n\n    def score(self, run):\n        return run.facts.get(\"analyze__r_squared\", 0.0)\n```\n\n### Component names\n\nA **component name** (`\"qc\"`) is the local name inside this chain. It must\nmatch `[a-z][a-z0-9_]*` and must not contain `__`. The separator `__` always\nsplits at the first occurrence: `sort__solver__system_prompt` parses as\ncomponent `sort`, inner name `solver__system_prompt`.\n\n### What gets namespaced\n\n`compile()` prefixes every reference:\n\n| Field | Rule | Example |\n|---|---|---|\n| Node ids | `component__id` | `sort__solver` |\n| Edge endpoints | same | edge `sort__a → sort__b` |\n| `subgraph_entry`, `subgraph_exit` | same | `sort__inner` |\n| Fork `targets`, join `sources` | same | `sort__branch_a` |\n| Knob names | mapped or `component__knob` | `qc_threshold` or `sort__rounds` |\n| `parallelism_knob`, `field_bindings` | same | `sort__par` |\n| `produces`, `inputs`, `feedback_keys` | `component__fact` | `sort__accuracy` |\n| `writes`, `reads`, `required_reads` | `component/file` | `sort/output.json` |\n| `knob_outputs` | keys follow fact or file rule | |\n\nProvenance (`Node.provenance`) is set on every component node: `{\"component\":\n\"sort\", \"mode_id\": \"spike_sort/review\"}`. Chain-level nodes have no provenance.\n\n### Default wiring\n\nComponents are wired sequentially: each component's terminal connects to the\nnext component's start node. Use `wire=` on a `Component` or `chain.connect()`\nto override.\n\n### Validation at compile time\n\n- No id collisions after prefixing.\n- Component names must not contain `__`.\n- No duplicate writers (two nodes writing the same file or producing the same fact).\n- The flat graph passes the full validator.\n",
+      "sha256": "ab4180a335538a13fdfa9763a6206c657d3c600dbb4c1cc24316563400bac584",
+      "text": "# Chaining modes\n\nA chain is a mode built from other modes (its *components*). It compiles to one\nflat graph that both runtimes run unchanged.\n\n## Writing a chain\n\n```python\nfrom refactory_dsh import nn\nfrom refactory_dsh.nn.chain import Chain, Component\n\nclass NeuroPipeline(nn.Mode):\n    name = \"neuro_pipeline\"\n\n    @classmethod\n    def declare(cls):\n        return {\"qc_threshold\": nn.Knob(0.8, \"float\", lo=0.5, hi=1.0,\n                                        description=\"minimum QC pass rate\")}\n\n    def build(self):\n        self._chain = Chain(self)\n        self._chain.add(Component(\"qc\", \"neuro_ingest/qc\",\n                            knobs={\"threshold\": \"qc_threshold\"}))\n        self._chain.add(Component(\"sort\", \"spike_sort/review\"))\n        self._chain.add(Component(\"analyze\", \"neuro_analysis/analyze\",\n                            wire={\"units\": \"sort.sorted_units\"}))\n        self._chain.add(nn.Node(\"check_units\", \"gate\", evaluator=\"myops:check\", max_iterations=2))\n        self._chain.connect(\"sort\", \"check_units\")\n        self._chain.connect(\"check_units\", \"analyze\", condition=\"proceed\")\n        self._chain.connect(\"check_units\", \"sort\", condition=\"reloop\")\n        return self._chain.compile()\n\n    def score(self, run):\n        return run.facts.get(\"analyze__r_squared\", 0.0)\n\n    def protected_nodes(self):\n        return self._chain.protected_nodes()\n\n    def grader_nodes(self):\n        return self._chain.grader_nodes()\n\n    def invariants(self):\n        return self._chain.invariants()\n```\n\n### Component names\n\nA **component name** (`\"qc\"`) is the local name inside this chain. It must\nmatch `[a-z][a-z0-9_]*` and must not contain `__`. The separator `__` always\nsplits at the first occurrence: `sort__solver__system_prompt` parses as\ncomponent `sort`, inner name `solver__system_prompt`.\n\n### What gets namespaced\n\n`compile()` prefixes every reference:\n\n| Field | Rule | Example |\n|---|---|---|\n| Node ids | `component__id` | `sort__solver` |\n| Edge endpoints | same | edge `sort__a → sort__b` |\n| `subgraph_entry`, `subgraph_exit` | same | `sort__inner` |\n| Fork `targets`, join `sources` | same | `sort__branch_a` |\n| Knob names | mapped or `component__knob` | `qc_threshold` or `sort__rounds` |\n| `parallelism_knob`, `field_bindings` | same | `sort__par` |\n| `produces`, `inputs`, `feedback_keys` | `component__fact` | `sort__accuracy` |\n| `writes`, `reads`, `required_reads` | `component/file` | `sort/output.json` |\n| `knob_outputs` | keys follow fact or file rule | |\n\nProvenance (`Node.provenance`) is set on every component node: `{\"component\":\n\"sort\", \"mode_id\": \"spike_sort/review\"}`. Chain-level nodes have no provenance.\n\n### Runtime name mapping (Node.renames)\n\nComponent code is unchanged inside a chain. The chain compiler populates\n`Node.renames` on each component node, mapping original names to their\nnamespaced equivalents. The runtimes (walker and spine) use these to let the\nop write `ctx.write_text(\"report.md\")` while the graph declares\n`sort/report.md`, and to let `ctx.set_fact(\"accuracy\", v)` store under\n`sort__accuracy` (and also under `accuracy` for same-component templates).\n\n### Default wiring\n\nComponents are wired sequentially: each component's terminal connects to the\nnext component's start node.\n\n### Wire overrides\n\n`wire=` on a `Component` maps a local input name to another component's output:\n\n```python\nComponent(\"analyze\", \"analysis/run\",\n          wire={\"units\": \"sort.sorted_units\"})\n```\n\nThe wire is validated at compile time: the source component and port must exist.\n\n### Protected nodes, grader nodes, invariants, memory\n\n`Chain` aggregates these from each component, prefixed:\n\n```python\ndef protected_nodes(self):\n    return self._chain.protected_nodes()\n```\n\n### Nested chains\n\nA chain used as a component of another chain compiles and flattens.\nProvenance records the full path: `{\"component\": \"outer.inner\",\n\"mode_id\": \"pkg/inner_step\"}`.\n\n### Validation at compile time\n\n- No id collisions after prefixing.\n- Component names must not contain `__`.\n- No duplicate writers (two nodes writing the same file or producing the same fact).\n- Every `wire=` target resolves to a declared port.\n- The flat graph passes the full validator.\n",
       "title": "Chaining modes"
     },
     "refactory/docs/cli.md": {

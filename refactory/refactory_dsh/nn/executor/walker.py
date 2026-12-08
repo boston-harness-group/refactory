@@ -1079,6 +1079,8 @@ class Executor:
             "reads": op_io(node)[1],
             "produces": op_io(node)[2],
             "read_renames": dict((node.renames or {}).get("reads") or {}),
+            "write_renames": dict((node.renames or {}).get("files") or {}),
+            "fact_renames": dict((node.renames or {}).get("facts") or {}),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
             "attempt": self.ctx.attempt,

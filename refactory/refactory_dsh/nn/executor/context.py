@@ -82,6 +82,15 @@ class RunContext:
         self._declared_facts: tuple[str, ...] = ()
         #: The name each built file is read under (`graph.Node.renames` ``reads``).
         self.read_renames: dict[str, str] = {}
+        #: Maps an op's original file name to its namespaced declared name
+        #: (chain compilation). The op writes the original; enforcement and
+        #: delivery record under the declared name.
+        self.write_renames: dict[str, str] = {}
+        #: Maps an op's original fact name to its namespaced declared name
+        #: (chain compilation). The op produces the original; the runtime
+        #: stores it under the declared name (and the original, as an alias
+        #: for templates in the same component).
+        self.fact_renames: dict[str, str] = {}
         self._produced: set[str] = set()
         self.writes_made: list[str] = []
         #: A code or verdict node's declaration (`refactory_dsh.snippet.spec`): its code,
@@ -94,8 +103,14 @@ class RunContext:
 
     # ── files ──────────────────────────────────────────────────────────────
     def path(self, name: str) -> Path:
-        """A file inside the work directory. Escaping it is refused."""
-        candidate = Path(name)
+        """A file inside the work directory. Escaping it is refused.
+
+        When ``read_renames`` maps the name (a component's original name to its
+        chain-namespaced path), the mapped name is used so the op reads from the
+        namespaced location without code changes.
+        """
+        actual = self.read_renames.get(name, name)
+        candidate = Path(actual)
         if candidate.is_absolute() or ".." in candidate.parts:
             raise ExecutionError(f"{name!r} is not a relative path inside the work directory")
         return self.workdir / candidate
@@ -103,9 +118,10 @@ class RunContext:
     def _note_write(self, name: str) -> None:
         if not self.enforce_writes or not self._declared:
             return
+        actual = self.write_renames.get(name, name)
         for declared in self._declared:
-            if name == declared or name.startswith(declared.rstrip("/") + "/"):
-                self.writes_made.append(name)
+            if actual == declared or actual.startswith(declared.rstrip("/") + "/"):
+                self.writes_made.append(actual)
                 return
         raise ExecutionError(
             f"node {self.node_id!r} wrote {name!r}, which it does not declare; "
@@ -118,8 +134,9 @@ class RunContext:
         change the run's files, whatever the node declares."""
         from refactory_dsh.items import detach_read_through
 
-        target = self.path(name)
-        detach_read_through(self.workdir, name)
+        actual = self.write_renames.get(name, name)
+        target = self.path(actual)
+        detach_read_through(self.workdir, actual)
         return target
 
     def write_text(self, name: str, text: str) -> Path:
@@ -236,9 +253,17 @@ class RunContext:
 
     # ── facts ──────────────────────────────────────────────────────────────
     def set_fact(self, name: str, value: Any) -> None:
-        """Set a run fact. A node may only set facts it declares in ``produces``."""
-        self.facts[name] = value
-        self._produced.add(name)
+        """Set a run fact. A node may only set facts it declares in ``produces``.
+
+        When ``fact_renames`` maps the name (chain compilation), the fact is
+        stored under both the declared (namespaced) name and the original, so
+        templates within the same component resolve bare ``{{name}}`` slots.
+        """
+        actual = self.fact_renames.get(name, name)
+        self.facts[actual] = value
+        if actual != name:
+            self.facts[name] = value
+        self._produced.add(actual)
 
     def _internal_fact(self, name: str, value: Any) -> None:
         """A fact the run itself records, not one a node claims to produce."""

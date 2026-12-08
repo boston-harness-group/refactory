@@ -211,6 +211,8 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             ctx._declared_reads = tuple(args_dict.get("reads", ()))
             ctx._declared_facts = tuple(args_dict.get("produces", ()))
             ctx.read_renames = dict(args_dict.get("read_renames") or {})
+            ctx.write_renames = dict(args_dict.get("write_renames") or {})
+            ctx.fact_renames = dict(args_dict.get("fact_renames") or {})
             ctx.snippet = args_dict.get("snippet")
 
             # Open the same shared ledger the parent holds, so an op that records usage
