@@ -901,7 +901,8 @@ class Executor:
             fact_r = runtime_fact_r | set(node.inputs)
             file_r = runtime_file_r | set(node.reads)
         self.read_tracker.record_node(node.id, fact_r, file_r)
-        if node.kind != "agent":
+        is_spine_run = node.kind == "op" or (node.kind == "gate" and node.evaluator)
+        if is_spine_run:
             from ..unread_outputs import persist_reads
             persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
 
