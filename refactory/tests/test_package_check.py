@@ -1200,6 +1200,7 @@ def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatc
                              payload={"stage": "pass"})
 
     monkeypatch.setattr(package_check, "check", check)
+    ctx.set_fact("_inline_sc_seen", '[{"stage":"smoke","failing":["t1"]}]')
     v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
     assert v == "proceed", "a passing self-check goes straight to the reviews"
     assert calls == ["a1.self"]
@@ -1208,7 +1209,7 @@ def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatc
     entries = design_ops._self_checks(ctx)
     assert len(entries) == 1
     assert entries[0]["outcome"] == "pass"
-    assert ctx.facts.get("_inline_sc_last", "") == "", "inline tracker cleared on pass"
+    assert ctx.facts.get("_inline_sc_seen", "") == "", "inline tracker cleared on pass"
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
