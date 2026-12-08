@@ -358,25 +358,29 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
     rng = random.Random(seed)
     stores = _generate_stores(rng)
     promotions = _generate_promotions(rng)
-    clean_orders = _generate_clean_orders(spec, stores, rng)
 
-    clean_stores = [dict(s) for s in stores]
-    rng2 = random.Random(seed + 10000)
-    dirty_orders, dirty_stores, extra_clean, errors, answer_key = (
-        _plant_errors(clean_orders, stores, spec, rng2)
-    )
+    # Resample order noise until the planted effect is the strongest
+    # significant bin at its planned size.  Each attempt uses a different
+    # sub-seed for the order RNG while keeping stores/promos fixed.
+    for noise_attempt in range(50):
+        order_rng = random.Random(seed + noise_attempt * 100000)
+        clean_orders = _generate_clean_orders(spec, stores, order_rng)
 
-    # Merge legitimate repeats and premium prices into clean
-    clean_orders = clean_orders + extra_clean
-    for idx, new_price in answer_key.get(
-        "ambiguous_prices", {},
-    ).items():
-        clean_orders[int(idx)]["price"] = new_price
+        clean_stores = [dict(s) for s in stores]
+        rng2 = random.Random(seed + 10000 + noise_attempt * 100000)
+        dirty_orders, dirty_stores, extra_clean, errors, answer_key = (
+            _plant_errors(clean_orders, stores, spec, rng2)
+        )
 
-    # Retune: guarantee the planted effect is the strongest detectable one.
-    store_region = {s["store_id"]: s["region"] for s in clean_stores}
-    for _attempt in range(20):
-        summary = compute_true_summary_from(clean_orders, clean_stores, promotions)
+        clean_orders = clean_orders + extra_clean
+        for idx, new_price in answer_key.get(
+            "ambiguous_prices", {},
+        ).items():
+            clean_orders[int(idx)]["price"] = new_price
+
+        summary = compute_true_summary_from(
+            clean_orders, clean_stores, promotions,
+        )
         strongest = find_strongest_effect(summary)
         if (
             strongest is not None
@@ -384,23 +388,14 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
             and strongest["month"] == spec.effect_month
         ):
             break
-        for o in clean_orders:
-            if (
-                store_region.get(o["store_id"]) == spec.effect_region
-                and o["month"] == spec.effect_month
-            ):
-                o["price"] = round(o["price"] * 1.08, 2)
-        for o in dirty_orders:
-            if (
-                store_region.get(o["store_id"]) == spec.effect_region
-                and o["month"] == spec.effect_month
-            ):
-                o["price"] = round(o["price"] * 1.08, 2)
 
+    measured = compute_true_effect_from(
+        clean_orders, clean_stores, spec, seed,
+    )
     true_effect = {
         "region": spec.effect_region,
         "month": spec.effect_month,
-        "effect_pct": spec.effect_pct,
+        "effect_pct": measured["effect_pct"],
     }
     decoy = {
         "region": spec.decoy_region,
@@ -421,14 +416,18 @@ TRAIN_SEEDS = list(range(1000, 1024))
 VAL_SEEDS = list(range(2000, 2012))
 TEST_SEEDS = list(range(3000, 3012))
 
+_DATASET_CACHE: dict[int, GeneratedDataset] = {}
+
 
 def _split_datasets(
     seeds: list[int], prefix: str,
 ) -> list[GeneratedDataset]:
-    return [
-        generate_one(s, f"{prefix}_{i:03d}")
-        for i, s in enumerate(seeds)
-    ]
+    result: list[GeneratedDataset] = []
+    for i, s in enumerate(seeds):
+        if s not in _DATASET_CACHE:
+            _DATASET_CACHE[s] = generate_one(s, f"{prefix}_{i:03d}")
+        result.append(_DATASET_CACHE[s])
+    return result
 
 
 def train_datasets() -> list[GeneratedDataset]:
@@ -562,28 +561,30 @@ def find_strongest_effect(
     return best
 
 
-def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
-    """Bootstrap CI for the planted effect on clean data."""
-    store_region = {
-        s["store_id"]: s["region"] for s in ds.clean_stores
-    }
+def compute_true_effect_from(
+    orders: list[Row], stores: list[Row],
+    spec: DatasetSpec, seed: int,
+) -> dict[str, Any]:
+    """Bootstrap CI for the planted effect on given data."""
+    store_region = {s["store_id"]: s["region"] for s in stores}
     effect_revs: list[float] = []
     baseline_revs: list[float] = []
-    for o in ds.clean_orders:
+    for o in orders:
         region = store_region.get(o["store_id"], "")
-        if region != ds.spec.effect_region:
+        if region != spec.effect_region:
             continue
         rev = o["price"] * o["quantity"]
-        if o["month"] == ds.spec.effect_month:
+        if o["month"] == spec.effect_month:
             effect_revs.append(rev)
         else:
             baseline_revs.append(rev)
 
     if not effect_revs or not baseline_revs:
         return {
-            "region": ds.spec.effect_region,
-            "month": ds.spec.effect_month,
+            "region": spec.effect_region,
+            "month": spec.effect_month,
             "detected": False,
+            "effect_pct": 0.0,
         }
 
     effect_mean = sum(effect_revs) / len(effect_revs)
@@ -593,7 +594,7 @@ def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
         if baseline_mean else 0
     )
 
-    rng = random.Random(ds.seed + 99999)
+    rng = random.Random(seed + 99999)
     boot_diffs: list[float] = []
     for _ in range(1000):
         e_sample = [rng.choice(effect_revs) for _ in range(len(effect_revs))]
@@ -611,13 +612,20 @@ def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
     ci_hi = boot_diffs[int(n * 0.975)] if n > 0 else 0.0
 
     return {
-        "region": ds.spec.effect_region,
-        "month": ds.spec.effect_month,
+        "region": spec.effect_region,
+        "month": spec.effect_month,
         "effect_pct": round(pct_diff, 4),
         "ci_lo": round(ci_lo, 4),
         "ci_hi": round(ci_hi, 4),
         "detected": ci_lo > 0,
     }
+
+
+def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
+    """Bootstrap CI for the planted effect on clean data."""
+    return compute_true_effect_from(
+        ds.clean_orders, ds.clean_stores, ds.spec, ds.seed,
+    )
 
 
 def compute_correct_decisions(ds: GeneratedDataset) -> dict[str, Any]:

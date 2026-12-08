@@ -45,7 +45,7 @@ def _all_items() -> list[dict[str, Any]]:
             "answer": json.dumps({
                 "effect_region": ds.true_effect["region"],
                 "effect_month": ds.true_effect["month"],
-                "effect_pct": ds.spec.effect_pct,
+                "effect_pct": ds.true_effect["effect_pct"],
             }),
         })
     return items
@@ -331,7 +331,7 @@ class FindEffectDataset(Dataset):
                 "answer": json.dumps({
                     "region": ds.true_effect["region"],
                     "month": ds.true_effect["month"],
-                    "effect_pct": ds.spec.effect_pct,
+                    "effect_pct": ds.true_effect["effect_pct"],
                     "decoy_region": ds.decoy["region"],
                     "decoy_month": ds.decoy["month"],
                 }),

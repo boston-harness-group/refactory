@@ -1061,6 +1061,34 @@ def test_local_truth_equals_planted_all_datasets():
         )
 
 
+def test_answer_key_matches_measured_truth():
+    """Answer key region, month, effect_pct, decoy equal measured values on final data."""
+    from refactory_packages.sales_v1.generate import (
+        all_datasets, compute_true_effect,
+    )
+
+    for ds in all_datasets():
+        measured = compute_true_effect(ds)
+        assert ds.true_effect["region"] == measured["region"], (
+            f"{ds.dataset_id}: region"
+        )
+        assert ds.true_effect["month"] == measured["month"], (
+            f"{ds.dataset_id}: month"
+        )
+        assert ds.true_effect["effect_pct"] == measured["effect_pct"], (
+            f"{ds.dataset_id}: effect_pct "
+            f"{ds.true_effect['effect_pct']} != {measured['effect_pct']}"
+        )
+        assert measured["detected"], (
+            f"{ds.dataset_id}: effect not detectable, "
+            f"ci_lo={measured.get('ci_lo', 0)}"
+        )
+        assert 0.08 <= measured["effect_pct"] <= 0.45, (
+            f"{ds.dataset_id}: effect_pct {measured['effect_pct']} "
+            f"outside expected range"
+        )
+
+
 # ── flat-vs-chain parity ──────────────────────────────────────────────
 
 
