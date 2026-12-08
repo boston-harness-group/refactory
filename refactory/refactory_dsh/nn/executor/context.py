@@ -187,7 +187,6 @@ class RunContext:
 
     def exists(self, name: str) -> bool:
         self._check_item_read(name)
-        self._file_reads.add(name)
         return self.path(name).exists()
 
     def _pass_item_files(self) -> dict[str, str]:

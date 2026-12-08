@@ -103,7 +103,7 @@ def find_unread_agent_outputs(
     *,
     knobs: Mapping[str, Any] | None = None,
     ports: Sequence[Any] = (),
-    score_reads_all_facts: bool = True,
+    score_fact_reads: frozenset[str] = frozenset(),
 ) -> list[dict[str, str]]:
     """Findings for agent outputs nothing consumed.
 
@@ -111,7 +111,7 @@ def find_unread_agent_outputs(
     dicts, one per unread output.
     """
     knobs = knobs or {}
-    all_fact_reads = tracker.all_fact_reads()
+    all_fact_reads = tracker.all_fact_reads() | score_fact_reads
     all_file_reads = tracker.all_file_reads()
     port_paths = {getattr(p, "path", None) or (p.get("path") if isinstance(p, dict) else None)
                   for p in ports}
@@ -122,8 +122,6 @@ def find_unread_agent_outputs(
         if node.kind != "agent":
             continue
         for fact in node.produces:
-            if score_reads_all_facts:
-                continue
             if fact in all_fact_reads:
                 continue
             findings.append({"node": node.id, "output": fact, "kind": "fact"})
@@ -131,4 +129,32 @@ def find_unread_agent_outputs(
             if path in all_file_reads or path in port_paths:
                 continue
             findings.append({"node": node.id, "output": path, "kind": "file"})
+    return findings
+
+
+def find_unproduced_fact_reads(
+    graph: Graph,
+    tracker: ReadTracker,
+    *,
+    knobs: Mapping[str, Any] | None = None,
+    initial_facts: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
+    """Findings for facts a node reads that no node produces.
+
+    Returns a list of ``{"node": ..., "output": ..., "kind": "unproduced-read"}``
+    dicts, one per unproduced fact read.
+    """
+    knobs = knobs or {}
+    initial_facts = initial_facts or {}
+    all_produced: set[str] = set()
+    for node in graph.nodes.values():
+        all_produced.update(node.produces)
+    known = all_produced | set(knobs) | set(initial_facts)
+    findings: list[dict[str, str]] = []
+    for node_id, fact_reads in tracker._fact_reads.items():
+        node = graph.nodes.get(node_id)
+        if node is None:
+            continue
+        for fact in sorted(fact_reads - known):
+            findings.append({"node": node_id, "output": fact, "kind": "unproduced-read"})
     return findings

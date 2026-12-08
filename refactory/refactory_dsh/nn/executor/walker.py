@@ -17,7 +17,7 @@ from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
-from ..unread_outputs import ReadTracker, agent_reads, find_unread_agent_outputs
+from ..unread_outputs import ReadTracker, agent_reads, find_unproduced_fact_reads, find_unread_agent_outputs
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
 from .failures import (
     ExecutionError,
@@ -186,6 +186,7 @@ class Executor:
         started = time.time()
         self._run_workdir = self.ctx.workdir
         self._resume_at = start
+        _initial_facts = dict(self.ctx.facts)
         visits = self._gate_iterations
         current: str | None = start or self.graph.start or None
         error: str | None = None
@@ -740,8 +741,13 @@ class Executor:
         unread = find_unread_agent_outputs(
             self.graph, self.read_tracker,
             knobs=self.ctx.knobs,
-            score_reads_all_facts=True,
         )
+        unproduced = find_unproduced_fact_reads(
+            self.graph, self.read_tracker,
+            knobs=self.ctx.knobs,
+            initial_facts=_initial_facts,
+        )
+        unread = unread + unproduced
         if unread:
             from refactory_dsh.live import emit as _emit_unread
             for finding in unread:

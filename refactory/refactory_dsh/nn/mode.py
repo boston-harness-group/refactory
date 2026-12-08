@@ -627,11 +627,21 @@ class Mode:
         result = self.run(workdir, model=model, task=task, memory=memory, **kwargs)
         if not result.exit_ok:
             return result
+        from .executor.context import _TrackedDict
+
+        tracked = _TrackedDict(result.facts)
+        result.facts = tracked
         try:
             result.score = float(self.score(result))
         except Exception as exc:
             result.exit_ok = False
             result.error = f"score() raised {type(exc).__name__}: {exc}"
+        score_reads = tracked._reads
+        result.facts = dict(tracked)
+        result.unread_outputs = [
+            f for f in result.unread_outputs
+            if f["kind"] != "fact" or f["output"] not in score_reads
+        ]
         return result
 
     # ── state ──────────────────────────────────────────────────────────────

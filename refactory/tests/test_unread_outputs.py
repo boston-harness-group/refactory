@@ -2,10 +2,12 @@
 
 (a) Agent output that an op ignores → flagged.
 (b) Op reads fact via ctx.facts without declared inputs → not flagged.
-(c) Output read only by score() → not flagged (facts are exempt).
+(c) Output read only by score() → not flagged (tracked at evaluate time).
 (d) A declared port → not flagged.
 (e) Shipped modes produce no findings.
 (f) Package check rejects a mode with an unread agent output.
+(g) exists() does not count as a file read.
+(h) Reverse case: reading a fact no node produces → flagged.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from refactory_dsh.nn.executor.context import _TrackedDict
 from refactory_dsh.nn.unread_outputs import (
     ReadTracker,
     agent_reads,
+    find_unproduced_fact_reads,
     find_unread_agent_outputs,
     load_tracker,
     persist_reads,
@@ -106,6 +109,16 @@ def test_unread_agent_file_flagged(tmp_path):
     assert any(u["output"] == "fix_decisions.txt" for u in unread_files)
 
 
+def test_unread_agent_fact_flagged(tmp_path):
+    """An agent's fact output ignored by all later nodes is flagged."""
+    graph = _graph_with_ignored_output()
+    model = _FakeModel(["some decisions"])
+    result = execute(graph, tmp_path / "run", model=model,
+                     knobs={"task": "test"}, enforce_writes=False)
+    unread_facts = [u for u in result.unread_outputs if u["kind"] == "fact"]
+    assert any(u["output"] == "fix_decisions" for u in unread_facts)
+
+
 # ── (b) op reads fact via ctx.facts without declared inputs → not flagged ─
 
 
@@ -125,11 +138,8 @@ def test_undeclared_fact_read_not_flagged(tmp_path):
     graph = _graph_undeclared_input_read()
     model = _FakeModel(["a plan"])
     result = execute(graph, tmp_path / "run", model=model, enforce_writes=False)
-    # plan.txt is read by consumer (declared reads), and 'plan' fact is read
-    # via ctx.facts (tracked at runtime). Neither should appear in unread_outputs.
     unread_facts = [u for u in result.unread_outputs
                     if u["node"] == "agent1" and u["kind"] == "fact"]
-    # Facts are exempt since score reads all facts.
     assert not unread_facts
     unread_files = [u for u in result.unread_outputs
                     if u["node"] == "agent1" and u["kind"] == "file"]
@@ -139,19 +149,40 @@ def test_undeclared_fact_read_not_flagged(tmp_path):
 # ── (c) output read only by score() → not flagged ────────────────────────
 
 
-def test_score_reads_all_facts():
-    """Facts produced by agents are not flagged when score_reads_all_facts=True."""
+class _ScoringMode(Mode):
+    """A mode whose score() reads a specific fact."""
+
+    def build(self) -> Graph:
+        g = Graph()
+        g.add(Node("a", "agent", prompt_template="Go",
+                   writes=("out.txt",), produces=("my_fact",)))
+        return g
+
+    def score(self, run):
+        _ = run.facts["my_fact"]
+        return 1.0
+
+
+def test_score_reads_tracked(tmp_path):
+    """Facts read by score() are removed from unread_outputs in evaluate()."""
+    mode = _ScoringMode()
+    model = _FakeModel(["reply"])
+    result = mode.evaluate(tmp_path / "run", model=model, enforce_writes=False)
+    fact_findings = [f for f in result.unread_outputs if f["kind"] == "fact"]
+    assert not fact_findings
+
+
+def test_score_fact_reads_param():
+    """score_fact_reads exempts specific facts, not all."""
     tracker = ReadTracker()
     g = Graph()
     g.add(Node("a", "agent", prompt_template="Go",
-               writes=("out.txt",), produces=("my_fact",)))
-    findings = find_unread_agent_outputs(g, tracker, score_reads_all_facts=True)
-    # my_fact is not flagged because score reads all facts.
+               writes=("out.txt",), produces=("my_fact", "other_fact")))
+    findings = find_unread_agent_outputs(
+        g, tracker, score_fact_reads=frozenset({"my_fact"}))
     fact_findings = [f for f in findings if f["kind"] == "fact"]
-    assert not fact_findings
-    # out.txt IS flagged because nothing reads the file.
-    file_findings = [f for f in findings if f["kind"] == "file"]
-    assert any(f["output"] == "out.txt" for f in file_findings)
+    assert not any(f["output"] == "my_fact" for f in fact_findings)
+    assert any(f["output"] == "other_fact" for f in fact_findings)
 
 
 # ── (d) a port → not flagged ─────────────────────────────────────────────
@@ -165,6 +196,191 @@ def test_port_not_flagged():
     ports = [Port("report", "report.md")]
     findings = find_unread_agent_outputs(g, tracker, ports=ports)
     assert not findings
+
+
+# ── (g) exists() does not count as a file read ───────────────────────────
+
+
+def test_exists_not_counted_as_read(tmp_path):
+    """ctx.exists() must not count as a content read for unread detection."""
+    ctx = RunContext(tmp_path / "run")
+    (tmp_path / "run" / "some_file.txt").write_text("hello")
+    ctx.exists("some_file.txt")
+    _, file_reads = ctx.drain_reads()
+    assert "some_file.txt" not in file_reads
+
+
+def test_read_text_counted_as_read(tmp_path):
+    """ctx.read_text() must count as a file read."""
+    ctx = RunContext(tmp_path / "run")
+    (tmp_path / "run" / "some_file.txt").write_text("hello")
+    ctx.read_text("some_file.txt")
+    _, file_reads = ctx.drain_reads()
+    assert "some_file.txt" in file_reads
+
+
+# ── (h) reverse case: reading unproduced facts → flagged ─────────────────
+
+
+def test_unproduced_fact_read_flagged():
+    """Reading a fact no node produces and no knob/initial-fact provides → flagged."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"nonexistent_fact"}, set())
+    g = Graph()
+    g.add(Node("agent1", "agent", prompt_template="Go", writes=("out.txt",)))
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    g.connect("agent1", "op1")
+    findings = find_unproduced_fact_reads(g, tracker)
+    assert any(f["output"] == "nonexistent_fact" and f["kind"] == "unproduced-read"
+               for f in findings)
+
+
+def test_produced_fact_read_not_flagged():
+    """Reading a fact that a node produces → not flagged."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"my_fact"}, set())
+    g = Graph()
+    g.add(Node("agent1", "agent", prompt_template="Go",
+               writes=("out.txt",), produces=("my_fact",)))
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    g.connect("agent1", "op1")
+    findings = find_unproduced_fact_reads(g, tracker)
+    assert not any(f["output"] == "my_fact" for f in findings)
+
+
+def test_knob_read_not_flagged():
+    """Reading a knob → not flagged as unproduced."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"my_knob"}, set())
+    g = Graph()
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    findings = find_unproduced_fact_reads(g, tracker, knobs={"my_knob": "value"})
+    assert not findings
+
+
+def test_initial_fact_read_not_flagged():
+    """Reading an initial fact → not flagged as unproduced."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"pre_set"}, set())
+    g = Graph()
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    findings = find_unproduced_fact_reads(
+        g, tracker, initial_facts={"pre_set": "value"})
+    assert not findings
+
+
+def test_unproduced_in_full_run(tmp_path):
+    """An op reading a never-produced fact shows up in result.unread_outputs."""
+    g = Graph()
+    g.add(Node("agent1", "agent", prompt_template="Go", writes=("out.txt",)))
+    g.add(Node("consumer", "op", call="loop_ops:read_plan", writes=()))
+    g.connect("agent1", "consumer")
+    model = _FakeModel(["reply"])
+    result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
+    unproduced = [u for u in result.unread_outputs if u["kind"] == "unproduced-read"]
+    assert any(u["output"] == "plan" for u in unproduced)
+
+
+# ── (3a) sales_v1 clean graph flags fix_decisions ────────────────────────
+
+
+def test_sales_v1_clean_flags_fix_decisions():
+    """The sales_v1 clean graph at 7108e5da09 must flag fix_decisions.
+
+    The 'decide' agent produces fix_decisions (fact) and fix_decisions.txt
+    (file), but clean_apply reads only dirty_orders_json / dirty_stores_json.
+    score() reads item_scores only.
+    """
+    g = Graph()
+    g.add(Node("data", "data", subgraph_entry="prepare", subgraph_exit="apply",
+               task_ref="sales_v1.tasks:CleanTask",
+               writes=("current_item.json",), produces=("item_scores",)))
+    g.add(Node("prepare", "op", call="sales_v1.ops:clean_prepare",
+               reads=("current_item.json",),
+               produces=("dirty_orders_json", "dirty_stores_json", "question")))
+    g.add(Node("detect", "op", call="sales_v1.ops:clean_detect",
+               writes=("issues.json",), produces=("issues_json", "n_issues")))
+    g.add(Node("decide", "agent",
+               prompt_template="{{fix_instruction}}\n\nIssues:\n{{issues_json}}",
+               writes=("fix_decisions.txt",), produces=("fix_decisions",),
+               role="solver"))
+    g.add(Node("apply", "op", call="sales_v1.ops:clean_apply",
+               writes=("clean.csv",), produces=("clean_rows",)))
+    g.add(Node("finish", "op", call="sales_v1.ops:done",
+               writes=("done.json",), produces=("done",)))
+    g.connect("prepare", "detect")
+    g.connect("detect", "decide")
+    g.connect("decide", "apply")
+    g.connect("data", "finish")
+
+    tracker = ReadTracker()
+    tracker.record_node("prepare", set(), {"current_item.json"})
+    tracker.record_node("detect", set(), set())
+    tracker.record_node("decide", {"fix_instruction", "issues_json"}, set())
+    tracker.record_node("apply", {"dirty_orders_json", "dirty_stores_json"}, set())
+    tracker.record_node("finish", set(), set())
+
+    findings = find_unread_agent_outputs(
+        g, tracker, knobs={"fix_instruction": "..."})
+    fact_findings = [f for f in findings if f["kind"] == "fact"]
+    file_findings = [f for f in findings if f["kind"] == "file"]
+    assert any(f["output"] == "fix_decisions" and f["node"] == "decide"
+               for f in fact_findings), f"fix_decisions fact not flagged: {findings}"
+    assert any(f["output"] == "fix_decisions.txt" and f["node"] == "decide"
+               for f in file_findings), f"fix_decisions.txt file not flagged: {findings}"
+
+
+# ── (3b) every mode builds and runs detection without error ──────────────
+
+
+def _all_mode_classes():
+    """Discover all Mode subclasses from refactory_packages and examples."""
+    from refactory_dsh.nn.mode import Mode as _Mode
+    import importlib
+    import pkgutil
+
+    classes = {}
+    for root_pkg in ("refactory_packages", "refactory_dsh.data.examples"):
+        try:
+            root = importlib.import_module(root_pkg)
+        except ImportError:
+            continue
+        for _, name, _ in pkgutil.walk_packages(root.__path__, root_pkg + "."):
+            try:
+                mod = importlib.import_module(name)
+            except Exception:
+                continue
+            for attr in dir(mod):
+                obj = getattr(mod, attr)
+                if isinstance(obj, type) and issubclass(obj, _Mode) and obj is not _Mode:
+                    key = f"{obj.__module__}.{obj.__qualname__}"
+                    if key not in classes:
+                        classes[key] = obj
+    return classes
+
+
+_MODE_CLASSES = _all_mode_classes()
+
+
+@pytest.mark.parametrize("mode_key", sorted(_MODE_CLASSES), ids=str)
+def test_detection_runs_on_mode(mode_key):
+    """Static detection builds and runs on every registered mode without error."""
+    cls = _MODE_CLASSES[mode_key]
+    mode = cls()
+    g = mode.graph()
+    tracker = ReadTracker()
+    for node in g.nodes.values():
+        if node.kind == "agent":
+            fr, fi = agent_reads(node, mode.values())
+            tracker.record_node(node.id, fr, fi)
+        else:
+            tracker.record_node(node.id, set(node.inputs), set(node.reads))
+    ports = mode.port_declarations()
+    findings = find_unread_agent_outputs(g, tracker, knobs=mode.values(), ports=ports)
+    assert isinstance(findings, list)
+    for f in findings:
+        assert f["kind"] in ("fact", "file")
+        assert f["node"] in g.nodes
 
 
 # ── persist and load ──────────────────────────────────────────────────────
@@ -212,6 +428,7 @@ def test_walker_persists_reads(tmp_path):
     result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
     # The reads are persisted on disk.
     tracker = load_tracker(tmp_path / "run")
-    # Spine-side analysis gives the same findings.
-    findings = find_unread_agent_outputs(g, tracker, score_reads_all_facts=True)
-    assert findings == result.unread_outputs
+    # Spine-side analysis gives the same findings (without score reads filtering).
+    findings = find_unread_agent_outputs(g, tracker)
+    unread_only = [f for f in result.unread_outputs if f["kind"] != "unproduced-read"]
+    assert findings == unread_only
