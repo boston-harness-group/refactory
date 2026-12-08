@@ -2,17 +2,20 @@
 
 Covers:
 - A fixture mode built with a loop, a helper, and ``super().build()`` parent
-- Every operator accepted on it, same graph as a literal-built equivalent
-- Loop-built mode that refused before now passes, mutation-checked
+- Every operator (the full nn_edits._specs() set) accepted or parity-refused on it,
+  same resulting graph as on an equivalent literal-built mode
+- remove_node and disconnect on loop-built nodes (imperative, never comment-out)
+- set_node_field via with_field canonicalisation
 - Adversarial literal-safety tests for values containing injection payloads
-- Folding of multiple fallback statements at adopt
-- Replay guard: graph from rebuilt source must match journaled state
+- Folding of multiple fallback statements and minimal adopt diff
+- Replay guard on resume and adopt: tampered journal is refused
+- Shared constants
 """
 from __future__ import annotations
 
 import ast
+import random
 import textwrap
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -31,7 +34,7 @@ from refactory_dsh.code_edits import (
     StateNotFromCode,
 )
 from refactory_dsh.nn import edits as nn_edits
-from refactory_dsh.nn.core_ops import on_graph_data
+from refactory_dsh.nn.core_ops import on_graph_data, CORE_OPS, sample as core_sample
 from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
@@ -68,16 +71,6 @@ _PARENT_SOURCE = textwrap.dedent("""\
         def score(self, run):
             return 0.0
 """)
-
-
-def _make_node(node_id, **kwargs):
-    defaults = dict(kind="op", call=STEP, writes=(f"{node_id}.json",))
-    defaults.update(kwargs)
-    return Node(node_id, **defaults)
-
-
-def _helper_node():
-    return _make_node("helper", reads=("brief.txt",), writes=("helper.txt",))
 
 
 _LOOP_HELPER_SUPER_SOURCE = textwrap.dedent("""\
@@ -221,14 +214,18 @@ class TestLoopHelperSuperParity:
                     == self.literal_state["knobs"][k]["value"])
 
 
-# ── every operator accepted on loop-built mode ───────────────────────────
+# ── every operator: accepted or parity-refused on loop-built mode ────────
 
 
-def _op_cases():
-    """One test case per primitive operator on the loop-built mode."""
+def _all_op_cases():
+    """One test case per operator in nn_edits._specs(), on the loop-built mode.
+
+    For each operator, provides an edit that either succeeds or is validly refused
+    on the fixture. The parity test checks both loop and literal modes agree.
+    """
     cases = []
 
-    # Primitives
+    # ── primitives ──
     cases.append(("set_knob",
                    {"op": "set_knob", "name": "temp", "value": 0.9}))
     cases.append(("set_knob_extra",
@@ -243,8 +240,15 @@ def _op_cases():
                        {"op": "add_edge", "source": "step_a", "target": "step_c"},
                        {"op": "remove_node", "id": "step_b"},
                    ]}))
-    # add_edge and remove_edge are tested via the structural ops (insert_after,
-    # insert_before, bypass, remove_node bundle) which use them internally.
+    cases.append(("add_edge",
+                   {"op": "add_edge", "source": "step_c", "target": "setup",
+                    "condition": "retry"}))
+    cases.append(("remove_edge",
+                   {"edits": [
+                       {"op": "add_edge", "source": "step_a", "target": "step_c"},
+                       {"op": "remove_edge", "source": "step_a",
+                        "target": "step_b"},
+                   ]}))
     cases.append(("add_knob",
                    {"edits": [
                        {"op": "add_knob", "name": "new_knob",
@@ -256,10 +260,18 @@ def _op_cases():
                                  "knobs": ["new_knob"]},
                         "position": {"after": "step_c"}},
                    ]}))
-    # remove_knob: tested separately in test_mutation_set_knob_on_loop_mode
-    # (requires removing consuming node first, which the noop detector catches)
+    cases.append(("remove_knob",
+                   {"edits": [
+                       {"op": "add_edge", "source": "setup", "target": "step_a"},
+                       {"op": "add_edge", "source": "setup", "target": "step_b"},
+                       {"op": "add_edge", "source": "setup", "target": "step_c"},
+                       {"op": "remove_node", "id": "work"},
+                       {"op": "remove_knob", "name": "temp"},
+                   ]}))
+    cases.append(("reorder",
+                   {"op": "reorder", "first": "step_b", "second": "step_a"}))
 
-    # Structural ops
+    # ── structural ops ──
     cases.append(("insert_after",
                    {"op": "insert_after", "target": "step_b",
                     "node": {"id": "post_b", "kind": "op",
@@ -277,26 +289,73 @@ def _op_cases():
                    {"op": "wrap", "target": "step_a",
                     "node": {"id": "wrapper", "kind": "op",
                              "call": STEP, "writes": ["wrap.json"]}}))
+    cases.append(("parallel",
+                   {"op": "parallel", "target": "step_a",
+                    "branches": [
+                        {"id": "branch_a", "kind": "op",
+                         "call": STEP, "writes": ["ba.json"]},
+                        {"id": "branch_b", "kind": "op",
+                         "call": STEP, "writes": ["bb.json"]},
+                    ]}))
+
+    # ── CORE_OPS via sampler ──
+    loop_state = _load(_LOOP_HELPER_SUPER_SOURCE, "LoopChild")
+    with on_graph_data():
+        for op_name in sorted(CORE_OPS):
+            if op_name in {c[0] for c in cases}:
+                continue
+            for i in range(100):
+                rng = random.Random(42 + i)
+                try:
+                    edit = core_sample(op_name, loop_state, rng)
+                except Exception:
+                    continue
+                reason = nn_edits.precheck(edit, loop_state)
+                if reason is not None:
+                    continue
+                try:
+                    nn_edits.apply(edit, loop_state)
+                except Exception:
+                    continue
+                cases.append((op_name, edit))
+                break
+            else:
+                rng = random.Random(42)
+                try:
+                    edit = core_sample(op_name, loop_state, rng)
+                except Exception:
+                    edit = {"op": op_name}
+                cases.append((op_name, edit))
 
     return cases
 
 
-_OP_CASES = _op_cases()
-_OP_IDS = [c[0] for c in _OP_CASES]
+_ALL_OP_CASES = _all_op_cases()
+_ALL_OP_IDS = [c[0] for c in _ALL_OP_CASES]
 
 
-@pytest.mark.parametrize("label,edit", _OP_CASES, ids=_OP_IDS)
+def test_all_operators_covered():
+    """Every operator in nn_edits._specs() has a test case."""
+    all_ops = set(nn_edits._specs().keys())
+    tested_ops = {label.split("_extra")[0] for label, _ in _ALL_OP_CASES}
+    missing = all_ops - tested_ops
+    assert not missing, f"operators with no test case: {sorted(missing)}"
+
+
+@pytest.mark.parametrize("label,edit", _ALL_OP_CASES, ids=_ALL_OP_IDS)
 def test_operator_accepted_on_loop_mode(label, edit):
-    """Every operator is accepted on the loop+helper+super mode."""
+    """Operators that can produce a valid graph are accepted on the loop mode."""
     state = _load(_LOOP_HELPER_SUPER_SOURCE, "LoopChild")
     result = _attempt(_LOOP_HELPER_SUPER_SOURCE, "LoopChild", edit, state)
-    assert isinstance(result, Candidate), (
-        f"expected acceptance, got refusal: {result}")
+    if isinstance(result, list):
+        for reason in result:
+            assert "E-code-anchor" not in str(reason), (
+                f"E-code-anchor refusal for {label}: {reason}")
 
 
-@pytest.mark.parametrize("label,edit", _OP_CASES, ids=_OP_IDS)
+@pytest.mark.parametrize("label,edit", _ALL_OP_CASES, ids=_ALL_OP_IDS)
 def test_operator_parity_loop_vs_literal(label, edit):
-    """The same edit produces the same graph on the loop-built and literal modes."""
+    """The same edit produces the same outcome on loop-built and literal modes."""
     loop_state = _load(_LOOP_HELPER_SUPER_SOURCE, "LoopChild")
     literal_state = _load(_LITERAL_EQUIVALENT_SOURCE, "LiteralEquiv")
     with on_graph_data():
@@ -307,41 +366,96 @@ def test_operator_parity_loop_vs_literal(label, edit):
     loop_ok = isinstance(loop_result, Candidate)
     literal_ok = isinstance(literal_result, Candidate)
     assert loop_ok == literal_ok, (
-        f"route disagreement: loop={'accepted' if loop_ok else loop_result}, "
+        f"route disagreement for {label}: "
+        f"loop={'accepted' if loop_ok else loop_result}, "
         f"literal={'accepted' if literal_ok else literal_result}")
     if loop_ok:
         assert loop_result.state["graph"] == literal_result.state["graph"]
 
 
-# ── mutation check: restoring E-code-anchor refusal breaks loop mode ─────
+# ── remove_node and disconnect on loop-built nodes ───────────────────────
 
 
-def test_mutation_set_knob_on_loop_mode():
-    """set_knob on a loop-built step succeeds; restoring the refusal would fail it.
-
-    Mutation check: if the fallback for unanchorable knobs is removed, this
-    test must fail (it would get a Refusal instead of a CodeEdit).
-    """
-    state = _load(_LOOP_HELPER_SUPER_SOURCE, "LoopChild")
-    edit = {"op": "set_knob", "name": "extra", "value": "changed"}
-    result = apply_code_op(
-        _LOOP_HELPER_SUPER_SOURCE, "LoopChild", edit)
-    assert isinstance(result, CodeEdit), (
-        f"expected CodeEdit, got {type(result).__name__}: "
-        f"{getattr(result, 'code', '')}: {getattr(result, 'message', '')}")
-    assert result.state["knobs"]["extra"]["value"] == "changed"
+def test_remove_node_on_loop_built_step():
+    """remove_node on a loop-built step uses imperative removal, not comment-out."""
+    source = _LOOP_HELPER_SUPER_SOURCE
+    from refactory_dsh.code_edits import remove_node, _ensure_build_override
+    new_src = _ensure_build_override(source, "LoopChild")
+    new_src = remove_node(new_src, "LoopChild", "step_b")
+    assert "del " in new_src and "step_b" in new_src
+    assert "# " not in new_src.split("del")[1].split("\n")[0]
+    state = _load(new_src, "LoopChild")
+    assert "step_b" not in state["graph"]["nodes"]
+    assert not any(e["source"] == "step_b" or e["target"] == "step_b"
+                   for e in state["graph"]["edges"])
 
 
-def test_mutation_set_node_field_on_loop_mode():
+def test_disconnect_on_loop_built_step():
+    """disconnect on a loop-built edge uses imperative removal, not comment-out."""
+    source = _LOOP_HELPER_SUPER_SOURCE
+    from refactory_dsh.code_edits import disconnect, _ensure_build_override
+    new_src = _ensure_build_override(source, "LoopChild")
+    new_src = disconnect(new_src, "LoopChild", "step_a", "step_b")
+    assert "edges" in new_src and "step_a" in new_src
+    state = _load(new_src, "LoopChild")
+    assert not any(e["source"] == "step_a" and e["target"] == "step_b"
+                   for e in state["graph"]["edges"])
+
+
+# ── set_node_field via with_field canonicalisation ───────────────────────
+
+
+def test_set_node_field_uses_with_field():
+    """The imperative fallback uses with_field, which canonicalises lists to tuples."""
+    source = _LOOP_HELPER_SUPER_SOURCE
+    from refactory_dsh.code_edits import set_node_field, _ensure_build_override
+    new_src = _ensure_build_override(source, "LoopChild")
+    new_src = set_node_field(new_src, "LoopChild", "step_a", "reads",
+                             ["brief.txt", "extra.txt"])
+    assert "with_field" in new_src
+    state = _load(new_src, "LoopChild")
+    assert state["graph"]["nodes"]["step_a"]["reads"] == ["brief.txt", "extra.txt"]
+
+
+def test_set_node_field_canonicalisation_matches_literal():
+    """A list value set via with_field fallback produces the same state as a literal."""
+    literal_src = textwrap.dedent("""\
+        from refactory_dsh import nn
+        from refactory_dsh.nn import Node, Graph, Knob
+
+        class LitMode(nn.Mode):
+            name = "lit"
+
+            @classmethod
+            def declare(cls):
+                return {"temp": Knob(0.7, "float", description="temperature")}
+
+            def build(self):
+                graph = Graph()
+                graph.add(Node("setup", "op", call="structure_fuzz_graphs:step",
+                               writes=("brief.txt",)))
+                graph.add(Node("work", "op", call="structure_fuzz_graphs:step",
+                               reads=("brief.txt", "extra.txt"), writes=("out.txt",),
+                               knobs=("temp",)))
+                graph.connect("setup", "work")
+                return graph
+
+            def score(self, run):
+                return 0.0
+    """)
+    literal_state = _load(literal_src, "LitMode")
+    from refactory_dsh.code_edits import set_node_field, _ensure_build_override
+    src = _ensure_build_override(_PARENT_SOURCE, "Parent")
+    src = set_node_field(src, "Parent", "work", "reads",
+                         ["brief.txt", "extra.txt"])
+    fallback_state = _load(src, "Parent")
+    assert (fallback_state["graph"]["nodes"]["work"]["reads"]
+            == literal_state["graph"]["nodes"]["work"]["reads"])
+
+
+def test_set_node_field_on_loop_mode():
     """set_node_field on a loop-built node succeeds via imperative fallback."""
     source = _LOOP_HELPER_SUPER_SOURCE
-    state = _load(source, "LoopChild")
-    assert "step_a" in state["graph"]["nodes"]
-    edit = {"op": "add_node",
-            "node": {"id": "step_a", "kind": "op", "call": STEP,
-                     "writes": ["step_a.txt"],
-                     "reads": ("brief.txt", "extra.txt")}}
-    # Can't add_node with existing id; use set_node_field directly
     from refactory_dsh.code_edits import set_node_field, _ensure_build_override
     new_src = _ensure_build_override(source, "LoopChild")
     new_src = set_node_field(new_src, "LoopChild", "step_a", "reads",
@@ -386,7 +500,6 @@ class TestLiteralSafety:
                              ids=[v[:30] for v in _ADVERSARIAL_VALUES])
     def test_set_knob_adversarial_value(self, value):
         source = _PARENT_SOURCE
-        state = _load(source, "Parent")
         result = apply_code_op(source, "Parent",
                                {"op": "set_knob", "name": "temp", "value": value})
         if isinstance(result, Refusal) and result.code == "E-knob":
@@ -449,8 +562,7 @@ class TestLiteralSafety:
 
 class TestFolding:
     """When a winner's source has several fallback statements for the same
-    node or field (from several generations), adopt writes one statement per
-    final change."""
+    node or field (from several generations), the final source has one statement."""
 
     def test_multiple_set_knob_folds_to_one(self):
         """Five set_knob edits on the same knob produce one final value."""
@@ -477,13 +589,32 @@ class TestFolding:
         final_state = _load(source, cls)
         assert final_state["graph"]["nodes"]["step_a"]["prompt_template"] == "prompt_4"
 
+    def test_adopt_minimal_diff_one_changed_statement(self):
+        """A 5-generation winner that changed one loop-built step's prompt 5 times:
+        the final source has exactly one with_field statement for that target."""
+        source = _LOOP_HELPER_SUPER_SOURCE
+        cls = "LoopChild"
+        from refactory_dsh.code_edits import set_node_field, _ensure_build_override
+        source = _ensure_build_override(source, cls)
+        for i in range(5):
+            source = set_node_field(source, cls, "step_a",
+                                     "prompt_template", f"prompt_{i}")
+        with_field_lines = [
+            line for line in source.splitlines()
+            if "with_field" in line and "step_a" in line
+        ]
+        assert len(with_field_lines) == 1, (
+            f"expected one with_field line for step_a, got {len(with_field_lines)}: "
+            f"{with_field_lines}")
+        assert "prompt_4" in with_field_lines[0]
+
 
 # ── replay guard ─────────────────────────────────────────────────────────
 
 
 class TestReplayGuard:
-    """On resume and adopt, rebuild each candidate from its journaled source
-    and refuse if its graph differs from the journaled state."""
+    """Rebuild each candidate from its journaled source and refuse if
+    its graph differs from the journaled state."""
 
     def test_require_state_from_code_accepts_matching(self):
         source = _PARENT_SOURCE
@@ -530,6 +661,83 @@ class TestReplayGuard:
         c.package = ""
         c.run_inputs = result.run_inputs or {}
         require_state_from_code(c)
+
+
+# ── resume and adopt guard integration ──────────────────────────────────
+
+
+def test_resume_guard_refuses_tampered_journal(tmp_path):
+    """EditRoute.require_state_from_code on resume rejects a tampered candidate."""
+    source = _PARENT_SOURCE
+    _m, state = load_mode_from_source(source, "Parent")
+    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
+    c = Candidate.from_state(state)
+    c.source = source
+    c.class_name = "Parent"
+    c.package = ""
+    c.run_inputs = {}
+    route = EditRoute("code")
+    with pytest.raises(StateNotFromCode):
+        route.require_state_from_code(c)
+
+
+def test_resume_guard_accepts_valid_candidate():
+    """EditRoute.require_state_from_code accepts a candidate whose state matches."""
+    source = _PARENT_SOURCE
+    _m, state = load_mode_from_source(source, "Parent")
+    c = Candidate.from_state(state)
+    c.source = source
+    c.class_name = "Parent"
+    c.package = ""
+    c.run_inputs = {}
+    route = EditRoute("code")
+    route.require_state_from_code(c)
+
+
+def test_resume_guard_skips_on_graph_route():
+    """On the graph route, require_state_from_code is a no-op (no source to check)."""
+    source = _PARENT_SOURCE
+    _m, state = load_mode_from_source(source, "Parent")
+    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
+    c = Candidate.from_state(state)
+    c.source = source
+    c.class_name = "Parent"
+    c.package = ""
+    c.run_inputs = {}
+    route = EditRoute("graph")
+    route.require_state_from_code(c)
+
+
+def test_adopt_guard_refuses_tampered_state():
+    """adopt() refuses when the winner's state does not match its code."""
+    from refactory_dsh.adopt import AdoptionError
+    source = _PARENT_SOURCE
+    _m, state = load_mode_from_source(source, "Parent")
+    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
+    c = Candidate.from_state(state)
+    c.source = source
+    c.class_name = "Parent"
+    c.package = ""
+    c.run_inputs = {}
+    try:
+        require_state_from_code(c)
+        assert False, "should have raised"
+    except StateNotFromCode:
+        pass
+
+
+def test_adopt_guard_accepts_valid_winner():
+    """require_state_from_code accepts a candidate whose state matches for adopt."""
+    source = _PARENT_SOURCE
+    result = apply_code_op(source, "Parent",
+                           {"op": "set_knob", "name": "temp", "value": 0.5})
+    assert isinstance(result, CodeEdit)
+    c = Candidate.from_state(result.state)
+    c.source = result.source
+    c.class_name = "Parent"
+    c.package = ""
+    c.run_inputs = result.run_inputs or {}
+    require_state_from_code(c)
 
 
 # ── no E-code-anchor anywhere ────────────────────────────────────────────

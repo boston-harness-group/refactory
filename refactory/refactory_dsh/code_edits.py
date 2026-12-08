@@ -714,8 +714,8 @@ def set_node_field(source: str, class_name: str, node_id: str,
                    field: str, value: Any) -> str:
     """Change or add a keyword argument in the ``Node(node_id, ...)`` call.
 
-    Falls back to inserting ``graph.nodes[id].field = value`` before return
-    when the node's literal statement cannot be found.
+    Falls back to inserting ``graph.nodes[id] = graph.nodes[id].with_field(...)``
+    before return when the node's literal statement cannot be found.
     """
     try:
         _start, _end, existing_kw = _find_node_kwarg(source, class_name, node_id, field)
@@ -748,8 +748,15 @@ def set_node_field(source: str, class_name: str, node_id: str,
     gv = _graph_var_name(source, class_name)
     insert_pos = _find_return_graph(source, class_name)
     indent = _indent_at(source, insert_pos)
-    line = f"{indent}{gv}.nodes[{node_id!r}].{field} = {_render_value(value)}\n"
-    return _insert_line(source, insert_pos, line)
+    new_line = (f"{indent}{gv}.nodes[{node_id!r}] = "
+                f"{gv}.nodes[{node_id!r}].with_field({field!r}, {_render_value(value)})\n")
+    marker = f"{gv}.nodes[{node_id!r}].with_field({field!r},"
+    lines = source.splitlines(keepends=True)
+    for i, existing in enumerate(lines):
+        if marker in existing:
+            lines[i] = new_line
+            return "".join(lines)
+    return _insert_line(source, insert_pos, new_line)
 
 
 def _insert_kwarg_into_call(
