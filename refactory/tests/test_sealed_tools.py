@@ -24,7 +24,7 @@ import pytest
 import structure_fuzz as sf
 from conftest import seed_candidate
 from refactory_dsh import lowering, seal, seal_reaper, workers, workspace
-from refactory_dsh.model import DshModelClient
+from refactory_dsh.model import NODE_PATCH, DshModelClient
 from refactory_dsh.nn import Graph, Node, pipeline_view
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.executor import Executor, RunContext
@@ -517,8 +517,13 @@ def test_a_sealed_step_of_a_claude_code_run_runs_sealed_on_dsh_with_the_run_s_mo
     assert answer == {"tools": ["bash"], "policy": ["workspace-write"], "input": "THE-INPUT",
                       "grader": "DENIED", "other": "DENIED"}
     called = json.loads(argv.read_text())
-    assert called[called.index("--provider") + 1] == "vertex"
-    assert called[called.index("--model") + 1] == "claude-opus-4-6"
+    selections = [row["config"] for index, arg in enumerate(called[:-1]) if arg == "--patch"
+                  and Path(called[index + 1]).suffix == ".yml"
+                  and called[index + 1] != str(NODE_PATCH)
+                  for row in json.loads(Path(called[index + 1]).read_text())
+                  if row.get("id") == "agent-default-model"]
+    assert selections == [{"provider": "vertex", "model": "claude-opus-4-6"}]
+    assert "--provider" not in called and "--model" not in called
 
 
 def test_without_dsh_a_tool_step_is_never_offered_and_is_refused_on_the_same_answer(tmp_path):
