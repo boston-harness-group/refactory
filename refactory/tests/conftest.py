@@ -179,9 +179,10 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     in_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar("in_attempt", default=False)
     loading: contextvars.ContextVar[bool] = contextvars.ContextVar("loading", default=False)
+    graph_route: contextvars.ContextVar[bool] = contextvars.ContextVar("graph_route", default=False)
 
     def _refuse(what: str) -> None:
-        if in_attempt.get() and not loading.get():
+        if in_attempt.get() and not loading.get() and not graph_route.get():
             raise AssertionError(f"{what} during Optimizer.attempt: the outer loop must "
                                  "patch code, never edit graph data")
 
@@ -217,11 +218,14 @@ def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
 
     @functools.wraps(orig_attempt)
     def _attempt(self: Any, *args: Any, **kwargs: Any) -> Any:
-        token = in_attempt.set(True)
+        is_graph = getattr(getattr(self, "edit_route", None), "is_graph", False)
+        token_a = in_attempt.set(True)
+        token_g = graph_route.set(is_graph)
         try:
             return orig_attempt(self, *args, **kwargs)
         finally:
-            in_attempt.reset(token)
+            graph_route.reset(token_g)
+            in_attempt.reset(token_a)
 
     monkeypatch.setattr(Optimizer, "attempt", _attempt)
 

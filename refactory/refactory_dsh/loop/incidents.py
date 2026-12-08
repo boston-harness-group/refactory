@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
-from refactory_dsh.code_edits import require_state_from_code
 from refactory_dsh import history as run_history
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
@@ -133,7 +132,7 @@ class _IncidentsMixin:
                     self.budget.checkpoint(("final_validation" if final else "work")
                                            if self._owns_resource_budget else None)
                 with self.budget.retain_validation_reserve() if self.budget else nullcontext():
-                    require_state_from_code(candidate)
+                    self.edit_route.require_state_from_code(candidate)
                     again = self.evaluator.evaluate(
                         self.mode_class(state=candidate.state), candidate.state, rerun_dir,
                         **eval_kwargs)
