@@ -49,6 +49,10 @@ class Component:
     ``knobs`` maps the component mode's knob names to the chain mode's knob
     names (a chain mode's ``declare()`` exposes them).  ``wire`` overrides the
     default sequential port wiring: ``{"input_port": "other_component.port"}``.
+
+    ``frozen=True`` keeps the component exactly as it is during outer-loop
+    search: all its nodes become protected, all its knobs frozen, and the
+    proposer sees it as a closed box.
     """
 
     def __init__(
@@ -58,6 +62,7 @@ class Component:
         *,
         knobs: dict[str, str] | None = None,
         wire: dict[str, str] | None = None,
+        frozen: bool = False,
     ) -> None:
         if not _BARE.match(name or ""):
             raise ChainError(
@@ -75,6 +80,7 @@ class Component:
         self.mode_id = mode_id
         self.knobs = dict(knobs or {})
         self.wire = dict(wire or {})
+        self.frozen = bool(frozen)
 
 
 def _load_component_mode(mode_id: str) -> "Mode":
@@ -174,6 +180,9 @@ class Chain:
             first_graph = component_graphs[first_comp.name]
             graph.start = _prefixed_id(first_comp.name, first_graph.start)
 
+        # Store chain metadata on the owner mode so the loop can read it.
+        self._owner._chain = self  # type: ignore[attr-defined]
+
         return graph
 
     # ── aggregated metadata from components ──────────────────────────────
@@ -182,10 +191,109 @@ class Chain:
         result: list[str] = []
         for comp in self._components:
             mode = self._compiled_modes.get(comp.name)
-            if mode is not None:
+            if mode is None:
+                continue
+            if comp.frozen:
+                for nid in sorted(mode.graph().nodes):
+                    result.append(_prefixed_id(comp.name, nid))
+            else:
                 for nid in mode.protected_nodes():
                     result.append(_prefixed_id(comp.name, nid))
         return tuple(result)
+
+    def frozen_knobs(self) -> tuple[str, ...]:
+        """Knob names that are frozen because their component is frozen."""
+        result: list[str] = []
+        for comp in self._components:
+            if not comp.frozen:
+                continue
+            mode = self._compiled_modes.get(comp.name)
+            if mode is None:
+                continue
+            for knob_name in mode.knob_names():
+                chain_name = comp.knobs.get(knob_name,
+                                            _prefixed_id(comp.name, knob_name))
+                result.append(chain_name)
+        return tuple(result)
+
+    def frozen_component_names(self) -> tuple[str, ...]:
+        """Component names that are frozen."""
+        return tuple(c.name for c in self._components if c.frozen)
+
+    def component_node_ids(self) -> dict[str, list[str]]:
+        """Map each component name to its namespaced node ids."""
+        result: dict[str, list[str]] = {}
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                result[comp.name] = [_prefixed_id(comp.name, nid)
+                                     for nid in sorted(mode.graph().nodes)]
+        return result
+
+    def component_knob_names(self) -> dict[str, list[str]]:
+        """Map each component name to its chain-level knob names."""
+        result: dict[str, list[str]] = {}
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is not None:
+                names: list[str] = []
+                for knob_name in mode.knob_names():
+                    chain_name = comp.knobs.get(knob_name,
+                                                _prefixed_id(comp.name, knob_name))
+                    names.append(chain_name)
+                result[comp.name] = names
+        return result
+
+    def components(self) -> tuple[Component, ...]:
+        """The chain's components, in order."""
+        return tuple(self._components)
+
+    def compiled_modes(self) -> dict[str, "Mode"]:
+        """The compiled mode instances, keyed by component name."""
+        return dict(self._compiled_modes)
+
+    def chain_metadata(self) -> dict[str, Any]:
+        """Metadata for the outer loop: component → node ids, knob names, frozen."""
+        node_ids = self.component_node_ids()
+        knob_names = self.component_knob_names()
+        return {
+            comp.name: {
+                "mode_id": comp.mode_id,
+                "node_ids": node_ids.get(comp.name, []),
+                "knob_names": knob_names.get(comp.name, []),
+                "frozen": comp.frozen,
+            }
+            for comp in self._components
+        }
+
+    def component_scores(self, facts: Mapping[str, Any]) -> dict[str, float]:
+        """Each component's local score from the run's (namespaced) facts.
+
+        Calls each compiled component mode's ``score()`` with a synthetic
+        ``RunResult`` whose facts are the component's own (un-namespaced).
+        Components whose mode has no non-default ``score`` are omitted.
+        """
+        from .mode import RunResult
+
+        result: dict[str, float] = {}
+        for comp in self._components:
+            mode = self._compiled_modes.get(comp.name)
+            if mode is None:
+                continue
+            if type(mode).score is type(mode).__mro__[1].score:
+                # Mode.score is not overridden — skip.
+                continue
+            prefix = comp.name + SEP
+            local_facts: dict[str, Any] = {}
+            for key, value in facts.items():
+                if key.startswith(prefix):
+                    local_facts[key[len(prefix):]] = value
+            stub_run = RunResult(facts=local_facts)
+            try:
+                result[comp.name] = float(mode.score(stub_run))
+            except Exception:
+                pass
+        return result
 
     def grader_nodes(self) -> tuple[str, ...]:
         result: list[str] = []
@@ -580,3 +688,100 @@ def _validate_no_duplicate_writers(graph: Graph) -> None:
         raise ChainError(
             f"duplicate writers for {first!r}: {dupes[first]}"
         )
+
+
+# ── stage-1 refusal ──────────────────────────────────────────────────────
+
+
+def _owning_component(
+    name: str,
+    chain_meta: Mapping[str, Any],
+) -> str | None:
+    """The component that owns ``name`` (a node id or knob name), or None."""
+    for comp_name, info in chain_meta.items():
+        if name in info.get("node_ids", ()) or name in info.get("knob_names", ()):
+            return comp_name
+    return None
+
+
+def stage1_refusal(
+    edit: Mapping[str, Any],
+    chain_meta: Mapping[str, Any],
+) -> str | None:
+    """Why ``edit`` targets a node or knob inside a non-frozen component, or None.
+
+    Stage 1 allows chain-level edits (nodes without provenance, chain-level
+    connects) and ``set_knob`` on a component's namespaced knobs. Any other
+    edit that names a node or knob inside a component is refused with
+    ``E-chain-component-internal``.
+
+    ``chain_meta`` is ``Chain.chain_metadata()``: for each component, its
+    ``node_ids``, ``knob_names`` and ``frozen`` flag.
+    """
+    if not chain_meta:
+        return None
+
+    op = edit.get("op") if isinstance(edit, Mapping) else None
+    if not op:
+        return None
+
+    # set_knob on a non-frozen component's knob is allowed in stage 1.
+    if op == "set_knob":
+        knob_name = edit.get("name")
+        comp = _owning_component(knob_name, chain_meta) if knob_name else None
+        if comp is not None and chain_meta[comp].get("frozen"):
+            return (
+                f"E-chain-component-internal knob {knob_name!r} belongs to "
+                f"frozen component {comp!r} and cannot be changed"
+            )
+        return None
+
+    # remove_knob always refused for component knobs in stage 1.
+    if op == "remove_knob":
+        knob_name = edit.get("name")
+        comp = _owning_component(knob_name, chain_meta) if knob_name else None
+        if comp is not None:
+            frozen = chain_meta[comp].get("frozen", False)
+            label = "frozen component" if frozen else "component"
+            return (
+                f"E-chain-component-internal knob {knob_name!r} belongs to "
+                f"{label} {comp!r}; stage-1 edits may not remove a component's knobs"
+            )
+        return None
+
+    # Every other edit: check if any named node belongs to a component.
+    targets = _edit_node_targets(edit)
+    for target in targets:
+        comp = _owning_component(target, chain_meta)
+        if comp is not None:
+            frozen = chain_meta[comp].get("frozen", False)
+            if frozen:
+                return (
+                    f"E-chain-component-internal node {target!r} belongs to "
+                    f"frozen component {comp!r} and cannot be changed"
+                )
+            return (
+                f"E-chain-component-internal node {target!r} belongs to "
+                f"component {comp!r}; stage-1 edits may not target nodes "
+                "inside a component"
+            )
+    return None
+
+
+def _edit_node_targets(edit: Mapping[str, Any]) -> list[str]:
+    """Node ids an edit names as targets (not what it creates)."""
+    targets: list[str] = []
+    op = edit.get("op", "")
+    for key in ("id", "source", "target", "after", "before", "step"):
+        val = edit.get(key)
+        if isinstance(val, str) and val:
+            targets.append(val)
+    pos = edit.get("position")
+    if isinstance(pos, dict):
+        for val in pos.values():
+            if isinstance(val, str) and val:
+                targets.append(val)
+    node = edit.get("node")
+    if isinstance(node, dict) and "id" not in edit:
+        pass  # adding a new node — the node's id is new, not a target
+    return targets

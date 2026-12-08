@@ -504,6 +504,10 @@ class ProposalContext:
     #: critique and rank them, and return the best as the normal ``proposals``
     #: output. 1 (the default) adds nothing to the answer format.
     proposal_drafts: int = 1
+    #: Chain metadata (``Chain.chain_metadata()``): for each component, its
+    #: ``node_ids``, ``knob_names`` and ``frozen`` flag. When set, the render
+    #: hides frozen component internals from the proposer.
+    chain_meta: dict[str, Any] = field(default_factory=dict)
 
     def _settled(self) -> frozenset[str]:
         """The lines an item's step does not repeat (`settled_for`) over this request's

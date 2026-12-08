@@ -187,6 +187,7 @@ class Run:
             graders=getattr(self._loop, "graders", ()),
             record=record,
             dry_run_code=dry_run_code,
+            chain_meta=getattr(self._loop, "chain_meta", None),
         )
 
     # ── the expensive primitive ────────────────────────────────────────────

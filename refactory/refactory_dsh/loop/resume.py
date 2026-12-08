@@ -729,6 +729,7 @@ class _ResumeMixin:
             candidate.model_calls = int(record.get("model_calls") or 0)
             candidate.facts = dict(record.get("facts") or {})
             candidate.measurements = dict(record.get("measurements") or {})
+            candidate.component_scores = dict(record.get("component_scores") or {})
             candidate.evaluated = True
 
         for line in journal.read_text().splitlines():

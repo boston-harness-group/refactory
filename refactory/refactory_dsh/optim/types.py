@@ -208,6 +208,8 @@ class Candidate:
     evaluated: bool = False
     measurements: dict[str, Any] = field(default_factory=dict)
     model_calls: int = 0
+    #: Per-component scores from a chain mode's ``component_scores()``, or empty.
+    component_scores: dict[str, float] = field(default_factory=dict)
     #: The mechanical fixes the attempt path made to the proposal that made this
     #: candidate (`optim.repair`), each said in a line; its ``edits`` are the fixed ones.
     repairs: list[str] = field(default_factory=list)
@@ -265,6 +267,8 @@ class Candidate:
             "measurements": self.measurements,
             **({"repairs": list(self.repairs)} if self.repairs else {}),
             **({"notes": list(self.notes)} if self.notes else {}),
+            **({"component_scores": dict(self.component_scores)}
+               if self.component_scores else {}),
         }
         if include_reports:
             d["edit_reports"] = self.edit_reports

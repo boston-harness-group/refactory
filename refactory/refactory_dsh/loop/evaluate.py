@@ -160,6 +160,9 @@ class _EvaluateMixin:
         candidate.duration_s = result.duration_s
         candidate.model_calls = result.model_calls
         candidate.evaluated = True
+        chain = getattr(self.mode, "_chain", None)
+        if chain is not None and result.exit_ok:
+            candidate.component_scores = chain.component_scores(result.facts)
         with self._state_lock:
             self._train_item_records[candidate.id] = list(result.item_records)
             if not _budget_reserved:
@@ -175,8 +178,6 @@ class _EvaluateMixin:
                 score=candidate.score,
                 raw_score=candidate.raw_score,
                 nodes=nodes,
-                # The rollout seed, so an export can say what its records were measured
-                # with (``seed_cache``).
                 seed=seed,
                 exit_ok=candidate.exit_ok,
                 error=candidate.error,
@@ -184,6 +185,8 @@ class _EvaluateMixin:
                 model_calls=candidate.model_calls,
                 facts=candidate.facts,
                 measurements=measurements,
+                **({"component_scores": candidate.component_scores}
+                   if candidate.component_scores else {}),
             )
             self._write_candidate(candidate, workdir, mode=mode)
 

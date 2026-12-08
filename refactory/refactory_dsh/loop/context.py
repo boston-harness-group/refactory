@@ -69,6 +69,9 @@ class _ContextMixin:
                  else self.leaderboard(None if self.selection_mode() == "pool" else 8))
         described, graph_note = self._describe_parent(board)
         sandbox = self._sandbox_answer()
+        chain_meta = getattr(self, "chain_meta", None)
+        if chain_meta:
+            described = self._hide_frozen_internals(described, chain_meta)
         return ProposalContext(
             epoch=self.epoch,
             generation=self.generation,
@@ -166,6 +169,7 @@ class _ContextMixin:
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
             score_evidence=self._score_evidence_map(),
             proposal_drafts=int(getattr(self.config, "proposal_drafts", 1) or 1),
+            chain_meta=dict(self.chain_meta) if self.chain_meta else {},
         )
 
     def _checkpoint_board(self, n: int) -> list[Candidate]:
@@ -1251,6 +1255,36 @@ class _ContextMixin:
             self._journal("graph_facts_not_worked_out", candidate=parent.id,
                           failures=failures)
         return facts
+
+    @staticmethod
+    def _hide_frozen_internals(
+        described: dict[str, Any],
+        chain_meta: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Remove frozen component nodes and knobs from the proposer's view."""
+        hidden_node_ids: set[str] = set()
+        hidden_knob_names: set[str] = set()
+        for _comp_name, info in chain_meta.items():
+            if info.get("frozen"):
+                hidden_node_ids.update(info.get("node_ids", ()))
+                hidden_knob_names.update(info.get("knob_names", ()))
+        if not hidden_node_ids and not hidden_knob_names:
+            return described
+        out = dict(described)
+        if "nodes" in out:
+            out["nodes"] = [n for n in out["nodes"]
+                            if n.get("id") not in hidden_node_ids]
+        if "node_states" in out:
+            out["node_states"] = [n for n in out["node_states"]
+                                  if n.get("id") not in hidden_node_ids]
+        if "edges" in out:
+            out["edges"] = [e for e in out["edges"]
+                            if e.get("source") not in hidden_node_ids
+                            and e.get("target") not in hidden_node_ids]
+        if "knobs" in out and isinstance(out["knobs"], dict):
+            out["knobs"] = {k: v for k, v in out["knobs"].items()
+                            if k not in hidden_knob_names}
+        return out
 
     def _describe_parent(self, board: list[Candidate]) -> tuple[dict[str, Any], str]:
         """The graph and knobs of the candidate this step edits, and a note when not.

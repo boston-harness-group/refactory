@@ -420,6 +420,17 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: Nodes the mode declares as grading (`Mode.grader_nodes`): V17's grader side.
         self.graders = tuple(self.mode.grader_nodes())
         self.parameters = self.mode.parameters()
+        #: Chain metadata for stage-1 refusal (``Chain.chain_metadata()``), or None.
+        chain = getattr(self.mode, "_chain", None)
+        self.chain_meta: dict[str, Any] | None = (
+            chain.chain_metadata() if chain is not None else None
+        )
+        if chain is not None:
+            self.protected = tuple(dict.fromkeys(
+                (*self.protected, *chain.protected_nodes())))
+            self.graders = tuple(dict.fromkeys(
+                (*self.graders, *chain.grader_nodes())))
+            self.invariants = (*self.invariants, *chain.invariants())
 
         if optimizer is not None:
             self.optimizer: Optimizer = optimizer
