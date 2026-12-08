@@ -63,6 +63,27 @@ FACTS = "facts.json"
 #: The fact a data node's per-item verdicts are collected under.
 SCORES_FACT = "item_scores"
 
+
+def _scores_key(node: "Node", workdir: "Path") -> str | None:
+    """The actual fact key for item_scores, respecting renames.
+
+    Returns the renamed key when the data node's declarations carry a
+    fact_rename for ``item_scores``, the bare key when ``item_scores``
+    is in produces directly, or ``None`` when neither applies.
+    """
+    if SCORES_FACT in node.produces:
+        return SCORES_FACT
+    try:
+        decl = _declarations(workdir).get(node.id)
+        renames = decl.get("fact_renames") if isinstance(decl, dict) else None
+        if isinstance(renames, dict):
+            renamed = renames.get(SCORES_FACT)
+            if renamed and renamed in node.produces:
+                return renamed
+    except Exception:
+        pass
+    return None
+
 #: The declaration key the data node's own fields travel under.
 DATA_KEY = "data"
 
@@ -323,7 +344,7 @@ def merge_pass_results(
         if key not in pass_facts:
             continue
         value = pass_facts[key]
-        if key == SCORES_FACT and isinstance(value, list):
+        if isinstance(value, list) and (key == SCORES_FACT or key.endswith("__" + SCORES_FACT)):
             _write_facts(run_dir, key, value)
         else:
             from refactory_dsh.run import edit_facts
@@ -1188,9 +1209,10 @@ def _reset_node(node: Node, workdir: Path) -> None:
     """Start a data node clean: pass state, stale ``item_scores``, old passes and
     the aliases of an earlier visit's items."""
     _write_pass_state(workdir, node.id, {"processed": 0, "failed": 0})
-    if SCORES_FACT in node.produces:
+    _sk = _scores_key(node, workdir)
+    if _sk:
         from refactory_dsh.run import edit_facts
-        edit_facts(workdir, lambda facts: facts.pop(SCORES_FACT, None))
+        edit_facts(workdir, lambda facts: facts.pop(_sk, None))
     passes_dir = workdir / "passes" / node.id
     if passes_dir.exists():
         shutil.rmtree(passes_dir)
@@ -1249,9 +1271,10 @@ def command_finish(node: Node, workdir: Path, *, partial: bool = False) -> dict[
         if index not in unfinished:
             merge_pass_results(workdir, pass_dir_of(workdir, node.id, str(item.get("id") or index), index),
                                node.produces)
-    if SCORES_FACT in node.produces:
+    _sk = _scores_key(node, workdir)
+    if _sk:
         from refactory_dsh.run import edit_facts
-        edit_facts(workdir, lambda facts: facts.__setitem__(SCORES_FACT, list(records)))
+        edit_facts(workdir, lambda facts: facts.__setitem__(_sk, list(records)))
     if partial:
         return {"records": records}
     failed = sum(1 for record in records if record.get("error_text") is not None)
@@ -1305,7 +1328,17 @@ def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = F
     if task is None:
         task = _task_of(node, workdir)
     item_json = json.dumps(node_item(item, task), indent=2, default=str)
+    # Write at the bare name and, when the data node renames its writes
+    # (a chained component), also at the renamed path so subgraph ops
+    # find it through their read_renames.
+    decl = _declarations(workdir).get(node.id)
+    write_renames = decl.get("write_renames") if isinstance(decl, dict) else None
+    renamed_item = write_renames.get(CURRENT_ITEM) if isinstance(write_renames, dict) else None
     (pass_dir / CURRENT_ITEM).write_text(item_json)
+    if renamed_item and renamed_item != CURRENT_ITEM:
+        renamed_dst = pass_dir / renamed_item
+        renamed_dst.parent.mkdir(parents=True, exist_ok=True)
+        renamed_dst.write_text(item_json)
     (workdir / CURRENT_ITEM).write_text(item_json)
 
     # Clear the exchange sidecar in the pass directory.
@@ -1331,15 +1364,17 @@ def command_begin(node: Node, workdir: Path, index: int, *, concurrent: bool = F
         except Exception as exc:
             record = make_item_record(str(item.get("id") or index), None, error=exc,
                                       pass_dir=pass_dir)
-            if record is not None and SCORES_FACT in node.produces:
-                _write_facts(workdir, SCORES_FACT, [record])
+            _sk = _scores_key(node, workdir)
+            if record is not None and _sk:
+                _write_facts(workdir, _sk, [record])
             # Do NOT increment failed here: the subsequent `end --failed`
             # call from the spine will increment it exactly once (Ask 1).
             return {"error": str(exc)}
     return {**node_item(item, task), "pass_dir": str(pass_dir)}
 
 
-def _existing_item_record(workdir: Path, item_id: str) -> dict[str, Any] | None:
+def _existing_item_record(workdir: Path, item_id: str,
+                          scores_key: str = SCORES_FACT) -> dict[str, Any] | None:
     """Return an existing item_scores record for *item_id*, or None.
 
     Used to guard against double-writing: when ``command_begin``'s setup-failure
@@ -1355,7 +1390,7 @@ def _existing_item_record(workdir: Path, item_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(facts, dict):
         return None
-    scores = facts.get(SCORES_FACT)
+    scores = facts.get(scores_key)
     if not isinstance(scores, list):
         return None
     for entry in scores:
@@ -1427,10 +1462,11 @@ def command_end(
             # Guard: skip writing a second item_scores record when
             # command_begin's setup-failure handler already wrote one for
             # this item id (Ask 1 — preserve the original error_kind).
-            if SCORES_FACT in node.produces:
-                existing = _existing_item_record(workdir, item_id)
+            _sk = _scores_key(node, workdir)
+            if _sk:
+                existing = _existing_item_record(workdir, item_id, _sk)
                 if existing is None:
-                    _write_facts(workdir, SCORES_FACT, [record])
+                    _write_facts(workdir, _sk, [record])
                 else:
                     # Use the original record so error_kind stays the
                     # actual exception class (e.g. ValueError), not
@@ -1478,8 +1514,9 @@ def command_end(
             label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
             metadata=metadata, pass_dir=pass_dir,
         )
-        if record is not None and SCORES_FACT in node.produces:
-            _write_facts(workdir, SCORES_FACT, [record])
+        _sk = _scores_key(node, workdir)
+        if record is not None and _sk:
+            _write_facts(workdir, _sk, [record])
         # Track failed count in pass state (locked for concurrent items).
         _locked_pass_state_update(
             workdir, node.id,
@@ -1517,8 +1554,9 @@ def command_end(
         metadata=metadata,
         pass_dir=pass_dir,
     )
-    if record is not None and SCORES_FACT in node.produces:
-        _write_facts(workdir, SCORES_FACT, [record])
+    _sk = _scores_key(node, workdir)
+    if record is not None and _sk:
+        _write_facts(workdir, _sk, [record])
     # Merge declared produces from the pass directory to the run directory.
     _merge_unless_concurrent(workdir, pass_dir, node.produces, concurrent)
     mark_pass_complete(pass_dir, record)

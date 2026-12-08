@@ -23,13 +23,12 @@ class _RenamedFactsDict(dict):
         super().__init__(*args, **kwargs)
         self._renames: dict[str, str] = {}
 
-    def _resolve(self, key: str) -> str:
-        return self._renames.get(key, key)
-
     def __getitem__(self, key: str) -> Any:
         try:
             return super().__getitem__(key)
         except KeyError:
+            if not self._renames:
+                raise
             mapped = self._renames.get(key)
             if mapped is not None and mapped in self:
                 return super().__getitem__(mapped)
@@ -38,12 +37,14 @@ class _RenamedFactsDict(dict):
     def __contains__(self, key: object) -> bool:
         if super().__contains__(key):
             return True
-        if isinstance(key, str):
-            mapped = self._renames.get(key)
-            return mapped is not None and super().__contains__(mapped)
-        return False
+        if not self._renames or not isinstance(key, str):
+            return False
+        mapped = self._renames.get(key)
+        return mapped is not None and super().__contains__(mapped)
 
     def get(self, key: str, default: Any = None) -> Any:
+        if not self._renames:
+            return super().get(key, default)
         try:
             return self[key]
         except KeyError:
@@ -375,6 +376,9 @@ class RunContext:
                             saved_facts[key] = self.facts[key]
                 self.workdir = saved_workdir
                 self.facts = saved_facts
+                # Re-sync renames so bare reads resolve after the restore.
+                if isinstance(self.facts, _RenamedFactsDict):
+                    self.facts._renames = self._fact_renames
 
         return _scope()
 
@@ -411,6 +415,7 @@ def render(template: str, ctx: RunContext) -> str:
     """
     import re
 
+    # Fallback for SimpleNamespace mock contexts in tests.
     _fv = ctx.facts_view() if hasattr(ctx, "facts_view") else ctx.facts
     values = {**ctx.knobs, **_fv}
 
