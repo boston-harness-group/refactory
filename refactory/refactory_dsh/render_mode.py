@@ -895,3 +895,63 @@ def _method_end_fallback(source_lines: list[str], func: ast.FunctionDef) -> int:
         if indent <= start_indent and i > func.lineno:
             return i
     return len(source_lines)
+
+
+# ── chain-aware rendering ────────────────────────────────────────────────
+
+
+def render_chain_build(
+    state: dict[str, Any],
+    components: list[dict[str, Any]],
+    chain_level_nodes: list[dict[str, Any]],
+    chain_level_edges: list[dict[str, Any]],
+    component_modes_kwarg: str = "",
+) -> str:
+    """Render ``build()`` for a chain mode.
+
+    *components* is ``[{"name": ..., "mode_id": ..., "knobs": {...}, "wire": {...}}]``.
+    *chain_level_nodes* is ``[node.to_state()]`` for chain-level nodes.
+    *chain_level_edges* is ``[{"source": ..., "target": ..., "condition": ...}]``.
+    *component_modes_kwarg* is an optional dict expression for the ``compile(component_modes=...)``
+    argument, used only in tests.
+    """
+    indent = "        "
+    lines: list[str] = [
+        "    def build(self) -> Graph:",
+        f"{indent}chain = Chain(self)",
+    ]
+
+    for comp in components:
+        parts = [repr(comp["name"]), repr(comp["mode_id"])]
+        knobs = comp.get("knobs") or {}
+        if knobs:
+            parts.append(f"knobs={_render_value(knobs)}")
+        wire = comp.get("wire") or {}
+        if wire:
+            parts.append(f"wire={_render_value(wire)}")
+        args = ", ".join(parts)
+        line = f"{indent}chain.add(Component({args}))"
+        if len(line) <= 100:
+            lines.append(line)
+        else:
+            arg_indent = indent + "    "
+            lines.append(f"{indent}chain.add(Component(")
+            for i, part in enumerate(parts):
+                comma = "," if i < len(parts) - 1 else ","
+                lines.append(f"{arg_indent}{part}{comma}")
+            lines.append(f"{indent}))")
+
+    for ns in chain_level_nodes:
+        node = Node.from_state(ns)
+        lines.append(_render_node_add(node, graph_var="chain", indent=indent))
+
+    for edge_state in chain_level_edges:
+        edge = Edge(edge_state["source"], edge_state["target"],
+                    edge_state.get("condition"))
+        lines.append(_render_connect(edge, graph_var="chain", indent=indent))
+
+    if component_modes_kwarg:
+        lines.append(f"{indent}return chain.compile(component_modes={component_modes_kwarg})")
+    else:
+        lines.append(f"{indent}return chain.compile()")
+    return "\n".join(lines)

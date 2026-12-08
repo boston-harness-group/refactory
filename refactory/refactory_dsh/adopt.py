@@ -749,3 +749,195 @@ def adopt(
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
+
+
+# ── chain-aware adopt ────────────────────────────────────────────────────
+
+
+def _group_by_provenance(
+    state: dict[str, Any],
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Group node ids by provenance component. Returns
+    ``(component_nodes, chain_level_nodes)`` where component_nodes maps
+    component name to list of node ids, and chain_level_nodes are the ones
+    with no provenance."""
+    graph_state = state.get("graph") or {}
+    nodes = graph_state.get("nodes") or {}
+    components: dict[str, list[str]] = {}
+    chain_level: list[str] = []
+    for nid, ns in sorted(nodes.items()):
+        prov = ns.get("provenance")
+        if prov and isinstance(prov, dict):
+            comp = prov["component"]
+            if "." not in comp:
+                components.setdefault(comp, []).append(nid)
+            else:
+                components.setdefault(comp.split(".")[0], []).append(nid)
+        else:
+            chain_level.append(nid)
+    return components, chain_level
+
+
+def _chain_level_edges(
+    state: dict[str, Any],
+    component_nodes: dict[str, list[str]],
+    original_components: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Edges that must be rendered as explicit ``chain.connect`` calls.
+
+    Excludes edges within a single component (those come from the
+    component's own build) and the sequential wiring edge between
+    consecutive components (created by ``_wire_sequential``).
+    """
+    graph_state = state.get("graph") or {}
+    edges = graph_state.get("edges") or []
+    comp_of: dict[str, str] = {}
+    for comp_name, nids in component_nodes.items():
+        for nid in nids:
+            comp_of[nid] = comp_name
+
+    sequential: set[tuple[str, str]] = set()
+    if original_components:
+        from refactory_dsh.nn.chain import SEP
+        for i in range(len(original_components) - 1):
+            curr_name = original_components[i]["name"]
+            nxt_name = original_components[i + 1]["name"]
+            curr_nodes = component_nodes.get(curr_name, [])
+            nxt_nodes = component_nodes.get(nxt_name, [])
+            if curr_nodes and nxt_nodes:
+                for src_id in curr_nodes:
+                    for tgt_id in nxt_nodes:
+                        sequential.add((src_id, tgt_id))
+
+    result = []
+    for edge in edges:
+        src = edge.get("source", "")
+        tgt = edge.get("target", "")
+        src_comp = comp_of.get(src)
+        tgt_comp = comp_of.get(tgt)
+        if src_comp is not None and tgt_comp is not None and src_comp == tgt_comp:
+            continue
+        if (src, tgt) in sequential and not edge.get("condition"):
+            continue
+        result.append(edge)
+    return result
+
+
+def _component_ref_name(node_id: str, comp_name: str) -> str:
+    """Un-namespace a node id: ``alpha__run`` → ``run``."""
+    from refactory_dsh.nn.chain import SEP
+    prefix = comp_name + SEP
+    if node_id.startswith(prefix):
+        return node_id[len(prefix):]
+    return node_id
+
+
+def _edge_ref_for_chain(
+    edge: dict[str, Any],
+    component_nodes: dict[str, list[str]],
+    chain_level: list[str],
+) -> dict[str, Any]:
+    """Translate a flat-graph edge back to chain-level connect references.
+    A node inside a component is referred to by its component name."""
+    from refactory_dsh.nn.chain import SEP
+    comp_of: dict[str, str] = {}
+    for comp_name, nids in component_nodes.items():
+        for nid in nids:
+            comp_of[nid] = comp_name
+
+    src = edge.get("source", "")
+    tgt = edge.get("target", "")
+    src_ref = src if src in chain_level else comp_of.get(src, src)
+    tgt_ref = tgt if tgt in chain_level else comp_of.get(tgt, tgt)
+    result = {"source": src_ref, "target": tgt_ref}
+    if edge.get("condition"):
+        result["condition"] = edge["condition"]
+    return result
+
+
+def render_chain_mode_source(
+    winner_state: dict[str, Any],
+    components_meta: list[dict[str, Any]],
+    chain_level_node_states: list[dict[str, Any]],
+    chain_level_edge_refs: list[dict[str, Any]],
+    chain_declare: str,
+    class_name: str,
+    mode_name: str,
+    *,
+    component_modes_kwarg: str = "",
+) -> str:
+    """Render a complete chain mode.py file for adoption."""
+    from refactory_dsh.render_mode import render_chain_build
+
+    build_src = render_chain_build(
+        winner_state, components_meta, chain_level_node_states,
+        chain_level_edge_refs,
+        component_modes_kwarg=component_modes_kwarg,
+    )
+
+    return (
+        "from __future__ import annotations\n\n"
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "from refactory_dsh.nn.knob import Knob\n"
+        "from refactory_dsh.nn.chain import Chain, Component\n\n\n"
+        f"class {class_name}(nn.Mode):\n"
+        f"    name = {mode_name!r}\n\n"
+        f"{chain_declare}\n\n"
+        f"{build_src}\n"
+    )
+
+
+def chain_aware_adopt_source(
+    winner_state: dict[str, Any],
+    original_components: list[dict[str, Any]],
+    class_name: str = "Adopted",
+    mode_name: str = "adopted",
+    *,
+    component_modes_kwarg: str = "",
+) -> str:
+    """Build the adopted chain mode source from the winner's flat state.
+
+    Groups nodes by provenance; each component that equals its original stays
+    a reference. Chain-level nodes and cross-component edges are rendered
+    directly. Returns the full mode.py source.
+
+    ``original_components`` is ``[{"name": ..., "mode_id": ..., "knobs": {...},
+    "wire": {...}}]`` from the original chain.
+    """
+    from refactory_dsh.render_mode import render_declare
+
+    comp_nodes, chain_level = _group_by_provenance(winner_state)
+    cl_edges = _chain_level_edges(winner_state, comp_nodes, original_components)
+
+    comp_meta = []
+    for orig in original_components:
+        comp_meta.append({
+            "name": orig["name"],
+            "mode_id": orig["mode_id"],
+            "knobs": dict(orig.get("knobs") or {}),
+            "wire": dict(orig.get("wire") or {}),
+        })
+
+    chain_node_states = []
+    graph_state = winner_state.get("graph") or {}
+    nodes = graph_state.get("nodes") or {}
+    for nid in chain_level:
+        chain_node_states.append(nodes[nid])
+
+    edge_refs = []
+    seen = set()
+    for edge in cl_edges:
+        ref = _edge_ref_for_chain(edge, comp_nodes, chain_level)
+        key = (ref["source"], ref["target"], ref.get("condition"))
+        if key not in seen:
+            edge_refs.append(ref)
+            seen.add(key)
+
+    declare_src = render_declare(winner_state)
+
+    return render_chain_mode_source(
+        winner_state, comp_meta, chain_node_states, edge_refs,
+        declare_src, class_name, mode_name,
+        component_modes_kwarg=component_modes_kwarg,
+    )

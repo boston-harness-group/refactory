@@ -34,6 +34,7 @@ from refactory_dsh.render_mode import (
     _GRAPH_IMPORT,
     _KNOB_IMPORT,
     parse_source,
+    value_end,
 )
 
 
@@ -2153,3 +2154,399 @@ def apply_edit_via_code(
         return result.state, result.source, reports, (result.run_inputs or {})
     finally:
         source_file_ctx.reset(token)
+
+
+# ── chain-level code-edit primitives ──────────────────────────────────────
+
+_CHAIN_IMPORT = "from refactory_dsh.nn.chain import Chain, Component\n"
+
+
+def _is_chain_source(source: str, class_name: str) -> bool:
+    """True when ``class_name.build()`` uses ``Chain`` (returns ``chain.compile()``)."""
+    try:
+        method, _cls = _find_build_body(source, class_name)
+    except AnchorError:
+        return False
+    for stmt in ast.walk(method):
+        if isinstance(stmt, ast.Return) and stmt.value is not None:
+            call = stmt.value
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                if call.func.attr == "compile":
+                    return True
+            if isinstance(call, ast.Name) and call.id == "graph":
+                # check if 'graph' was assigned from chain.compile()
+                for s2 in method.body:
+                    if (isinstance(s2, ast.Assign) and len(s2.targets) == 1
+                            and isinstance(s2.targets[0], ast.Name)
+                            and s2.targets[0].id == "graph"
+                            and isinstance(s2.value, ast.Call)
+                            and isinstance(s2.value.func, ast.Attribute)
+                            and s2.value.func.attr == "compile"):
+                        return True
+    return False
+
+
+def _chain_var_name(source: str, class_name: str) -> str:
+    """The variable name for the Chain object in build() (usually ``chain``)."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Call)):
+            func = stmt.value.func
+            if isinstance(func, ast.Name) and func.id == "Chain":
+                return stmt.targets[0].id
+            if isinstance(func, ast.Attribute) and func.attr == "Chain":
+                return stmt.targets[0].id
+    return "chain"
+
+
+def _is_component_add(stmt: ast.stmt) -> tuple[str, ast.Call] | None:
+    """If ``stmt`` is ``chain.add(Component(name, ...))``, return (name, Component call)."""
+    if not isinstance(stmt, ast.Expr):
+        return None
+    call = stmt.value
+    if not isinstance(call, ast.Call):
+        return None
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "add"):
+        return None
+    if len(call.args) != 1:
+        return None
+    inner = call.args[0]
+    if not isinstance(inner, ast.Call):
+        return None
+    inner_func = inner.func
+    is_comp = ((isinstance(inner_func, ast.Name) and inner_func.id == "Component")
+               or (isinstance(inner_func, ast.Attribute) and inner_func.attr == "Component"))
+    if not is_comp:
+        return None
+    if not inner.args:
+        return None
+    name_arg = inner.args[0]
+    if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str):
+        return name_arg.value, inner
+    return None
+
+
+def _is_chain_node_add(stmt: ast.stmt) -> tuple[str, ast.Call] | None:
+    """If ``stmt`` is ``chain.add(nn.Node(id, ...))``, return (node_id, Node call)."""
+    if not isinstance(stmt, ast.Expr):
+        return None
+    call = stmt.value
+    if not isinstance(call, ast.Call):
+        return None
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "add"):
+        return None
+    if len(call.args) != 1:
+        return None
+    inner = call.args[0]
+    if not _is_node_call(inner):
+        return None
+    nid = _node_id_from_call(inner)
+    if nid is None:
+        return None
+    return nid, inner
+
+
+def _is_chain_connect(stmt: ast.stmt) -> tuple[str, str, str | None] | None:
+    """If ``stmt`` is ``chain.connect(src, dst, ...)``, return (src, dst, condition)."""
+    return _is_graph_connect(stmt)
+
+
+def _find_chain_return(source: str, class_name: str) -> int:
+    """The 0-indexed line of ``return chain.compile(...)`` or ``return graph``
+    after ``graph = chain.compile(...)``."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        if isinstance(stmt, ast.Return):
+            return stmt.lineno - 1
+    raise AnchorError(f"no return statement in {class_name}.build()")
+
+
+def _find_last_chain_stmt(source: str, class_name: str) -> int:
+    """The 0-indexed line just after the last chain.add or chain.connect in build()."""
+    method, _cls = _find_build_body(source, class_name)
+    last = -1
+    for stmt in method.body:
+        if (_is_component_add(stmt) is not None
+                or _is_chain_node_add(stmt) is not None
+                or _is_chain_connect(stmt) is not None):
+            end = stmt.end_lineno or stmt.lineno
+            if end > last:
+                last = end
+    if last >= 0:
+        return last
+    return _find_chain_return(source, class_name)
+
+
+def _find_component_stmt(
+    source: str, class_name: str, comp_name: str,
+) -> tuple[int, int]:
+    """Find the line range of ``chain.add(Component(comp_name, ...))``.
+    Returns (start, end) 0-indexed."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        result = _is_component_add(stmt)
+        if result is not None and result[0] == comp_name:
+            start = stmt.lineno - 1
+            end = stmt.end_lineno or (start + 1)
+            return start, end
+    raise AnchorError(f"component {comp_name!r} not found in {class_name}.build()")
+
+
+def _find_chain_node_stmt(
+    source: str, class_name: str, node_id: str,
+) -> tuple[int, int]:
+    """Find the line range of ``chain.add(nn.Node(node_id, ...))``.
+    Returns (start, end) 0-indexed."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        result = _is_chain_node_add(stmt)
+        if result is not None and result[0] == node_id:
+            start = stmt.lineno - 1
+            end = stmt.end_lineno or (start + 1)
+            return start, end
+    raise AnchorError(
+        f"chain-level node {node_id!r} not found in {class_name}.build()"
+    )
+
+
+def _find_chain_connect_stmts(
+    source: str, class_name: str, node_id: str,
+) -> list[tuple[int, int]]:
+    """Find all ``chain.connect(...)`` statements mentioning ``node_id``."""
+    method, _cls = _find_build_body(source, class_name)
+    ranges = []
+    for stmt in method.body:
+        result = _is_chain_connect(stmt)
+        if result is not None:
+            src, dst, _cond = result
+            if src == node_id or dst == node_id:
+                start = stmt.lineno - 1
+                end = stmt.end_lineno or (start + 1)
+                ranges.append((start, end))
+    return ranges
+
+
+def _find_specific_chain_connect(
+    source: str, class_name: str, src: str, dst: str,
+    condition: str | None,
+) -> tuple[int, int]:
+    """Find the last ``chain.connect(src, dst, ...)`` statement."""
+    method, _cls = _find_build_body(source, class_name)
+    found: tuple[int, int] | None = None
+    for stmt in method.body:
+        result = _is_chain_connect(stmt)
+        if result is not None:
+            found_src, found_dst, found_cond = result
+            if (found_src == src and found_dst == dst
+                    and (found_cond or None) == (condition or None)):
+                start = stmt.lineno - 1
+                end = stmt.end_lineno or (start + 1)
+                if found is None or start > found[0]:
+                    found = (start, end)
+    if found is not None:
+        return found
+    raise AnchorError(
+        f"chain edge {src!r} -> {dst!r} (condition={condition!r}) "
+        f"not found in {class_name}.build()"
+    )
+
+
+def _node_targets_component(
+    state: dict[str, Any], node_id: str,
+) -> str | None:
+    """Return the component name if ``node_id`` is inside a component, else None."""
+    graph_state = state.get("graph") or {}
+    nodes = graph_state.get("nodes") or {}
+    node_state = nodes.get(node_id) or {}
+    prov = node_state.get("provenance")
+    if prov and isinstance(prov, dict):
+        comp = prov.get("component", "")
+        if comp and "." not in comp:
+            return comp
+    return None
+
+
+def refuse_chain_component_internal(
+    state: dict[str, Any], edit: dict[str, Any],
+) -> Refusal | None:
+    """Refuse an edit that targets a node inside a component (stage 1 only).
+    Returns a Refusal or None if the edit is chain-level."""
+    op_name = edit.get("op")
+    target_node: str | None = None
+
+    if op_name == "set_knob":
+        name = edit.get("name", "")
+        from refactory_dsh.nn.chain import SEP
+        if SEP in name:
+            comp = name.split(SEP, 1)[0]
+            graph_state = state.get("graph") or {}
+            for nid, ns in (graph_state.get("nodes") or {}).items():
+                prov = (ns or {}).get("provenance")
+                if prov and isinstance(prov, dict) and prov.get("component") == comp:
+                    return Refusal(
+                        "E-chain-component-internal",
+                        f"knob {name!r} belongs to component {comp!r}; "
+                        "stage 1 does not edit inside a component"
+                    )
+        return None
+
+    if op_name in ("add_node", "insert_op"):
+        pos = edit.get("position", {})
+        if isinstance(pos, dict):
+            ref = pos.get("after") or pos.get("before") or ""
+        elif isinstance(pos, str):
+            ref = pos
+        else:
+            ref = ""
+        if ref:
+            target_node = ref
+    elif op_name in ("remove_node",):
+        target_node = edit.get("id")
+    elif op_name in ("add_edge", "remove_edge"):
+        src_nid = edit.get("source")
+        tgt_nid = edit.get("target")
+        src_comp = _node_targets_component(state, src_nid) if src_nid else None
+        tgt_comp = _node_targets_component(state, tgt_nid) if tgt_nid else None
+        if src_comp and tgt_comp and src_comp == tgt_comp:
+            return Refusal(
+                "E-chain-component-internal",
+                f"both endpoints are inside component {src_comp!r}; "
+                "stage 1 does not edit inside a component"
+            )
+        return None
+
+    if target_node:
+        comp = _node_targets_component(state, target_node)
+        if comp:
+            return Refusal(
+                "E-chain-component-internal",
+                f"node {target_node!r} is inside component {comp!r}; "
+                "stage 1 does not edit inside a component"
+            )
+    return None
+
+
+def chain_add_node(
+    source: str, class_name: str, node_state: dict[str, Any],
+) -> str:
+    """Add a chain-level ``chain.add(nn.Node(...))`` statement."""
+    node = Node.from_state(node_state)
+    source = _ensure_imports(source, {
+        "Chain": _CHAIN_IMPORT, "Component": _CHAIN_IMPORT,
+        "Node": _GRAPH_IMPORT, "nn": "from refactory_dsh import nn\n",
+    })
+    cv = _chain_var_name(source, class_name)
+    insert_pos = _find_chain_return(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    rendered = _render_node_add(node, graph_var=cv, indent=indent)
+    return _insert_line(source, insert_pos, rendered)
+
+
+def chain_remove_node(
+    source: str, class_name: str, node_id: str,
+) -> str:
+    """Remove a chain-level node and its connects from build()."""
+    try:
+        node_range = _find_chain_node_stmt(source, class_name, node_id)
+    except AnchorError:
+        raise
+    connect_ranges = _find_chain_connect_stmts(source, class_name, node_id)
+    all_ranges = sorted([node_range] + connect_ranges, key=lambda r: r[0])
+    return _delete_lines(source, all_ranges)
+
+
+def chain_connect(
+    source: str, class_name: str, src: str, dst: str,
+    condition: str | None = None,
+) -> str:
+    """Add a ``chain.connect(src, dst, ...)`` statement."""
+    from refactory_dsh.nn.graph import Edge
+    edge = Edge(src, dst, condition)
+    cv = _chain_var_name(source, class_name)
+    insert_pos = _find_chain_return(source, class_name)
+    indent = _indent_at(source, insert_pos)
+    rendered = _render_connect(edge, graph_var=cv, indent=indent)
+    return _insert_line(source, insert_pos, rendered)
+
+
+def chain_disconnect(
+    source: str, class_name: str, src: str, dst: str,
+    condition: str | None = None,
+) -> str:
+    """Remove a ``chain.connect(src, dst, ...)`` statement."""
+    start, end = _find_specific_chain_connect(
+        source, class_name, src, dst, condition)
+    return _delete_lines(source, [(start, end)])
+
+
+def chain_set_component_knob(
+    source: str, class_name: str, comp_name: str,
+    inner_knob: str, chain_knob: str,
+) -> str:
+    """Patch a Component's ``knobs={...}`` mapping to add or update an entry."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        result = _is_component_add(stmt)
+        if result is not None and result[0] == comp_name:
+            comp_call = result[1]
+            for kw in comp_call.keywords:
+                if kw.arg == "knobs" and isinstance(kw.value, ast.Dict):
+                    for key_node, val_node in zip(kw.value.keys, kw.value.values):
+                        if (isinstance(key_node, ast.Constant)
+                                and key_node.value == inner_knob):
+                            return _replace_ast_span(
+                                source, val_node, repr(chain_knob))
+                    last_val = kw.value.values[-1] if kw.value.values else None
+                    if last_val is not None:
+                        at = value_end(source, last_val)
+                        entry = f", {inner_knob!r}: {chain_knob!r}"
+                        return source[:at] + entry + source[at:]
+                    at_pos = kw.value.col_offset + 1
+                    line = kw.value.lineno
+                    lines = source.splitlines(keepends=True)
+                    abs_pos = sum(len(lines[i]) for i in range(line - 1)) + at_pos
+                    entry = f"{inner_knob!r}: {chain_knob!r}"
+                    return source[:abs_pos] + entry + source[abs_pos:]
+            return _insert_kwarg_into_call(
+                source, comp_call, "knobs",
+                {inner_knob: chain_knob},
+            )
+    raise AnchorError(
+        f"component {comp_name!r} not found in {class_name}.build()"
+    )
+
+
+def chain_set_wire(
+    source: str, class_name: str, comp_name: str,
+    input_port: str, source_ref: str,
+) -> str:
+    """Patch a Component's ``wire={...}`` mapping."""
+    method, _cls = _find_build_body(source, class_name)
+    for stmt in method.body:
+        result = _is_component_add(stmt)
+        if result is not None and result[0] == comp_name:
+            comp_call = result[1]
+            for kw in comp_call.keywords:
+                if kw.arg == "wire" and isinstance(kw.value, ast.Dict):
+                    for key_node, val_node in zip(kw.value.keys, kw.value.values):
+                        if (isinstance(key_node, ast.Constant)
+                                and key_node.value == input_port):
+                            return _replace_ast_span(
+                                source, val_node, repr(source_ref))
+                    last_val = kw.value.values[-1] if kw.value.values else None
+                    if last_val is not None:
+                        at = value_end(source, last_val)
+                        entry = f", {input_port!r}: {source_ref!r}"
+                        return source[:at] + entry + source[at:]
+                    return source
+            return _insert_kwarg_into_call(
+                source, comp_call, "wire",
+                {input_port: source_ref},
+            )
+    raise AnchorError(
+        f"component {comp_name!r} not found in {class_name}.build()"
+    )
