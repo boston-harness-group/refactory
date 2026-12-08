@@ -318,7 +318,7 @@ def test_claude_code_preset_preserved_with_system_text():
     """Adapter patch: systemPrompt.type=preset, preset=claude_code, append=text.
     Revert: adapter patch systemPrompt addition."""
     # Read the patch file and verify the code pattern
-    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.0-rc.2.patch"
+    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch"
     content = patch_path.read_text()
     assert 'type: "preset"' in content
     assert 'preset: "claude_code"' in content
@@ -331,7 +331,7 @@ def test_claude_code_preset_preserved_with_system_text():
 def test_claude_code_preset_retained_with_no_system_text():
     """When system text is empty, preset is still set (not omitted).
     Revert: adapter patch without-append branch."""
-    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.0-rc.2.patch"
+    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch"
     content = patch_path.read_text()
     # The else branch must produce { type: "preset", preset: "claude_code" }
     assert ': { type: "preset", preset: "claude_code" }' in content
@@ -489,7 +489,7 @@ def test_claude_code_effort_matches_pinned_sdk_query_type():
 def test_claude_code_effort_medium_reaches_sdk_invocation():
     """Adapter patch reads REFACTORY_MODEL_EFFORT and sets effort in options.
     Revert: adapter patch effort addition."""
-    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.0-rc.2.patch"
+    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch"
     content = patch_path.read_text()
     assert "REFACTORY_MODEL_EFFORT" in content
     assert "options.effort = _rfEffort" in content
@@ -538,7 +538,7 @@ async function invoke(env) {
   try {
     await provider.start({ signal: new AbortController().signal,
       prompt: [{ type: 'text', text: 'History: turn' }],
-      parent: { session: { id: 'parent', header: { cwd: process.cwd() } } } });
+      cwd: process.cwd(), parent: { session: { id: 'parent', header: { cwd: process.cwd() } } } });
   } catch {
     // The adapter expects the SDK to publish a process; the scripted query only
     // captures its options, so startup stops here before any provider process.
@@ -578,7 +578,7 @@ def test_actual_route_effort_is_the_effort_sent_to_the_sdk():
     """actual_route.effort is what the adapter's options sent the SDK, never the
     request copied and never a hardcoded null (#493 G40); the end-to-end values are
     checked in test_claude_code_route.py."""
-    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.0-rc.2.patch"
+    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch"
     content = patch_path.read_text()
     init_block = content[content.index("actual_route: {"):content.index("source: \"native-sdk-init\"")]
     assert "effort: sent?.effort ?? null" in init_block

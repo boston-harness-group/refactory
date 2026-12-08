@@ -40,7 +40,8 @@ for (const backend of ['codex', 'claude_code']) {
     headlessStartup: { task: 'write answer.txt with 42' },
     subagents: { start: async (name, request) => {
       dispatches.push(name)
-      return providers.get(name).start(request)
+      // As DSH 0.2.2's registry does: resolve the child's cwd before the provider sees it.
+      return providers.get(name).start({ ...request, cwd: request.cwd ?? request.parent.session.header.cwd })
     } },
     appExit: code => settled.resolve(code),
   }

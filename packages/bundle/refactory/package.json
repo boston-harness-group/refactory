@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-refactory",
   "description": "The refactory agent-preset bundle: declares the `ceo` preset inline and makes it the profile's default",
-  "version": "0.2.0-rc.2",
+  "version": "0.2.2-rc.5",
   "publishConfig": {
     "access": "public"
   },
@@ -30,9 +30,9 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.0.4"
+    "@deepseek-ai/cordis": "4.1.0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.4"
+    "@deepseek-ai/cordis": "4.1.0"
   }
 }

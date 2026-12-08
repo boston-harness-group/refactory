@@ -63,7 +63,7 @@ try {
   }
   stage = 'managed credential store'
   await mount(Credentials, { ...config('credentials', '@deepseek-ai/dsh-credentials-local'), watch: false })
-  // The pinned harness (0.2.0-rc.2) keeps model settings in the profile's own entries:
+  // The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps model settings in the profile's own entries:
   // the Models page writes them into the profile patch, and the separate settings
   // document of earlier releases is imported once and retired. So each value is the
   // composed entry's config, read through that plugin's own Config schema for its

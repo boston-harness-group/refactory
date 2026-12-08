@@ -98,7 +98,7 @@ await ctx.plugin(spinePlugin, {
   openArgs: [],
   steerCommand: '',
   steerArgs: [],
-  ceoDeny: [],
+  ceoDeny: [], subagentAllow: [],
 })
 
 async function call(name: string, input: unknown = {}) {

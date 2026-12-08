@@ -10,9 +10,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { createScope } from '@deepseek-ai/dsh-scope'
+import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest'
@@ -56,7 +57,7 @@ function config(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -66,6 +67,7 @@ async function mount(overrides: Partial<Config> = {}): Promise<{ ctx: Context; t
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   await root.plugin(spinePlugin, config(overrides))
   return { ctx: root, tools: root.tools }
 }
@@ -120,6 +122,7 @@ describe('mounting a graph', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await expect(root.plugin(spinePlugin, config({
       graph: { name: 't', start_node: 'missing', nodes: {}, edges: [] },
     }))).rejects.toThrow(/invalid workflow graph:/)
@@ -129,6 +132,7 @@ describe('mounting a graph', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await expect(root.plugin(spinePlugin, config({
       graph: {
         name: 't',
@@ -566,6 +570,7 @@ describe('asking a person', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(UserQuestionService)
     let questionSignal: AbortSignal | undefined
     const asked = Promise.withResolvers<void>()
@@ -603,6 +608,7 @@ describe('asking a person', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(UserQuestionService)
     root.on('user-questions/request', (request: { questions: Array<{ id: string }> }) =>
       Promise.resolve({ answers: request.questions.map(question => ({ id: question.id, selected: [] })) }))
@@ -622,6 +628,7 @@ describe('asking a person', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(UserQuestionService)
     let seen: { agent?: unknown; signal?: unknown } = {}
     root.on('user-questions/request', (request: { questions: Array<{ id: string }>; agent?: unknown; signal?: unknown }) => {
@@ -637,8 +644,9 @@ describe('asking a person', () => {
       },
     }))
     const controller = new AbortController()
-    const agent = { id: 'agent-1' } as unknown as Agent
-    // The question service accepts only the registry's exact live root agent.
+    const agent = { id: 'agent-1', session: { header: { origin: 'user' } } } as unknown as Agent
+    // The question service accepts only the registry's exact live root agent,
+    // and refuses one whose session a parent agent spawned.
     root.provide('agents', { get: (id: string) => (id === 'agent-1' ? agent : undefined), roots: () => [agent] })
     const definition = root.tools.get('wf_verdict')
     await definition?.execute({ gate: 'gate' }, { agent, signal: controller.signal } as never)
@@ -651,6 +659,7 @@ describe('asking a person', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(UserQuestionService)
     let asked: { options?: unknown } = {}
     root.on('user-questions/request', (request: { questions: Array<{ id: string; options?: unknown }> }) => {
@@ -675,6 +684,7 @@ describe('asking a person', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(UserQuestionService)
     // A listener may reject with anything, so the plugin must report it rather than
     // crash; a rejection that is not an Error is the case under test.
@@ -742,6 +752,7 @@ describe('the CEO deny guard', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     const compositionKey = {}
     const composition = createScope(root, compositionKey).ctx
     await composition.plugin(spinePlugin, config({ ceoDeny: deny }))
@@ -758,6 +769,7 @@ describe('the CEO deny guard', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     await root.plugin(spinePlugin, config({ ceoDeny: deny }))
     const restrict = vi.spyOn(root.tools, 'restrict')
     return { root, restrict }
@@ -838,5 +850,107 @@ describe('the CEO deny guard', () => {
   it('disposes an agent the guard never restricted without failing', async () => {
     const { root, composition } = await composed(['wf_next'])
     expect(() => { composition.emit('agent/disposed', { agent: agentWith(root) }) }).not.toThrow()
+  })
+})
+
+describe('the subagent allow-list', () => {
+  /** A global tool stub; the allow-list only reads names. */
+  function stub(name: string): ReturnType<typeof defineTool> {
+    return defineTool({
+      name,
+      description: `stub ${name}`,
+      parameters: {},
+      output: { schema: { type: 'json' }, render: () => [] },
+      execute: () => Promise.resolve(`${name} ran`),
+    })
+  }
+
+  /**
+   * An agent on its own scope under the host. The agent is its own scope key
+   * (the tool pipeline resolves a call's tools by `exec.agent`), and the agent
+   * runtime hands it a context that injects `tools` inside that scope, so its
+   * registrations and restrictions land there; a plugin on the scope gives the same.
+   */
+  async function agentOf(root: Context, id: string, parentSession?: string): Promise<Agent> {
+    const header = parentSession === undefined ? { origin: 'user' } : { origin: 'subagent', parentSession }
+    const agent = { id, session: { id, header, requestHeader: () => undefined } } as unknown as Agent & { ctx: Context }
+    const apply = Object.assign((c: Context): void => { agent.ctx = c }, { inject: ['tools'] })
+    await createScope(root, agent).ctx.plugin(apply)
+    return agent
+  }
+
+  async function host(): Promise<Context> {
+    const root = new Context()
+    await root.plugin(SystemPrompt)
+    await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
+    for (const name of ['bash', 'read', 'write']) root.tools.register(stub(name))
+    await root.plugin(spinePlugin, config({ subagentAllow: ['read', 'write', 'web_fetch'] }))
+    return root
+  }
+
+  function sees(root: Context, agent: Agent): string[] {
+    return root.tools.schemas(scopeOf(agent.ctx)).map(schema => schema.name).filter(name => !name.startsWith('wf_')).sort()
+  }
+
+  async function run(root: Context, agent: Agent, name: string): Promise<{ isError?: boolean; content: unknown }> {
+    const batch = await root.tools.execute({
+      calls: [{ type: 'tool-call', id: `call-${name}` as never, name, arguments: '{}' }],
+      signal: new AbortController().signal,
+      agent,
+    })
+    return batch.results[0]!.result as unknown as { isError?: boolean; content: unknown }
+  }
+
+  it('narrows a child of the CEO, and its own child, to the allow-list', async () => {
+    const root = await host()
+    const ceo = await agentOf(root, 'ceo')
+    const child = await agentOf(root, 'child', 'ceo')
+    const grandchild = await agentOf(root, 'grandchild', 'child')
+    for (const agent of [ceo, child, grandchild]) root.emit('agent/created', { agent, source: 'startup' })
+
+    expect(sees(root, ceo)).toEqual(['bash', 'read', 'write'])
+    expect(sees(root, child)).toEqual(['read', 'write'])
+    expect(sees(root, grandchild)).toEqual(['read', 'write'])
+  })
+
+  it('leaves a subagent that is not the CEO\'s alone', async () => {
+    const root = await host()
+    const stranger = await agentOf(root, 'stranger', 'someone-else')
+    root.emit('agent/created', { agent: stranger, source: 'startup' })
+    expect(sees(root, stranger)).toEqual(['bash', 'read', 'write'])
+  })
+
+  it('lifts the restriction with the child', async () => {
+    const root = await host()
+    const ceo = await agentOf(root, 'ceo')
+    const child = await agentOf(root, 'child', 'ceo')
+    root.emit('agent/created', { agent: ceo, source: 'startup' })
+    root.emit('agent/created', { agent: child, source: 'startup' })
+    root.emit('agent/disposed', { agent: child })
+    expect(sees(root, child)).toEqual(['bash', 'read', 'write'])
+  })
+
+  it('refuses a tool outside the list at call time when the child\'s creation was not seen', async () => {
+    const root = await host()
+    root.emit('agent/created', { agent: await agentOf(root, 'ceo'), source: 'startup' })
+    const unseen = await agentOf(root, 'forked', 'ceo')
+
+    const denied = await run(root, unseen, 'bash')
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied.content)).toContain('a subagent of the CEO may not call `bash`')
+    expect((await run(root, unseen, 'read')).isError).not.toBe(true)
+  })
+
+  it('lets a child of the CEO call a tool on its own scope', async () => {
+    const root = await host()
+    root.emit('agent/created', { agent: await agentOf(root, 'ceo'), source: 'startup' })
+    const child = await agentOf(root, 'child', 'ceo')
+    child.ctx.tools.register(stub('capture_result'))
+    root.emit('agent/created', { agent: child, source: 'startup' })
+
+    expect(sees(root, child)).toEqual(['capture_result', 'read', 'write'])
+    const own = await run(root, child, 'capture_result')
+    expect(own.isError, JSON.stringify(own.content)).not.toBe(true)
   })
 })
