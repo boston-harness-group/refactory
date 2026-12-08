@@ -3210,6 +3210,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     # into the person's folder in real use.
     copies_before = input_guard.snapshot_copies(copies_dir)
     working_knobs = _smoke_working_copies(knob_overrides, workdir)
+    brief_path = ctx.workdir / "brief.json"
+    if brief_path.is_file() and not (workdir / "brief.json").exists():
+        shutil.copy2(brief_path, workdir / "brief.json")
     smoke_knobs = {**(samples or {}), **working_knobs}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),

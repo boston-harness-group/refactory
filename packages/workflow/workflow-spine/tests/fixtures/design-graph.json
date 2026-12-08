@@ -476,6 +476,11 @@
     },
     {
       "source": "prepare_check",
+      "target": "emit",
+      "condition": "fixup"
+    },
+    {
+      "source": "prepare_check",
       "target": "fork_qa",
       "condition": "proceed"
     },

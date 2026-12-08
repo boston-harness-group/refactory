@@ -91,7 +91,11 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
                            knob: str) -> dict[str, Any]:
     """Replace a mutable worktree cwd (and matching command arguments) with the immutable
     input copy or the claim-time snapshot, so the re-run sees the state the claim was
-    recorded on, not the agent's patches."""
+    recorded on, not the agent's patches.
+
+    When the command's script is a relative path that exists in the worktree but not in
+    the redirect target (the mode authored it, not the input), keep the original cwd so
+    the script can be found."""
     old_cwd = str(invocation.get("cwd") or "")
     input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
     baseline = smoke_workdir / "claim-baseline"
@@ -100,10 +104,15 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
                else None)
     if new_cwd is None or new_cwd == old_cwd:
         return invocation
+    cmd = invocation.get("cmd")
+    if isinstance(cmd, list) and len(cmd) >= 2:
+        script = cmd[-1]
+        if not Path(script).is_absolute() and not (Path(new_cwd) / script).exists():
+            return invocation
     invocation = {**invocation, "cwd": new_cwd}
-    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(invocation.get("cmd"), list):
+    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(cmd, list):
         invocation["cmd"] = [arg.replace(old_cwd, new_cwd) if old_cwd in arg else arg
-                             for arg in invocation["cmd"]]
+                             for arg in cmd]
     return invocation
 
 

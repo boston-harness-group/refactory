@@ -2101,3 +2101,28 @@ def test_self_check_includes_advice_stages(tmp_path, project, plates, monkeypatc
     assert result.ok, result.stdout
     assert captured == [True], (
         f"self-check must pass advice=True to _run_stages; got {captured}")
+
+
+def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypatch):
+    """D1 w15b shape: a mode that declares brief.json as a required worker read crashes
+    because create_ops.smoke creates a fresh workdir and never copies brief.json there.
+
+    Mutation: remove the brief.json copy in smoke() → the file is missing from the
+    smoke workdir and the mode's worker check fails."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    ctx.write_json("brief.json", {"claim": "", "samples": {}})
+    smoke_workdirs = []
+    real_smoke = sandbox.smoke
+
+    def spy_smoke(identifier, workdir, **kwargs):
+        smoke_workdirs.append(Path(workdir))
+        return real_smoke(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", spy_smoke)
+    package_check.check(ctx, attempt="brief-copy")
+    main_smoke = [wd for wd in smoke_workdirs
+                  if str(wd.parent.parent).endswith("/smoke")
+                  or "/smoke/" in str(wd)]
+    assert main_smoke, "create_ops.smoke should have been called at least once"
+    assert (main_smoke[0] / "brief.json").is_file(), (
+        f"brief.json must be copied to smoke workdir {main_smoke[0]}")

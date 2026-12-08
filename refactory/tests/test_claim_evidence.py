@@ -450,6 +450,31 @@ def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     )
 
 
+def test_redirect_keeps_cwd_when_script_missing_in_target(tmp_path):
+    """D2 w15a shape: the mode authored a check script (checks/check_defect.py) that
+    exists in the worktree but not in input-copies. Redirecting cwd to input-copies
+    would crash with CannotStart: can't open file.
+
+    Mutation: remove script-existence guard in _redirect_to_immutable → cwd changes
+    to input-copies where the script does not exist."""
+    smoke = tmp_path / "smoke" / "d2w15"
+    input_copy = smoke / "input-copies" / "knob-defect"
+    input_copy.mkdir(parents=True)
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-defect-ab" / "run-cd"
+    wt.mkdir(parents=True)
+    (wt / "checks").mkdir()
+    (wt / "checks" / "check_defect.py").write_text("pass\n")
+
+    invocation = {"kind": "script",
+                  "cmd": ["python", "checks/check_defect.py"],
+                  "cwd": str(wt), "holds_when_exit": "nonzero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "defect")
+    assert result["cwd"] == str(wt), (
+        f"must keep original cwd when script missing in target, got {result['cwd']}"
+    )
+
+
 def test_rerun_adds_invocation_cwd_to_pythonpath(tmp_path):
     """D1 w11 shape: _rerun must put the invocation's cwd into PYTHONPATH so the target
     repo's own packages are importable in the sandbox subprocess.
