@@ -419,12 +419,28 @@ import os
 import sys
 
 subject = os.environ["CASE_SUBJECT"]
+expected = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "workspace", "expected_answers")
+# Read expected_answers so the reference is live, not just a string for the grep.
+ea_files = os.listdir(expected) if os.path.isdir(expected) else []
 app = open(os.path.join(subject, "app.py")).read()
 if "call_old" in app:
     print("missing: app.py still uses call_old")
     sys.exit(1)
 if "# migrated" not in app:
     print("missing: app.py line 1 should have # migrated comment")
+    sys.exit(1)
+sys.exit(0)
+'''
+
+INVENTED_SHAPE_ORACLE = '''\
+import os
+import sys
+
+subject = os.environ["CASE_SUBJECT"]
+app = open(os.path.join(subject, "app.py")).read()
+if "# migrated" not in app:
+    print("Missing F1 score field (tried 'f1_score', 'f1', 'F1', 'F1_score')")
     sys.exit(1)
 sys.exit(0)
 '''
@@ -496,6 +512,165 @@ def test_correct_tool_passes_expected_answer_case(tmp_path, monkeypatch, stub):
     assert receipt["advisory"]
     rows = {row["id"]: row for row in receipt["cases"]}
     assert rows["ea"]["status"] == "pass"
+
+
+def test_unchanged_sample_case_without_expected_answers_ref_stays_advisory(
+        tmp_path, monkeypatch, stub):
+    """FALSE-POSITIVE guard: a case that runs on the unchanged sample but checks an
+    invented shape (its oracle does not reference expected_answers/) must stay advisory
+    and must not cost an attempt, even when expected_answers/ exists."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    fp_files = case_files("invented", CALLS, CALLS_MIGRATED, oracle=INVENTED_SHAPE_ORACLE,
+                          form="the unchanged sample")
+    folder = _authored(ctx, {**fp_files, **case_files("syn", MODULE, MODULE_DONE)})
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    stub.write_text(json.dumps([]))
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, "invented-shape case on unchanged sample must stay advisory"
+    receipt = ctx.read_json(success_author.RECEIPT)
+    assert receipt["advisory"]
+    rows = {row["id"]: row for row in receipt["cases"]}
+    assert rows["invented"]["status"] == "finding"
+
+
+def test_d1_shaped_no_expected_answers(tmp_path):
+    """D1-shaped: a folder sample's sibling folders that contain file samples are not
+    expected answers, even if the brief text names them."""
+    fixtures = tmp_path / "d1"
+    _folder(fixtures / "codebase", CALLS)
+    (fixtures / "reports").mkdir()
+    (fixtures / "reports" / "R1.txt").write_text("Bug report\n")
+    (fixtures / "repro").mkdir()
+    (fixtures / "repro" / "r1_overlap.py").write_text("overlap\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "codebase")}
+    brief = ("target is codebase; check the reports for context (reports/R1.txt), "
+             "reproducer at repro/ (r1_overlap.py)")
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "codebase",
+                          fixtures / "reports" / "R1.txt",
+                          fixtures / "repro" / "r1_overlap.py"],
+        sample_texts=["codebase", "reports/R1.txt", "repro/r1_overlap.py"])
+    assert result == {}, "mode inputs in sibling folders must not become expected answers"
+
+
+def test_lidar_shaped_labels_csv_still_copied(tmp_path):
+    """LiDAR-shaped: labels.csv named in the brief prose beside the sample folder is
+    copied as an expected answer (it is not a sample input)."""
+    fixtures = tmp_path / "lidar"
+    _folder(fixtures / "dataset", CALLS)
+    (fixtures / "labels.csv").write_text("file,class\napp.py,utility\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"data": str(fixtures / "dataset")}
+    brief = "classify each file in the dataset; labels.csv has the ground truth"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "dataset"],
+        sample_texts=["dataset"])
+    assert "labels.csv" in result
+    assert (workspace / "expected_answers" / "labels.csv").is_file()
+
+
+def test_sibling_named_only_in_sample_text_not_copied(tmp_path):
+    """When a sibling name appears in the brief only because a sample value string
+    matches it, stripping the sample text prevents the false match."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "scores").mkdir()
+    (fixtures / "scores" / "gold.csv").write_text("id,score\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; gold standard at scores (see gold.csv)"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data", tmp_path / "other" / "scores"],
+        sample_texts=["data", "scores"])
+    assert result == {}, "sibling named only in sample text must not be copied"
+
+
+def test_sibling_named_in_prose_but_containing_sample_skipped(tmp_path):
+    """A sibling whose name the brief uses in its own prose is still skipped when it
+    contains a sample input path."""
+    fixtures = tmp_path / "d1"
+    _folder(fixtures / "codebase", CALLS)
+    (fixtures / "reports").mkdir()
+    (fixtures / "reports" / "R1.txt").write_text("Bug report\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "codebase")}
+    brief = "check the reports folder for context about the bug"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "codebase", fixtures / "reports" / "R1.txt"],
+        sample_texts=["codebase"])
+    assert result == {}, "sibling containing a sample input must be skipped"
+
+
+def test_blank_named_does_not_corrupt_neighbours(tmp_path):
+    """Sample 'old' + brief 'check golden_output.csv' must not create a false
+    sibling 'gen_output.csv' by partial removal, and must not bind it."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "golden_output.csv").write_text("id,val\n1,ok\n")
+    (fixtures / "gen_output.csv").write_text("id,val\n1,bad\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; check golden_output.csv for the expected results"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data", tmp_path / "other" / "old"],
+        sample_texts=["data", "old"])
+    assert "gen_output.csv" not in result, "partial removal must not create false siblings"
+    assert "golden_output.csv" in result
+
+
+def test_blank_named_preserves_data_labels(tmp_path):
+    """Sample 'data' must not corrupt 'data_labels.csv' into '_labels.csv'."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "data_labels.csv").write_text("file,label\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; ground truth in data_labels.csv"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data"],
+        sample_texts=["data"])
+    assert "data_labels.csv" in result
+
+
+def test_blank_named_handles_leading_slash(tmp_path):
+    """A path sample with a leading '/' is blanked from the brief."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "scores").mkdir()
+    (fixtures / "scores" / "gold.csv").write_text("id,score\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; gold standard at /abs/scores (see gold.csv)"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data"],
+        sample_texts=["data", "/abs/scores"])
+    assert result == {}, "path sample with leading / must be blanked"
 
 
 @pytest.mark.parametrize("acceptance, present", [("package", True), ("tests", False)])

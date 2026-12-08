@@ -191,13 +191,21 @@ def prompt(request: dict[str, Any]) -> str:
 
 
 def _copy_expected_answers(copied: dict[str, str], brief_text: str,
-                           workspace: Path) -> dict[str, str]:
+                           workspace: Path,
+                           all_sample_paths: list[Path] | None = None,
+                           sample_texts: list[str] | None = None) -> dict[str, str]:
     """Copy siblings of each sample value that the brief mentions into the author's
     workspace as read-only expected answers.  Returns ``{name: source}`` for each copied
     sibling, empty when none qualify.  Decides from the brief's own words, not from
-    file-name lists: a sibling whose name the brief text names whole is copied."""
-    from refactory_dsh.create_ops import _named_in
+    file-name lists: a sibling whose name the brief text names whole (outside the sample
+    paths the brief gives) is copied.  A sibling that is or contains any sample input is
+    never an expected answer."""
+    from refactory_dsh.create_ops import _blank_named, _named_in
 
+    resolved = list(all_sample_paths or [])
+    filtered_brief = brief_text
+    for text in (sample_texts or []):
+        filtered_brief = _blank_named(text, filtered_brief)
     expected: dict[str, str] = {}
     for _knob, source_path in copied.items():
         parent = Path(source_path).parent
@@ -208,7 +216,9 @@ def _copy_expected_answers(copied: dict[str, str], brief_text: str,
             if sibling.name == sample_name or sibling.name.startswith(".") \
                     or sibling.name == "__pycache__":
                 continue
-            if not _named_in(sibling.name, brief_text):
+            if any(sp == sibling or sp.is_relative_to(sibling) for sp in resolved):
+                continue
+            if not _named_in(sibling.name, filtered_brief):
                 continue
             dest = workspace / "expected_answers" / sibling.name
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -249,6 +259,12 @@ def _is_expected_answer_case(case_path: Path, workspace: Path) -> bool:
             return False
         if not _trees_match(case_input, sample_input):
             return False
+    oracle = case_path / "oracle.py"
+    if not oracle.is_file():
+        return False
+    source = oracle.read_text(errors="replace") + json.dumps(spec)
+    if "expected_answers" not in source:
+        return False
     return True
 
 
@@ -287,15 +303,21 @@ def start(ctx: Any) -> dict[str, Any]:
         shutil.rmtree(workspace)
     (workspace / "cases").mkdir(parents=True)
     copied = {}
+    all_resolved: list[Path] = []
+    sample_texts: list[str] = []
     for knob, value in samples.items():
         source = Path(str(value)).expanduser()
         source = source if source.is_absolute() else project / source
+        if str(value).strip():
+            all_resolved.append(source)
+            sample_texts.append(str(value))
         if str(value).strip() and source.is_dir():
             shutil.copytree(source, workspace / "sample" / knob, symlinks=True,
                             ignore=shutil.ignore_patterns(".git", ".factory", "__pycache__"))
             copied[knob] = str(source)
     expected_answers = _copy_expected_answers(
-        copied, str(brief.get("brief") or ctx.facts.get("brief") or ""), workspace)
+        copied, str(brief.get("brief") or ctx.facts.get("brief") or ""), workspace,
+        all_sample_paths=all_resolved, sample_texts=sample_texts)
     context = create_ops._model_context(ctx)
     budget = getattr(ctx, "budget", None)
     if budget is not None:

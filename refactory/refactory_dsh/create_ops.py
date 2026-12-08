@@ -1482,6 +1482,16 @@ def _named_in(value: str, text: str) -> bool:
     """Whether *text* names *value* whole: not as part of a longer path or word
     (``/data/repo`` is not named by ``/data/repo2``, nor ``B1`` by ``B12.txt``). A
     trailing ``/`` and sentence punctuation after it are allowed."""
+    return _blank_named(value, text) != text
+
+
+def _blank_named(value: str, text: str) -> str:
+    """Return *text* with every whole-word match of *value* replaced by a space.
+
+    Uses the same boundary rules as `_named_in` so there is one definition of
+    "names whole".  A plain ``str.replace`` is wrong: it matches inside longer
+    words (sample ``"old"`` turns ``"golden_output.csv"`` into
+    ``"gen_output.csv"``)."""
 
     def char(at: int) -> str:
         return text[at] if 0 <= at < len(text) else " "
@@ -1491,15 +1501,16 @@ def _named_in(value: str, text: str) -> bool:
         return (after.isspace() or after in ",;:)]}\"'`>"
                 or (after in ".?!" and (later.isspace() or later in ",;:)]}\"'`>")))
 
+    result = list(text)
     start = text.find(value)
     while start != -1:
         end = start + len(value)
         before = char(start - 1)
         if (before.isspace() or before in "([{\"'`=<:") and (
                 ends_here(end) or (char(end) == "/" and ends_here(end + 1))):
-            return True
+            result[start:end] = [" "] + [""] * (end - start - 1)
         start = text.find(value, start + 1)
-    return False
+    return "".join(result)
 
 
 def _brief_samples(ctx: Any) -> dict[str, str]:
