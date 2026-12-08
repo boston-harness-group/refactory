@@ -285,6 +285,17 @@ _TOY_SOURCE = textwrap.dedent("""\
 """)
 
 
+_FUZZ_SOURCE: str | None = None
+
+
+def _fuzz_source() -> str:
+    global _FUZZ_SOURCE
+    if _FUZZ_SOURCE is None:
+        with open(os.path.join(os.path.dirname(__file__), "structure_fuzz_graphs.py")) as f:
+            _FUZZ_SOURCE = f.read()
+    return _FUZZ_SOURCE
+
+
 _ROUTE_ERRORS = ("E-code-source", "E-internal", "NoCodeToPlanOn")
 
 _SHIPPED_MODES = [
@@ -455,7 +466,57 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        toy, "toy", "Toy", "", "accept"))
         covered.add("bypass")
 
-        # ── CORE_OPS that always hit E-unread (both routes refuse identically) ──
+        # ── CORE_OPS: accepted via structure-fuzz seeds (takes_over / wired) ──
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).parent))
+        import structure_fuzz as _sf  # noqa: E402
+
+        fuzz_states: dict[str, dict] = {}
+
+        def _fuzz_st(name: str) -> dict:
+            if name not in fuzz_states:
+                seed = _sf.seeds()[name]
+                applier = _sf.Applier(seed)
+                fuzz_states[name] = dict(applier.seed_state)
+            return fuzz_states[name]
+
+        # insert: takes_over wires outputs so the new step IS read
+        fj = _fuzz_st("fuzz_fork_join")
+        cases.append(("insert/fuzz_fork_join",
+                       {"op": "insert", "after": "right_b", "kind": "agent",
+                        "takes_over": "right_b"},
+                       fj, "fuzz", "ForkJoin", "", "accept"))
+        covered.add("insert")
+
+        # map: over an existing step
+        dr = _fuzz_st("fuzz_draft_review")
+        cases.append(("map/fuzz_draft_review",
+                       {"op": "map", "after": "draft", "over": "draft", "max": 2},
+                       dr, "fuzz", "DraftReview", "", "accept"))
+        covered.add("map")
+
+        # route: add a routing decision after draft
+        cases.append(("route/fuzz_draft_review",
+                       {"op": "route", "after": "draft", "judge": "agent",
+                        "to": {"proceed": "review",
+                               "other": {"kind": "agent", "text": "Review."}}},
+                       dr, "fuzz", "DraftReview", "", "accept"))
+        covered.add("route")
+
+        # parallelize: run copies of review in parallel
+        cases.append(("parallelize/fuzz_draft_review",
+                       {"op": "parallelize", "steps": ["review"], "copies": 2},
+                       dr, "fuzz", "DraftReview", "", "accept"))
+        covered.add("parallelize")
+
+        # branch: add a branch to an existing fork (livemath/skill_graph)
+        lm = _fuzz_st("livemath_skill_graph")
+        cases.append(("branch/livemath",
+                       {"op": "branch", "fork": "step_fork", "kind": "agent"},
+                       lm, "livemath", "SkillGraph", "skill_graph.py", "accept"))
+        covered.add("branch")
+
+        # ── CORE_OPS: refuse cases (E-unread on shipped modes) ──
         _unread_modes: dict[str, tuple[str, str, str]] = {
             "insert": ("circle_packing", "CirclePacking", "mode.py"),
             "map": ("circle_packing", "CirclePacking", "mode.py"),
@@ -464,8 +525,6 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
             "branch": ("livemath", "SolverJudge", "mode.py"),
         }
         for op_name, (upkg, ucls, usrc) in _unread_modes.items():
-            if op_name in covered:
-                continue
             ustate = states[upkg]
             for attempt_i in range(100):
                 rng = random.Random(attempt_i)
@@ -479,44 +538,96 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                     continue
                 if validate_state(result, resolve_calls=False):
                     continue
-                cases.append((f"{op_name}/{upkg}", edit, dict(ustate),
+                cases.append((f"{op_name}_refuse/{upkg}", edit, dict(ustate),
                               upkg, ucls, usrc, "refuse"))
-                covered.add(op_name)
                 break
+
+        # ── primitives: accepted via bundles ──
+
+        # remove_node: bypass middle, then remove it
+        cases.append(("remove_node/toy",
+                       {"edits": [
+                           {"op": "add_edge", "source": "start", "target": "work"},
+                           {"op": "remove_node", "id": "middle"},
+                       ]},
+                       toy, "toy", "Toy", "", "accept"))
+        covered.add("remove_node")
+
+        # remove_edge: reroute gate retry on counting_pack
+        rw2 = states["counting_pack"]
+        cases.append(("remove_edge/counting_pack",
+                       {"edits": [
+                           {"op": "remove_edge", "source": "check",
+                            "target": "step", "condition": "retry"},
+                           {"op": "add_edge", "source": "check",
+                            "target": "start", "condition": "retry"},
+                       ]},
+                       rw2, "counting_pack", "RandomWalk", "mode.py", "accept"))
+        covered.add("remove_edge")
+
+        # add_knob: add a knob and a node that consumes it
+        _rw_call = "refactory_packages.counting_pack.ops:start"
+        cases.append(("add_knob/counting_pack",
+                       {"edits": [
+                           {"op": "add_knob", "name": "extra",
+                            "spec": {"kind": "str", "default": "x",
+                                     "description": "extra knob"}},
+                           {"op": "add_node",
+                            "node": {"id": "helper", "kind": "op",
+                                     "call": _rw_call,
+                                     "reads": [], "writes": ["helper.json"],
+                                     "knobs": ["extra"]},
+                            "position": {"after": "start"}},
+                       ]},
+                       rw2, "counting_pack", "RandomWalk", "mode.py", "accept"))
+        covered.add("add_knob")
+
+        # remove_knob: remove the node that consumes it, then the knob
+        cases.append(("remove_knob/toy",
+                       {"edits": [
+                           {"op": "add_edge", "source": "middle",
+                            "target": "finish"},
+                           {"op": "remove_node", "id": "work"},
+                           {"op": "remove_knob", "name": "prompt"},
+                       ]},
+                       toy, "toy", "Toy", "", "accept"))
+        covered.add("remove_knob")
+
+        # reorder: swap two adjacent gate targets
+        fg = _fuzz_st("fuzz_gates")
+        cases.append(("reorder/fuzz_gates",
+                       {"op": "reorder", "first": "redo", "second": "drop"},
+                       fg, "fuzz", "Gates", "", "accept"))
+        covered.add("reorder")
 
         # ── refuse cases: both routes refuse, same error codes ──
 
         # remove_node: toy mode, breaks connectivity (V2)
-        cases.append(("remove_node/toy",
+        cases.append(("remove_node_refuse/toy",
                        {"op": "remove_node", "id": "middle"},
                        toy, "toy", "Toy", "", "refuse"))
-        covered.add("remove_node")
 
         # remove_edge: toy mode, disconnects chain (V2)
-        cases.append(("remove_edge/toy",
+        cases.append(("remove_edge_refuse/toy",
                        {"op": "remove_edge", "source": "start", "target": "middle"},
                        toy, "toy", "Toy", "", "refuse"))
-        covered.add("remove_edge")
 
         # add_knob: toy mode, unused knob (V7)
-        cases.append(("add_knob/toy",
+        cases.append(("add_knob_refuse/toy",
                        {"op": "add_knob", "name": "unused",
                         "spec": {"kind": "str", "default": "x",
                                  "description": "unused"}},
                        toy, "toy", "Toy", "", "refuse"))
-        covered.add("add_knob")
 
         # remove_knob: toy mode, undeclared knob consumed (V7)
-        cases.append(("remove_knob/toy",
+        cases.append(("remove_knob_refuse/toy",
                        {"op": "remove_knob", "name": "prompt"},
                        toy, "toy", "Toy", "", "refuse"))
-        covered.add("remove_knob")
 
         # reorder: toy mode, start -> middle breaks connectivity (V2)
-        cases.append(("reorder/toy",
+        cases.append(("reorder_refuse/toy",
                        {"op": "reorder", "first": "start", "second": "middle"},
                        toy, "toy", "Toy", "", "refuse"))
-        covered.add("reorder")
 
     return cases
 
@@ -529,16 +640,19 @@ def _run_on_route(route: str, edit: dict, state: dict,
                   pkg: str, cls: str, src_file: str) -> Candidate | list:
     if pkg == "toy":
         source = _TOY_SOURCE if route == "code" else ""
+    elif pkg == "fuzz":
+        source = _fuzz_source() if route == "code" else ""
     else:
         source = _mode_source(pkg, src_file) if route == "code" else ""
     seed = _seed_candidate(
         state,
         source=source,
         class_name=cls if route == "code" else "",
-        package=(f"refactory_packages.{pkg}" if route == "code" and pkg != "toy" else ""),
+        package=(f"refactory_packages.{pkg}"
+                 if route == "code" and pkg not in ("toy", "fuzz") else ""),
     )
     opt = _make_optimizer(route)
-    resolve = pkg != "toy"
+    resolve = pkg not in ("toy", "fuzz")
     return opt.attempt(
         Proposal(edit=edit, parent=seed.id), seed, (), resolve, (),
         seed_state=state,
@@ -584,7 +698,8 @@ def test_all_specs_covered():
     """Every operator in ``nn_edits._specs()`` has a test case; a new operator
     without one fails this test."""
     all_ops = set(nn_edits._specs().keys())
-    tested_ops = {label.split("/")[0] for label, *_ in _ALL_CASES}
+    tested_ops = {label.split("/")[0].removesuffix("_refuse")
+                  for label, *_ in _ALL_CASES}
     missing = all_ops - tested_ops
     assert not missing, (
         f"operators in _specs() with no test case: {sorted(missing)}")
