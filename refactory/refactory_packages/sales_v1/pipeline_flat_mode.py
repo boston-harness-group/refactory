@@ -155,7 +155,10 @@ class PipelineFlat(nn.Mode):
         # Stage 4: Report
         graph.add(nn.Node(
             "report_agent", "agent",
-            prompt_template="{{report_instruction}}\n\nEffect analysis results:\n{{effect_selection}}",
+            prompt_template=(
+                "{{report_instruction}}\n\nEffect analysis results:\n"
+                "{{effect_selection}}"
+            ),
             knobs=("report_instruction",),
             writes=("report_text.txt",),
             produces=("report_text",),

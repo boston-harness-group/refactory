@@ -33,6 +33,7 @@ INTERNAL_PACKAGES = (
     "livemath",
     "loop_mode",
     "review_pack",
+    "sales_v1",
     "_sealed_build",
     "skillopt",
     "spreadsheetbench",
