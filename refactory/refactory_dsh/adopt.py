@@ -663,6 +663,21 @@ def adopt(
         raise AdoptionError(f"could not recover the pending selection: {error}") from error
     winner = best(run_root)
     _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
+    if winner.get("source"):
+        from refactory_dsh.code_edits import require_state_from_code, StateNotFromCode
+        from refactory_dsh.optim.types import Candidate
+
+        c = Candidate.from_state(winner["state"])
+        c.source = str(winner["source"])
+        c.class_name = str(winner.get("class_name") or "")
+        c.package = str(winner.get("package") or "")
+        c.run_inputs = dict(winner.get("run_inputs") or {})
+        try:
+            require_state_from_code(c)
+        except StateNotFromCode as exc:
+            raise AdoptionError(
+                f"the winner's state does not match its code: {exc}"
+            ) from exc
 
     if not mode:
         for entry in _journal_entries(run_root):
