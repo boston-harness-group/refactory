@@ -56,7 +56,7 @@ def test_canonical_execution_repairs_before_any_review(tmp_path, monkeypatch, cl
     assert int(run.facts.get("attempts_used") or 0) == 0
     records = [json.loads(line) for line in
                (tmp_path / "run/self-check-record.jsonl").read_text().splitlines()]
-    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"),
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup_inline", "smoke"),
                                                                  ("pass", "pass")]
     assert "the mode failed when run on the brief's samples" in builds[1]
 
