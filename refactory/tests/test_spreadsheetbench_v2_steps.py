@@ -499,7 +499,7 @@ env = config.get("env", {{}})
 cwd = pathlib.Path.cwd()
 runner = json.loads(env["REFACTORY_SEAL_RUNNER"])
 step = {steps!r}[int(re.findall(r"This is step (\\d) of 4", prompt)[0]) - 1]
-files = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
+files = sorted(r for r in (str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file()) if not r.startswith(".refactory/"))
 seen = []
 for command in {commands!r}[step]:
     proc = subprocess.run([*runner, "--", "/bin/bash", "-c", command],
