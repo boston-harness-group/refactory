@@ -3121,11 +3121,10 @@ def _record_self_check(ctx: Any, entry: dict[str, Any]) -> None:
 
 
 def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
-    """Whether the inline self-check loop has stalled: same commit and same finding twice."""
-    commit = entry.get("commit", "")
+    """Whether the inline self-check loop has stalled: same finding twice in a row."""
     unparsed = entry.get("unparsed", "")
     stage = entry.get("stage", "")
-    key = json.dumps({"commit": commit, "unparsed": unparsed, "stage": stage,
+    key = json.dumps({"unparsed": unparsed, "stage": stage,
                        "failing": entry.get("failing_ids", [])}, sort_keys=True)
     last = str(ctx.facts.get("_inline_sc_last") or "")
     if key == last:

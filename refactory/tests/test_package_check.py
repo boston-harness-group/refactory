@@ -1058,8 +1058,8 @@ def test_structure_fixup_is_exempt_from_per_attempt_budget(tmp_path, monkeypatch
 
 
 def test_inline_fixup_no_progress_falls_through(tmp_path, monkeypatch):
-    """W15: same finding on the same commit twice in a row is no progress.  The inline
-    loop falls through to the budget-counted path (reloop).
+    """W15: same finding twice in a row is no progress.  The inline loop falls through
+    to the budget-counted path (reloop).
 
     Mutation guard: removing _inline_no_progress makes this return ``fixup`` forever."""
     from refactory_dsh import design_ops, failfast
@@ -1082,7 +1082,7 @@ def test_inline_fixup_no_progress_falls_through(tmp_path, monkeypatch):
     v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
     assert v1 == "fixup", "first failure is an inline fixup"
     v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
-    assert v2 == "reloop", "same commit + same finding → no progress → budget path"
+    assert v2 == "reloop", "same finding twice → no progress → budget path"
     assert ctx.facts.get("self_check_fixup_count") == 1, "budget path counts"
     entries = design_ops._self_checks(ctx)
     assert [(e["outcome"], e["stage"]) for e in entries] == [

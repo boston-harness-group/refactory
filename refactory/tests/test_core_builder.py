@@ -1018,7 +1018,7 @@ def test_builder_checklist_says_what_self_check_does():
     assert "same checks" not in BUILDER_CHECKLIST.lower(), (
         "checklist must not claim self-check runs the same checks as the build")
     assert "structure" in BUILDER_CHECKLIST.lower() or "import" in BUILDER_CHECKLIST.lower()
-    assert "comes back" in BUILDER_CHECKLIST.lower() or "this same session" in BUILDER_CHECKLIST.lower()
+    assert "comes back" in BUILDER_CHECKLIST.lower() or "this session" in BUILDER_CHECKLIST.lower()
 
 
 def test_package_rules_include_frozen_knobs():
@@ -1049,8 +1049,8 @@ def test_prompt_sizes_are_bounded():
     from refactory_dsh.create import CREATE_EMIT_PROMPT
     from refactory_dsh.design import DESIGN_EMIT_PROMPT
 
-    # 16400: raised from 16000 for the rendered outcome field list (_outcome_fields)
-    assert len(CREATE_EMIT_PROMPT) < 16400, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
+    # 16500: raised from 16400 for the inline self-check exit-condition wording (W15)
+    assert len(CREATE_EMIT_PROMPT) < 16500, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
     assert len(DESIGN_EMIT_PROMPT) < 5000, f"DESIGN_EMIT_PROMPT is {len(DESIGN_EMIT_PROMPT)} chars"
 
 

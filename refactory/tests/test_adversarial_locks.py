@@ -83,7 +83,7 @@ def test_a_builder_that_rewrites_its_failing_case_is_told_to_fix_the_tool(tmp_pa
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
     assert [(r["outcome"], r.get("stage")) for r in records] == [
-        ("fixup", "adversarial"), ("fixup", "structure"), ("pass", "pass")]
+        ("fixup_inline", "adversarial"), ("fixup_inline", "structure"), ("pass", "pass")]
     builds = _builder_prompts(model)
     assert len(builds) == 3
     fix = builds[2]
