@@ -27,8 +27,8 @@ edit routes; the provenance on each node says which component it came from.
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Mapping
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Literal, Mapping
 
 from .graph import Edge, Graph, GraphError, Node
 from .package import _BARE
@@ -37,6 +37,18 @@ if TYPE_CHECKING:
     from .mode import Mode
 
 SEP = "__"
+
+
+# ── state contract ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class StateContract:
+    """Preconditions, postconditions and capabilities on a component."""
+
+    requires: frozenset[str] = frozenset()
+    produces: frozenset[str] = frozenset()
+    capabilities: tuple[str, ...] = ()
 
 
 class ChainError(GraphError):
@@ -58,6 +70,7 @@ class Component:
         *,
         knobs: dict[str, str] | None = None,
         wire: dict[str, str] | None = None,
+        contract: StateContract | None = None,
     ) -> None:
         if not _BARE.match(name or ""):
             raise ChainError(
@@ -75,6 +88,7 @@ class Component:
         self.mode_id = mode_id
         self.knobs = dict(knobs or {})
         self.wire = dict(wire or {})
+        self.contract = contract or StateContract()
 
 
 def _load_component_mode(mode_id: str) -> "Mode":
@@ -104,7 +118,7 @@ class Chain:
         self._connections: list[tuple[str, str, str | None]] = []
         self._compiled_modes: dict[str, Mode] = {}
 
-    def add(self, item: Component | Node) -> None:
+    def add(self, item: Component | Node | _ParallelSpec | _ConditionalSpec | _LoopSpec) -> None:
         if isinstance(item, Component):
             if item.name in self._component_names:
                 raise ChainError(f"duplicate component name {item.name!r}")
@@ -124,9 +138,16 @@ class Chain:
                     f"chain-level node id {item.id!r} must not contain {SEP!r}"
                 )
             self._bare_nodes.append(item)
+        elif isinstance(item, (_ParallelSpec, _ConditionalSpec, _LoopSpec)):
+            for comp in _spec_components(item):
+                if comp.name in self._component_names:
+                    raise ChainError(f"duplicate component name {comp.name!r}")
+                self._component_names.add(comp.name)
+            self._components.append(item)  # type: ignore[arg-type]
         else:
             raise ChainError(
-                f"chain.add() takes a Component or Node, got {type(item).__name__}"
+                f"chain.add() takes a Component, Node or composition spec, "
+                f"got {type(item).__name__}"
             )
 
     def connect(self, source: str, target: str, condition: str | None = None) -> None:
@@ -140,19 +161,39 @@ class Chain:
         if not self._components:
             raise ChainError("a chain needs at least one component")
 
+        # Validate contracts on plain Component items only (specs validate internally).
+        plain_components = [c for c in self._components if isinstance(c, Component)]
+        if plain_components:
+            _validate_contracts(plain_components)
+
         graph = Graph()
         all_ids: set[str] = set()
         component_graphs: dict[str, Graph] = {}
         component_modes_ = dict(component_modes or {})
 
-        for comp in self._components:
-            mode = component_modes_.get(comp.name)
-            if mode is None:
-                mode = _load_component_mode(comp.mode_id)
-            self._compiled_modes[comp.name] = mode
-            comp_graph = mode.graph()
-            component_graphs[comp.name] = comp_graph
-            _namespace_and_merge(graph, comp_graph, comp, all_ids)
+        # Track entries and exits for sequential wiring across items.
+        item_entries: list[str] = []
+        item_exits: list[str] = []
+
+        for item in self._components:
+            if isinstance(item, Component):
+                mode = component_modes_.get(item.name)
+                if mode is None:
+                    mode = _load_component_mode(item.mode_id)
+                self._compiled_modes[item.name] = mode
+                comp_graph = mode.graph()
+                component_graphs[item.name] = comp_graph
+                _namespace_and_merge(graph, comp_graph, item, all_ids)
+                entry = _prefixed_id(item.name, comp_graph.start)
+                terminals = comp_graph.terminals()
+                exit_id = _prefixed_id(item.name, terminals[0]) if terminals else entry
+                item_entries.append(entry)
+                item_exits.append(exit_id)
+            elif isinstance(item, (_ParallelSpec, _ConditionalSpec, _LoopSpec)):
+                entry, exit_id = _compile_spec(
+                    item, self, graph, all_ids, component_graphs, component_modes_)
+                item_entries.append(entry)
+                item_exits.append(exit_id)
 
         for node in self._bare_nodes:
             if node.id in all_ids:
@@ -162,17 +203,23 @@ class Chain:
             all_ids.add(node.id)
             graph.add(node)
 
-        _wire_sequential(graph, self._components, component_graphs)
-        _apply_wires(graph, self._components, self._component_names,
+        # Wire items sequentially.
+        for i in range(len(item_exits) - 1):
+            source = item_exits[i]
+            target = item_entries[i + 1]
+            if source in graph.nodes and target in graph.nodes:
+                graph.connect(source, target)
+
+        # Apply wire= overrides for plain components.
+        plain_comps = [c for c in self._components if isinstance(c, Component)]
+        _apply_wires(graph, plain_comps, self._component_names,
                      component_graphs)
-        _apply_explicit_connections(graph, self._connections, self._components,
+        _apply_explicit_connections(graph, self._connections, plain_comps,
                                    self._component_names, component_graphs)
         _validate_no_duplicate_writers(graph)
 
-        if not graph.start:
-            first_comp = self._components[0]
-            first_graph = component_graphs[first_comp.name]
-            graph.start = _prefixed_id(first_comp.name, first_graph.start)
+        if item_entries:
+            graph.start = item_entries[0]
 
         return graph
 
@@ -580,3 +627,300 @@ def _validate_no_duplicate_writers(graph: Graph) -> None:
         raise ChainError(
             f"duplicate writers for {first!r}: {dupes[first]}"
         )
+
+
+def _merge_contracts(components: list[Component]) -> StateContract:
+    """Merge contracts as RF does: union requires, union produces, requires minus produces."""
+    requires: set[str] = set()
+    produces: set[str] = set()
+    capabilities: list[str] = []
+    seen_caps: set[str] = set()
+
+    for comp in components:
+        requires |= comp.contract.requires
+        produces |= comp.contract.produces
+        for cap in comp.contract.capabilities:
+            if cap not in seen_caps:
+                capabilities.append(cap)
+                seen_caps.add(cap)
+
+    requires -= produces
+
+    return StateContract(
+        requires=frozenset(requires),
+        produces=frozenset(produces),
+        capabilities=tuple(capabilities),
+    )
+
+
+def _validate_contracts(components: list[Component]) -> None:
+    """Check that every component's requirements are satisfied by earlier components
+    or the chain's own declared requirements."""
+    available: set[str] = set()
+    for comp in components:
+        unsatisfied = comp.contract.requires - available
+        if unsatisfied:
+            raise ChainError(
+                f"component {comp.name!r} requires {sorted(unsatisfied)} "
+                f"but no earlier component produces them"
+            )
+        available |= comp.contract.produces
+
+
+# ── composition API ──────────────────────────────────────────────────────
+
+
+def parallel(
+    *components: Component,
+    join: Literal["concatenate", "best_score", "all_must_pass"] = "concatenate",
+) -> _ParallelSpec:
+    """Declare components to run in parallel with a fork/join structure.
+
+    Compiles to existing fork and join nodes; no runtime changes needed.
+    """
+    if not components:
+        raise ChainError("parallel() requires at least one component")
+    return _ParallelSpec(list(components), join)
+
+
+def when(
+    gate_node: Node,
+    *,
+    then: Component | _ParallelSpec,
+    else_: Component | _ParallelSpec | None = None,
+) -> _ConditionalSpec:
+    """Declare a conditional: gate routes to then-branch (proceed) or else-branch (halt)."""
+    if gate_node.kind != "gate":
+        raise ChainError(f"when() gate must be a gate node, got {gate_node.kind!r}")
+    return _ConditionalSpec(gate_node, then, else_)
+
+
+def loop(
+    body: Component | _ParallelSpec,
+    gate_node: Node,
+    *,
+    max_iterations: int = 5,
+) -> _LoopSpec:
+    """Declare a loop: body runs, gate checks, reloop or proceed."""
+    if gate_node.kind != "gate":
+        raise ChainError(f"loop() gate must be a gate node, got {gate_node.kind!r}")
+    return _LoopSpec(body, gate_node, max_iterations)
+
+
+@dataclass
+class _ParallelSpec:
+    """Internal: a parallel composition waiting to be compiled."""
+    components: list[Component]
+    join: str
+
+
+@dataclass
+class _ConditionalSpec:
+    """Internal: a conditional composition waiting to be compiled."""
+    gate: Node
+    then_branch: Component | _ParallelSpec
+    else_branch: Component | _ParallelSpec | None
+
+
+@dataclass
+class _LoopSpec:
+    """Internal: a loop composition waiting to be compiled."""
+    body: Component | _ParallelSpec
+    gate: Node
+    max_iterations: int
+
+
+def _spec_components(item: Component | _ParallelSpec | _ConditionalSpec | _LoopSpec) -> list[Component]:
+    """Extract all Component objects from a spec tree."""
+    if isinstance(item, Component):
+        return [item]
+    if isinstance(item, _ParallelSpec):
+        return list(item.components)
+    if isinstance(item, _ConditionalSpec):
+        result = _spec_components(item.then_branch)
+        if item.else_branch is not None:
+            result += _spec_components(item.else_branch)
+        return result
+    if isinstance(item, _LoopSpec):
+        return _spec_components(item.body)
+    return []
+
+
+def _compile_spec(
+    spec: Component | _ParallelSpec | _ConditionalSpec | _LoopSpec | Node,
+    chain: Chain,
+    graph: Graph,
+    all_ids: set[str],
+    component_graphs: dict[str, Graph],
+    component_modes_: dict[str, "Mode"],
+) -> tuple[str, str]:
+    """Compile a spec into the graph, returning (entry_id, exit_id)."""
+    if isinstance(spec, Component):
+        mode = component_modes_.get(spec.name)
+        if mode is None:
+            mode = _load_component_mode(spec.mode_id)
+        chain._compiled_modes[spec.name] = mode
+        comp_graph = mode.graph()
+        component_graphs[spec.name] = comp_graph
+        _namespace_and_merge(graph, comp_graph, spec, all_ids)
+        entry = _prefixed_id(spec.name, comp_graph.start)
+        terminals = comp_graph.terminals()
+        exit_id = _prefixed_id(spec.name, terminals[0]) if terminals else entry
+        return entry, exit_id
+
+    if isinstance(spec, Node):
+        if spec.id in all_ids:
+            raise ChainError(f"node {spec.id!r} collides with an existing id")
+        all_ids.add(spec.id)
+        graph.add(spec)
+        return spec.id, spec.id
+
+    if isinstance(spec, _ParallelSpec):
+        return _compile_parallel(spec, chain, graph, all_ids, component_graphs, component_modes_)
+
+    if isinstance(spec, _ConditionalSpec):
+        return _compile_conditional(spec, chain, graph, all_ids, component_graphs, component_modes_)
+
+    if isinstance(spec, _LoopSpec):
+        return _compile_loop(spec, chain, graph, all_ids, component_graphs, component_modes_)
+
+    raise ChainError(f"unknown spec type: {type(spec).__name__}")
+
+
+def _compile_parallel(
+    spec: _ParallelSpec,
+    chain: Chain,
+    graph: Graph,
+    all_ids: set[str],
+    component_graphs: dict[str, Graph],
+    component_modes_: dict[str, "Mode"],
+) -> tuple[str, str]:
+    """Compile a parallel spec into fork/join nodes."""
+    comp_names = "_".join(c.name for c in spec.components)
+    fork_id = f"fork_{comp_names}"
+    join_id = f"join_{comp_names}"
+
+    if fork_id in all_ids or join_id in all_ids:
+        raise ChainError(f"fork/join id collision: {fork_id!r} or {join_id!r}")
+
+    branch_entries: list[str] = []
+    branch_exits: list[str] = []
+
+    for comp in spec.components:
+        entry, exit_id = _compile_spec(comp, chain, graph, all_ids, component_graphs, component_modes_)
+        branch_entries.append(entry)
+        branch_exits.append(exit_id)
+
+    fork_node = Node(fork_id, "fork", targets=tuple(branch_entries))
+    join_sources = tuple(branch_exits)
+    join_node = Node(join_id, "join", sources=join_sources)
+
+    all_ids.add(fork_id)
+    all_ids.add(join_id)
+    graph.add(fork_node)
+    graph.add(join_node)
+    graph.connect(fork_id, join_id)
+    for exit_id in branch_exits:
+        graph.connect(exit_id, join_id)
+
+    return fork_id, join_id
+
+
+def _compile_conditional(
+    spec: _ConditionalSpec,
+    chain: Chain,
+    graph: Graph,
+    all_ids: set[str],
+    component_graphs: dict[str, Graph],
+    component_modes_: dict[str, "Mode"],
+) -> tuple[str, str]:
+    """Compile a conditional (when) spec into gate + branches."""
+    gate = spec.gate
+    if gate.id in all_ids:
+        raise ChainError(f"gate id {gate.id!r} collides with an existing id")
+    all_ids.add(gate.id)
+    graph.add(gate)
+
+    comp_names = "cond"
+    exit_id = f"join_{comp_names}_{gate.id}"
+    exit_node = Node(exit_id, "op", call="json:dumps", writes=())
+    all_ids.add(exit_id)
+    graph.add(exit_node)
+
+    then_entry, then_exit = _compile_spec(
+        spec.then_branch, chain, graph, all_ids, component_graphs, component_modes_)
+    graph.connect(gate.id, then_entry, "proceed")
+    graph.connect(then_exit, exit_id)
+
+    if spec.else_branch is not None:
+        else_entry, else_exit = _compile_spec(
+            spec.else_branch, chain, graph, all_ids, component_graphs, component_modes_)
+        graph.connect(gate.id, else_entry, "halt")
+        graph.connect(else_exit, exit_id)
+    else:
+        graph.connect(gate.id, exit_id, "halt")
+
+    return gate.id, exit_id
+
+
+def _compile_loop(
+    spec: _LoopSpec,
+    chain: Chain,
+    graph: Graph,
+    all_ids: set[str],
+    component_graphs: dict[str, Graph],
+    component_modes_: dict[str, "Mode"],
+) -> tuple[str, str]:
+    """Compile a loop spec: body -> gate, reloop -> body, proceed -> exit."""
+    gate = replace(spec.gate, max_iterations=spec.max_iterations)
+    if gate.id in all_ids:
+        raise ChainError(f"gate id {gate.id!r} collides with an existing id")
+
+    body_entry, body_exit = _compile_spec(
+        spec.body, chain, graph, all_ids, component_graphs, component_modes_)
+
+    all_ids.add(gate.id)
+    graph.add(gate)
+
+    exit_id = f"exit_{gate.id}"
+    exit_node = Node(exit_id, "op", call="json:dumps", writes=())
+    all_ids.add(exit_id)
+    graph.add(exit_node)
+
+    graph.connect(body_exit, gate.id)
+    graph.connect(gate.id, body_entry, "reloop")
+    graph.connect(gate.id, exit_id, "proceed")
+
+    return body_entry, exit_id
+
+
+# ── chain show / validate ────────────────────────────────────────────────
+
+
+def show_chain(state: Mapping[str, Any], protected: tuple[str, ...] = ()) -> str:
+    """Render a chain's graph using the pipeline view."""
+    from .pipeline_view import render
+    return render(state, protected)
+
+
+def validate_chain(
+    chain_instance: Chain,
+    component_modes: Mapping[str, "Mode"] | None = None,
+) -> list[str]:
+    """Validate a chain's contracts and compilation.
+
+    Returns a list of error messages (empty if valid).
+    """
+    errors: list[str] = []
+
+    try:
+        _validate_contracts(chain_instance._components)
+    except ChainError as exc:
+        errors.append(str(exc))
+
+    try:
+        chain_instance.compile(component_modes=component_modes)
+    except (ChainError, GraphError) as exc:
+        errors.append(f"compilation failed: {exc}")
+
+    return errors

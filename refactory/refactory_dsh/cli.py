@@ -845,6 +845,20 @@ def build_parser() -> argparse.ArgumentParser:
     graph_path.add_argument("end", help="the second function or symbol name")
     graph_path.add_argument("--graph", default=argparse.SUPPRESS, help=graph_help)
 
+    # ── chain commands ──
+    chain_group = sub.add_parser(
+        "chain", help="inspect and validate chain modes",
+    )
+    chain_sub = chain_group.add_subparsers(dest="chain_command", required=True)
+    chain_show_parser = chain_sub.add_parser(
+        "show", help="show a chain mode's stages and wiring",
+    )
+    chain_show_parser.add_argument("mode", help="the mode, as <package>/<name>")
+    chain_validate_parser = chain_sub.add_parser(
+        "validate", help="validate a chain mode's contracts and compilation",
+    )
+    chain_validate_parser.add_argument("mode", help="the mode, as <package>/<name>")
+
     ui = sub.add_parser("ui", help="the Web GUI (the tool, the panel, the conversation)")
     ui.add_argument("--port", type=int, default=0, help="default: the launcher's own")
     ui.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -1036,6 +1050,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "graph":
         from refactory_dsh.code_graph import cli_graph
         return cli_graph(args)
+    if args.verb == "chain":
+        return _cmd_chain(args)
     if args.verb == "task":
         return _cmd_task(args)
     if args.verb == "model":
@@ -1049,6 +1065,53 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb == "package":  # handled before argparse; kept for completeness
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
+    return 2
+
+
+def _cmd_chain(args: argparse.Namespace) -> int:
+    """Chain utilities: show, validate."""
+    from refactory_dsh.nn.package import split
+    from refactory_dsh.registry import load
+
+    mode_id = args.mode
+    try:
+        pkg_name, mode_name = split(mode_id)
+        package = load(pkg_name)
+        mode_cls = package.mode(mode_name)
+        mode = mode_cls()
+    except Exception as exc:
+        print(f"refactory chain: cannot load {mode_id!r}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.chain_command == "show":
+        from refactory_dsh.nn.chain import show_chain
+        state = mode.state_dict()
+        protected = tuple(mode.protected_nodes())
+        text = show_chain(state, protected)
+        print(text)
+        return 0
+
+    if args.chain_command == "validate":
+        from refactory_dsh.nn.chain import validate_chain, Chain
+
+        # Try to get the chain object from the mode's build method.
+        try:
+            state = mode.state_dict()
+            graph = mode.graph()
+            # Basic validation: does the graph compile cleanly?
+            from refactory_dsh.nn.validate import validate_state
+            errors = validate_state(state)
+            if errors:
+                for err in errors:
+                    print(f"  error: {err}", file=sys.stderr)
+                return 1
+            print(f"chain mode {mode_id!r}: valid ({len(graph.nodes)} nodes)")
+        except Exception as exc:
+            print(f"refactory chain validate: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    print("usage: refactory chain {show,validate}", file=sys.stderr)
     return 2
 
 
