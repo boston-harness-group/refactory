@@ -799,11 +799,6 @@ class Optimizer:
                 return [_at(f"E-frozen: knob {edit.get('name')!r} is read by "
                             f"{guarded[edit.get('name')]!r}, a protected or grading node, so no "
                             "edit may change it", index, steps)]
-            if chain_meta:
-                from refactory_dsh.nn.chain import stage1_refusal
-                chain_reason = stage1_refusal(edit, chain_meta)
-                if chain_reason:
-                    return [_at(chain_reason, index, steps)]
             # An operation that is not in the catalogue is not a failed precondition
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
@@ -841,6 +836,11 @@ class Optimizer:
                 return [_at(f"{exc.code}: {exc}", cause, steps)]
             except Exception as exc:  # an operator bug is reported, not swallowed
                 return [_at(f"E-internal: {type(exc).__name__}: {exc}", index, steps)]
+            if chain_meta:
+                from refactory_dsh.nn.chain import stage1_refusal
+                chain_reason = stage1_refusal(before_step, state, chain_meta)
+                if chain_reason:
+                    return [_at(chain_reason, index, steps)]
             missed = _patch_targets_missing(edit, reports)
             if missed:
                 return [_at(missed, index, steps)]

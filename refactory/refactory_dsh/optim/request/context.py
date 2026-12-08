@@ -559,17 +559,38 @@ class ProposalContext:
         missing = [c for c in self.leaderboard if c.get("id") not in listed]
         gate = _gate_column(self.leaderboard)
         has_evidence = any(c.get("evidence_n", 1) > 1 for c in self.leaderboard)
-        return [_table(
+        comp_names: list[str] = []
+        if self.chain_meta:
+            seen: set[str] = set()
+            for c in self.leaderboard:
+                for name in (c.get("component_scores") or {}):
+                    if name not in seen:
+                        comp_names.append(name)
+                        seen.add(name)
+        lines = [_table(
             ["id", "parent", "score",
+             *comp_names,
              *(["evidence"] if has_evidence else []),
              "structural", *(["edits"] if missing else []), *gate],
             [[c["id"], c.get("parent"), fmt_score(c.get("score")),
+              *[fmt_score((c.get("component_scores") or {}).get(n))
+                for n in comp_names],
               *([c.get("evidence", "")] if has_evidence else []),
               c.get("structural"),
               *([compact_edits(c.get("edits"), self.seed_knob_values)
                  if c.get("id") not in listed else "(below)"] if missing else []),
               *([c.get("gate", "")] if gate else [])]
              for c in self.leaderboard])]
+        if comp_names and self.leaderboard:
+            best = self.leaderboard[0]
+            cs = best.get("component_scores") or {}
+            if cs:
+                weakest = min(cs, key=cs.get)
+                lines.append(
+                    f"Weakest component: **{weakest}** "
+                    f"(score {fmt_score(cs[weakest])})."
+                )
+        return lines
 
     def _tried_lines(self) -> list[str]:
         """What this run has tried and how each attempt did: the recent results, the

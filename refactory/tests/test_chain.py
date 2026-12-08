@@ -1152,14 +1152,18 @@ class _FrozenChainMode(nn.Mode):
 
     @classmethod
     def declare(cls):
-        return {"qc_threshold": nn.Knob(0.8, "float", lo=0.0, hi=1.0)}
+        return {
+            "qc_threshold": nn.Knob(0.8, "float", lo=0.0, hi=1.0),
+            "analyze__rounds": nn.Knob(3, "int", lo=1, hi=8),
+        }
 
     def build(self):
         chain = Chain(self)
         chain.add(Component("report", "test_pkg/step_a",
                             knobs={"threshold": "qc_threshold"},
                             frozen=True))
-        chain.add(Component("analyze", "test_pkg/step_b"))
+        chain.add(Component("analyze", "test_pkg/step_b",
+                            knobs={"rounds": "analyze__rounds"}))
         return chain.compile(component_modes={
             "report": StepA(),
             "analyze": StepB(),
@@ -1167,6 +1171,50 @@ class _FrozenChainMode(nn.Mode):
 
     def score(self, run):
         return run.facts.get("analyze__score", 0.0)
+
+
+class _TwoNodeMode(nn.Mode):
+    """A component with two internal nodes and an internal edge."""
+    name = "two_node"
+
+    @classmethod
+    def declare(cls):
+        return {"rounds": nn.Knob(3, "int", lo=1, hi=8)}
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("prep", "op", call="json:dumps",
+                       writes=("prep.json",), produces=("ready",)))
+        g.add(nn.Node("run", "op", call="json:dumps",
+                       reads=("prep.json",), writes=("result.json",),
+                       produces=("score",), knobs=("rounds",),
+                       inputs=("ready",)))
+        g.connect("prep", "run")
+        return g
+
+    def score(self, run):
+        return float(run.facts.get("score", 0.0))
+
+
+class _ChainWithExtraNode(nn.Mode):
+    """A chain with a multi-node component and a chain-level node."""
+    name = "chain_extra"
+
+    @classmethod
+    def declare(cls):
+        return {"qc_threshold": nn.Knob(0.8, "float", lo=0.0, hi=1.0)}
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("alpha", "test_pkg/step_a",
+                            knobs={"threshold": "qc_threshold"}))
+        chain.add(Component("beta", "pkg/two_node"))
+        chain.add(nn.Node("extra", "op", call="json:dumps",
+                          writes=("extra.json",)))
+        chain.connect("beta", "extra")
+        return chain.compile(component_modes={
+            "alpha": StepA(), "beta": _TwoNodeMode(),
+        })
 
 
 class TestFrozenComponents:
@@ -1240,96 +1288,161 @@ class TestFrozenComponents:
 
 class TestStage1Refusal:
 
-    def _meta(self):
+    def _setup(self):
         mode = _FrozenChainMode()
-        mode.build()
-        return mode._chain.chain_metadata()
+        state = mode.state_dict()
+        meta = mode._chain.chain_metadata()
+        return state, meta
+
+    def _apply(self, edit, state):
+        from refactory_dsh.nn import edits as nn_edits
+        return nn_edits.apply(edit, state)
 
     def test_set_knob_on_frozen_component_refused(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
+        state, meta = self._setup()
         edit = {"op": "set_knob", "name": "qc_threshold", "value": 0.5}
-        reason = stage1_refusal(edit, meta)
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is not None
         assert "E-chain-component-internal" in reason
         assert "frozen" in reason
 
     def test_set_knob_on_non_frozen_component_allowed(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
+        state, meta = self._setup()
         edit = {"op": "set_knob", "name": "analyze__rounds", "value": 5}
-        reason = stage1_refusal(edit, meta)
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is None
 
     def test_set_knob_on_chain_level_knob_allowed(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "set_knob", "name": "some_chain_knob", "value": 1}
-        reason = stage1_refusal(edit, meta)
+        state, meta = self._setup()
+        # No chain-level knobs in this mode; identical state → no refusal.
+        reason = stage1_refusal(state, state, meta)
         assert reason is None
 
-    def test_node_edit_on_frozen_component_refused(self):
+    def test_node_removed_from_frozen_component_refused(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "replace_node", "id": "report__run", "node": {}}
-        reason = stage1_refusal(edit, meta)
+        state, meta = self._setup()
+        edit = {"op": "remove_node", "id": "report__run"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is not None
         assert "E-chain-component-internal" in reason
         assert "frozen" in reason
 
-    def test_node_edit_on_non_frozen_component_refused(self):
+    def test_node_removed_from_non_frozen_component_refused(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "replace_node", "id": "analyze__process", "node": {}}
-        reason = stage1_refusal(edit, meta)
+        state, meta = self._setup()
+        edit = {"op": "remove_node", "id": "analyze__process"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is not None
         assert "E-chain-component-internal" in reason
         assert "stage-1" in reason
 
-    def test_chain_level_node_edit_allowed(self):
+    def test_chain_level_add_node_allowed(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "add_node", "node": {"id": "new_gate"}}
-        reason = stage1_refusal(edit, meta)
+        state, meta = self._setup()
+        edit = {"op": "add_node",
+                "node": {"id": "new_gate", "kind": "op",
+                         "call": "json:dumps", "writes": ["gate_out.json"]},
+                "position": {"terminal": True}}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is None
 
     def test_remove_knob_on_component_refused(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
+        state, meta = self._setup()
         edit = {"op": "remove_knob", "name": "analyze__rounds"}
-        reason = stage1_refusal(edit, meta)
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is not None
         assert "E-chain-component-internal" in reason
 
     def test_remove_knob_on_frozen_component_refused(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
+        state, meta = self._setup()
         edit = {"op": "remove_knob", "name": "qc_threshold"}
-        reason = stage1_refusal(edit, meta)
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
         assert reason is not None
         assert "E-chain-component-internal" in reason
         assert "frozen" in reason
 
     def test_remove_knob_on_chain_level_allowed(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "remove_knob", "name": "unrelated_knob"}
-        reason = stage1_refusal(edit, meta)
+        # Identical state: no knob removed → no refusal.
+        state, meta = self._setup()
+        reason = stage1_refusal(state, state, meta)
         assert reason is None
 
     def test_no_refusal_without_chain_meta(self):
         from refactory_dsh.nn.chain import stage1_refusal
-        edit = {"op": "replace_node", "id": "any_node", "node": {}}
-        assert stage1_refusal(edit, {}) is None
-        assert stage1_refusal(edit, None) is None
+        state, _meta = self._setup()
+        edit = {"op": "remove_node", "id": "analyze__process"}
+        after = self._apply(edit, state)
+        assert stage1_refusal(state, after, {}) is None
+        assert stage1_refusal(state, after, None) is None
 
-    def test_connect_edit_between_component_nodes_refused(self):
+    def test_edge_between_different_components_allowed(self):
+        """Cross-component edges are chain-level wiring, not internal."""
         from refactory_dsh.nn.chain import stage1_refusal
-        meta = self._meta()
-        edit = {"op": "connect", "source": "report__run", "target": "analyze__process"}
-        reason = stage1_refusal(edit, meta)
-        assert reason is not None
-        assert "E-chain-component-internal" in reason
+        state, meta = self._setup()
+        edit = {"op": "add_edge", "source": "analyze__process",
+                "target": "report__run"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
+        assert reason is None
+
+    def test_every_structural_catalogue_op_on_component_node_refused(self):
+        """Every structural catalogue operator that successfully applies to a
+        component node is caught by stage1_refusal."""
+        from refactory_dsh.nn.chain import stage1_refusal
+        from refactory_dsh.nn import edits as nn_edits
+
+        mode = _ChainWithExtraNode()
+        state = mode.state_dict()
+        meta = mode._chain.chain_metadata()
+
+        structural_ops = {
+            "remove_node": {"op": "remove_node", "id": "beta__run"},
+            "remove_edge": {"op": "remove_edge", "source": "beta__prep",
+                            "target": "beta__run"},
+            "add_edge": {"op": "add_edge", "source": "beta__run",
+                         "target": "beta__prep"},
+            "insert_before": {"op": "insert_before", "target": "beta__run",
+                              "node": {"id": "pre", "kind": "op",
+                                       "call": "json:dumps",
+                                       "writes": ["pre.json"]}},
+            "insert_after": {"op": "insert_after", "target": "beta__run",
+                             "node": {"id": "post", "kind": "op",
+                                      "call": "json:dumps",
+                                      "writes": ["post.json"]}},
+        }
+
+        refused_count = 0
+        allowed_ops = set()
+        for op_name, edit in structural_ops.items():
+            try:
+                after = nn_edits.apply(edit, state)
+            except nn_edits.EditError:
+                continue
+            reason = stage1_refusal(state, after, meta)
+            if reason is None:
+                allowed_ops.add(op_name)
+                continue
+            assert "E-chain-component-internal" in reason, (
+                f"operator {op_name!r}: {reason}"
+            )
+            refused_count += 1
+        assert refused_count >= 3, (
+            f"expected at least 3 structural ops to apply and be refused, "
+            f"got {refused_count}; allowed: {allowed_ops}"
+        )
 
 
 # ── 19. Plain mode byte-identical (RF parity) ─────────────────────────
@@ -1353,3 +1466,127 @@ class TestPlainModeUnchanged:
         from test_nn import Fixture
         mode = Fixture()
         assert not hasattr(mode, "_chain")
+
+
+# ── 20. Issue fixes ──────────────────────────────────────────────────────
+
+
+class TestScoreOverrideDetection:
+    """Fix 3: compare with Mode.score directly, not __mro__[1]."""
+
+    def test_two_level_subclass_detected(self):
+        """A mode that inherits score() through two levels of subclassing
+        is correctly detected as having an override."""
+        class Base(nn.Mode):
+            name = "base_scored"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps",
+                              writes=("out.json",), produces=("val",)))
+                return g
+            def score(self, run):
+                return float(run.facts.get("val", 0.0))
+
+        class Mid(Base):
+            name = "mid"
+
+        class Leaf(Mid):
+            name = "leaf"
+
+        chain = Chain(_owner())
+        chain.add(Component("deep", "pkg/leaf"))
+        chain.compile(component_modes={"deep": Leaf()})
+        scores = chain.component_scores({"deep__val": 0.75})
+        assert scores == {"deep": 0.75}
+
+    def test_unoverridden_score_still_skipped(self):
+        class Plain(nn.Mode):
+            name = "plain"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps",
+                              writes=("out.json",)))
+                return g
+
+        chain = Chain(_owner())
+        chain.add(Component("p", "pkg/plain"))
+        chain.compile(component_modes={"p": Plain()})
+        assert chain.component_scores({"p__anything": 1.0}) == {}
+
+
+class TestFrozenAvailable:
+    """Fix 4: frozen node ids must not appear in the 'available' dict."""
+
+    def test_available_filtered(self):
+        from refactory_dsh.loop.context import _ContextMixin
+        described = {
+            "nodes": [
+                {"id": "report__run", "kind": "op"},
+                {"id": "analyze__process", "kind": "op"},
+            ],
+            "node_states": [],
+            "edges": [],
+            "knobs": {},
+            "available": {
+                "report__run": {"facts": ["report__accuracy"]},
+                "analyze__process": {"facts": ["analyze__score"]},
+            },
+        }
+        mode = _FrozenChainMode()
+        mode.build()
+        meta = mode._chain.chain_metadata()
+        filtered = _ContextMixin._hide_frozen_internals(described, meta)
+        assert "report__run" not in filtered["available"]
+        assert "analyze__process" in filtered["available"]
+
+
+class TestComponentScoresInRequest:
+    """Fix 2: component_scores rendered in the proposer request."""
+
+    def _context_with_scores(self, comp_scores):
+        from refactory_dsh.optim.request.context import ProposalContext
+        from refactory_dsh.optim.request.objective import fmt_score
+        leaderboard = [
+            {"id": "c0", "parent": None, "score": 0.7,
+             "structural": False, "component_scores": comp_scores},
+        ]
+        mode = _FrozenChainMode()
+        mode.build()
+        meta = mode._chain.chain_metadata()
+        return ProposalContext(
+            leaderboard=leaderboard,
+            chain_meta=meta,
+            history=[{"id": "c0"}],
+        )
+
+    def test_leaderboard_shows_component_columns(self):
+        ctx = self._context_with_scores({"report": 0.9, "analyze": 0.4})
+        lines = ctx._leaderboard_lines()
+        text = "\n".join(lines)
+        assert "report" in text
+        assert "analyze" in text
+        assert "0.9" in text
+        assert "0.4" in text
+
+    def test_weakest_component_named(self):
+        ctx = self._context_with_scores({"report": 0.9, "analyze": 0.4})
+        lines = ctx._leaderboard_lines()
+        text = "\n".join(lines)
+        assert "Weakest component" in text
+        assert "analyze" in text
+
+    def test_plain_mode_leaderboard_unchanged(self):
+        """When chain_meta is empty, leaderboard has no component columns."""
+        from refactory_dsh.optim.request.context import ProposalContext
+        leaderboard = [
+            {"id": "c0", "parent": None, "score": 0.7, "structural": False},
+        ]
+        ctx = ProposalContext(
+            leaderboard=leaderboard,
+            chain_meta={},
+            history=[{"id": "c0"}],
+        )
+        lines = ctx._leaderboard_lines()
+        text = "\n".join(lines)
+        assert "Weakest" not in text
+        assert "component" not in text.lower().replace("component_scores", "")

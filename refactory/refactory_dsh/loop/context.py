@@ -1284,6 +1284,9 @@ class _ContextMixin:
         if "knobs" in out and isinstance(out["knobs"], dict):
             out["knobs"] = {k: v for k, v in out["knobs"].items()
                             if k not in hidden_knob_names}
+        if "available" in out and isinstance(out["available"], dict):
+            out["available"] = {k: v for k, v in out["available"].items()
+                                if k not in hidden_node_ids}
         return out
 
     def _describe_parent(self, board: list[Candidate]) -> tuple[dict[str, Any], str]:

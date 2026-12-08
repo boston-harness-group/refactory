@@ -273,15 +273,14 @@ class Chain:
         ``RunResult`` whose facts are the component's own (un-namespaced).
         Components whose mode has no non-default ``score`` are omitted.
         """
-        from .mode import RunResult
+        from .mode import Mode, RunResult
 
         result: dict[str, float] = {}
         for comp in self._components:
             mode = self._compiled_modes.get(comp.name)
             if mode is None:
                 continue
-            if type(mode).score is type(mode).__mro__[1].score:
-                # Mode.score is not overridden — skip.
+            if type(mode).score is Mode.score:
                 continue
             prefix = comp.name + SEP
             local_facts: dict[str, Any] = {}
@@ -705,15 +704,16 @@ def _owning_component(
 
 
 def stage1_refusal(
-    edit: Mapping[str, Any],
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
     chain_meta: Mapping[str, Any],
 ) -> str | None:
-    """Why ``edit`` targets a node or knob inside a non-frozen component, or None.
+    """Why ``after`` changed a component's internals relative to ``before``, or None.
 
-    Stage 1 allows chain-level edits (nodes without provenance, chain-level
-    connects) and ``set_knob`` on a component's namespaced knobs. Any other
-    edit that names a node or knob inside a component is refused with
-    ``E-chain-component-internal``.
+    Compares the state before and after an edit.  Refuses with
+    ``E-chain-component-internal`` if any node, edge or knob that belongs to a
+    component changed — except knob *values* of non-frozen components (stage 1
+    allows tuning those).
 
     ``chain_meta`` is ``Chain.chain_metadata()``: for each component, its
     ``node_ids``, ``knob_names`` and ``frozen`` flag.
@@ -721,67 +721,89 @@ def stage1_refusal(
     if not chain_meta:
         return None
 
-    op = edit.get("op") if isinstance(edit, Mapping) else None
-    if not op:
-        return None
+    node_to_comp: dict[str, str] = {}
+    knob_to_comp: dict[str, str] = {}
+    frozen_comps: set[str] = set()
+    for comp_name, info in chain_meta.items():
+        if info.get("frozen"):
+            frozen_comps.add(comp_name)
+        for nid in info.get("node_ids", ()):
+            node_to_comp[nid] = comp_name
+        for kn in info.get("knob_names", ()):
+            knob_to_comp[kn] = comp_name
 
-    # set_knob on a non-frozen component's knob is allowed in stage 1.
-    if op == "set_knob":
-        knob_name = edit.get("name")
-        comp = _owning_component(knob_name, chain_meta) if knob_name else None
-        if comp is not None and chain_meta[comp].get("frozen"):
-            return (
-                f"E-chain-component-internal knob {knob_name!r} belongs to "
-                f"frozen component {comp!r} and cannot be changed"
-            )
-        return None
+    old_graph = Graph.from_state((before.get("graph") or {}))
+    new_graph = Graph.from_state((after.get("graph") or {}))
+    old_knobs = before.get("knobs") or {}
+    new_knobs = after.get("knobs") or {}
 
-    # remove_knob always refused for component knobs in stage 1.
-    if op == "remove_knob":
-        knob_name = edit.get("name")
-        comp = _owning_component(knob_name, chain_meta) if knob_name else None
-        if comp is not None:
-            frozen = chain_meta[comp].get("frozen", False)
-            label = "frozen component" if frozen else "component"
-            return (
-                f"E-chain-component-internal knob {knob_name!r} belongs to "
-                f"{label} {comp!r}; stage-1 edits may not remove a component's knobs"
-            )
-        return None
-
-    # Every other edit: check if any named node belongs to a component.
-    targets = _edit_node_targets(edit)
-    for target in targets:
-        comp = _owning_component(target, chain_meta)
-        if comp is not None:
-            frozen = chain_meta[comp].get("frozen", False)
+    for nid, comp in sorted(node_to_comp.items()):
+        old_node = old_graph.nodes.get(nid)
+        new_node = new_graph.nodes.get(nid)
+        frozen = comp in frozen_comps
+        label = f"frozen component {comp!r}" if frozen else f"component {comp!r}"
+        if old_node and not new_node:
             if frozen:
                 return (
-                    f"E-chain-component-internal node {target!r} belongs to "
-                    f"frozen component {comp!r} and cannot be changed"
+                    f"E-chain-component-internal node {nid!r} belongs to "
+                    f"{label} and cannot be changed"
                 )
             return (
-                f"E-chain-component-internal node {target!r} belongs to "
-                f"component {comp!r}; stage-1 edits may not target nodes "
-                "inside a component"
+                f"E-chain-component-internal node {nid!r} belongs to "
+                f"{label}; stage-1 edits may not target nodes inside a component"
+            )
+        if old_node and new_node and old_node.to_state() != new_node.to_state():
+            if frozen:
+                return (
+                    f"E-chain-component-internal node {nid!r} belongs to "
+                    f"{label} and cannot be changed"
+                )
+            return (
+                f"E-chain-component-internal node {nid!r} belongs to "
+                f"{label}; stage-1 edits may not modify nodes inside a component"
+            )
+
+    old_edge_set = {(e.source, e.target, e.condition) for e in old_graph.edges}
+    new_edge_set = {(e.source, e.target, e.condition) for e in new_graph.edges}
+    for s, t, _c in sorted(old_edge_set - new_edge_set):
+        s_comp = node_to_comp.get(s)
+        t_comp = node_to_comp.get(t)
+        if s_comp is not None and s_comp == t_comp:
+            frozen = s_comp in frozen_comps
+            label = f"frozen component {s_comp!r}" if frozen else f"component {s_comp!r}"
+            return (
+                f"E-chain-component-internal edge {s!r} → {t!r} is internal to "
+                f"{label}; stage-1 edits may not rewire component edges"
+            )
+    for s, t, _c in sorted(new_edge_set - old_edge_set):
+        s_comp = node_to_comp.get(s)
+        t_comp = node_to_comp.get(t)
+        if s_comp is not None and s_comp == t_comp:
+            frozen = s_comp in frozen_comps
+            label = f"frozen component {s_comp!r}" if frozen else f"component {s_comp!r}"
+            return (
+                f"E-chain-component-internal edge {s!r} → {t!r} is internal to "
+                f"{label}; stage-1 edits may not rewire component edges"
+            )
+
+    for kn, comp in sorted(knob_to_comp.items()):
+        frozen = comp in frozen_comps
+        label = f"frozen component {comp!r}" if frozen else f"component {comp!r}"
+        had = kn in old_knobs
+        has = kn in new_knobs
+        if had and not has:
+            return (
+                f"E-chain-component-internal knob {kn!r} belongs to "
+                f"{label}; stage-1 edits may not remove a component's knobs"
+            )
+        if not had and has:
+            return (
+                f"E-chain-component-internal knob {kn!r} belongs to "
+                f"{label}; stage-1 edits may not add knobs to a component"
+            )
+        if had and has and old_knobs[kn] != new_knobs[kn] and frozen:
+            return (
+                f"E-chain-component-internal knob {kn!r} belongs to "
+                f"{label} and cannot be changed"
             )
     return None
-
-
-def _edit_node_targets(edit: Mapping[str, Any]) -> list[str]:
-    """Node ids an edit names as targets (not what it creates)."""
-    targets: list[str] = []
-    op = edit.get("op", "")
-    for key in ("id", "source", "target", "after", "before", "step"):
-        val = edit.get(key)
-        if isinstance(val, str) and val:
-            targets.append(val)
-    pos = edit.get("position")
-    if isinstance(pos, dict):
-        for val in pos.values():
-            if isinstance(val, str) and val:
-                targets.append(val)
-    node = edit.get("node")
-    if isinstance(node, dict) and "id" not in edit:
-        pass  # adding a new node — the node's id is new, not a target
-    return targets
