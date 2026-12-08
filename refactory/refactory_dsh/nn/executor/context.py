@@ -15,11 +15,13 @@ _SENTINEL = object()
 
 
 class _TrackedDict(dict):
-    """A dict that records which keys are read via ``[]`` and ``.get()``."""
+    """A dict that records which keys are read via ``[]`` and ``.get()``,
+    and which ``.get()`` calls missed (key absent, default returned)."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._reads: set[str] = set()
+        self._misses: set[str] = set()
 
     def __getitem__(self, key: str) -> Any:
         self._reads.add(key)
@@ -27,12 +29,19 @@ class _TrackedDict(dict):
 
     def get(self, key: str, default: Any = None) -> Any:
         self._reads.add(key)
+        if key not in self:
+            self._misses.add(key)
         return super().get(key, default)
 
     def drain_reads(self) -> set[str]:
         reads = self._reads
         self._reads = set()
         return reads
+
+    def drain_misses(self) -> set[str]:
+        misses = self._misses
+        self._misses = set()
+        return misses
 
 
 class ModelClient(Protocol):
@@ -281,6 +290,12 @@ class RunContext:
         file_reads = self._file_reads
         self._file_reads = set()
         return fact_reads, file_reads
+
+    def drain_misses(self) -> set[str]:
+        """Return and clear fact keys that were ``.get()``-ed but absent."""
+        if isinstance(self.facts, _TrackedDict):
+            return self.facts.drain_misses()
+        return set()
 
     def _check_produces(self) -> None:
         if not self.enforce_writes:

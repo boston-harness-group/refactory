@@ -751,11 +751,12 @@ class Executor:
         if unread:
             from refactory_dsh.live import emit as _emit_unread
             for finding in unread:
+                msg = finding.get("message") or (
+                    f"agent node {finding['node']!r} produced {finding['output']!r} "
+                    f"({finding['kind']}) but nothing reads it")
                 _emit_unread(self.ctx.workdir, "run_warning", node_id=finding["node"],
                              state="warning",
-                             summary=f"unread-model-output: agent node {finding['node']!r} "
-                                     f"produced {finding['output']!r} ({finding['kind']}) "
-                                     f"but nothing reads it")
+                             summary=f"unread-model-output: {msg}")
         return RunResult(
             facts=dict(self.ctx.facts),
             iterations=len(self.steps),
@@ -901,16 +902,20 @@ class Executor:
     def _record_node_reads(self, node: Node, *, failed: bool = False) -> None:
         """Drain the context's tracked reads and record them for this node."""
         runtime_fact_r, runtime_file_r = self.ctx.drain_reads()
+        runtime_misses = self.ctx.drain_misses()
         if node.kind == "agent":
             fact_r, file_r = agent_reads(node, self.ctx.knobs)
+            misses: set[str] = set()
         else:
             fact_r = runtime_fact_r | set(node.inputs)
             file_r = runtime_file_r | set(node.reads)
-        self.read_tracker.record_node(node.id, fact_r, file_r)
+            misses = runtime_misses
+        self.read_tracker.record_node(node.id, fact_r, file_r, fact_misses=misses)
         is_spine_run = node.kind == "op" or (node.kind == "gate" and node.evaluator)
         if is_spine_run and not failed:
             from ..unread_outputs import persist_reads
-            persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
+            persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r,
+                          fact_misses=misses)
 
     def _outputs_of(self, step: str) -> tuple[str, ...]:
         """The files and facts ``step`` makes (`items.no_answer`)."""
@@ -1218,6 +1223,7 @@ class Executor:
             from .context import _TrackedDict
             if isinstance(self.ctx.facts, _TrackedDict):
                 self.ctx.facts._reads.update(payload.get("_fact_reads", []))
+                self.ctx.facts._misses.update(payload.get("_fact_misses", []))
             self.ctx._file_reads.update(payload.get("_file_reads", []))
             # Gap 20 / correction C: emit run_warning events for stderr lines
             # matching the spine's RUN_WARNING pattern (execute.ts:166,177-178).

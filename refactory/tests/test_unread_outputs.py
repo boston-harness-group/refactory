@@ -27,6 +27,7 @@ from refactory_dsh.nn.unread_outputs import (
     agent_reads,
     find_unproduced_fact_reads,
     find_unread_agent_outputs,
+    is_sendback,
     load_tracker,
     persist_reads,
     template_refs,
@@ -63,6 +64,15 @@ def test_tracked_dict_records_reads():
     reads = d.drain_reads()
     assert reads == {"a", "b"}
     assert d.drain_reads() == set()
+
+
+def test_tracked_dict_records_misses():
+    d = _TrackedDict({"a": 1})
+    _ = d.get("missing", "default")
+    _ = d.get("a")
+    misses = d.drain_misses()
+    assert misses == {"missing"}
+    assert d.drain_misses() == set()
 
 
 # ── unit: template_refs ───────────────────────────────────────────────────
@@ -173,22 +183,23 @@ def test_score_reads_tracked(tmp_path):
 
 
 def test_score_fact_reads_param():
-    """score_fact_reads exempts via any-consumed: if one fact is read, node is clean."""
+    """score_fact_reads exempts via any-consumed: partial outputs are warnings."""
     tracker = ReadTracker()
     g = Graph()
     g.add(Node("a", "agent", prompt_template="Go",
                writes=("out.txt",), produces=("my_fact", "other_fact")))
     findings = find_unread_agent_outputs(
         g, tracker, score_fact_reads=frozenset({"my_fact"}))
-    # my_fact is consumed → agent's call isn't wasted → no findings at all
-    assert not findings
+    # my_fact is consumed → agent's call isn't wasted → remaining are partial warnings
+    assert all(f["kind"] == "unread-model-output-partial" for f in findings)
+    assert not any(is_sendback(f) for f in findings)
 
 
 # ── (c2) file consumed → fact not flagged (per-node, not per-output) ─────
 
 
-def test_file_consumed_fact_not_flagged():
-    """When an agent's file IS consumed, its unconsumed fact is not flagged."""
+def test_file_consumed_fact_partial_warning():
+    """When an agent's file IS consumed, its unconsumed fact is a partial warning."""
     tracker = ReadTracker()
     g = Graph()
     g.add(Node("a", "agent", prompt_template="Go",
@@ -196,11 +207,14 @@ def test_file_consumed_fact_not_flagged():
     g.add(Node("b", "op", call="mod:fn", reads=("emit.txt",)))
     tracker.record_node("b", set(), {"emit.txt"})
     findings = find_unread_agent_outputs(g, tracker)
-    assert not findings
+    assert len(findings) == 1
+    assert findings[0]["kind"] == "unread-model-output-partial"
+    assert findings[0]["output"] == "emit"
+    assert not is_sendback(findings[0])
 
 
 def test_no_output_consumed_all_flagged():
-    """When NO output of an agent is consumed, all its outputs are flagged."""
+    """When NO output of an agent is consumed, all its outputs are send-backs."""
     tracker = ReadTracker()
     g = Graph()
     g.add(Node("a", "agent", prompt_template="Go",
@@ -209,6 +223,7 @@ def test_no_output_consumed_all_flagged():
     assert len(findings) == 2
     outputs = {f["output"] for f in findings}
     assert outputs == {"emit", "emit.txt"}
+    assert all(is_sendback(f) for f in findings)
 
 
 # ── (d) a port → not flagged ─────────────────────────────────────────────
@@ -257,12 +272,15 @@ def test_unproduced_fact_read_flagged():
     g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
     g.connect("agent1", "op1")
     findings = find_unproduced_fact_reads(g, tracker)
-    assert any(f["output"] == "nonexistent_fact" and f["kind"] == "unproduced-read"
-               for f in findings)
+    unproduced = [f for f in findings if f["output"] == "nonexistent_fact"]
+    assert len(unproduced) == 1
+    assert unproduced[0]["kind"] == "unproduced-read"
+    assert "nothing produces" in unproduced[0]["message"]
+    assert not is_sendback(unproduced[0])
 
 
 def test_produced_fact_read_not_flagged():
-    """Reading a fact that a node produces → not flagged."""
+    """Reading a fact that a node produces (and that existed) → not flagged."""
     tracker = ReadTracker()
     tracker.record_node("op1", {"my_fact"}, set())
     g = Graph()
@@ -272,6 +290,38 @@ def test_produced_fact_read_not_flagged():
     g.connect("agent1", "op1")
     findings = find_unproduced_fact_reads(g, tracker)
     assert not any(f["output"] == "my_fact" for f in findings)
+
+
+def test_deferred_read_warning():
+    """An optional fact that exists on later attempts → deferred-read warning."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"feedback"}, set(), fact_misses={"feedback"})
+    g = Graph()
+    g.add(Node("check", "gate", evaluator="mod:fn", produces=("feedback",)))
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    findings = find_unproduced_fact_reads(g, tracker)
+    deferred = [f for f in findings if f["output"] == "feedback"]
+    assert len(deferred) == 1
+    assert deferred[0]["kind"] == "deferred-read"
+    assert "not produced yet" in deferred[0]["message"]
+    assert "check" in deferred[0]["message"]
+    assert not is_sendback(deferred[0])
+
+
+def test_unproduced_vs_deferred_messages_differ():
+    """The two unproduced-read cases produce visibly different messages."""
+    tracker = ReadTracker()
+    tracker.record_node("op1", {"never", "later"}, set(),
+                        fact_misses={"never", "later"})
+    g = Graph()
+    g.add(Node("producer", "op", call="mod:fn", produces=("later",)))
+    g.add(Node("op1", "op", call="loop_ops:noop", writes=()))
+    findings = find_unproduced_fact_reads(g, tracker)
+    by_output = {f["output"]: f for f in findings}
+    assert "nothing produces" in by_output["never"]["message"]
+    assert "not produced yet" in by_output["later"]["message"]
+    assert by_output["never"]["kind"] == "unproduced-read"
+    assert by_output["later"]["kind"] == "deferred-read"
 
 
 def test_knob_read_not_flagged():
@@ -296,15 +346,17 @@ def test_initial_fact_read_not_flagged():
 
 
 def test_unproduced_in_full_run(tmp_path):
-    """An op reading a never-produced fact shows up in result.unread_outputs."""
+    """An op reading a never-produced fact shows up as a warning, not a send-back."""
     g = Graph()
     g.add(Node("agent1", "agent", prompt_template="Go", writes=("out.txt",)))
     g.add(Node("consumer", "op", call="loop_ops:read_plan", writes=()))
     g.connect("agent1", "consumer")
     model = _FakeModel(["reply"])
     result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
-    unproduced = [u for u in result.unread_outputs if u["kind"] == "unproduced-read"]
-    assert any(u["output"] == "plan" for u in unproduced)
+    plan_findings = [u for u in result.unread_outputs if u["output"] == "plan"]
+    assert len(plan_findings) == 1
+    assert plan_findings[0]["kind"] in ("unproduced-read", "deferred-read")
+    assert not is_sendback(plan_findings[0])
 
 
 # ── (3a) sales_v1 clean graph flags fix_decisions ────────────────────────
@@ -405,7 +457,7 @@ def test_detection_runs_on_mode(mode_key):
     findings = find_unread_agent_outputs(g, tracker, knobs=mode.values(), ports=ports)
     assert isinstance(findings, list)
     for f in findings:
-        assert f["kind"] in ("fact", "file")
+        assert f["kind"] in ("fact", "file", "unread-model-output-partial")
         assert f["node"] in g.nodes
 
 
@@ -413,10 +465,11 @@ def test_detection_runs_on_mode(mode_key):
 
 
 def test_persist_and_load(tmp_path):
-    persist_reads(tmp_path, "node1", {"fact_a"}, {"file_b"})
+    persist_reads(tmp_path, "node1", {"fact_a"}, {"file_b"}, fact_misses={"fact_c"})
     tracker = load_tracker(tmp_path)
     assert "fact_a" in tracker.all_fact_reads()
     assert "file_b" in tracker.all_file_reads()
+    assert "fact_c" in tracker._fact_misses.get("node1", set())
 
 
 # ── dual-runtime: walker persists reads to disk ──────────────────────────
@@ -456,5 +509,6 @@ def test_walker_persists_reads(tmp_path):
     tracker = load_tracker(tmp_path / "run")
     # Spine-side analysis gives the same findings (without score reads filtering).
     findings = find_unread_agent_outputs(g, tracker)
-    unread_only = [f for f in result.unread_outputs if f["kind"] != "unproduced-read"]
+    unread_only = [f for f in result.unread_outputs
+                   if f["kind"] not in ("unproduced-read", "deferred-read")]
     assert findings == unread_only

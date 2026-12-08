@@ -640,7 +640,8 @@ class Mode:
         result.facts = dict(tracked)
         result.unread_outputs = [
             f for f in result.unread_outputs
-            if f["kind"] != "fact" or f["output"] not in score_reads
+            if f["kind"] not in ("fact", "unread-model-output-partial")
+            or f["output"] not in score_reads
         ]
         return result
 

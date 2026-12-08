@@ -447,10 +447,16 @@ def problems_text(problems: list[str]) -> str:
 
 
 def _check_unread_outputs(smoke: dict[str, Any], view: Path) -> list[dict[str, str]]:
-    """Check the smoke run for agent outputs nothing reads."""
+    """Check the smoke run for agent outputs nothing reads.
+
+    Only send-back-severity findings (kind ``fact`` or ``file``) cause a
+    rejection.  Partial-unread and unproduced/deferred-read findings are
+    warnings: reported in the smoke receipt but never a send-back.
+    """
     if not smoke.get("ok"):
         return []
-    return smoke.get("unread_outputs") or []
+    from refactory_dsh.nn.unread_outputs import is_sendback
+    return [f for f in (smoke.get("unread_outputs") or []) if is_sendback(f)]
 
 
 def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:

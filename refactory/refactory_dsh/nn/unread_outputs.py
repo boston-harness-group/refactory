@@ -46,11 +46,15 @@ class ReadTracker:
     def __init__(self) -> None:
         self._fact_reads: dict[str, set[str]] = {}
         self._file_reads: dict[str, set[str]] = {}
+        self._fact_misses: dict[str, set[str]] = {}
 
     def record_node(self, node_id: str, fact_reads: set[str],
-                    file_reads: set[str]) -> None:
+                    file_reads: set[str], *,
+                    fact_misses: set[str] | None = None) -> None:
         self._fact_reads.setdefault(node_id, set()).update(fact_reads)
         self._file_reads.setdefault(node_id, set()).update(file_reads)
+        if fact_misses:
+            self._fact_misses.setdefault(node_id, set()).update(fact_misses)
 
     def all_fact_reads(self) -> set[str]:
         result: set[str] = set()
@@ -69,13 +73,15 @@ READS_DIR = ".refactory/reads"
 
 
 def persist_reads(workdir: Path, node_id: str,
-                  fact_reads: set[str], file_reads: set[str]) -> None:
+                  fact_reads: set[str], file_reads: set[str], *,
+                  fact_misses: set[str] | None = None) -> None:
     """Write a node's reads to disk so the spine can collect them post-run."""
     target = Path(workdir) / READS_DIR
     target.mkdir(parents=True, exist_ok=True)
-    (target / f"{node_id}.json").write_text(json.dumps({
-        "facts": sorted(fact_reads), "files": sorted(file_reads),
-    }))
+    data: dict[str, Any] = {"facts": sorted(fact_reads), "files": sorted(file_reads)}
+    if fact_misses:
+        data["misses"] = sorted(fact_misses)
+    (target / f"{node_id}.json").write_text(json.dumps(data))
 
 
 def load_tracker(workdir: Path) -> ReadTracker:
@@ -93,7 +99,8 @@ def load_tracker(workdir: Path) -> ReadTracker:
         except (OSError, ValueError):
             continue
         tracker.record_node(node_id, set(data.get("facts", [])),
-                            set(data.get("files", [])))
+                            set(data.get("files", [])),
+                            fact_misses=set(data.get("misses", [])))
     return tracker
 
 
@@ -107,8 +114,10 @@ def find_unread_agent_outputs(
 ) -> list[dict[str, str]]:
     """Findings for agent outputs nothing consumed.
 
-    Returns a list of ``{"node": ..., "output": ..., "kind": "fact"|"file"}``
-    dicts, one per unread output.
+    Returns a list of dicts, one per unread output.  When ALL of a node's
+    outputs are unread the finding's ``kind`` is ``"fact"`` or ``"file"``
+    (a send-back).  When only SOME are unread the ``kind`` is
+    ``"unread-model-output-partial"`` (a warning, never a send-back).
     """
     knobs = knobs or {}
     all_fact_reads = tracker.all_fact_reads() | score_fact_reads
@@ -121,18 +130,33 @@ def find_unread_agent_outputs(
     for node in graph.nodes.values():
         if node.kind != "agent":
             continue
-        # A model call is wasted only when nothing it produced is consumed.
         any_consumed = (
             any(f in all_fact_reads for f in node.produces)
             or any(p in all_file_reads or p in port_paths for p in node.writes)
         )
         if any_consumed:
+            for fact in node.produces:
+                if fact not in all_fact_reads:
+                    findings.append({"node": node.id, "output": fact,
+                                     "kind": "unread-model-output-partial"})
+            for path in node.writes:
+                if path not in all_file_reads and path not in port_paths:
+                    findings.append({"node": node.id, "output": path,
+                                     "kind": "unread-model-output-partial"})
             continue
         for fact in node.produces:
             findings.append({"node": node.id, "output": fact, "kind": "fact"})
         for path in node.writes:
             findings.append({"node": node.id, "output": path, "kind": "file"})
     return findings
+
+
+_SENDBACK_KINDS = frozenset({"fact", "file"})
+
+
+def is_sendback(finding: dict[str, str]) -> bool:
+    """Whether a finding should cause a send-back (vs. warning only)."""
+    return finding.get("kind", "") in _SENDBACK_KINDS
 
 
 def find_unproduced_fact_reads(
@@ -142,22 +166,45 @@ def find_unproduced_fact_reads(
     knobs: Mapping[str, Any] | None = None,
     initial_facts: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
-    """Findings for facts a node reads that no node produces.
+    """Findings for facts a node reads that are absent or not yet produced.
 
-    Returns a list of ``{"node": ..., "output": ..., "kind": "unproduced-read"}``
-    dicts, one per unproduced fact read.
+    Two cases, both warning-only:
+
+    - ``"unproduced-read"``: nothing in the graph declares producing this
+      fact — it will never appear.
+    - ``"deferred-read"``: some node produces this fact, but the read
+      happened before it was produced on this attempt (the ``.get()``
+      returned the default).
     """
     knobs = knobs or {}
     initial_facts = initial_facts or {}
     all_produced: set[str] = set()
     for node in graph.nodes.values():
         all_produced.update(node.produces)
-    known = all_produced | set(knobs) | set(initial_facts)
+    exempt = set(knobs) | set(initial_facts)
+
     findings: list[dict[str, str]] = []
+    # Case 1: nothing declares producing this fact anywhere in the graph.
     for node_id, fact_reads in tracker._fact_reads.items():
         node = graph.nodes.get(node_id)
         if node is None:
             continue
-        for fact in sorted(fact_reads - known):
-            findings.append({"node": node_id, "output": fact, "kind": "unproduced-read"})
+        for fact in sorted(fact_reads - all_produced - exempt):
+            findings.append({
+                "node": node_id, "output": fact, "kind": "unproduced-read",
+                "message": f"nothing produces {fact!r} anywhere in the graph",
+            })
+    # Case 2: produced somewhere but missed at read time (deferred).
+    for node_id, misses in tracker._fact_misses.items():
+        node = graph.nodes.get(node_id)
+        if node is None:
+            continue
+        for fact in sorted(misses - exempt):
+            if fact not in all_produced:
+                continue
+            producers = sorted(n.id for n in graph.nodes.values() if fact in n.produces)
+            findings.append({
+                "node": node_id, "output": fact, "kind": "deferred-read",
+                "message": f"not produced yet on this attempt (produced by {', '.join(producers)})",
+            })
     return findings
