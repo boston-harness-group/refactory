@@ -10,7 +10,7 @@ the Loop's own code.
 Usage::
 
     # generate the record
-    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record -x -q
+    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record_keys -x -q
 
     # check against the record
     uv run python -m pytest tests/test_selection_record.py -x -q

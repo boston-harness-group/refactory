@@ -90,15 +90,15 @@ def test_selection_record_keys():
 
 
 _RECORD_KEYS = all_record_keys()
+_COMMITTED_RECORD: dict[str, Any] = load_record()
 
 
 @pytest.mark.parametrize("key", _RECORD_KEYS, ids=_RECORD_KEYS)
 def test_selection_record(key: str):
     """Rerun one scenario|mode|picker|batch and diff against the committed record."""
-    expected = load_record()
-    assert key in expected, f"key {key!r} not in committed record"
+    assert key in _COMMITTED_RECORD, f"key {key!r} not in committed record"
     actual = generate_record(keys={key})
-    diffs = _diff_decisions(key, expected[key], actual[key])
+    diffs = _diff_decisions(key, _COMMITTED_RECORD[key], actual[key])
     assert not diffs, (
         f"Selection decisions changed:\n" + "\n".join(diffs)
     )
