@@ -899,6 +899,53 @@ class _SameComponentTwiceMode(nn.Mode):
         })
 
 
+class _SameComponentTwiceForkMode(nn.Mode):
+    """Uses the same component mode twice in a fork (parallel branches).
+    Each branch must see its own namespaced facts, not the other's."""
+    name = "same_twice_fork"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("splitter", "fork",
+                       targets=("first__run", "second__run")))
+        g.add(nn.Node("first__run", "op",
+                       call="test_chain:_counter_op",
+                       writes=("first__counter.txt",),
+                       produces=("first__count",),
+                       renames={"files": {"counter.txt": "first__counter.txt"},
+                                "facts": {"count": "first__count"}}))
+        g.add(nn.Node("second__run", "op",
+                       call="test_chain:_counter_op",
+                       writes=("second__counter.txt",),
+                       produces=("second__count",),
+                       renames={"files": {"counter.txt": "second__counter.txt"},
+                                "facts": {"count": "second__count"}}))
+        g.add(nn.Node("joiner", "join",
+                       sources=("first__run", "second__run")))
+        g.connect("splitter", "joiner")
+        g.connect("first__run", "joiner")
+        g.connect("second__run", "joiner")
+        g.add(nn.Node("check_first__check", "op",
+                       call="test_chain:_read_own_fact_op",
+                       writes=("check_first__result.json",),
+                       produces=("check_first__verified",),
+                       inputs=("first__count",),
+                       renames={"files": {"result.json": "check_first__result.json"},
+                                "facts": {"verified": "check_first__verified"},
+                                "fact_reads": {"count": "first__count"}}))
+        g.connect("joiner", "check_first__check")
+        g.add(nn.Node("check_second__check", "op",
+                       call="test_chain:_read_own_fact_op",
+                       writes=("check_second__result.json",),
+                       produces=("check_second__verified",),
+                       inputs=("second__count",),
+                       renames={"files": {"result.json": "check_second__result.json"},
+                                "facts": {"verified": "check_second__verified"},
+                                "fact_reads": {"count": "second__count"}}))
+        g.connect("check_first__check", "check_second__check")
+        return g
+
+
 RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
 
 
@@ -963,6 +1010,34 @@ class TestFactIsolation:
     def test_same_component_twice_sequential_spine(self, tmp_path):
         """Same test on the TS spine."""
         mode = _SameComponentTwiceMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts["first__count"] == 1
+        assert facts["second__count"] == 1
+        assert facts["check_first__verified"] == 1
+        assert facts["check_second__verified"] == 1
+        assert "count" not in facts
+
+    def test_same_component_twice_fork_walker(self, tmp_path):
+        """Two instances of the same component in a fork (parallel branches)
+        on the walker, each read their own namespaced fact."""
+        mode = _SameComponentTwiceForkMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        assert result.facts["first__count"] == 1
+        assert result.facts["second__count"] == 1
+        assert result.facts["check_first__verified"] == 1
+        assert result.facts["check_second__verified"] == 1
+        assert "count" not in result.facts
+
+    @needs_spine
+    def test_same_component_twice_fork_spine(self, tmp_path):
+        """Same fork test on the TS spine."""
+        mode = _SameComponentTwiceForkMode()
         state = mode.state_dict()
         graph = mode.build()
         workdir = tmp_path / "spine"
