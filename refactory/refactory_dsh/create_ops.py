@@ -74,16 +74,38 @@ API_FILE = "api.md"
 REFERENCE_FILE = "reference.md"
 SURVEY_FILE = "survey.md"
 
-def _concurrency_paragraph() -> str:
-    from refactory_dsh.nn.graph import MAX_PARALLELISM
+def _node_kinds_section() -> str:
+    """Generated from graph.py and declarations.py: one line per node kind."""
+    from refactory_dsh.nn.graph import NODE_KINDS, MAX_PARALLELISM
     from refactory_dsh.nn.fork import MAX_WORKERS
+    from refactory_dsh.nn.declarations import KINDS as MEM_KINDS, RETENTIONS
 
-    return (
-        "Graph concurrency: fork branches run concurrently (up to "
-        f"{MAX_WORKERS}). A data node with parallelism > 1 runs items "
-        f"concurrently (up to {MAX_PARALLELISM}); bind a parallelism_knob to "
-        "control it. An op may use threads or ProcessPoolExecutor."
+    _KIND_LINE = {
+        "op": "op — runs a `call` function; may use threads or ProcessPoolExecutor.",
+        "agent": "agent — runs a model session with `prompt_template`; "
+                 "per-node `route` overrides model/effort/output cap.",
+        "gate": "gate — returns a verdict (one of its out-edges' conditions); "
+                "kinds: fn, user, agent.",
+        "fork": "fork — starts concurrent branches listed in `targets` "
+                f"(up to {MAX_WORKERS} at once); `optional_targets` tolerate failure.",
+        "join": "join — waits for all `sources` to finish before continuing.",
+        "data": "data — runs a subgraph (`subgraph_entry`→`subgraph_exit`) "
+                "once per item; `parallelism` > 1 runs items concurrently "
+                f"(up to {MAX_PARALLELISM}); bind a `parallelism_knob` to "
+                "control it at run time.",
+    }
+    for kind in NODE_KINDS:
+        if kind not in _KIND_LINE:
+            raise ValueError(f"node kind {kind!r} has no API line in _node_kinds_section")
+
+    lines = ["Node kinds:"]
+    for kind in NODE_KINDS:
+        lines.append(f"  {_KIND_LINE[kind]}")
+    lines.append(
+        f"Memory — declare with nn.Memory(namespace, kind={'/'.join(MEM_KINDS)}, "
+        f"retention={'/'.join(RETENTIONS)}) in the mode's memory() method."
     )
+    return "\n".join(lines)
 
 
 _API_BODY = """\
@@ -267,7 +289,7 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
-API = _API_BODY + "\n" + _concurrency_paragraph() + "\n"
+API = _API_BODY + "\n" + _node_kinds_section() + "\n"
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
@@ -281,9 +303,9 @@ API_FACT = (
     "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
     "libraries in `requirements.txt` (refactory builds and manages the environment); "
     "`repo_change`'s steps for a mode that changes a repository; the generated-package "
-    "namespace; confined execution of model-written code; graph concurrency (fork "
-    "branches, data-node parallelism, in-op threads and processes); and the rules the "
-    "validator enforces."
+    "namespace; confined execution of model-written code; every node kind (op, agent, "
+    "gate, fork, join, data) with their required fields and concurrency limits, Memory "
+    "declarations, and per-node route; and the rules the validator enforces."
 )
 
 

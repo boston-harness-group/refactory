@@ -1,10 +1,11 @@
 """ProcessPoolExecutor works with the DEFAULT context on both runtimes.
 
 A builder writes ``ProcessPoolExecutor()`` without specifying mp_context.
-The walker's forkserver child resets the default start method to "fork"
-(op_child.py) so that worker processes inherit the child's memory (which
-has workspace packages loaded). This test proves the default context works
-on both runtimes, using a workspace-defined callable (not stdlib).
+The walker's op child sets ``_REFACTORY_WORKSPACE_PATHS`` so that
+forkserver/spawn grandchildren can import workspace packages on fresh
+import of ``refactory_packages``.  This keeps the default start method
+(forkserver in the op child) instead of forcing fork, which is unsafe
+after BLAS thread pools have started.
 """
 from __future__ import annotations
 
@@ -33,6 +34,23 @@ def _square(x):
     return x * x
 
 def pool_op(ctx):
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_square, range(6)))
+    ctx.write_json("result.json", {"values": results})
+    return {"computed": json.dumps(results)}
+'''
+
+OPS_NUMPY_THEN_POOL = '''\
+from concurrent.futures import ProcessPoolExecutor
+import json
+
+def _square(x):
+    return x * x
+
+def pool_op(ctx):
+    import numpy as np
+    a = np.random.randn(200, 200)
+    _ = np.dot(a, a)
     with ProcessPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(_square, range(6)))
     ctx.write_json("result.json", {"values": results})
@@ -105,12 +123,29 @@ def test_default_process_pool_works_in_smoke(tmp_path):
     assert result.payload.get("score", 0) > 0, f"score was 0; payload: {result.payload}"
 
 
-def test_walker_op_child_uses_fork_start_method(tmp_path):
-    """Mutation check: op_child.py sets the default start method to 'fork'.
+def test_process_pool_after_numpy_threading(tmp_path):
+    """ProcessPoolExecutor works after numpy BLAS threads, without hanging.
 
-    If set_start_method('fork') is removed from _op_child_target, the
-    forkserver child would see 'forkserver' as default and the default
-    ProcessPoolExecutor() would fail with workspace-defined callables.
+    fork is unsafe after BLAS thread pools start; the walker uses forkserver
+    instead, which is safe.  _REFACTORY_WORKSPACE_PATHS makes workspace
+    packages importable in forkserver workers.
+    """
+    pytest.importorskip("numpy")
+    _install(tmp_path, ops=OPS_NUMPY_THEN_POOL)
+    _package, mode_class = registry.resolve(tmp_path, f"{PKG_NAME}/pool")
+    mode = mode_class()
+    graph = mode.build()
+    result = execute(graph, tmp_path / "run", max_steps=20)
+    assert result.exit_ok, result.error
+    assert result.facts.get("computed") == EXPECTED
+
+
+def test_walker_op_child_does_not_force_fork(tmp_path):
+    """Mutation check: the op child's default start method is NOT forced to fork.
+
+    If set_start_method('fork') were added to _op_child_target, this test
+    would fail.  The env-var approach (_REFACTORY_WORKSPACE_PATHS) keeps
+    forkserver as the default, which is safe after threading.
     """
     _install(tmp_path, ops=OPS_REPORT_METHOD)
     _package, mode_class = registry.resolve(tmp_path, f"{PKG_NAME}/pool")
@@ -118,4 +153,4 @@ def test_walker_op_child_uses_fork_start_method(tmp_path):
     graph = mode.build()
     result = execute(graph, tmp_path / "run", max_steps=20)
     assert result.exit_ok, result.error
-    assert result.facts.get("computed") == "fork"
+    assert result.facts.get("computed") != "fork"
