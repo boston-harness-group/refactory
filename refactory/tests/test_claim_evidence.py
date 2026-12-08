@@ -450,6 +450,101 @@ def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     )
 
 
+def test_redirect_merges_authored_script_from_baseline(tmp_path):
+    """D2 w15a shape: the mode authored checks/check_defect.py into the worktree before
+    the claim.  input-copies has the person's untouched input (with app.py); claim-baseline
+    has both app.py and the authored script.  The redirect must merge baseline-only files
+    into input-copy so the script runs and sees the original unpatched app.py.
+
+    Mutation: remove the baseline overlay in _redirect_to_immutable → the authored script
+    is missing from the redirect target → CannotStart."""
+    smoke = tmp_path / "smoke" / "d2w15"
+    input_copy = smoke / "input-copies" / "knob-defect"
+    input_copy.mkdir(parents=True)
+    (input_copy / "app.py").write_text("original = True\n")
+
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+    (baseline / "app.py").write_text("original = True\n")
+    (baseline / "checks").mkdir()
+    (baseline / "checks" / "check_defect.py").write_text("import app\n")
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-defect-ab" / "run-cd"
+    wt.mkdir(parents=True)
+    (wt / "app.py").write_text("patched = True\n")
+    (wt / "checks").mkdir()
+    (wt / "checks" / "check_defect.py").write_text("import app\n")
+
+    invocation = {"kind": "script",
+                  "cmd": ["python", "checks/check_defect.py"],
+                  "cwd": str(wt), "holds_when_exit": "nonzero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "defect")
+    merged = Path(result["cwd"])
+    assert "merged-claim" in str(merged), f"should use merged dir, got {merged}"
+    assert (merged / "checks" / "check_defect.py").is_file(), "authored script must be present"
+    assert (merged / "app.py").read_text() == "original = True\n", (
+        "input-copy's app.py must NOT be overwritten by baseline"
+    )
+
+
+def test_redirect_baseline_does_not_overwrite_input(tmp_path):
+    """A baseline edit to an EXISTING input file must NOT be used — input-copy is truth.
+
+    Mutation: overlay baseline unconditionally (without the exists() guard) →
+    input-copy's file gets overwritten by baseline's version."""
+    smoke = tmp_path / "smoke" / "edit"
+    input_copy = smoke / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "main.py").write_text("original\n")
+
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+    (baseline / "main.py").write_text("pre-claim edit\n")
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-ab" / "run-cd"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script", "cmd": ["python", "main.py"],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    target = Path(result["cwd"])
+    assert (target / "main.py").read_text() == "original\n", (
+        "input-copy version must win over baseline"
+    )
+
+
+def test_git_pointer_excluded_from_baseline_and_merged(tmp_path):
+    """A worktree's .git file (pointer to the main repo) must not leak into
+    claim-baseline or merged-claim, or a re-run script calling git resolves
+    the patched repo.
+
+    Mutation: drop ".git" from ignore_patterns in _snapshot_worktree_cwd →
+    .git appears in baseline → merged-claim inherits it."""
+    from refactory_dsh import outcomes
+
+    smoke = tmp_path / "smoke" / "git-leak"
+    wt = smoke / ".refactory" / "worktrees" / "knob-defect-ab" / "run-cd"
+    wt.mkdir(parents=True)
+    (wt / "app.py").write_text("code\n")
+    (wt / ".git").write_text("gitdir: /repo/.git/worktrees/wt\n")
+
+    invocation = {"kind": "script", "cmd": ["python", "app.py"],
+                  "cwd": str(wt), "holds_when_exit": "nonzero"}
+    outcomes._snapshot_worktree_cwd(smoke, invocation)
+    baseline = smoke / "claim-baseline"
+    assert baseline.is_dir(), "baseline must be created"
+    assert not (baseline / ".git").exists(), "baseline must not contain .git"
+
+    input_copy = smoke / "input-copies" / "knob-defect"
+    input_copy.mkdir(parents=True)
+    (input_copy / "app.py").write_text("original\n")
+
+    result = claim_check._redirect_to_immutable(invocation, smoke, "defect")
+    merged = Path(result["cwd"])
+    assert "merged-claim" in str(merged)
+    assert not (merged / ".git").exists(), "merged dir must not contain .git"
+
+
 def test_rerun_adds_invocation_cwd_to_pythonpath(tmp_path):
     """D1 w11 shape: _rerun must put the invocation's cwd into PYTHONPATH so the target
     repo's own packages are importable in the sandbox subprocess.

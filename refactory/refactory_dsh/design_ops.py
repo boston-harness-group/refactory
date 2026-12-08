@@ -2668,6 +2668,7 @@ def _end_fixups(ctx: Any) -> None:
     """The attempt goes on to the fork or is spent: the next emission is a new attempt."""
     if _fixups_used(ctx):
         ctx.set_fact("self_check_fixup_count", 0)
+    ctx.set_fact("_inline_sc_seen", "")
 
 
 
@@ -2949,12 +2950,18 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
                        command: str) -> Any:
     """Send what the self-check found back, or let the attempt go on to the reviews.
 
-    The attempt's own failures and a failure that named no test go back to emit as a
-    fix-up, which spends no attempt and runs no review, at most ``self_check_fixups``
-    times an attempt and that many times ``check_attempts`` a run. Past the bound,
-    failures are the early stop, which spends the attempt. Anything else -- a pass,
-    failures the base has too, or a result that says nothing (a timeout, a runner it
-    cannot target, nothing collected) -- goes on to the reviews and the whole check.
+    Package mode: the self-check is the builder's exit condition.  A failure goes back
+    to emit directly (``fixup``), in the builder's resumed session, without spending a
+    fix-up or an attempt.  The only stop is no progress: the same finding on the same
+    commit twice in a row, which falls through to the budget-counted path.
+
+    Design mode (tests): the attempt's own failures and a failure that named no test go
+    back to emit as a fix-up, which spends no attempt and runs no review, at most
+    ``self_check_fixups`` times an attempt and that many times ``check_attempts`` a run.
+    Past the bound, failures are the early stop, which spends the attempt. Anything
+    else -- a pass, failures the base has too, or a result that says nothing (a timeout,
+    a runner it cannot target, nothing collected) -- goes on to the reviews and the
+    whole check.
     """
     from dataclasses import replace
 
@@ -2967,9 +2974,16 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
     entry = {**entry, "failing_ids": failing, "inherited_filtered": inherited, "base": base,
              **({"unparsed": unparsed} if unparsed else {}),
              **({"not_built": _not_built_lines(not_built)} if not_built else {})}
+    is_structure = entry.get("stage") == "structure"
     if failing or unparsed or not_built:
-        if used < allowed and run_used < run_cap:
-            return _self_check_fixup(ctx, prepass, entry, used + 1, allowed, run_used + 1, base,
+        if _package(ctx) and (failing or unparsed):
+            no_progress = _inline_no_progress(ctx, entry)
+            if not no_progress:
+                return _inline_self_check_fixup(ctx, prepass, entry, base=base,
+                                                not_built=not_built, unparsed=unparsed)
+        if (used < allowed or is_structure) and run_used < run_cap:
+            number = used if is_structure else used + 1
+            return _self_check_fixup(ctx, prepass, entry, number, allowed, run_used + 1, base,
                                      not_built=not_built, unparsed=unparsed)
         why = (f"{used} of {allowed} fix-ups used on this attempt" if used >= allowed
                else f"{run_used} of {run_cap} fix-ups used on this run")
@@ -3104,6 +3118,74 @@ def _record_self_check(ctx: Any, entry: dict[str, Any]) -> None:
           + (f"; {len(entry['failing_ids'])} failing" if entry["failing_ids"] else "")
           + (f"; {len(entry['not_built'])} ask(s) not built" if entry.get("not_built") else ""),
           file=sys.stderr)
+
+
+_INLINE_SC_CAP = 8
+
+
+def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
+    """Whether the inline self-check loop has stalled: a finding whose stable key
+    (stage + failing test ids) was already seen in any earlier inline round of this
+    attempt, or the safety-net cap has been reached."""
+    stage = entry.get("stage", "")
+    key = json.dumps({"stage": stage,
+                       "failing": sorted(entry.get("failing_ids", []))},
+                      sort_keys=True)
+    seen_raw = str(ctx.facts.get("_inline_sc_seen") or "")
+    seen: list[str] = json.loads(seen_raw) if seen_raw else []
+    if key in seen or len(seen) >= _INLINE_SC_CAP:
+        ctx.set_fact("_inline_sc_seen", "")
+        return True
+    seen.append(key)
+    ctx.set_fact("_inline_sc_seen", json.dumps(seen))
+    return False
+
+
+def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: str,
+                              not_built: list[dict[str, Any]] = (), unparsed: str = "") -> Verdict:
+    """The package self-check's exit-condition loop: send the finding back to emit directly,
+    without consuming a fix-up or an attempt.  The builder's session is resumed, and
+    ``prepare_check`` returns ``fixup``, which the graph sends straight to emit."""
+    found: list[str] = []
+    if prepass.failing_ids:
+        found.append(f"{len(prepass.failing_ids)} test(s) this change can break fail on this "
+                     "attempt")
+    if unparsed:
+        found.append(unparsed)
+    if not_built:
+        found.append(f"the early asks judge found {len(not_built)} ask(s) or correction(s) "
+                     "not built")
+    lead = (f"self-check: {'; '.join(found)}. Fix and emit again; "
+            "the check runs before the stop completes.")
+    parts = [lead]
+    if prepass.failing_ids:
+        parts += ["", *(f"- {test_id}" for test_id in prepass.failing_ids)]
+    if prepass.digest_text:
+        parts += ["", prepass.digest_text]
+    if not_built:
+        parts += ["", "Asks and corrections not built:", *_not_built_lines(not_built)]
+    block = _brief_and_corrections_block(ctx)
+    if block:
+        parts += ["", block]
+    left_lines = _design_constraints(ctx)
+    if left_lines:
+        parts += ["", *left_lines]
+    if entry["inherited_filtered"]:
+        parts += ["", "These fail on the base too, so they are not this change's: "
+                  + ", ".join(entry["inherited_filtered"])]
+    if base.startswith("unavailable"):
+        parts += ["", f"The base comparison was {base}."]
+    detail = "\n".join(parts)
+    ctx.write_text("check.txt", detail + "\n")
+    ctx.set_fact("validation", detail)
+    found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
+    if prepass.digest_text:
+        found_lines += ["", prepass.digest_text]
+    if not_built:
+        found_lines += ["", "Asks and corrections not built:", *_not_built_lines(not_built)]
+    _set_facts(ctx, fix_tier.self_check_facts(found_lines))
+    _record_self_check(ctx, {**entry, "outcome": "fixup_inline"})
+    return Verdict("fixup", detail)
 
 
 def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int, allowed: int,

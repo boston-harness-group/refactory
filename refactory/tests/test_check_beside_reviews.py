@@ -38,6 +38,7 @@ def test_the_check_is_a_branch_of_the_review_fork():
     edges = _edges(graph)
     assert ("materialise", "prepare_check", None) in edges
     assert ("prepare_check", "pick_corrections", "reloop") in edges
+    assert ("prepare_check", "emit", "fixup") in edges
     assert ("prepare_check", "fork_qa", "proceed") in edges
     assert "check" in graph.nodes["fork_qa"].targets
     assert "check" in graph.nodes["join_qa"].sources

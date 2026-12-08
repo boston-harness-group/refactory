@@ -4,10 +4,10 @@ A thin wrapper: the script import probe (`probe_script_imports`, shared with
 ``design_ops._script_import_probe``), then the mode's check:
 
 - **Package mode:** structural check (``refactory-package-check``), then the full
-  package check (`package_check.check`) restricted to one sample
-  (``smoke_items=1``): smoke, empty-input run, adversarial cases, input probe —
-  the same code path as the post-stop self-check.  A failure exits non-zero with
-  the same fix-up message the post-stop check would produce (``stage_says``).
+  package check (`package_check.check`) with the default samples: smoke,
+  empty-input run, adversarial cases, input probe — the same code path and
+  the same sample count as the post-stop self-check.  A failure exits non-zero
+  with the same fix-up message the post-stop check would produce (``stage_says``).
 
 - **Design mode:** ``refactory-targeted-tests`` (test selection, run with proper
   output showing test names and assertions, exit 2 when untargetable).
@@ -167,13 +167,13 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
 
 
 def _run_sample(context: dict[str, Any]) -> int:
-    """The full package check restricted to one sample: ``package_check.check``
-    with ``smoke_items=1``.
+    """The full package check: ``package_check.check`` with the default samples.
 
     Runs exactly the same code path as the post-stop self-check: structure,
-    smoke on one sample, empty-input run, adversarial cases, input probe.
-    Reports failures with ``stage_says`` — the same message the fix-up would
-    carry — so a builder who sees PASSED here will not be sent back after stop.
+    smoke on all samples, empty-input run, adversarial cases, input probe,
+    including the reach scan.  Reports failures with ``stage_says`` — the same
+    message the fix-up would carry — so a builder who sees PASSED here will not
+    be sent back after stop.
     """
     import os
     import shutil
@@ -201,7 +201,7 @@ def _run_sample(context: dict[str, Any]) -> int:
         return 2
 
     started = time.monotonic()
-    print(f"{COMMAND}: running the full package check on one sample "
+    print(f"{COMMAND}: running the full package check "
           f"(timeout {timeout_s}s)...", flush=True)
 
     try:
@@ -217,7 +217,7 @@ def _run_sample(context: dict[str, Any]) -> int:
         ctx = RunContext(
             check_dir,
             facts={"name": name, "artifact": str(clone)},
-            knobs={"smoke_items": 1, "smoke_timeout_s": timeout_s},
+            knobs={"smoke_timeout_s": timeout_s},
             enforce_writes=False,
         )
         attempt = uuid.uuid4().hex
@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then the mode's check.
 
     Package mode: structural check (``refactory-package-check``), then the full
-    package check (``package_check.check``) restricted to one sample: structure,
+    package check (``package_check.check``) with the default samples: structure,
     smoke, empty-input, adversarial cases, input probe.  A failure exits
     non-zero with the same fix-up message the post-stop check would produce.
 
@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog=COMMAND, description="Run the import probe, the structural check "
-        "and the full package check on one sample (package mode), or the "
+        "and the full package check (package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

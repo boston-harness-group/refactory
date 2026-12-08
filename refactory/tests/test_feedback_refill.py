@@ -56,13 +56,36 @@ def test_refill_from_initial(tmp_path):
 
 
 def test_refill_refuses_when_nothing_exists(tmp_path):
-    """When no gate file or initial record exists, refill refuses."""
+    """When no gate file or initial record exists, refill refuses for platform-managed keys."""
     from refactory_dsh.feedback_refill import refill
 
     workdir = _make_workdir(tmp_path)
     values = {"name": "test"}
     with pytest.raises(ValueError, match="unfilled"):
         refill(workdir, ["validation"], values)
+
+
+def test_refill_skips_unknown_keys(tmp_path):
+    """Keys the platform does not manage (no gate file mapping) are skipped, not refused."""
+    from refactory_dsh.feedback_refill import refill
+
+    workdir = _make_workdir(tmp_path)
+    values = {"name": "test"}
+    updated, refilled = refill(workdir, ["brief"], values)
+    assert "brief" not in updated
+    assert refilled == []
+
+
+def test_refill_skips_unknown_but_refuses_known(tmp_path):
+    """An unknown key is skipped even when a platform-managed key would refuse."""
+    from refactory_dsh.feedback_refill import refill
+
+    workdir = _make_workdir(tmp_path)
+    values = {"name": "test"}
+    updated, refilled = refill(workdir, ["brief", "custom_key"], values)
+    assert refilled == []
+    with pytest.raises(ValueError, match="unfilled"):
+        refill(workdir, ["brief", "validation"], values)
 
 
 def test_refill_skips_filled_keys(tmp_path):

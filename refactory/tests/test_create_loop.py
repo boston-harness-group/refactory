@@ -85,7 +85,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The builder worked in a clone of the run's own scratch repository.
     builder_index = model.prompts.index(_builder_prompts(model)[0])
     assert model.cwds[builder_index] is not None
-    assert "refactory-package-check" in _builder_prompts(model)[0]
+    assert "refactory-self-check" in _builder_prompts(model)[0]
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
     assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
@@ -544,7 +544,7 @@ def test_a_mode_that_fails_on_the_sample_is_fixed_before_any_review(tmp_path, pr
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
-    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "smoke"), ("pass", "pass")]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup_inline", "smoke"), ("pass", "pass")]
     # No send-back spent an attempt: the check beside the reviews passed the first one it
     # saw, and the package is installed.
     from refactory_dsh.run import _read_facts
@@ -587,7 +587,7 @@ def test_each_builder_is_told_when_its_adversarial_cases_run(name):
     mode_class = {"create": CreateMode, "edit": EditMode}[name]
     emit = mode_class().build().nodes["emit"].prompt_template
     assert PACKAGE_SELF_CHECK in emit
-    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in emit
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before the stop completes" in emit
 
 
 def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path, project):
@@ -610,14 +610,14 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 
     builds = _builder_prompts(model)
     assert len(builds) == 2
-    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before any review" in builds[0]
+    assert "on its adversarial cases and with its input scripts swapped for a probe, all at once, before the stop completes" in builds[0]
     told = _told(builds[1])
     assert "the case 'a folder with no plate CSV', declared to fail" in told
     reviews = [i for i, p in enumerate(model.prompts) if "check two things" in p]
     assert len(reviews) == 1 and reviews[0] > model.prompts.index(builds[1])
     run = tmp_path / "run"
     records = [json.loads(line) for line in (run / "self-check-record.jsonl").read_text().splitlines()]
-    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup", "adversarial"),
+    assert [(r["outcome"], r.get("stage")) for r in records] == [("fixup_inline", "adversarial"),
                                                                  ("pass", "pass")]
     from refactory_dsh.run import _read_facts
     assert int(_read_facts(run).get("combined_sendback_count") or 0) == 0

@@ -724,7 +724,7 @@ def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
         return
     try:
         shutil.copytree(cwd, str(baseline),
-                        ignore=shutil.ignore_patterns("__pycache__"))
+                        ignore=shutil.ignore_patterns("__pycache__", ".git"))
     except OSError:
         pass
 

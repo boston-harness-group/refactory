@@ -7,8 +7,9 @@ and advisories on it): the same nodes and ops, with a package's
 acceptance check (`acceptance` `package`, `package_check`) in place of design's test
 command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
-nothing), so every attempt is a commit. The builder runs the structural package check
-(`refactory-package-check`) before it stops; the run's self-check is then the whole
+nothing), so every attempt is a commit. The builder runs `refactory-self-check` before
+it stops (the full package check on one sample: structure, smoke, empty input and
+adversarial cases); the run's self-check is then the whole
 package check on a view of the attempt's commit, before any review: the structure, then
 the smoke on the brief's samples, the empty-input run and the package's adversarial cases
 at once, waiting for the slowest. Nothing is registered while the run works, and a mode
@@ -27,7 +28,7 @@ requires successful validation and current review.
 ```mermaid
 flowchart TD
   A[Brief, research, strategy, approved design.md] --> P[pick_corrections]
-  P --> B[Builder in its workspace, refactory-package-check]
+  P --> B[Builder in its workspace, refactory-self-check]
   B --> C[Materialise: the attempt's commit]
   C --> S{Self-check: structure, then smoke, empty input and cases at once}
   S -->|fails, a fix-up| P

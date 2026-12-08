@@ -184,7 +184,7 @@ def test_a_rewritten_failing_case_is_refused_on_each_runtime(lock_worlds, runtim
     records = [json.loads(line) for line in
                (world.run / "self-check-record.jsonl").read_text().splitlines()]
     assert [(r["outcome"], r.get("stage")) for r in records] == [
-        ("fixup", "adversarial"), ("fixup", "structure"), ("pass", "pass")]
+        ("fixup_inline", "adversarial"), ("fixup_inline", "structure"), ("pass", "pass")]
     third = [call for call in world.calls() if call["node"] == "emit"][2]["prompt"]
     assert f"the case {_CASE['name']!r} was changed, but {adversarial.LOCKED}" in third
     assert json.loads((world.run / adversarial.LOCKS).read_text()).keys() == {_CASE["name"]}

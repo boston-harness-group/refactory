@@ -222,7 +222,7 @@ FIX_PROMPT = (
 HOW_TO_CHECK = {
     "tests": (TEST_SCOPE
               + "{% if builder_tests %}{{builder_tests}}{% endif %}\n"),
-    "package": ("Before you stop, run `refactory-package-check` in your workspace and fix "
+    "package": ("Before you stop, run `refactory-self-check` in your workspace and fix "
                 "what it reports.\n"),
 }
 

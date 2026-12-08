@@ -386,7 +386,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     const s = new Spine(graph)
     advance(s, 'prepare_check', 'proceed')
     expect(spineEdges(graph, 'prepare_check')).toEqual(
-      [['fork_qa', 'proceed'], ['pick_corrections', 'reloop'], ['report', 'draft']])
+      [['emit', 'fixup'], ['fork_qa', 'proceed'], ['pick_corrections', 'reloop'], ['report', 'draft']])
     s.verdict('prepare_check', 'draft', 'emissions refused 3 consecutive times')
     expect(ids(s)).toEqual(['report'])
   })
@@ -407,7 +407,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
       expect(spineEdges(graph, gate)).toContainEqual(['pick_corrections', 'reloop'])
     }
     expect(graph.edges.filter(e => e.target === 'emit').map(e => [e.source, e.condition ?? '']).sort())
-      .toEqual([['apply_corrections', ''], ['pick_corrections', 'skip']])
+      .toEqual([['apply_corrections', ''], ['pick_corrections', 'skip'], ['prepare_check', 'fixup']])
     const s = new Spine(graph)
     advance(s, 'fork_qa', 'proceed')
     s.complete('fork_qa')

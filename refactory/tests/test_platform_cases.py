@@ -404,13 +404,15 @@ def test_a_crash_counted_as_caught_is_advice_and_outcomes_passes(tmp_path, monke
     assert ctx.read_json(platform_cases.RECEIPT)["status"] == "pass"
 
 
-def test_the_self_check_never_runs_them(tmp_path, monkeypatch):
+def test_the_self_check_runs_platform_cases(tmp_path, monkeypatch):
+    """The self-check runs platform cases (advice=True), so their findings are
+    self-check fix-ups, not review-round send-backs."""
     sample = _folder(tmp_path / "person-repo", BUGGY)
     ctx = _run(tmp_path, monkeypatch, tool_files(NAIVE_DETECTOR, case_repo=FIXED), sample,
                declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
     assert package_check.check(ctx, attempt="a1.self").ok
-    assert not ctx.exists(platform_cases.RECEIPT)
+    assert ctx.exists(platform_cases.RECEIPT)
 
 
 def test_a_detector_that_counts_an_unrelated_failure_is_flagged(tmp_path, monkeypatch):
@@ -508,9 +510,10 @@ def test_a_suite_reporter_declares_the_crash_case_does_not_fit(tmp_path, monkeyp
 
 def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, monkeypatch):
     """The holds group has an input-guard window of its own: a write the mode makes into
-    the person's folder there is a fix-up, as anywhere else (never advice). The check
-    beside the reviews stands on the self-check's smoke, and the package declares the
-    other families do not fit, so only that window sees it."""
+    the person's folder there is a fix-up, as anywhere else (never advice). The
+    self-check now runs platform cases (advice=True), so the write is caught during the
+    self-check; with all stages running at once, the input-guard check at the end blames
+    the first overlapping window in STAGES order."""
     person = _folder(tmp_path / "person-repo", CALLS)
     ctx = _run(tmp_path, monkeypatch,
                tool_files(writes_person_on_holds(person), case_repo=NOTHING, extra={
@@ -518,11 +521,8 @@ def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, mo
                                                            "noisy_baseline": "no tests run"})}),
                person, declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(person)}})
-    assert package_check.check(ctx, attempt="a1.self").ok
-    assert not (person / "touched.txt").exists()
-    result = package_check.check(ctx, attempt="a1")
-    assert result.payload.get("reused_from") == "a1.self" or not result.ok
-    assert not result.ok and result.payload["stage"] == "platform", result.stdout
+    result = package_check.check(ctx, attempt="a1.self")
+    assert not result.ok, result.stdout
     assert "touched.txt" in result.stdout
 
 

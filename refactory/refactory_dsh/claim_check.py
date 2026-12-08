@@ -91,19 +91,45 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
                            knob: str) -> dict[str, Any]:
     """Replace a mutable worktree cwd (and matching command arguments) with the immutable
     input copy or the claim-time snapshot, so the re-run sees the state the claim was
-    recorded on, not the agent's patches."""
+    recorded on, not the agent's patches.
+
+    When both ``input-copies/knob-<k>`` and ``claim-baseline`` exist, the redirect target
+    is a merged scratch directory: the input copy plus any files the mode added before the
+    claim (present in baseline but absent from the input copy).  Files that exist in the
+    input copy are never overwritten by baseline versions."""
+    import shutil
+
     old_cwd = str(invocation.get("cwd") or "")
     input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
     baseline = smoke_workdir / "claim-baseline"
-    new_cwd = (str(input_copy) if input_copy.is_dir()
-               else str(baseline) if baseline.is_dir()
-               else None)
-    if new_cwd is None or new_cwd == old_cwd:
+
+    if input_copy.is_dir() and baseline.is_dir():
+        merged = smoke_workdir / "merged-claim" / f"knob-{knob}"
+        if not merged.is_dir():
+            shutil.copytree(str(input_copy), str(merged))
+            for src in baseline.rglob("*"):
+                if not src.is_file():
+                    continue
+                rel = src.relative_to(baseline)
+                dst = merged / rel
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+        new_cwd = str(merged)
+    elif input_copy.is_dir():
+        new_cwd = str(input_copy)
+    elif baseline.is_dir():
+        new_cwd = str(baseline)
+    else:
+        return invocation
+
+    if new_cwd == old_cwd:
         return invocation
     invocation = {**invocation, "cwd": new_cwd}
-    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(invocation.get("cmd"), list):
+    cmd = invocation.get("cmd")
+    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(cmd, list):
         invocation["cmd"] = [arg.replace(old_cwd, new_cwd) if old_cwd in arg else arg
-                             for arg in invocation["cmd"]]
+                             for arg in cmd]
     return invocation
 
 

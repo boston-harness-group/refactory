@@ -136,6 +136,8 @@ An agent's shell commands have no network: declare NETWORK = True beside PACKAGE
 agent must install packages or fetch something (outbound only; the host's own services
 stay out of reach). The model calls themselves never need it.
 
+An agent's temporary files go in `$TMPDIR` (`os.environ["TMPDIR"]`), which is inside the run folder; never hard-code `/tmp`.
+
 A package that calls an outside service declares the keys it needs as `SECRETS = ("NAME",)` beside PACKAGE. In the self-check the keys are dummies and the network is off, so a live call raises `outcomes.Unreachable`, which is expected there. The person's first real run is the live check.
 
 A package that needs libraries (numpy, scipy, torch, …) lists them in `requirements.txt`
@@ -3208,6 +3210,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     # into the person's folder in real use.
     copies_before = input_guard.snapshot_copies(copies_dir)
     working_knobs = _smoke_working_copies(knob_overrides, workdir)
+    brief_path = ctx.workdir / "brief.json"
+    if brief_path.is_file() and not (workdir / "brief.json").exists():
+        shutil.copy2(brief_path, workdir / "brief.json")
     smoke_knobs = {**(samples or {}), **working_knobs}
     result = sandbox.smoke(
         identifier, workdir, project=project, model=bool(agent_nodes),

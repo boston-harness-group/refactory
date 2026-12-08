@@ -976,8 +976,12 @@ def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, mo
 def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch):
     """`prepare_check`'s self-check on a package attempt is the whole package check -- the
     structure, the smoke on the brief's samples and the empty-input run -- under its own
-    attempt label: what fails goes back as a fix-up naming the stage, spending no attempt;
-    a pass goes on to the reviews. No test command runs."""
+    attempt label: what fails goes back as an inline fixup (``fixup``) that costs no
+    fix-up budget, spending no attempt; a pass goes on to the reviews.  No test command
+    runs.
+
+    Mutation guard: changing ``fixup`` back to ``reloop`` in _inline_self_check_fixup
+    makes this fail — the graph's ``fixup`` edge would not be followed."""
     from refactory_dsh import design_ops, failfast
     from refactory_dsh.sandbox import SandboxResult
 
@@ -999,20 +1003,213 @@ def test_the_package_self_check_is_the_whole_package_check(tmp_path, monkeypatch
 
     monkeypatch.setattr(package_check, "check", check)
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
-    assert verdict == "reloop"
-    assert verdict.reason.startswith("self-check fix-up 1 of 2: the mode failed when run on "
-                                     "the brief's samples, before any review ran")
+    assert verdict == "fixup", "package failures use the inline fixup path"
+    assert "the mode failed when run on the brief's samples" in verdict.reason
     assert "is not a git repository" in verdict.reason
-    assert ctx.facts["self_check_fixup_count"] == 1 and "attempts_used" not in ctx.facts
+    assert ctx.facts.get("self_check_fixup_count", 0) == 0, "inline fixup must not consume budget"
+    assert "attempts_used" not in ctx.facts
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
-    assert verdict.reason.startswith("self-check fix-up 2 of 2: the package check found "
-                                     "problems in its structure")
+    assert verdict == "fixup"
+    assert "the package check found problems in its structure" in verdict.reason
     assert design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3") == "proceed"
     assert labels == ["a1.self", "a2.self", "a3.self"]
     entries = design_ops._self_checks(ctx)
     assert [(e["outcome"], e["stage"]) for e in entries] == [
-        ("fixup", "smoke"), ("fixup", "structure"), ("pass", "pass")]
+        ("fixup_inline", "smoke"), ("fixup_inline", "structure"), ("pass", "pass")]
     assert entries[-1]["selection"] == [package_check.COMMAND]
+
+
+def test_structure_fixup_is_exempt_from_per_attempt_budget(tmp_path, monkeypatch):
+    """When smoke and adversarial fixups exhaust the inline no-progress detector,
+    a structure failure still gets a free fixup: structure failures are instant
+    regressions the builder introduced during a prior fixup."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    outcomes = [
+        (False, "dsh run failed (exit 1): ValueError: feedback key 'brief'", "smoke"),
+        (False, "case 'check_crashes_on_import' (100s): the mode finished", "adversarial"),
+        (False, package_check.problems_text(["adversarial_samples.json: case changed"]), "structure"),
+        (True, "the package check passed", "pass"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "inline fixup, no budget spent"
+    assert ctx.facts.get("self_check_fixup_count", 0) == 0
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup"
+    v3 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3")
+    assert v3 == "fixup"
+    v4 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a4")
+    assert v4 == "proceed"
+    entries = design_ops._self_checks(ctx)
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup_inline", "smoke"), ("fixup_inline", "adversarial"),
+        ("fixup_inline", "structure"), ("pass", "pass")]
+
+
+def test_inline_fixup_no_progress_falls_through(tmp_path, monkeypatch):
+    """W15: same finding twice in a row is no progress.  The inline loop falls through
+    to the budget-counted path (reloop).
+
+    Mutation guard: removing _inline_no_progress makes this return ``fixup`` forever."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    outcomes = [
+        (False, "ValueError: /plates is not a git repository", "smoke"),
+        (False, "ValueError: /plates is not a git repository", "smoke"),
+    ]
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = outcomes.pop(0)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first failure is an inline fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop", "same finding twice → no progress → budget path"
+    assert ctx.facts.get("self_check_fixup_count") == 1, "budget path counts"
+    entries = design_ops._self_checks(ctx)
+    assert [(e["outcome"], e["stage"]) for e in entries] == [
+        ("fixup_inline", "smoke"), ("fixup", "smoke")]
+
+
+def test_inline_no_progress_ignores_free_text(tmp_path, monkeypatch):
+    """The no-progress key uses only (stage, failing_ids), not the free text that
+    varies between rounds (temp paths, timings, model wording).
+
+    Mutation guard: keying on unparsed text makes the second round return ``fixup``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    call = iter([
+        (False, "ValueError: /tmp/run-1234/plates is not a git repository", "smoke"),
+        (False, "ValueError: /tmp/run-5678/plates is not a git repository", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop", "same stage, different text → still no progress"
+
+
+def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
+    """A → B → A falls through on the second A because A was already seen.
+
+    Mutation guard: comparing only with the LAST round makes the second A return
+    ``fixup`` instead of falling through."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    call = iter([
+        (False, "fail", "smoke"),
+        (False, "fail", "adversarial"),
+        (False, "fail", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "A: first time"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "B: new finding"
+    v3 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a3")
+    assert v3 == "reloop", "A again: already seen → no progress"
+
+
+def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatch):
+    """The safety-net cap (8) fires when every round produces a genuinely new finding.
+
+    Mutation guard: removing the cap makes this loop forever."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    counter = iter(range(20))
+
+    def check(ctx, *, attempt=""):
+        n = next(counter)
+        return SandboxResult(ok=False, returncode=1, stdout=f"fail-{n}",
+                             payload={"stage": f"stage_{n}"})
+
+    monkeypatch.setattr(package_check, "check", check)
+    verdicts = []
+    for i in range(10):
+        v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", f"c{i}")
+        verdicts.append(v)
+        if v != "fixup":
+            break
+    assert verdicts[-1] == "reloop", "backstop must fire"
+    assert len(verdicts) == design_ops._INLINE_SC_CAP + 1, \
+        f"expected {design_ops._INLINE_SC_CAP} fixups then fallthrough"
+
+
+def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatch):
+    """W15 (c): a passing inline self-check returns ``proceed`` immediately, consumes no
+    fix-up budget, and records the pass so that the check beside the reviews can reuse the
+    receipt (``_keep_pass`` / ``_reusable``, covered by the integration tests).
+
+    Mutation guard: changing the inline fixup to run on ``result.ok`` instead of on
+    failure makes this consume a fixup and return ``fixup``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+
+    calls: list[str] = []
+
+    def check(ctx, *, attempt=""):
+        calls.append(attempt)
+        return SandboxResult(ok=True, returncode=0,
+                             stdout="the package check passed",
+                             payload={"stage": "pass"})
+
+    monkeypatch.setattr(package_check, "check", check)
+    ctx.set_fact("_inline_sc_seen", '[{"stage":"smoke","failing":["t1"]}]')
+    v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v == "proceed", "a passing self-check goes straight to the reviews"
+    assert calls == ["a1.self"]
+    assert ctx.facts.get("self_check_fixup_count", 0) == 0, "no fixup budget consumed"
+    assert "attempts_used" not in ctx.facts, "no attempt spent"
+    entries = design_ops._self_checks(ctx)
+    assert len(entries) == 1
+    assert entries[0]["outcome"] == "pass"
+    assert ctx.facts.get("_inline_sc_seen", "") == "", "inline tracker cleared on pass"
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
@@ -1386,7 +1583,7 @@ def test_prepass_failure_records_in_cycle_accounting(tmp_path, monkeypatch):
 
     monkeypatch.setattr(package_check, "check", check)
     verdict = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
-    assert verdict == "reloop"
+    assert verdict == "fixup", "package failures take the inline fixup path"
     entries = design_ops._self_checks(ctx)
     assert entries[0]["prepass_failed"] is True
     assert entries[0]["prepass_elapsed_s"] == 2.1
@@ -1882,3 +2079,51 @@ def test_uv_failure_shows_full_tail_not_last_line(tmp_path, project, monkeypatch
         f"expected full uv panic tail in problems, got: {problems}")
     assert "RUST_BACKTRACE=1" in full, "expected last line too"
     assert "thread 'main' panicked" in full, "expected first line of tail"
+
+
+def test_self_check_includes_advice_stages(tmp_path, project, plates, monkeypatch):
+    """D2 W14: the platform's self-check skipped authored/platform stages
+    (advice=False), so a /tmp-reach finding from an authored case was only
+    caught by the check beside reviews, costing two extra review-round
+    send-backs.  The self-check must pass advice=True so those stages run.
+
+    Mutation guard: changing advice=True back to advice=not self_check makes
+    this fail — the self-check would pass advice=False."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    captured = []
+    real = package_check._run_stages
+
+    def spy(*args, **kwargs):
+        captured.append(kwargs.get("advice"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(package_check, "_run_stages", spy)
+    result = package_check.check(ctx, attempt="a0" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert captured == [True], (
+        f"self-check must pass advice=True to _run_stages; got {captured}")
+
+
+def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypatch):
+    """D1 w15b shape: a mode that declares brief.json as a required worker read crashes
+    because create_ops.smoke creates a fresh workdir and never copies brief.json there.
+
+    Mutation: remove the brief.json copy in smoke() → the file is missing from the
+    smoke workdir and the mode's worker check fails."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    ctx.write_json("brief.json", {"claim": "", "samples": {}})
+    smoke_workdirs = []
+    real_smoke = sandbox.smoke
+
+    def spy_smoke(identifier, workdir, **kwargs):
+        smoke_workdirs.append(Path(workdir))
+        return real_smoke(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", spy_smoke)
+    package_check.check(ctx, attempt="brief-copy")
+    main_smoke = [wd for wd in smoke_workdirs
+                  if str(wd.parent.parent).endswith("/smoke")
+                  or "/smoke/" in str(wd)]
+    assert main_smoke, "create_ops.smoke should have been called at least once"
+    assert (main_smoke[0] / "brief.json").is_file(), (
+        f"brief.json must be copied to smoke workdir {main_smoke[0]}")
