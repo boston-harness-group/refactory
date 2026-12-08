@@ -74,10 +74,14 @@ Built on `render_mode`'s AST tools (the shared code writer, #847), working on **
 **How a primitive finds its place in hand-written code.** Node ids and knob names are the
 anchors: the primitive locates the `Node(...)` call whose first argument is the string literal
 `id` (or a module constant that resolves to it), and the `declare()` dict entry whose key is
-the knob name. When an anchor cannot be found statically — a node built in a loop, a helper
-function, an id computed at runtime — the primitive **refuses** with a message naming what it
-could not find (`E-code-anchor`), rather than guessing; the proposer or author then edits the
-code directly. All shipped modes must be patchable (a test runs every operator on every mode).
+the knob name. When an anchor is found, the primitive patches it in place. When it is not — a
+node built in a loop, a helper function, an id computed at runtime — the primitive writes an
+imperative statement after the author's construction and before `return graph` (or a
+`declare()` override entry), using Graph/Node's public API. For example,
+`graph.nodes["x"] = graph.nodes["x"].with_field(...)` for a field change, or
+`del graph.nodes["x"]` for a removal. This keeps every edit accepted regardless of how the
+author wrote `build()`. All shipped modes are patchable (a test runs every operator on every
+mode).
 
 ## Settings
 
