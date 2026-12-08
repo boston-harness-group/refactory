@@ -269,6 +269,7 @@ _NODE_FIELDS = frozenset(
         "inputs",
         "renames",
         "sealed_script",
+        "provenance",
     }
 )
 
@@ -575,6 +576,11 @@ class Node:
     #: (`nn.declared_files`). Set by edits that rename a step's files (a copy of code,
     #: ``insert``'s 'takes_over'), never by a proposal.
     renames: dict[str, dict[str, str | None]] | None = None
+    #: Which chain component this node belongs to, and the mode it came from:
+    #: ``{"component": "<local name>", "mode_id": "<package/mode>"}``; None for
+    #: nodes that are not part of a component (chain-level nodes, or plain modes).
+    #: Set by `chain.compile()`, read by the outer loop to route stage-2 edits.
+    provenance: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.tool_policy is not None and self.tool_policy not in TOOL_POLICIES:
@@ -816,6 +822,7 @@ class Node:
             **({"renames": {key: dict(table) for key, table in self.renames.items()}}
                if self.renames else {}),
             **({"sealed_script": True} if self.sealed_script else {}),
+            **({"provenance": dict(self.provenance)} if self.provenance else {}),
         }
 
     @classmethod
@@ -877,6 +884,8 @@ class Node:
             knob_outputs=state.get("knob_outputs"),
             renames=state.get("renames"),
             sealed_script=bool(state.get("sealed_script", False)),
+            provenance=(dict(state["provenance"]) if isinstance(state.get("provenance"), dict)
+                        else state.get("provenance")),
         )
 
     def bound_knob(self, field_name: str) -> str:
