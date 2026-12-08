@@ -946,6 +946,167 @@ class _SameComponentTwiceForkMode(nn.Mode):
         return g
 
 
+# ── Data-node chain helpers ────────────────────────────────────────────────
+
+_DATA_TASK_REF = "test_chain:_ChainDataTask"
+
+
+def _item_op(ctx):
+    """Read the current item and write the id as a file."""
+    item = json.loads(ctx.path("current_item.json").read_text())
+    ctx.write_text("answer.txt", item.get("id", "unknown"))
+    return "done"
+
+
+def _item_stub_agent(ctx):
+    """Stubbed agent: just copies input to output."""
+    ctx.write_text("agent_out.txt", "stub")
+    return "done"
+
+
+from refactory_dsh import task as _task_mod
+
+
+class _ChainDataTask(_task_mod.Task):
+    name = _DATA_TASK_REF
+
+    def instances(self):
+        return [
+            _task_mod.TaskInstance(id="item_a", metadata={"label": "A"}),
+            _task_mod.TaskInstance(id="item_b", metadata={"label": "B"}),
+        ]
+
+    def verify(self, instance, workspace):
+        return _task_mod.VerifyResult(passed=True, score=1.0,
+                                     details=f"ok-{instance.id}")
+
+
+def _register_data_task():
+    pass
+
+
+class _DataComponentMode(nn.Mode):
+    name = "data_comp"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("loop", "data",
+                       subgraph_entry="process", subgraph_exit="process",
+                       task_ref=_DATA_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("process", "op",
+                       call="test_chain:_item_op",
+                       reads=("current_item.json",),
+                       writes=("answer.txt",)))
+        return g
+
+
+def _read_item_scores_op(ctx):
+    """Read item_scores fact through renames and store it."""
+    scores = ctx.facts.get("item_scores", -1)
+    ctx.write_text("result.json", json.dumps(scores, default=str))
+    ctx.set_fact("verified", scores)
+    return "done"
+
+
+class _DataReaderMode(nn.Mode):
+    """A component with an op that reads another component's item_scores via
+    a wire, to verify wiring across data-node components."""
+    name = "data_reader"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("read", "op",
+                       call="test_chain:_read_item_scores_op",
+                       writes=("result.json",), produces=("verified",),
+                       inputs=("item_scores",)))
+        return g
+
+
+class _DataChainMode(nn.Mode):
+    """Two data-node components chained, followed by a reader that wires
+    alpha's item_scores."""
+    name = "data_chain"
+
+    def build(self):
+        _register_data_task()
+        chain = Chain(self)
+        chain.add(Component("alpha", "pkg/data_comp"))
+        chain.add(Component("beta", "pkg/data_comp"))
+        chain.add(Component("reader", "pkg/data_reader",
+                            wire={"item_scores": "alpha.item_scores"}))
+        return chain.compile(component_modes={
+            "alpha": _DataComponentMode(),
+            "beta": _DataComponentMode(),
+            "reader": _DataReaderMode(),
+        })
+
+
+# ── Adversarial isolation helpers ──────────────────────────────────────────
+
+def _bare_read_op(ctx):
+    """Reads a bare 'secret' fact that only another component produces."""
+    leaked = ctx.facts.get("secret", "NOT_FOUND")
+    ctx.write_text("leaked.txt", str(leaked))
+    ctx.set_fact("leaked", str(leaked))
+    return "done"
+
+
+class _ProducerMode(nn.Mode):
+    name = "producer"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("set", "op",
+                       call="test_chain:_counter_op",
+                       writes=("counter.txt",), produces=("secret",)))
+        return g
+
+
+def _producer_op(ctx):
+    ctx.set_fact("secret", 42)
+    ctx.write_text("marker.txt", "produced")
+    return "done"
+
+
+class _ProducerSecretMode(nn.Mode):
+    name = "producer_secret"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("set", "op",
+                       call="test_chain:_producer_op",
+                       writes=("marker.txt",), produces=("secret",)))
+        return g
+
+
+class _SnoopMode(nn.Mode):
+    name = "snoop"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("read", "op",
+                       call="test_chain:_bare_read_op",
+                       writes=("leaked.txt",), produces=("leaked",),
+                       inputs=("secret",)))
+        return g
+
+
+class _AdversarialMode(nn.Mode):
+    """Producer writes a fact, snoop reads the bare name without a wire."""
+    name = "adversarial"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("prod", "pkg/producer_secret"))
+        chain.add(Component("snoop", "pkg/snoop"))
+        return chain.compile(component_modes={
+            "prod": _ProducerSecretMode(),
+            "snoop": _SnoopMode(),
+        })
+
+
 RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
 
 
@@ -1075,7 +1236,122 @@ class TestFactIsolation:
         assert list(ctx.facts.keys()) == ["comp__metric"]
 
 
-# ── 15. Graph state round-trip ────────────────────────────────────────────
+# ── 15. Data-node components in a chain ────────────────────────────────────
+
+class TestDataNodeChain:
+
+    def test_data_node_chain_walker(self, tmp_path):
+        """Two data-node components chained, each produces its own namespaced
+        item_scores on the walker. A reader wires alpha's scores."""
+        mode = _DataChainMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert "alpha__item_scores" in result.facts
+        assert "beta__item_scores" in result.facts
+        assert len(result.facts["alpha__item_scores"]) == 2
+        assert len(result.facts["beta__item_scores"]) == 2
+        assert "item_scores" not in result.facts
+        assert result.facts["reader__verified"] == result.facts["alpha__item_scores"]
+
+    @needs_spine
+    def test_data_node_chain_spine(self, tmp_path):
+        """Same data-node chain on the TS spine."""
+        mode = _DataChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert "alpha__item_scores" in facts
+        assert "beta__item_scores" in facts
+        assert len(facts["alpha__item_scores"]) == 2
+        assert len(facts["beta__item_scores"]) == 2
+        assert "item_scores" not in facts
+        assert facts["reader__verified"] == facts["alpha__item_scores"]
+
+
+# ── 16. Adversarial isolation ─────────────────────────────────────────────
+
+class TestAdversarialIsolation:
+
+    def test_bare_read_without_wire_blocked_walker(self, tmp_path):
+        """An op in component 'snoop' reads bare name 'secret' that only
+        component 'prod' produces. Without a wire, it must NOT see the value."""
+        mode = _AdversarialMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        assert result.facts.get("snoop__leaked") == "NOT_FOUND"
+        assert result.facts.get("prod__secret") == 42
+
+    @needs_spine
+    def test_bare_read_without_wire_blocked_spine(self, tmp_path):
+        """Same adversarial test on the TS spine."""
+        mode = _AdversarialMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts.get("snoop__leaked") == "NOT_FOUND"
+        assert facts.get("prod__secret") == 42
+
+    def test_gate_bare_read_without_wire_blocked(self, tmp_path):
+        """A gate evaluator reading a bare fact from another component without
+        a wire must not resolve it."""
+        from refactory_dsh.nn.executor.context import RunContext
+        ctx = RunContext(tmp_path, enforce_writes=False,
+                         facts={"other__secret": 42})
+        ctx.fact_renames = {}
+        assert ctx.facts.get("secret") is None
+        assert "secret" not in ctx.facts
+
+    def test_agent_template_bare_read_without_wire_blocked(self, tmp_path):
+        """An agent template {{secret}} must NOT resolve to another component's
+        value when there is no wire.
+        Walker: render() at context.py:415.
+        Spine: worker_node.py:127 (values dict for fill_feedback/render)."""
+        from refactory_dsh.nn.executor.context import RunContext, render
+        ctx = RunContext(tmp_path, enforce_writes=False,
+                         facts={"other__secret": 42})
+        ctx.fact_renames = {}
+        result = render("secret is {{secret}}", ctx)
+        assert result == "secret is {{secret}}"
+
+
+# ── 17. pass_scope renames re-sync ────────────────────────────────────────
+
+class TestPassScopeRenames:
+
+    def test_pass_scope_resyncs_renames(self, tmp_path):
+        """After pass_scope restores self.facts, bare-name reads must still
+        resolve through the current node's renames.
+
+        Exercises the case where fact_renames changes between
+        pass_scope saving facts and restoring them: saved_facts has
+        stale _renames, so the re-sync after the restore is needed.
+        """
+        from refactory_dsh.nn.executor.context import RunContext, _RenamedFactsDict
+        ctx = RunContext(tmp_path, enforce_writes=False,
+                         facts={"comp__metric": 0.9})
+        # Initially no renames — saved_facts will have _renames = {}.
+        assert ctx.facts._renames == {}
+
+        pass_dir = tmp_path / "pass_0"
+        pass_dir.mkdir()
+        with ctx.pass_scope(pass_dir, ("comp__metric",)):
+            ctx.facts["comp__metric"] = 0.95
+            # Renames were set AFTER pass_scope saved facts, so saved_facts
+            # has stale _renames = {}. The re-sync must fix this.
+            ctx.fact_renames = {"metric": "comp__metric"}
+        # Without re-sync, ctx.facts._renames would be {} (from saved_facts),
+        # so the bare read "metric" would not resolve.
+        assert ctx.facts["comp__metric"] == 0.95
+        assert ctx.facts["metric"] == 0.95
+
+
+# ── 18. Graph state round-trip ────────────────────────────────────────────
 
 class TestStateRoundTrip:
 
