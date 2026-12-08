@@ -1554,18 +1554,6 @@ class DshModelClient:
             shield = call.runner
         else:
             shield = None
-            if workdir is not None and self._dsh_home is not None:
-                dsh_local, model_local = run_confine.prepare_dsh_home(
-                    run_dir, dsh_home=self._dsh_home)
-                env = dict(env or {})
-                env["DSH_HOME"] = str(dsh_local)
-                env["REFACTORY_MODEL_DSH_HOME"] = str(model_local)
-                from refactory_dsh.secrets import GRANTED_ENV
-                granted = [n for n in (os.environ.get(GRANTED_ENV, "").split(":")) if n]
-                for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
-                    if name not in granted:
-                        granted.append(name)
-                env[GRANTED_ENV] = ":".join(granted)
         client = copy.copy(self)
         client._run_fence = fence
         client._in_run = in_run
@@ -1675,10 +1663,19 @@ class DshModelClient:
             cwd = getattr(self, "_cwd", None)
             from refactory_dsh.workspace import tool_dsh_home
             from refactory_dsh.workers import session_store
+            tool_home = (tool_dsh_home(cwd) if cwd is not None
+                         and not getattr(self, "_in_run", False) else None)
+            if tool_home is not None:
+                env_dsh = (self._env_overrides or {}).get("DSH_HOME", "")
+                src_profiles = Path(env_dsh) / "profiles" if env_dsh else None
+                dst_profiles = tool_home / "profiles"
+                if src_profiles and src_profiles.is_dir() and not dst_profiles.is_dir():
+                    import shutil
+                    tool_home.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(src_profiles, dst_profiles)
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
-                        tool_home=(tool_dsh_home(cwd) if cwd is not None
-                                   and not getattr(self, "_in_run", False) else None),
+                        tool_home=tool_home,
                         system_prompt=system,
                         tool_policy=getattr(self, '_tool_policy', ''),
                         seal=getattr(self, "_seal", None),

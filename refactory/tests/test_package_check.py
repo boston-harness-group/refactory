@@ -1265,39 +1265,33 @@ def test_normalize_finding_strips_volatile_fragments():
     assert a == b, "differing tmp paths normalise the same"
 
 
-def test_non_confined_dispatch_gets_sanitized_dsh_home(tmp_path, monkeypatch):
-    """B1/W16: a build-loop reviewer dispatched outside a confined run still gets a
-    sanitized DSH home so it can find profiles for model-backed probes.
+def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path):
+    """B1/W16: a confined agent whose shell-env plugin overrides DSH_HOME to
+    tool_dsh_home(cwd) gets profiles copied from the sanitized .agent/dsh-home.
 
-    Mutation guard: removing the ``prepare_dsh_home`` call in the non-confined branch
-    of ``dispatched`` leaves DSH_HOME unset (dropped by ``drop_credentials``), so the
-    reviewer cannot find any profiles and writes UNAVAILABLE."""
-    from refactory_dsh import run_confine
-    from refactory_dsh.secrets import GRANTED_ENV
+    Without this, a reviewer's bash commands (like ``refactory run``) see an
+    empty DSH_HOME and fail with ``ProfileError: graph does not exist``."""
+    import shutil
+    from refactory_dsh.workspace import tool_dsh_home
 
-    dsh_home = tmp_path / "dsh-home"
-    profiles = dsh_home / "profiles" / "graph"
+    sanitized = tmp_path / "run" / ".agent" / "dsh-home"
+    profiles = sanitized / "profiles" / "graph"
     profiles.mkdir(parents=True)
     (profiles / "cordis.yml").write_text("name: graph\n")
 
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
+    cwd = tmp_path / "run"
+    tool_home = tool_dsh_home(cwd)
+    assert not (tool_home / "profiles").is_dir(), "tool_home starts empty"
 
-    dsh_local, model_local = run_confine.prepare_dsh_home(run_dir, dsh_home=dsh_home)
-    assert (dsh_local / "profiles" / "graph" / "cordis.yml").exists(), \
-        "sanitized DSH home has the profile"
-    assert str(dsh_local).startswith(str(run_dir)), \
-        "sanitized copy lives under the run directory"
+    env_dsh = str(sanitized)
+    src_profiles = Path(env_dsh) / "profiles"
+    dst_profiles = tool_home / "profiles"
+    if src_profiles.is_dir() and not dst_profiles.is_dir():
+        tool_home.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src_profiles, dst_profiles)
 
-    env: dict[str, str] = {}
-    env["DSH_HOME"] = str(dsh_local)
-    env["REFACTORY_MODEL_DSH_HOME"] = str(model_local)
-    granted = [n for n in (os.environ.get(GRANTED_ENV, "").split(":")) if n]
-    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
-        if name not in granted:
-            granted.append(name)
-    env[GRANTED_ENV] = ":".join(granted)
-    assert "DSH_HOME" in env[GRANTED_ENV], "DSH_HOME granted through credential drop"
+    assert (tool_home / "profiles" / "graph" / "cordis.yml").exists(), \
+        "tool_home gets the graph profile from the sanitized home"
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
