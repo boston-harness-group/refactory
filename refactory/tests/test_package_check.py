@@ -1294,6 +1294,33 @@ def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path):
         "tool_home gets the graph profile from the sanitized home"
 
 
+def test_non_confined_dispatch_keeps_original_dsh_home(tmp_path, monkeypatch):
+    """A dispatch outside any confinement keeps the caller's DSH_HOME unchanged.
+
+    Mutation guard: adding a ``prepare_dsh_home`` call in the non-confined branch
+    of ``dispatched`` would swap DSH_HOME to a sanitized copy, breaking
+    ``test_dsh_session_store.py:59`` which asserts the person's home is kept."""
+    from refactory_dsh.model import DshModelClient
+
+    home = tmp_path / "home"
+    (home / "profiles" / "graph").mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    seen = {}
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        seen["env"] = self._environment()
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+    client = DshModelClient(provider="p", model="m", dsh_home=home)
+    client.complete("task", workdir=run_dir)
+    assert seen["env"]["DSH_HOME"] == str(home.resolve()), \
+        "non-confined dispatch keeps the caller's DSH_HOME"
+
+
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
     from refactory_dsh import check_probe, delivery, design_ops, finish, repo_change
 
