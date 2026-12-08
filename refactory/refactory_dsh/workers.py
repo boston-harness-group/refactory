@@ -5,6 +5,7 @@ Refactory. Capabilities describe this adapter, not everything a product can do.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -566,6 +567,41 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
     return []
 
 
+def model_selection_rows(route: dict[str, Any]) -> list[dict[str, Any]]:
+    """Select the route's model for one headless invocation of a dsh-backend worker.
+
+    The headless profile reads its model from ``agent-default-model``'s config. A
+    ``--patch`` layer composes after every profile and home layer, and a row's
+    ``config`` replaces the earlier one whole (an inherited ``reasoningEffort``
+    included), so the route's provider and model are the selection for this process
+    only. Nothing is written back to the profile, so one run against another model
+    cannot change what the next one uses, and concurrent workers stay independent.
+    """
+    if route.get('worker_backend', 'dsh') != 'dsh' or not (route.get('provider') and route.get('model')):
+        return []
+    return [{'id': 'agent-default-model',
+             'config': {'provider': route['provider'], 'model': route['model']}}]
+
+
+def write_model_patch(directory: Path, route: dict[str, Any]) -> Path | None:
+    """A patch holding only `model_selection_rows`, for a call with no worker patch.
+
+    Named by its content, so concurrent calls on one route share one file, and written
+    by replace, so no reader sees it half-written. None when the route selects nothing.
+    """
+    rows = model_selection_rows(route)
+    if not rows:
+        return None
+    text = json.dumps(rows, indent=2) + '\n'
+    path = directory / f"model-{hashlib.sha256(text.encode()).hexdigest()[:16]}.patch.yml"
+    if not path.exists():
+        directory.mkdir(parents=True, exist_ok=True)
+        staging = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
+        staging.write_text(text)
+        os.replace(staging, path)
+    return path
+
+
 def session_store_choice(value: str | None = None) -> str:
     """``run`` or ``shared``: an explicit value, else `SESSIONS_ENV`, else ``run``."""
     choice = (value or os.environ.get(SESSIONS_ENV) or 'run').strip()
@@ -782,6 +818,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
             route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
         rows.append({'id': 'agent-instructions', 'disabled': True})
     rows.extend(provider_rows(route, provider_config))
+    rows.extend(model_selection_rows(route))
     inner_backend = route['worker_backend']
     if inner_backend == 'openshell':
         inner_backend = 'dsh'
