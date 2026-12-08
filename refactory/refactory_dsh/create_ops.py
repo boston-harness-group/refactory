@@ -74,7 +74,22 @@ API_FILE = "api.md"
 REFERENCE_FILE = "reference.md"
 SURVEY_FILE = "survey.md"
 
-API = """\
+def _concurrency_paragraph() -> str:
+    from refactory_dsh.nn.graph import MAX_PARALLELISM
+    from refactory_dsh.nn.fork import MAX_WORKERS
+
+    return (
+        "Graph concurrency: a fork's branches run concurrently (up to "
+        f"{MAX_WORKERS} at once). A data node with parallelism > 1 runs its "
+        f"items concurrently (up to {MAX_PARALLELISM}); bind a "
+        "parallelism_knob to control it at run time. An op's own code may use "
+        "threads or multiprocessing (ProcessPoolExecutor works inside the "
+        "sandbox). None of these require any declaration beyond what the node "
+        "already carries."
+    )
+
+
+_API_BODY = """\
 You are writing a package for the refactory mode library. The API is:
 
     from refactory_dsh import nn
@@ -255,6 +270,8 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
+API = _API_BODY + "\n" + _concurrency_paragraph() + "\n"
+
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
 API_FACT = (
@@ -267,8 +284,9 @@ API_FACT = (
     "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
     "libraries in `requirements.txt` (refactory builds and manages the environment); "
     "`repo_change`'s steps for a mode that changes a repository; the generated-package "
-    "namespace; confined execution of model-written code; and the rules the validator "
-    "enforces."
+    "namespace; confined execution of model-written code; graph concurrency (fork "
+    "branches, data-node parallelism, in-op threads and processes); and the rules the "
+    "validator enforces."
 )
 
 
