@@ -336,7 +336,7 @@ for patch in patches:
 env = config.get("env", {{}})
 cwd = pathlib.Path.cwd()
 runner = json.loads(env["REFACTORY_SEAL_RUNNER"])
-files = sorted(r for r in (str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file()) if not r.startswith(".refactory/"))
+files = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
 n = int((re.findall(r"Put (\\d+) in B1\\.", prompt) or ["0"])[0])
 seen = []
 for command in {commands!r}:

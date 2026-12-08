@@ -1662,12 +1662,10 @@ class DshModelClient:
             from refactory_dsh.workers import write_patch
             patch = self._worker_receipt.with_suffix(".patch.yml")
             cwd = getattr(self, "_cwd", None)
-            from refactory_dsh.workspace import prepare_tool_home
+            from refactory_dsh.workspace import tool_dsh_home
             from refactory_dsh.workers import session_store
-            tool_home = prepare_tool_home(
-                cwd, dsh_home=self._dsh_home,
-                env_overrides=getattr(self, "_env_overrides", None),
-                in_run=getattr(self, "_in_run", False))
+            tool_home = (tool_dsh_home(cwd) if cwd is not None
+                         and not getattr(self, "_in_run", False) else None)
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
                         tool_home=tool_home,

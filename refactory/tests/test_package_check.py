@@ -1327,99 +1327,98 @@ def test_normalize_finding_strips_volatile_fragments():
         "different counts produce different keys"
 
 
-def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path, monkeypatch):
-    """B1/W16: _complete copies profiles from env DSH_HOME to tool_home via
-    _copy_dsh_profiles (not bare copytree), so credentials are excluded and
-    symlinks outside allowed roots are not followed.
+def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
+    """On-demand fill: when DSH_HOME differs from REFACTORY_MODEL_DSH_HOME and
+    has no profiles, ensure_tool_profiles copies them (credential-filtered).
 
-    Mutation guards: removing the _copy_dsh_profiles call, or replacing it
-    with bare shutil.copytree, fails this test."""
-    import copy
-    import subprocess
-    from refactory_dsh.model import DshModelClient
-    from refactory_dsh.workspace import tool_dsh_home
+    Mutation guards: removing the _copy_dsh_profiles call, or the DSH_HOME !=
+    REFACTORY_MODEL_DSH_HOME condition, fails this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
 
-    sanitized = tmp_path / "sanitized-dsh-home"
-    profiles = sanitized / "profiles" / "graph"
+    source = tmp_path / "source-home"
+    profiles = source / "profiles" / "refactory"
     profiles.mkdir(parents=True)
-    (profiles / "cordis.yml").write_text("name: graph\n")
+    (profiles / "cordis.patch.yml").write_text("- id: agent-default-model\n")
     (profiles / "credential-token.json").write_text("{}")
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "evil.txt").write_text("should not appear")
     (profiles / "dangling-link").symlink_to(outside / "evil.txt")
 
-    cwd = tmp_path / "workspace"
-    cwd.mkdir()
-    tool_home = tool_dsh_home(cwd)
-    assert not (tool_home / "profiles").is_dir(), "tool_home starts empty"
+    tool_home = tmp_path / "tool-home"
+    assert not tool_home.exists()
 
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text("{}")
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    ensure_tool_profiles()
 
-    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
-        return subprocess.CompletedProcess(cmd, 0, "done", "")
-
-    monkeypatch.setattr(DshModelClient, "_run_completion", run)
-
-    client = DshModelClient(provider="p", model="m", dsh_home=tmp_path / "unused")
-    client._worker_receipt = receipt
-    client._cwd = cwd
-    client._env_overrides = {"DSH_HOME": str(sanitized)}
-    client._in_run = False
-    client._confine = True
-    client._runtime_root = tmp_path / "rt"
-    client._provider_config = {}
-    client._seal = None
-    client._dsh_sessions = None
-    client._run_fence = None
-    client._run_shield = None
-    client._complete("task", system="", workdir=run_dir)
-
-    assert (tool_home / "profiles" / "graph" / "cordis.yml").exists(), \
-        "tool_home gets the graph profile from the sanitized home"
-    assert not (tool_home / "profiles" / "graph" / "credential-token.json").exists(), \
+    assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").exists(), \
+        "profiles are copied on demand"
+    assert not (tool_home / "profiles" / "refactory" / "credential-token.json").exists(), \
         "credential files are excluded by _copy_dsh_profiles"
-    assert not (tool_home / "profiles" / "graph" / "dangling-link").exists(), \
+    assert not (tool_home / "profiles" / "refactory" / "dangling-link").exists(), \
         "symlinks outside allowed roots are not followed"
 
 
-def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
-    """B1/W17: a non-workspace worker dispatched without a DSH_HOME env override
-    (e.g. code_reviewer in an unconfined run, cwd=workdir) still gets profiles in
-    tool_home from self._dsh_home.
+def test_ensure_tool_profiles_noop_when_same_home(tmp_path, monkeypatch):
+    """When DSH_HOME equals REFACTORY_MODEL_DSH_HOME (the dispatching process, or
+    a solver whose env was not overridden), no profiles are copied."""
+    from refactory_dsh.workspace import ensure_tool_profiles
 
-    Mutation guard: restoring the override-only condition (requiring env_dsh to be
-    truthy before copying) makes the test fail."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(home))
+    ensure_tool_profiles()
+    assert not (home / "profiles").exists(), "no copy when homes match"
+
+
+def test_ensure_tool_profiles_idempotent(tmp_path, monkeypatch):
+    """Once profiles exist in DSH_HOME, ensure_tool_profiles is a no-op even if
+    the source has changed."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    source = tmp_path / "source"
+    (source / "profiles" / "refactory").mkdir(parents=True)
+    (source / "profiles" / "refactory" / "cordis.patch.yml").write_text("original\n")
+
+    tool_home = tmp_path / "tool"
+    (tool_home / "profiles" / "refactory").mkdir(parents=True)
+    (tool_home / "profiles" / "refactory" / "cordis.patch.yml").write_text("already-there\n")
+
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    ensure_tool_profiles()
+    assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").read_text() == "already-there\n"
+
+
+def test_solver_folder_has_no_refactory(tmp_path, monkeypatch):
+    """A scratch solver's folder stays empty: dispatch does not create .refactory/,
+    and ensure_tool_profiles does not trigger because DSH_HOME == REFACTORY_MODEL_DSH_HOME
+    in a solver context (the dispatching process's env, before shell-env overrides)."""
     import subprocess
     from refactory_dsh.model import DshModelClient
     from refactory_dsh.workspace import tool_dsh_home
 
     home = tmp_path / "real-dsh-home"
-    profiles = home / "profiles" / "graph"
-    profiles.mkdir(parents=True)
-    (profiles / "cordis.yml").write_text("name: graph\n")
-    (profiles / "credential-token.json").write_text("{}")
+    (home / "profiles" / "refactory").mkdir(parents=True)
+    (home / "profiles" / "refactory" / "cordis.patch.yml").write_text("- id: agent-default-model\n")
 
+    cwd = tmp_path / "scratch-solver"
+    cwd.mkdir()
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    tool_home = tool_dsh_home(run_dir)
-
     receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{}")
 
     def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
         return subprocess.CompletedProcess(cmd, 0, "done", "")
-
     monkeypatch.setattr(DshModelClient, "_run_completion", run)
 
     client = DshModelClient(provider="p", model="m", dsh_home=home)
     client._worker_receipt = receipt
-    client._cwd = run_dir.resolve()
+    client._cwd = cwd.resolve()
     client._env_overrides = {}
     client._in_run = False
     client._confine = True
@@ -1431,63 +1430,32 @@ def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
     client._run_shield = None
     client._complete("task", system="", workdir=run_dir)
 
-    assert (tool_home / "profiles" / "graph" / "cordis.yml").exists(), \
-        "tool_home gets profiles from self._dsh_home when no env override"
-    assert not (tool_home / "profiles" / "graph" / "credential-token.json").exists(), \
-        "credential files are excluded"
+    tool_home = tool_dsh_home(cwd)
+    assert not (tool_home / "profiles").is_dir(), \
+        "dispatch alone does not fill tool_home; solver folders stay clean"
 
 
-def test_workspace_worker_tool_home_gets_profiles(tmp_path, monkeypatch):
-    """B2/W17: a workspace worker (builder) whose cwd differs from workdir still
-    gets profiles in tool_home — from self._dsh_home when unconfined, from the
-    sanitized DSH_HOME override when confined.
+def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
+    """model_home() triggers ensure_tool_profiles: a builder-like tool shell
+    whose DSH_HOME differs from REFACTORY_MODEL_DSH_HOME gets profiles filled
+    the first time model_home is called.
 
-    Mutation guard: requiring cwd == workdir or only copying when env_dsh is set
+    Mutation guard: removing the ensure_tool_profiles call from model_home
     leaves tool_home empty and fails this test."""
-    import subprocess
-    from refactory_dsh.model import DshModelClient
-    from refactory_dsh.workspace import tool_dsh_home
+    from refactory_dsh.dsh_profile import model_home
 
-    home = tmp_path / "real-dsh-home"
-    profiles = home / "profiles" / "refactory"
-    profiles.mkdir(parents=True)
-    (profiles / "cordis.patch.yml").write_text("- id: agent-default-model\n")
-    (profiles / "credential-token.json").write_text("{}")
+    source = tmp_path / "source-home"
+    (source / "profiles" / "refactory").mkdir(parents=True)
+    (source / "profiles" / "refactory" / "cordis.patch.yml").write_text(
+        "- id: agent-default-model\n  config:\n    provider: test\n    model: test-m\n")
 
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    workspace_dir = tmp_path / "workspace"
-    workspace_dir.mkdir()
-    tool_home = tool_dsh_home(workspace_dir)
-    assert not (tool_home / "profiles").is_dir()
-
-    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text("{}")
-
-    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
-        return subprocess.CompletedProcess(cmd, 0, "done", "")
-
-    monkeypatch.setattr(DshModelClient, "_run_completion", run)
-
-    client = DshModelClient(provider="p", model="m", dsh_home=home)
-    client._worker_receipt = receipt
-    client._cwd = workspace_dir.resolve()
-    client._env_overrides = {}
-    client._in_run = False
-    client._confine = True
-    client._runtime_root = tmp_path / "rt"
-    client._provider_config = {}
-    client._seal = None
-    client._dsh_sessions = None
-    client._run_fence = None
-    client._run_shield = None
-    client._complete("task", system="", workdir=run_dir)
+    tool_home = tmp_path / "tool-home"
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    model_home()
 
     assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").exists(), \
-        "workspace worker's tool_home gets profiles including model settings"
-    assert not (tool_home / "profiles" / "refactory" / "credential-token.json").exists(), \
-        "credential files are excluded"
+        "model_home triggers on-demand fill in tool shell context"
 
 
 def test_non_confined_dispatch_keeps_original_dsh_home(tmp_path, monkeypatch):

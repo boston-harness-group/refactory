@@ -730,27 +730,28 @@ def tool_dsh_home(cwd: Path) -> Path:
     return Path(cwd) / OWN / "dsh-home"
 
 
-def prepare_tool_home(cwd: "Path | None", *, dsh_home: Path,
-                      env_overrides: "dict[str, str | None] | None" = None,
-                      in_run: bool = False) -> "Path | None":
-    """The tool shell's DSH home, populated with profiles and model settings.
+def ensure_tool_profiles() -> None:
+    """Fill the tool shell's DSH home with profiles on first use.
 
-    Returns None when the worker has no separate workspace (``cwd`` is None)
-    or works inside the run directory (``in_run``).  Otherwise creates a
-    DSH home inside the workspace, copies profiles from the sanitized override
-    (when confined) or the worker's own home, and returns it.
+    A workspace worker's shell has ``DSH_HOME`` pointing to a local, empty
+    directory and ``REFACTORY_MODEL_DSH_HOME`` pointing to the source (the
+    worker's own home or a sanitized copy).  The first refactory command that
+    resolves the model home triggers this, copying profiles (with the credential
+    filter) so the tool shell's DSH process finds them.  Solvers never run a
+    refactory command, so their folders stay empty.
     """
-    if cwd is None or in_run:
-        return None
-    home = tool_dsh_home(cwd)
-    if (home / "profiles").is_dir():
-        return home
-    env_dsh = ((env_overrides or {}).get("DSH_HOME") or "").strip()
-    src = Path(env_dsh) if env_dsh else dsh_home
+    dsh = os.environ.get("DSH_HOME", "").strip()
+    source = os.environ.get("REFACTORY_MODEL_DSH_HOME", "").strip()
+    if not dsh or not source:
+        return
+    dsh_path, source_path = Path(dsh).resolve(), Path(source).resolve()
+    if dsh_path == source_path:
+        return
+    if (dsh_path / "profiles").is_dir():
+        return
     from refactory_dsh.run_confine import _copy_dsh_profiles
-    home.mkdir(parents=True, exist_ok=True)
-    _copy_dsh_profiles(src, home)
-    return home
+    dsh_path.mkdir(parents=True, exist_ok=True)
+    _copy_dsh_profiles(source_path, dsh_path)
 
 
 def cache_environment(home: Path) -> dict[str, str | None]:
