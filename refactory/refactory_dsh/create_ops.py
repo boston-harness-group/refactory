@@ -293,20 +293,25 @@ API = _API_BODY + "\n" + _node_kinds_section() + "\n"
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
-API_FACT = (
-    f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
-    "you plan, design or write code against it. It covers: a package's "
-    "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
-    "`invariants()` (which protect required deliverables score() does not measure) and "
-    "`insertable()`; operations as plain functions of the run context, and what the "
-    "context offers; missing input as an error, never a reason to invent one; parsing an "
-    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
-    "libraries in `requirements.txt` (refactory builds and manages the environment); "
-    "`repo_change`'s steps for a mode that changes a repository; the generated-package "
-    "namespace; confined execution of model-written code; every node kind (op, agent, "
-    "gate, fork, join, data) with their required fields and concurrency limits, Memory "
-    "declarations, and per-node route; and the rules the validator enforces."
-)
+def _api_fact() -> str:
+    from refactory_dsh.nn.graph import NODE_KINDS
+    kinds = ", ".join(NODE_KINDS)
+    return (
+        f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
+        "you plan, design or write code against it. It covers: a package's "
+        "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
+        "`invariants()` (which protect required deliverables score() does not measure) and "
+        "`insertable()`; operations as plain functions of the run context, and what the "
+        "context offers; missing input as an error, never a reason to invent one; parsing an "
+        "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
+        "libraries in `requirements.txt` (refactory builds and manages the environment); "
+        "`repo_change`'s steps for a mode that changes a repository; the generated-package "
+        "namespace; confined execution of model-written code; every node kind ("
+        f"{kinds}) with their required fields and concurrency limits, Memory "
+        "declarations, and per-node route; and the rules the validator enforces."
+    )
+
+API_FACT = _api_fact()
 
 
 def _slug(text: str, *, words: int = 3) -> str:

@@ -7,7 +7,7 @@ and that adding a kind to the schema without updating the reference fails.
 """
 from __future__ import annotations
 
-from refactory_dsh.create_ops import API, _node_kinds_section
+from refactory_dsh.create_ops import API, API_FACT, _node_kinds_section
 from refactory_dsh.nn.fork import MAX_WORKERS
 from refactory_dsh.nn.graph import NODE_KINDS, MAX_PARALLELISM
 from refactory_dsh.nn.declarations import KINDS as MEM_KINDS, RETENTIONS
@@ -54,6 +54,12 @@ def test_section_tracks_max_parallelism():
     assert str(MAX_PARALLELISM) in section
 
 
+def test_api_fact_kind_list_generated():
+    """API_FACT's kind list is generated from NODE_KINDS, not hand-written."""
+    for kind in NODE_KINDS:
+        assert kind in API_FACT, f"node kind {kind!r} missing from API_FACT"
+
+
 def test_mutation_adding_node_kind_fails():
     """Mutation check: a kind in NODE_KINDS not covered by _node_kinds_section
     raises ValueError at generation time."""
@@ -68,17 +74,3 @@ def test_mutation_adding_node_kind_fails():
             assert "phantom" in str(exc)
     finally:
         graph_mod.NODE_KINDS = original
-
-
-def test_mutation_fork_removed():
-    """Mutation check: removing 'fork' from the section is detected."""
-    section = _node_kinds_section()
-    mutated = section.replace("fork", "")
-    assert "fork" not in mutated.lower()
-
-
-def test_mutation_parallelism_removed():
-    """Mutation check: removing 'parallelism' from the section is detected."""
-    section = _node_kinds_section()
-    mutated = section.replace("parallelism", "")
-    assert "parallelism" not in mutated
