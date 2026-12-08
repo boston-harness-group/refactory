@@ -184,7 +184,7 @@
       "blocking": true,
       "role": "solver",
       "model": "",
-      "prompt_template": "{{report_instruction}}\n\nEffect analysis results:\n{{effect_selection}}",
+      "prompt_template": "{{report_instruction}}\n\nResults:\n{{effect_selection}}",
       "tools": [],
       "timeout": null,
       "max_iterations": 1,
