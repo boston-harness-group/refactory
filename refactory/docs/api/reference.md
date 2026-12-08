@@ -1304,6 +1304,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `finish` | `(path: 'Path', state: 'str', *, error: 'str \| None' = None) -> 'dict[str, Any]'` |
 | function | `last_session` | `(workdir: 'Path', node: 'str') -> 'Path \| None'` |
 | function | `lower_workflow` | `(workflow: 'Any', workdir: 'Path', model_context: 'dict[str, Any] \| None', declarations: 'dict[str, Any] \| None' = None) -> 'Any'` |
+| function | `model_selection_rows` | `(route: 'dict[str, Any]') -> 'list[dict[str, Any]]'` |
 | function | `now` | `() -> 'str'` |
 | function | `observer_patch` | `(path: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, session_store: 'Path \| None' = None) -> 'None'` |
 | function | `permission_patch` | `(route: 'dict[str, Any]', *, workspace_root: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
@@ -1316,6 +1317,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_choice` | `(value: 'str \| None' = None) -> 'str'` |
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
+| function | `write_model_patch` | `(directory: 'Path', route: 'dict[str, Any]') -> 'Path \| None'` |
 | function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None) -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
@@ -1331,6 +1333,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`environment`** — Nonsecret resolved context for graph-owned calls.
 - **`last_session`** — The receipt of ``node``'s last completed model session that recorded a session id,
 - **`lower_workflow`** — Resolve explicit node workers before graph dispatch, preserving all edges.
+- **`model_selection_rows`** — Select the route's model for one headless invocation of a dsh-backend worker.
 - **`permission_patch`** — Scope DSH bypass to this runtime, without leaking through child env.
 - **`provider_rows`** — Declare selected provider routes to a runtime that cannot see profiles.
 - **`resolve_route`** — Explicit node overrides role overrides run; runtime supplies empty fields.
@@ -1340,6 +1343,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`session_store`** — The DSH session store of the process a receipt records, or None for the shared one.
 - **`session_store_choice`** — ``run`` or ``shared``: an explicit value, else `SESSIONS_ENV`, else ``run``.
 - **`session_store_rows`** — Point DSH's session log and its storage domains (the projection cache) at ``store``.
+- **`write_model_patch`** — A patch holding only `model_selection_rows`, for a call with no worker patch.
 - **`write_patch`** — Compose installed DSH services, never a parallel agent wire protocol.
 
 
