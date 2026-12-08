@@ -1328,11 +1328,11 @@ def test_normalize_finding_strips_volatile_fragments():
 
 
 def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
-    """On-demand fill: when DSH_HOME differs from REFACTORY_MODEL_DSH_HOME and
+    """On-demand fill: when REFACTORY_TOOL_DSH_HOME_SOURCE is set and DSH_HOME
     has no profiles, ensure_tool_profiles copies them (credential-filtered).
 
-    Mutation guards: removing the _copy_dsh_profiles call, or the DSH_HOME !=
-    REFACTORY_MODEL_DSH_HOME condition, fails this test."""
+    Mutation guards: removing the _copy_dsh_profiles call, or the marker check,
+    fails this test."""
     from refactory_dsh.workspace import ensure_tool_profiles
 
     source = tmp_path / "source-home"
@@ -1349,7 +1349,7 @@ def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
     assert not tool_home.exists()
 
     monkeypatch.setenv("DSH_HOME", str(tool_home))
-    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     ensure_tool_profiles()
 
     assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").exists(), \
@@ -1360,15 +1360,39 @@ def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
         "symlinks outside allowed roots are not followed"
 
 
+def test_ensure_tool_profiles_noop_without_marker(tmp_path, monkeypatch):
+    """A process with DSH_HOME != REFACTORY_MODEL_DSH_HOME but no marker writes
+    nothing.  Separate provisioning and model homes are a supported setup
+    (run_confine.prepare_dsh_home); the fill must not fire there.
+
+    Mutation guard: reverting the marker check to DSH_HOME != REFACTORY_MODEL_DSH_HOME
+    equality (the round-16 logic) would copy profiles and fail this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    provisioning = tmp_path / "provisioning-home"
+    model = tmp_path / "model-home"
+    for d in (provisioning, model):
+        (d / "profiles" / "graph").mkdir(parents=True)
+        (d / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    monkeypatch.setenv("DSH_HOME", str(provisioning))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(model))
+    monkeypatch.delenv("REFACTORY_TOOL_DSH_HOME_SOURCE", raising=False)
+    ensure_tool_profiles()
+    children = list(provisioning.iterdir())
+    assert children == [provisioning / "profiles"], \
+        "no extra files written when marker is absent"
+
+
 def test_ensure_tool_profiles_noop_when_same_home(tmp_path, monkeypatch):
-    """When DSH_HOME equals REFACTORY_MODEL_DSH_HOME (the dispatching process, or
-    a solver whose env was not overridden), no profiles are copied."""
+    """When DSH_HOME equals REFACTORY_TOOL_DSH_HOME_SOURCE (shouldn't happen in
+    practice), no profiles are copied."""
     from refactory_dsh.workspace import ensure_tool_profiles
 
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DSH_HOME", str(home))
-    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(home))
     ensure_tool_profiles()
     assert not (home / "profiles").exists(), "no copy when homes match"
 
@@ -1387,7 +1411,7 @@ def test_ensure_tool_profiles_idempotent(tmp_path, monkeypatch):
     (tool_home / "profiles" / "refactory" / "cordis.patch.yml").write_text("already-there\n")
 
     monkeypatch.setenv("DSH_HOME", str(tool_home))
-    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     ensure_tool_profiles()
     assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").read_text() == "already-there\n"
 
@@ -1437,8 +1461,8 @@ def test_solver_folder_has_no_refactory(tmp_path, monkeypatch):
 
 def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
     """model_home() triggers ensure_tool_profiles: a builder-like tool shell
-    whose DSH_HOME differs from REFACTORY_MODEL_DSH_HOME gets profiles filled
-    the first time model_home is called.
+    with REFACTORY_TOOL_DSH_HOME_SOURCE set gets profiles filled the first
+    time model_home is called.
 
     Mutation guard: removing the ensure_tool_profiles call from model_home
     leaves tool_home empty and fails this test."""
@@ -1451,6 +1475,7 @@ def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
 
     tool_home = tmp_path / "tool-home"
     monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
     model_home()
 

@@ -733,16 +733,16 @@ def tool_dsh_home(cwd: Path) -> Path:
 def ensure_tool_profiles() -> None:
     """Fill the tool shell's DSH home with profiles on first use.
 
-    A workspace worker's shell has ``DSH_HOME`` pointing to a local, empty
-    directory and ``REFACTORY_MODEL_DSH_HOME`` pointing to the source (the
-    worker's own home or a sanitized copy).  The first refactory command that
-    resolves the model home triggers this, copying profiles (with the credential
-    filter) so the tool shell's DSH process finds them.  Solvers never run a
-    refactory command, so their folders stay empty.
+    Triggered only when ``REFACTORY_TOOL_DSH_HOME_SOURCE`` is set — an explicit
+    marker the dispatch path sets only for workspace workers that get a tool
+    home (`model.DshModelClient._complete`).  Processes with separate
+    provisioning and model homes but no marker are left alone.
     """
+    source = os.environ.get("REFACTORY_TOOL_DSH_HOME_SOURCE", "").strip()
+    if not source:
+        return
     dsh = os.environ.get("DSH_HOME", "").strip()
-    source = os.environ.get("REFACTORY_MODEL_DSH_HOME", "").strip()
-    if not dsh or not source:
+    if not dsh:
         return
     dsh_path, source_path = Path(dsh).resolve(), Path(source).resolve()
     if dsh_path == source_path:

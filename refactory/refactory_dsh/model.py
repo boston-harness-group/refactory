@@ -1399,6 +1399,11 @@ class DshModelClient:
                   "REFACTORY_RUNTIME_ROOT": str(self._runtime_root)}
         # Clear inherited values because this client owns the current call.
         result.pop("REFACTORY_SYSTEM_PROMPT", None)
+        source = getattr(self, "_tool_dsh_source", None)
+        if source is not None:
+            result["REFACTORY_TOOL_DSH_HOME_SOURCE"] = source
+        else:
+            result.pop("REFACTORY_TOOL_DSH_HOME_SOURCE", None)
         # Which node's worker this is, so a command the agent runs can say so (the code
         # graph's query log, `code_graph.usage`); cleared when no node is bound.
         if getattr(self, "_node_id", ""):
@@ -1666,6 +1671,7 @@ class DshModelClient:
             from refactory_dsh.workers import session_store
             tool_home = (tool_dsh_home(cwd) if cwd is not None
                          and not getattr(self, "_in_run", False) else None)
+            self._tool_dsh_source = str(self._dsh_home) if tool_home is not None else None
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
                         tool_home=tool_home,
