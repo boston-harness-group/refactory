@@ -901,8 +901,9 @@ class Executor:
             fact_r = runtime_fact_r | set(node.inputs)
             file_r = runtime_file_r | set(node.reads)
         self.read_tracker.record_node(node.id, fact_r, file_r)
-        from ..unread_outputs import persist_reads
-        persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
+        if node.kind != "agent":
+            from ..unread_outputs import persist_reads
+            persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
 
     def _outputs_of(self, step: str) -> tuple[str, ...]:
         """The files and facts ``step`` makes (`items.no_answer`)."""
@@ -1203,7 +1204,7 @@ class Executor:
             # Merge child state back into the parent's context.
             child_facts = payload.get("facts", {})
             for key, value in child_facts.items():
-                if key not in self.ctx.facts or self.ctx.facts[key] != value:
+                if key not in self.ctx.facts or dict.__getitem__(self.ctx.facts, key) != value:
                     self.ctx.facts[key] = value
             self.ctx._produced.update(payload.get("_produced", []))  # noqa: SLF001
             self.ctx.writes_made.extend(payload.get("writes_made", []))
