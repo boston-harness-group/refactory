@@ -450,28 +450,66 @@ def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     )
 
 
-def test_redirect_keeps_cwd_when_script_missing_in_target(tmp_path):
-    """D2 w15a shape: the mode authored a check script (checks/check_defect.py) that
-    exists in the worktree but not in input-copies. Redirecting cwd to input-copies
-    would crash with CannotStart: can't open file.
+def test_redirect_merges_authored_script_from_baseline(tmp_path):
+    """D2 w15a shape: the mode authored checks/check_defect.py into the worktree before
+    the claim.  input-copies has the person's untouched input (with app.py); claim-baseline
+    has both app.py and the authored script.  The redirect must merge baseline-only files
+    into input-copy so the script runs and sees the original unpatched app.py.
 
-    Mutation: remove script-existence guard in _redirect_to_immutable → cwd changes
-    to input-copies where the script does not exist."""
+    Mutation: remove the baseline overlay in _redirect_to_immutable → the authored script
+    is missing from the redirect target → CannotStart."""
     smoke = tmp_path / "smoke" / "d2w15"
     input_copy = smoke / "input-copies" / "knob-defect"
     input_copy.mkdir(parents=True)
+    (input_copy / "app.py").write_text("original = True\n")
+
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+    (baseline / "app.py").write_text("original = True\n")
+    (baseline / "checks").mkdir()
+    (baseline / "checks" / "check_defect.py").write_text("import app\n")
 
     wt = smoke / ".refactory" / "worktrees" / "knob-defect-ab" / "run-cd"
     wt.mkdir(parents=True)
+    (wt / "app.py").write_text("patched = True\n")
     (wt / "checks").mkdir()
-    (wt / "checks" / "check_defect.py").write_text("pass\n")
+    (wt / "checks" / "check_defect.py").write_text("import app\n")
 
     invocation = {"kind": "script",
                   "cmd": ["python", "checks/check_defect.py"],
                   "cwd": str(wt), "holds_when_exit": "nonzero"}
     result = claim_check._redirect_to_immutable(invocation, smoke, "defect")
-    assert result["cwd"] == str(wt), (
-        f"must keep original cwd when script missing in target, got {result['cwd']}"
+    merged = Path(result["cwd"])
+    assert "merged-claim" in str(merged), f"should use merged dir, got {merged}"
+    assert (merged / "checks" / "check_defect.py").is_file(), "authored script must be present"
+    assert (merged / "app.py").read_text() == "original = True\n", (
+        "input-copy's app.py must NOT be overwritten by baseline"
+    )
+
+
+def test_redirect_baseline_does_not_overwrite_input(tmp_path):
+    """A baseline edit to an EXISTING input file must NOT be used — input-copy is truth.
+
+    Mutation: overlay baseline unconditionally (without the exists() guard) →
+    input-copy's file gets overwritten by baseline's version."""
+    smoke = tmp_path / "smoke" / "edit"
+    input_copy = smoke / "input-copies" / "knob-target"
+    input_copy.mkdir(parents=True)
+    (input_copy / "main.py").write_text("original\n")
+
+    baseline = smoke / "claim-baseline"
+    baseline.mkdir(parents=True)
+    (baseline / "main.py").write_text("pre-claim edit\n")
+
+    wt = smoke / ".refactory" / "worktrees" / "knob-target-ab" / "run-cd"
+    wt.mkdir(parents=True)
+
+    invocation = {"kind": "script", "cmd": ["python", "main.py"],
+                  "cwd": str(wt), "holds_when_exit": "zero"}
+    result = claim_check._redirect_to_immutable(invocation, smoke, "target")
+    target = Path(result["cwd"])
+    assert (target / "main.py").read_text() == "original\n", (
+        "input-copy version must win over baseline"
     )
 
 
