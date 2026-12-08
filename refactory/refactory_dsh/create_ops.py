@@ -79,13 +79,10 @@ def _concurrency_paragraph() -> str:
     from refactory_dsh.nn.fork import MAX_WORKERS
 
     return (
-        "Graph concurrency: a fork's branches run concurrently (up to "
-        f"{MAX_WORKERS} at once). A data node with parallelism > 1 runs its "
-        f"items concurrently (up to {MAX_PARALLELISM}); bind a "
-        "parallelism_knob to control it at run time. An op's own code may use "
-        "threads or multiprocessing (ProcessPoolExecutor works inside the "
-        "sandbox). None of these require any declaration beyond what the node "
-        "already carries."
+        "Graph concurrency: fork branches run concurrently (up to "
+        f"{MAX_WORKERS}). A data node with parallelism > 1 runs items "
+        f"concurrently (up to {MAX_PARALLELISM}); bind a parallelism_knob to "
+        "control it. An op may use threads or ProcessPoolExecutor."
     )
 
 

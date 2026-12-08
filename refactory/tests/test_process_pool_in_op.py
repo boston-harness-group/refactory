@@ -1,16 +1,14 @@
-"""ProcessPoolExecutor works inside an op on both runtimes.
+"""ProcessPoolExecutor works with the DEFAULT context on both runtimes.
 
-An op's code runs in a forkserver child (walker) or a run_command subprocess
-(DSH spine). Neither sandbox uses namespace isolation, so spawning grandchild
-processes via ProcessPoolExecutor is allowed. This test proves it by running a
-trivial package op that uses a process pool through the same execute() path a
-real mode run uses, on both runtimes.
+A builder writes ``ProcessPoolExecutor()`` without specifying mp_context.
+The walker's forkserver child resets the default start method to "fork"
+(op_child.py) so that worker processes inherit the child's memory (which
+has workspace packages loaded). This test proves the default context works
+on both runtimes, using a workspace-defined callable (not stdlib).
 """
 from __future__ import annotations
 
 import json
-import shlex
-import sys
 from pathlib import Path
 
 import pytest
@@ -27,19 +25,28 @@ INIT = (
     f"                  modes=(PoolMode,), ops=('refactory_packages.{PKG_NAME}.ops',))\n"
 )
 
-OPS = '''\
+OPS_DEFAULT_CTX = '''\
 from concurrent.futures import ProcessPoolExecutor
 import json
-import math
-import multiprocessing
 
+def _square(x):
+    return x * x
 
 def pool_op(ctx):
-    mp_ctx = multiprocessing.get_context("fork")
-    with ProcessPoolExecutor(max_workers=2, mp_context=mp_ctx) as pool:
-        results = list(pool.map(math.factorial, range(6)))
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_square, range(6)))
     ctx.write_json("result.json", {"values": results})
     return {"computed": json.dumps(results)}
+'''
+
+OPS_REPORT_METHOD = '''\
+import json
+import multiprocessing
+
+def pool_op(ctx):
+    method = multiprocessing.get_start_method()
+    ctx.write_json("result.json", {"method": method})
+    return {"computed": method}
 '''
 
 MODE = f'''\
@@ -67,56 +74,48 @@ class PoolMode(nn.Mode):
         return 1.0 if run.facts.get("computed") else 0.0
 '''
 
+EXPECTED = json.dumps([0, 1, 4, 9, 16, 25])
 
-def _install(project: Path) -> None:
+
+def _install(project: Path, ops: str = OPS_DEFAULT_CTX) -> None:
     root = registry.workspace_root(project) / PKG_NAME
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text(INIT)
-    (root / "ops.py").write_text(OPS)
+    (root / "ops.py").write_text(ops)
     (root / "mode.py").write_text(MODE)
     registry.install_workspace(project)
 
 
-def test_process_pool_works_in_walker_op(tmp_path):
-    """ProcessPoolExecutor inside an op succeeds on the walker runtime."""
+def test_default_process_pool_works_in_walker(tmp_path):
+    """Default ProcessPoolExecutor() with a workspace callable succeeds on walker."""
     _install(tmp_path)
     _package, mode_class = registry.resolve(tmp_path, f"{PKG_NAME}/pool")
     mode = mode_class()
     graph = mode.build()
-    run_dir = tmp_path / "run"
-    result = execute(graph, run_dir, max_steps=20)
+    result = execute(graph, tmp_path / "run", max_steps=20)
     assert result.exit_ok, result.error
-    assert result.facts.get("computed") == json.dumps([1, 1, 2, 6, 24, 120])
+    assert result.facts.get("computed") == EXPECTED
 
 
-def test_process_pool_works_in_sandboxed_smoke(tmp_path):
-    """ProcessPoolExecutor inside an op succeeds through run_sandboxed (smoke path)."""
+def test_default_process_pool_works_in_smoke(tmp_path):
+    """Default ProcessPoolExecutor() with a workspace callable succeeds in smoke."""
     _install(tmp_path)
     result = sandbox.smoke(f"{PKG_NAME}/pool", tmp_path / "smoke", project=tmp_path)
     assert result.ok, f"smoke failed: {result.stderr}"
     assert result.payload.get("score", 0) > 0, f"score was 0; payload: {result.payload}"
 
 
-def test_process_pool_default_context_works_in_smoke(tmp_path):
-    """ProcessPoolExecutor with default context works in run_sandboxed.
+def test_walker_op_child_uses_fork_start_method(tmp_path):
+    """Mutation check: op_child.py sets the default start method to 'fork'.
 
-    The smoke runs in its own subprocess (not a forkserver child), so the default
-    multiprocessing context works: worker functions that use stdlib modules are
-    pickled by reference and resolved against the child's sys.path.
+    If set_start_method('fork') is removed from _op_child_target, the
+    forkserver child would see 'forkserver' as default and the default
+    ProcessPoolExecutor() would fail with workspace-defined callables.
     """
-    root = registry.workspace_root(tmp_path) / PKG_NAME
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "__init__.py").write_text(INIT)
-    (root / "mode.py").write_text(MODE)
-    (root / "ops.py").write_text(
-        "from concurrent.futures import ProcessPoolExecutor\n"
-        "import json, math\n\n"
-        "def pool_op(ctx):\n"
-        "    with ProcessPoolExecutor(max_workers=2) as pool:\n"
-        "        results = list(pool.map(math.factorial, range(6)))\n"
-        "    ctx.write_json('result.json', {'values': results})\n"
-        "    return {'computed': json.dumps(results)}\n"
-    )
-    registry.install_workspace(tmp_path)
-    result = sandbox.smoke(f"{PKG_NAME}/pool", tmp_path / "smoke", project=tmp_path)
-    assert result.ok, f"smoke failed: {result.stderr}"
+    _install(tmp_path, ops=OPS_REPORT_METHOD)
+    _package, mode_class = registry.resolve(tmp_path, f"{PKG_NAME}/pool")
+    mode = mode_class()
+    graph = mode.build()
+    result = execute(graph, tmp_path / "run", max_steps=20)
+    assert result.exit_ok, result.error
+    assert result.facts.get("computed") == "fork"

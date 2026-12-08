@@ -180,6 +180,10 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             pkg = importlib.import_module(pkg_name)
             pkg.__path__ = list(pkg_paths)
         importlib.invalidate_caches()
+        # The forkserver child inherits "forkserver" as its default start method.
+        # Reset to "fork" so ProcessPoolExecutor() workers inherit this child's
+        # memory (which has workspace packages loaded via __path__ above).
+        multiprocessing.set_start_method("fork", force=True)
         # SWEEP-3: Run ops in the run directory, matching the spine (execute.ts:204).
         # Set REFACTORY_PROJECT so project_for_nodes() still resolves to the
         # launcher rather than the run directory after the chdir.

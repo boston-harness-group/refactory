@@ -10,18 +10,13 @@ Reports per-item wall-ms. This is a measurement, not a correctness test.
 from __future__ import annotations
 
 import json
-import math
-import multiprocessing
 import time
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from refactory_dsh import nn, registry, sandbox
 from refactory_dsh.nn.executor import execute
-from refactory_dsh.nn.executor.walker import CURRENT_ITEM
 
 N = 200
 PKG = "overhead_probe"
@@ -39,8 +34,6 @@ INIT = (
 OPS = '''\
 import json
 import math
-import multiprocessing
-import time
 from concurrent.futures import ProcessPoolExecutor
 
 
@@ -62,8 +55,7 @@ def loop_all(ctx):
 def pool_all(ctx):
     """One op that uses ProcessPoolExecutor over all items."""
     items = ctx.read_json("items.json")
-    mp_ctx = multiprocessing.get_context("fork")
-    with ProcessPoolExecutor(max_workers=8, mp_context=mp_ctx) as pool:
+    with ProcessPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(math.factorial, range(len(items))))
     ctx.write_json("result.json", {"n": len(results)})
     return {"computed": str(len(results))}
@@ -187,6 +179,7 @@ def _write_items_json(run_dir: Path) -> None:
 
 # ── Walker runtime benchmarks ───────────────────────────────────────────
 
+@pytest.mark.slow
 def test_data_node_overhead_walker(tmp_path):
     """Time data-node per-item overhead on the walker at parallelism 1 and 8."""
     results = {}
@@ -238,6 +231,7 @@ def test_data_node_overhead_walker(tmp_path):
     _report("walker", results)
 
 
+@pytest.mark.slow
 def test_data_node_overhead_smoke(tmp_path):
     """Time data-node per-item overhead through run_sandboxed (smoke/DSH path)."""
     results = {}
