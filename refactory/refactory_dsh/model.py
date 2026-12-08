@@ -1654,19 +1654,27 @@ class DshModelClient:
             "--patch",
             str(NODE_PATCH),
         ]
-        # The headless profile takes these for one invocation only: nothing is
-        # written back to settings, so one optimized run against another model cannot
-        # change what the next one uses.
+        # The route's model is selected by a patch layer (`workers.model_selection_rows`),
+        # for this invocation only: nothing is written back to settings, so one optimized
+        # run against another model cannot change what the next one uses. A worker's own
+        # patch carries it; a call with no worker patch gets a patch of just that row.
         if self._worker_receipt is not None:
             from refactory_dsh.workers import write_patch
             patch = self._worker_receipt.with_suffix(".patch.yml")
             cwd = getattr(self, "_cwd", None)
             from refactory_dsh.workspace import tool_dsh_home
             from refactory_dsh.workers import session_store
+            tool_home = (tool_dsh_home(cwd) if cwd is not None
+                         and not getattr(self, "_in_run", False) else None)
+            if tool_home is not None:
+                env_dsh = (getattr(self, "_env_overrides", None) or {}).get("DSH_HOME", "")
+                if env_dsh and not (tool_home / "profiles").is_dir():
+                    from refactory_dsh.run_confine import _copy_dsh_profiles
+                    tool_home.mkdir(parents=True, exist_ok=True)
+                    _copy_dsh_profiles(Path(env_dsh), tool_home)
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
-                        tool_home=(tool_dsh_home(cwd) if cwd is not None
-                                   and not getattr(self, "_in_run", False) else None),
+                        tool_home=tool_home,
                         system_prompt=system,
                         tool_policy=getattr(self, '_tool_policy', ''),
                         seal=getattr(self, "_seal", None),
@@ -1676,14 +1684,16 @@ class DshModelClient:
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None))
             cmd += ["--patch", str(patch)]
-        if self._worker_backend == "dsh":
-            if self._provider:
-                cmd += ["--provider", self._provider]
-            if self._model:
-                cmd += ["--model", self._model]
-            if getattr(self, "_resume_session", ""):
-                # Continue the builder's own session (`with_resume`, `_adopt_session`).
-                cmd += ["--session-id", self._resume_session]
+        else:
+            from refactory_dsh.workers import write_model_patch
+            model_patch = write_model_patch(
+                Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
+                self.route())
+            if model_patch is not None:
+                cmd += ["--patch", str(model_patch)]
+        if self._worker_backend == "dsh" and getattr(self, "_resume_session", ""):
+            # Continue the builder's own session (`with_resume`, `_adopt_session`).
+            cmd += ["--session-id", self._resume_session]
         cmd.append("-")
 
         scratch = Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model"

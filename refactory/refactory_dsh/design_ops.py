@@ -3122,15 +3122,34 @@ def _record_self_check(ctx: Any, entry: dict[str, Any]) -> None:
 
 _INLINE_SC_CAP = 8
 
+_NORMALIZE_SC_RE = _re.compile(
+    r"(?:"
+    r"/\.refactory/worktrees/[a-f0-9]+|"
+    r"/tmp/[^\s/]+|"
+    r"\b[a-f0-9]{8,}\b|"
+    r"\([\d.]+s\)"
+    r")"
+)
+
+
+def _normalize_finding(text: str) -> str:
+    return _NORMALIZE_SC_RE.sub("_", text).strip()
+
 
 def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
     """Whether the inline self-check loop has stalled: a finding whose stable key
     (stage + failing test ids) was already seen in any earlier inline round of this
-    attempt, or the safety-net cap has been reached."""
+    attempt, or the safety-net cap has been reached.
+
+    When ``failing_ids`` is empty, the finding text (normalized to strip volatile
+    fragments like durations, hex ids and paths) is included in the key so that
+    genuinely different findings are not collapsed into the same key."""
     stage = entry.get("stage", "")
-    key = json.dumps({"stage": stage,
-                       "failing": sorted(entry.get("failing_ids", []))},
-                      sort_keys=True)
+    failing = sorted(entry.get("failing_ids", []))
+    key_obj: dict[str, Any] = {"stage": stage, "failing": failing}
+    if not failing:
+        key_obj["text"] = _normalize_finding(str(entry.get("unparsed") or ""))
+    key = json.dumps(key_obj, sort_keys=True)
     seen_raw = str(ctx.facts.get("_inline_sc_seen") or "")
     seen: list[str] = json.loads(seen_raw) if seen_raw else []
     if key in seen or len(seen) >= _INLINE_SC_CAP:

@@ -8,7 +8,7 @@ import pytest
 
 from refactory_dsh import workers
 from refactory_dsh.budgets import BudgetExhausted, ResourceLimits, RunBudget
-from refactory_dsh.model import DshModelClient
+from refactory_dsh.model import NODE_PATCH, DshModelClient
 
 
 def test_route_precedence_is_per_node_and_does_not_mutate_parent():
@@ -1571,3 +1571,67 @@ def test_create_and_edit_refuse_an_old_claude_code_before_anything_runs(entry, t
     assert code == 1
     assert 'Claude Code 2.1.263' in capsys.readouterr().err
     assert not workdir.exists()
+
+
+# ── headless model selection through a patch layer ──────────────────────────
+
+def _selection(path: Path) -> list[dict]:
+    return [row['config'] for row in json.loads(path.read_text()) if row.get('id') == 'agent-default-model']
+
+
+def test_a_dsh_worker_patch_selects_the_route_s_model_and_other_backends_select_none(tmp_path):
+    route = {'worker_backend': 'dsh', 'provider': 'gateway', 'model': 'glm-5'}
+    workers.write_patch(tmp_path / 'dsh.json', tmp_path, route)
+    assert _selection(tmp_path / 'dsh.json') == [{'provider': 'gateway', 'model': 'glm-5'}]
+    for backend in ('openshell', 'codex'):
+        assert workers.model_selection_rows({**route, 'worker_backend': backend}) == []
+    # Half a route selects nothing: the harness would fill the other half from its default.
+    assert workers.model_selection_rows({'worker_backend': 'dsh', 'provider': 'gateway', 'model': ''}) == []
+
+
+def test_a_call_without_a_worker_patch_gets_one_shared_patch_per_route(tmp_path):
+    route = {'worker_backend': 'dsh', 'provider': 'gateway', 'model': 'glm-5'}
+    first = workers.write_model_patch(tmp_path, route)
+    assert first is not None and _selection(first) == [{'provider': 'gateway', 'model': 'glm-5'}]
+    assert workers.write_model_patch(tmp_path, route) == first
+    other = workers.write_model_patch(tmp_path, {**route, 'model': 'glm-6'})
+    assert other != first and _selection(other) == [{'provider': 'gateway', 'model': 'glm-6'}]
+    assert workers.write_model_patch(tmp_path, {**route, 'worker_backend': 'codex'}) is None
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([first.name, other.name])
+
+
+def test_a_headless_completion_names_its_model_in_a_patch_never_in_flags(tmp_path, monkeypatch):
+    monkeypatch.setenv('REFACTORY_MODEL_SCRATCH', str(tmp_path / 'scratch'))
+    argv_file = tmp_path / 'argv.json'
+    script = tmp_path / 'dsh'
+    script.write_text('#!/usr/bin/env python3\nimport json, sys\nsys.stdin.read()\n'
+                      f'open({str(argv_file)!r}, "w").write(json.dumps(sys.argv[1:]))\nprint("ok")\n')
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend='dsh', provider='gateway', model='glm-5',
+                            dsh_cli=str(script), attempts=1)
+    client.complete('hi')
+    argv = json.loads(argv_file.read_text())
+    assert '--provider' not in argv and '--model' not in argv
+    patches = [Path(argv[i + 1]) for i, arg in enumerate(argv[:-1]) if arg == '--patch']
+    assert [s for p in patches if p != NODE_PATCH for s in _selection(p)] == [
+        {'provider': 'gateway', 'model': 'glm-5'}]
+
+
+def test_a_completion_with_no_worker_receipt_still_names_its_model(tmp_path, monkeypatch):
+    """The fallback for a call that bypasses `complete` (and its receipt): never the
+    headless profile's own default."""
+    monkeypatch.setenv('REFACTORY_MODEL_SCRATCH', str(tmp_path / 'scratch'))
+    argv_file = tmp_path / 'argv.json'
+    script = tmp_path / 'dsh'
+    script.write_text('#!/usr/bin/env python3\nimport json, sys\nsys.stdin.read()\n'
+                      f'open({str(argv_file)!r}, "w").write(json.dumps(sys.argv[1:]))\nprint("ok")\n')
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend='dsh', provider='gateway', model='glm-5',
+                            dsh_cli=str(script), attempts=1)
+    assert client._worker_receipt is None
+    client._complete('hi', system='', workdir=tmp_path / 'run')
+    argv = json.loads(argv_file.read_text())
+    patches = [Path(argv[i + 1]) for i, arg in enumerate(argv[:-1]) if arg == '--patch']
+    model_patches = [p for p in patches if p.name.startswith('model-')]
+    assert len(model_patches) == 1 and model_patches[0].parent == tmp_path / 'scratch' / 'refactory-model' / 'patches'
+    assert _selection(model_patches[0]) == [{'provider': 'gateway', 'model': 'glm-5'}]
