@@ -1662,22 +1662,12 @@ class DshModelClient:
             from refactory_dsh.workers import write_patch
             patch = self._worker_receipt.with_suffix(".patch.yml")
             cwd = getattr(self, "_cwd", None)
-            from refactory_dsh.workspace import tool_dsh_home
+            from refactory_dsh.workspace import prepare_tool_home
             from refactory_dsh.workers import session_store
-            tool_home = (tool_dsh_home(cwd) if cwd is not None
-                         and not getattr(self, "_in_run", False) else None)
-            if tool_home is not None and not (tool_home / "profiles").is_dir():
-                env_dsh = (getattr(self, "_env_overrides", None) or {}).get("DSH_HOME", "")
-                if env_dsh:
-                    src: Path | None = Path(env_dsh)
-                elif cwd is not None and cwd == Path(workdir).expanduser().resolve():
-                    src = self._dsh_home
-                else:
-                    src = None
-                if src is not None:
-                    from refactory_dsh.run_confine import _copy_dsh_profiles
-                    tool_home.mkdir(parents=True, exist_ok=True)
-                    _copy_dsh_profiles(src, tool_home)
+            tool_home = prepare_tool_home(
+                cwd, dsh_home=self._dsh_home,
+                env_overrides=getattr(self, "_env_overrides", None),
+                in_run=getattr(self, "_in_run", False))
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
                         tool_home=tool_home,

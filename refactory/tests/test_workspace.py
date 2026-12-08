@@ -158,7 +158,7 @@ def test_a_scratch_solver_works_in_a_new_empty_folder_and_its_answer_is_collecte
     root = workdir / workspace.ROOT / "solve"
     for seen in (first, second):
         assert Path(seen["cwd"]).parent == root and Path(seen["cwd"]).name.startswith("scratch-")
-        assert seen["listing"] == [], "the agent starts in an empty folder"
+        assert [e for e in seen["listing"] if e != workspace.OWN] == [], "the agent starts in an empty folder"
         assert seen["home"] == seen["cwd"]
     assert first["cwd"] != second["cwd"], "each dispatch gets a fresh folder"
     assert not Path(first["cwd"]).exists(), "an earlier dispatch's folder is removed"

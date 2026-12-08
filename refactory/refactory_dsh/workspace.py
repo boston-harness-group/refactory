@@ -730,6 +730,29 @@ def tool_dsh_home(cwd: Path) -> Path:
     return Path(cwd) / OWN / "dsh-home"
 
 
+def prepare_tool_home(cwd: "Path | None", *, dsh_home: Path,
+                      env_overrides: "dict[str, str | None] | None" = None,
+                      in_run: bool = False) -> "Path | None":
+    """The tool shell's DSH home, populated with profiles and model settings.
+
+    Returns None when the worker has no separate workspace (``cwd`` is None)
+    or works inside the run directory (``in_run``).  Otherwise creates a
+    DSH home inside the workspace, copies profiles from the sanitized override
+    (when confined) or the worker's own home, and returns it.
+    """
+    if cwd is None or in_run:
+        return None
+    home = tool_dsh_home(cwd)
+    if (home / "profiles").is_dir():
+        return home
+    env_dsh = ((env_overrides or {}).get("DSH_HOME") or "").strip()
+    src = Path(env_dsh) if env_dsh else dsh_home
+    from refactory_dsh.run_confine import _copy_dsh_profiles
+    home.mkdir(parents=True, exist_ok=True)
+    _copy_dsh_profiles(src, home)
+    return home
+
+
 def cache_environment(home: Path) -> dict[str, str | None]:
     """Tool caches inside ``home``, which the agent may write, and none outside it.
 
