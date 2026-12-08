@@ -284,12 +284,19 @@ def test_clean_scorer_no_file():
 
 
 def test_find_effect_scorer_correct(tmp_path: Path):
-    from refactory_packages.sales_v1.generate import generate_one
-    from refactory_packages.sales_v1.tasks import find_effect_scorer
+    from refactory_packages.sales_v1.generate import (
+        generate_one, compute_true_summary, compute_true_effect,
+    )
+    from refactory_packages.sales_v1.tasks import (
+        find_effect_scorer, _find_strongest_effect,
+    )
 
     ds = generate_one(1000, "train_000")
+    true_summary = compute_true_summary(ds)
+    local = _find_strongest_effect(true_summary)
     item = {
         "id": ds.dataset_id,
+        "summary_json": json.dumps(true_summary),
         "answer": json.dumps({
             "region": ds.true_effect["region"],
             "month": ds.true_effect["month"],
@@ -300,9 +307,9 @@ def test_find_effect_scorer_correct(tmp_path: Path):
     }
     effect_path = tmp_path / "effect.json"
     effect_path.write_text(json.dumps({
-        "region": ds.true_effect["region"],
-        "month": ds.true_effect["month"],
-        "effect_pct": ds.spec.effect_pct,
+        "region": local["region"],
+        "month": local["month"],
+        "effect_pct": local["effect_pct"],
         "decoy_reported": False,
     }))
 
@@ -316,12 +323,15 @@ def test_find_effect_scorer_correct(tmp_path: Path):
 
 
 def test_find_effect_scorer_wrong_region(tmp_path: Path):
-    from refactory_packages.sales_v1.generate import generate_one
+    from refactory_packages.sales_v1.generate import (
+        generate_one, compute_true_summary,
+    )
     from refactory_packages.sales_v1.tasks import find_effect_scorer
 
     ds = generate_one(1000, "train_000")
     item = {
         "id": ds.dataset_id,
+        "summary_json": json.dumps(compute_true_summary(ds)),
         "answer": json.dumps({
             "region": ds.true_effect["region"],
             "month": ds.true_effect["month"],
@@ -352,7 +362,11 @@ def test_report_scorer_all_elements(tmp_path: Path):
 
     ds = generate_one(1000, "train_000")
     effect = compute_true_effect(ds)
-    item = {"id": ds.dataset_id, "answer": json.dumps(effect)}
+    item = {
+        "id": ds.dataset_id,
+        "effect_json": json.dumps(effect),
+        "answer": json.dumps(effect),
+    }
 
     report_path = tmp_path / "report.md"
     pct = effect.get("effect_pct", 0.0)
@@ -761,7 +775,12 @@ def test_clean_model_matters(tmp_path: Path):
 
 
 def test_summarize_model_matters(tmp_path: Path):
-    """Three levels: right > dirty-stores > empty, gap ≥ 0.05."""
+    """Three levels: right > dirty-stores > empty, gap ≥ 0.05.
+
+    The scorer is local (truth from item inputs). Middle level feeds
+    dirty stores to the OP while the item keeps clean stores, so the
+    scorer detects the region errors in the aggregation.
+    """
     from refactory_packages.sales_v1.generate import generate_one
     from refactory_packages.sales_v1.ops import (
         summarize_aggregate, summarize_write,
@@ -771,6 +790,9 @@ def test_summarize_model_matters(tmp_path: Path):
     ds = generate_one(1000, "train_000")
     item = {
         "id": ds.dataset_id,
+        "clean_orders_json": json.dumps(ds.clean_orders),
+        "clean_stores_json": json.dumps(ds.clean_stores),
+        "promotions_json": json.dumps(ds.promotions),
         "answer": json.dumps({
             "effect_region": ds.true_effect["region"],
             "effect_month": ds.true_effect["month"],
@@ -780,9 +802,7 @@ def test_summarize_model_matters(tmp_path: Path):
         "breakdowns": ["region_month_promo"],
     })
 
-    def _score(
-        stores: list, choice: str,
-    ) -> float:
+    def _score(stores: list, choice: str) -> float:
         ctx = _FakeCtx(facts={
             "clean_orders_json": json.dumps(ds.clean_orders),
             "clean_stores_json": json.dumps(stores),
@@ -816,21 +836,27 @@ def test_summarize_model_matters(tmp_path: Path):
 
 def test_find_effect_model_matters(tmp_path: Path):
     """Three levels: right > wrong-pct+decoy > empty, gap ≥ 0.05."""
-    from refactory_packages.sales_v1.generate import generate_one
+    from refactory_packages.sales_v1.generate import (
+        generate_one, compute_true_summary,
+    )
     from refactory_packages.sales_v1.ops import find_effect_write
-    from refactory_packages.sales_v1.tasks import find_effect_scorer
+    from refactory_packages.sales_v1.tasks import (
+        find_effect_scorer, _find_strongest_effect,
+    )
 
     ds = generate_one(1000, "train_000")
-    answer = {
-        "region": ds.true_effect["region"],
-        "month": ds.true_effect["month"],
-        "effect_pct": ds.spec.effect_pct,
-        "decoy_region": ds.decoy["region"],
-        "decoy_month": ds.decoy["month"],
-    }
+    true_summary = compute_true_summary(ds)
+    local = _find_strongest_effect(true_summary)
     item = {
         "id": ds.dataset_id,
-        "answer": json.dumps(answer),
+        "summary_json": json.dumps(true_summary),
+        "answer": json.dumps({
+            "region": ds.true_effect["region"],
+            "month": ds.true_effect["month"],
+            "effect_pct": ds.spec.effect_pct,
+            "decoy_region": ds.decoy["region"],
+            "decoy_month": ds.decoy["month"],
+        }),
     }
 
     def _score(selection: dict) -> float:
@@ -847,14 +873,14 @@ def test_find_effect_model_matters(tmp_path: Path):
         return v.score
 
     right = _score({
-        "region": ds.true_effect["region"],
-        "month": ds.true_effect["month"],
-        "effect_pct": ds.spec.effect_pct,
+        "region": local["region"],
+        "month": local["month"],
+        "effect_pct": local["effect_pct"],
         "decoy_reported": False,
     })
     partial = _score({
-        "region": ds.true_effect["region"],
-        "month": ds.true_effect["month"],
+        "region": local["region"],
+        "month": local["month"],
         "effect_pct": 0.99,
         "decoy_reported": True,
     })
@@ -880,7 +906,11 @@ def test_report_model_matters(tmp_path: Path):
 
     ds = generate_one(1000, "train_000")
     effect = compute_true_effect(ds)
-    item = {"id": ds.dataset_id, "answer": json.dumps(effect)}
+    item = {
+        "id": ds.dataset_id,
+        "effect_json": json.dumps(effect),
+        "answer": json.dumps(effect),
+    }
     pct = effect.get("effect_pct", 0.0)
     ci_lo = effect.get("ci_lo", 0.0)
     ci_hi = effect.get("ci_hi", 0.0)
@@ -917,6 +947,95 @@ def test_report_model_matters(tmp_path: Path):
     assert right - no_ci >= 0.05, (
         f"right-no_ci={right - no_ci:.4f} < 0.05 "
         f"(right={right}, no_ci={no_ci})"
+    )
+
+
+# ── chain locality ─────────────────────────────────────────────────────
+
+
+def test_chain_summarize_local_isolates_error(tmp_path: Path):
+    """Sabotaged clean drops clean's score but summarize's local score stays near 1."""
+    from refactory_packages.sales_v1.generate import (
+        generate_one, compute_correct_decisions,
+    )
+    from refactory_packages.sales_v1.ops import (
+        clean_apply, summarize_aggregate, summarize_write,
+    )
+    from refactory_packages.sales_v1.tasks import (
+        clean_scorer, summarize_scorer,
+    )
+
+    ds = generate_one(1000, "train_000")
+    decisions = compute_correct_decisions(ds)["clean"]
+    sabotaged_decs = _build_clean_decisions(
+        decisions, skip_region=True,
+    )
+
+    ctx = _FakeCtx(facts={
+        "dirty_orders_json": json.dumps(ds.dirty_orders),
+        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "fix_decisions": json.dumps(sabotaged_decs),
+    })
+    clean_apply(ctx)
+    clean_csv = ctx.written_files["clean.csv"]
+
+    clean_path = tmp_path / "clean.csv"
+    clean_path.write_text(clean_csv)
+    clean_item = {"id": ds.dataset_id, "answer": "{}"}
+    clean_v = clean_scorer(
+        clean_item,
+        ScorerOutput(reply="", files={"clean.csv": clean_path}),
+    )
+
+    reader = csv.DictReader(io.StringIO(clean_csv))
+    sabotaged_orders = []
+    for r in reader:
+        sabotaged_orders.append({
+            "order_id": int(r["order_id"]),
+            "store_id": int(r["store_id"]),
+            "month": int(r["month"]),
+            "category": r["category"],
+            "price": float(r["price"]),
+            "quantity": int(r["quantity"]),
+        })
+
+    sabotaged_stores = [dict(s) for s in ds.dirty_stores]
+    for d in sabotaged_decs:
+        srow = d.get("store_row")
+        cr = d.get("correct_region")
+        if srow is not None and cr:
+            sabotaged_stores[int(srow)]["region"] = cr
+
+    sum_item = {
+        "id": ds.dataset_id,
+        "clean_orders_json": json.dumps(sabotaged_orders),
+        "clean_stores_json": json.dumps(sabotaged_stores),
+        "promotions_json": json.dumps(ds.promotions),
+        "answer": "{}",
+    }
+    sum_ctx = _FakeCtx(facts={
+        "clean_orders_json": json.dumps(sabotaged_orders),
+        "clean_stores_json": json.dumps(sabotaged_stores),
+        "promotions_json": json.dumps(ds.promotions),
+        "breakdown_choice": json.dumps({
+            "breakdowns": ["region_month_promo"],
+        }),
+    })
+    agg = summarize_aggregate(sum_ctx)
+    sum_ctx.facts["summary_json"] = agg["summary_json"]
+    summarize_write(sum_ctx)
+    sum_path = tmp_path / "summary.csv"
+    sum_path.write_text(sum_ctx.written_files["summary.csv"])
+    sum_v = summarize_scorer(
+        sum_item,
+        ScorerOutput(reply="", files={"summary.csv": sum_path}),
+    )
+
+    assert clean_v.score < 0.9, (
+        f"clean should be damaged: {clean_v.score}"
+    )
+    assert sum_v.score >= 0.95, (
+        f"summarize local score should stay near 1: {sum_v.score}"
     )
 
 

@@ -1,17 +1,19 @@
 """Sales V1: Datasets and Tasks for the four-stage sales analysis pipeline.
 
-Each stage has its own task with a scorer. Ground truth comes from the seeded
-generator, so every answer is deterministic. Test-split ground truth is sealed:
-mode steps receive only dirty inputs, never the clean reference.
+Each stage has its own task with a scorer. Scorers are LOCAL: each scores the
+stage against what is correct given the input it actually received, not the
+global truth. When a stage runs alone its input IS the truth, so local and
+truth-based scores coincide. In a chain, damage upstream does not leak into
+downstream scores.
 """
 from __future__ import annotations
 
 import csv
 import io
 import json
-import math
+import random
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
 
@@ -72,15 +74,16 @@ class CleanDataset(Dataset):
 def clean_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
+    """F1 of fixes: each planted error or judgment case is a fix item.
+
+    TP = fix correctly applied (or duplicate correctly removed).
+    FN = needed fix not applied.
+    FP = change to a cell that was already correct, or correct row removed.
+    Only decision-driven columns (price, region) and row presence (duplicates)
+    are counted; auto-filled columns (category, quantity) are excluded.
+    """
     ds = _get_dataset(item["id"])
-    store_region = {
-        s["store_id"]: s["region"] for s in ds.clean_stores
-    }
-    true_by_id: dict[int, dict[str, Any]] = {}
-    for r in ds.clean_orders:
-        row = dict(r)
-        row["region"] = store_region.get(r["store_id"], "Unknown")
-        true_by_id[r["order_id"]] = row
+    ak = ds.answer_key
 
     try:
         text = Path(output.files["clean.csv"]).read_text()
@@ -98,56 +101,74 @@ def clean_scorer(
             continue
         result_by_id[oid] = r
 
-    cols = [
-        "order_id", "store_id", "region", "month",
-        "category", "price", "quantity",
-    ]
-    matches = 0
-    total = 0
-    for oid, true_row in true_by_id.items():
+    clean_sr = {
+        s["store_id"]: s["region"] for s in ds.clean_stores
+    }
+    dirty_sr = {
+        s["store_id"]: s["region"] for s in ds.dirty_stores
+    }
+    clean_by_id = {o["order_id"]: o for o in ds.clean_orders}
+    dirty_by_id = {o["order_id"]: o for o in ds.dirty_orders}
+    dup_ids = set(ak.get("duplicate_copy_ids", []))
+
+    tp = fn = fp = 0
+
+    for oid in dup_ids:
+        if oid not in result_by_id:
+            tp += 1
+        else:
+            fn += 1
+
+    for oid, clean_row in clean_by_id.items():
+        dirty_row = dirty_by_id.get(oid)
+        if dirty_row is None:
+            continue
         result_row = result_by_id.get(oid)
-        for col in cols:
-            total += 1
-            if result_row is None:
-                continue
-            try:
-                if col == "price":
-                    tv = float(true_row[col])
-                    rv = float(result_row.get(col, "0"))
-                    if abs(rv - tv) < 0.02:
-                        matches += 1
-                else:
-                    tv = str(true_row[col]).strip()
-                    rv = str(result_row.get(col, "")).strip()
-                    if rv == tv:
-                        matches += 1
-            except (ValueError, KeyError):
-                pass
 
-    extra_ids = set(result_by_id.keys()) - set(true_by_id.keys())
-    total += len(extra_ids) * len(cols)
+        if result_row is None:
+            d_price = float(dirty_row["price"])
+            c_price = float(clean_row["price"])
+            d_reg = dirty_sr.get(dirty_row["store_id"], "")
+            c_reg = clean_sr.get(clean_row["store_id"], "")
+            if abs(d_price - c_price) > 0.02:
+                fn += 1
+            if d_reg != c_reg:
+                fn += 1
+            fp += 1
+            continue
 
-    order_score = matches / total if total > 0 else 0.0
+        d_price = float(dirty_row["price"])
+        c_price = float(clean_row["price"])
+        r_price = float(result_row.get("price", 0))
+        if abs(d_price - c_price) > 0.02:
+            if abs(r_price - c_price) < 0.02:
+                tp += 1
+            else:
+                fn += 1
+        else:
+            if abs(r_price - c_price) > 0.02:
+                fp += 1
 
-    result_store_regions: dict[int, str] = {}
-    for r in result_by_id.values():
-        sid = int(r.get("store_id", 0))
-        if sid not in result_store_regions:
-            result_store_regions[sid] = r.get("region", "")
-    n_stores = len(store_region)
-    store_ok = sum(
-        1 for sid, reg in store_region.items()
-        if result_store_regions.get(sid) == reg
-    )
-    store_score = store_ok / n_stores if n_stores > 0 else 1.0
+        d_reg = dirty_sr.get(dirty_row["store_id"], "")
+        c_reg = clean_sr.get(clean_row["store_id"], "")
+        r_reg = result_row.get("region", "")
+        if d_reg != c_reg:
+            if r_reg == c_reg:
+                tp += 1
+            else:
+                fn += 1
+        else:
+            if r_reg != c_reg:
+                fp += 1
 
-    score = round(0.65 * order_score + 0.35 * store_score, 6)
+    extra = set(result_by_id.keys()) - set(clean_by_id.keys()) - dup_ids
+    fp += len(extra)
+
+    denom = 2 * tp + fp + fn
+    score = round((2 * tp / denom) if denom > 0 else 1.0, 6)
     return Verdict(
-        score=score, passed=score > 0.9,
-        prediction=(
-            f"orders {matches}/{total} cells; "
-            f"stores {store_ok}/{n_stores} regions"
-        ),
+        score=score, passed=score > 0.8,
+        prediction=f"F1={score:.3f} tp={tp} fp={fp} fn={fn}",
     )
 
 
@@ -198,8 +219,24 @@ class SummarizeDataset(Dataset):
 def summarize_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
-    ds = _get_dataset(item["id"])
-    true_summary = generate.compute_true_summary(ds)
+    """Local: truth is the correct aggregation of the clean data this stage received."""
+    orders = json.loads(item.get("clean_orders_json", "[]"))
+    stores = json.loads(item.get("clean_stores_json", "[]"))
+
+    store_region = {s["store_id"]: s["region"] for s in stores}
+
+    true_agg: dict[tuple[str, int], dict[str, float]] = {}
+    for o in orders:
+        region = store_region.get(o["store_id"], "Unknown")
+        month = o["month"]
+        k = (region, month)
+        if k not in true_agg:
+            true_agg[k] = {"total_revenue": 0.0, "order_count": 0}
+        true_agg[k]["total_revenue"] += round(
+            o["price"] * o["quantity"], 2,
+        )
+        true_agg[k]["order_count"] += 1
+
     try:
         text = Path(output.files["summary.csv"]).read_text()
     except (KeyError, Exception):
@@ -208,18 +245,8 @@ def summarize_scorer(
         )
 
     reader = csv.DictReader(io.StringIO(text))
-    result_rows = list(reader)
-
-    true_agg: dict[tuple[str, int], dict[str, float]] = {}
-    for r in true_summary:
-        k = (r["region"], r["month"])
-        if k not in true_agg:
-            true_agg[k] = {"total_revenue": 0.0, "order_count": 0}
-        true_agg[k]["total_revenue"] += r["total_revenue"]
-        true_agg[k]["order_count"] += r["order_count"]
-
     result_agg: dict[tuple[str, int], dict[str, float]] = {}
-    for r in result_rows:
+    for r in reader:
         try:
             k = (r.get("region", ""), int(r.get("month", 0)))
         except (ValueError, TypeError):
@@ -319,10 +346,81 @@ class FindEffectDataset(Dataset):
         return self._items[index]
 
 
+def _find_strongest_effect(
+    summary_rows: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Bootstrap analysis on summary to find the strongest significant effect."""
+    regions: set[str] = set()
+    months: set[int] = set()
+    for r in summary_rows:
+        regions.add(str(r.get("region", "")))
+        try:
+            months.add(int(r.get("month", 0)))
+        except (ValueError, TypeError):
+            pass
+
+    best: dict[str, Any] | None = None
+    rng = random.Random(42)
+
+    for region in sorted(regions):
+        for month in sorted(months):
+            eff = [
+                r for r in summary_rows
+                if str(r.get("region", "")) == region
+                and int(r.get("month", 0)) == month
+            ]
+            base = [
+                r for r in summary_rows
+                if str(r.get("region", "")) == region
+                and int(r.get("month", 0)) != month
+            ]
+            if not eff or not base:
+                continue
+            er = sum(float(r.get("total_revenue", 0)) for r in eff)
+            ec = sum(int(float(r.get("order_count", 0))) for r in eff)
+            br = sum(float(r.get("total_revenue", 0)) for r in base)
+            bc = sum(int(float(r.get("order_count", 0))) for r in base)
+            if bc == 0 or ec == 0:
+                continue
+            em = er / ec
+            bm = br / bc
+            if bm <= 0:
+                continue
+            pct = (em - bm) / bm
+
+            boot: list[float] = []
+            e_se = abs(em) * 0.5 / max(ec, 1) ** 0.5
+            b_se = abs(bm) * 0.5 / max(bc, 1) ** 0.5
+            for _ in range(500):
+                en = rng.gauss(0, e_se)
+                bn = rng.gauss(0, b_se)
+                if bm + bn > 0:
+                    boot.append(
+                        ((em + en) - (bm + bn)) / (bm + bn),
+                    )
+            boot.sort()
+            n = len(boot)
+            ci_lo = boot[int(n * 0.025)] if n > 0 else 0.0
+
+            if ci_lo > 0 and (
+                best is None or pct > best["effect_pct"]
+            ):
+                best = {
+                    "region": region,
+                    "month": month,
+                    "effect_pct": round(pct, 4),
+                }
+
+    return best
+
+
 def find_effect_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
-    answer = json.loads(item["answer"])
+    """Local: truth is the effect a correct analysis of the input summary finds."""
+    summary = json.loads(item.get("summary_json", "[]"))
+    local = _find_strongest_effect(summary)
+
     try:
         result = json.loads(
             Path(output.files["effect.json"]).read_text(),
@@ -342,33 +440,36 @@ def find_effect_scorer(
     score = 0.0
     notes: list[str] = []
 
-    if result.get("region", "") == answer["region"]:
-        score += 0.3
-        notes.append("region correct")
-    else:
-        notes.append(
-            f"region wrong: {result.get('region', '')} "
-            f"!= {answer['region']}"
-        )
+    if local is not None:
+        if result.get("region", "") == local["region"]:
+            score += 0.3
+            notes.append("region correct")
+        else:
+            notes.append(
+                f"region wrong: {result.get('region', '')} "
+                f"!= {local['region']}"
+            )
 
-    if result.get("month", 0) == answer["month"]:
-        score += 0.3
-        notes.append("month correct")
-    else:
-        notes.append(
-            f"month wrong: {result.get('month', 0)} "
-            f"!= {answer['month']}"
-        )
+        if result.get("month", 0) == local["month"]:
+            score += 0.3
+            notes.append("month correct")
+        else:
+            notes.append(
+                f"month wrong: {result.get('month', 0)} "
+                f"!= {local['month']}"
+            )
 
-    found_pct = result.get("effect_pct", 0.0)
-    true_pct = answer["effect_pct"]
-    if abs(found_pct - true_pct) <= 0.05:
-        score += 0.2
-        notes.append("size within +/-5pp")
+        found_pct = result.get("effect_pct", 0.0)
+        true_pct = local["effect_pct"]
+        if abs(found_pct - true_pct) <= 0.05:
+            score += 0.2
+            notes.append("size within +/-5pp")
+        else:
+            notes.append(
+                f"size off: {found_pct:.3f} vs {true_pct:.3f}"
+            )
     else:
-        notes.append(
-            f"size off: {found_pct:.3f} vs {true_pct:.3f}"
-        )
+        notes.append("no significant effect in input summary")
 
     if not result.get("decoy_reported", True):
         score += 0.2
@@ -426,7 +527,7 @@ class ReportDataset(Dataset):
 def report_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
-    answer = json.loads(item["answer"])
+    answer = json.loads(item.get("effect_json", item["answer"]))
     try:
         report_text = Path(output.files["report.md"]).read_text()
     except (KeyError, Exception):
