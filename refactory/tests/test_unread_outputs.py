@@ -173,16 +173,42 @@ def test_score_reads_tracked(tmp_path):
 
 
 def test_score_fact_reads_param():
-    """score_fact_reads exempts specific facts, not all."""
+    """score_fact_reads exempts via any-consumed: if one fact is read, node is clean."""
     tracker = ReadTracker()
     g = Graph()
     g.add(Node("a", "agent", prompt_template="Go",
                writes=("out.txt",), produces=("my_fact", "other_fact")))
     findings = find_unread_agent_outputs(
         g, tracker, score_fact_reads=frozenset({"my_fact"}))
-    fact_findings = [f for f in findings if f["kind"] == "fact"]
-    assert not any(f["output"] == "my_fact" for f in fact_findings)
-    assert any(f["output"] == "other_fact" for f in fact_findings)
+    # my_fact is consumed → agent's call isn't wasted → no findings at all
+    assert not findings
+
+
+# ── (c2) file consumed → fact not flagged (per-node, not per-output) ─────
+
+
+def test_file_consumed_fact_not_flagged():
+    """When an agent's file IS consumed, its unconsumed fact is not flagged."""
+    tracker = ReadTracker()
+    g = Graph()
+    g.add(Node("a", "agent", prompt_template="Go",
+               writes=("emit.txt",), produces=("emit",)))
+    g.add(Node("b", "op", call="mod:fn", reads=("emit.txt",)))
+    tracker.record_node("b", set(), {"emit.txt"})
+    findings = find_unread_agent_outputs(g, tracker)
+    assert not findings
+
+
+def test_no_output_consumed_all_flagged():
+    """When NO output of an agent is consumed, all its outputs are flagged."""
+    tracker = ReadTracker()
+    g = Graph()
+    g.add(Node("a", "agent", prompt_template="Go",
+               writes=("emit.txt",), produces=("emit",)))
+    findings = find_unread_agent_outputs(g, tracker)
+    assert len(findings) == 2
+    outputs = {f["output"] for f in findings}
+    assert outputs == {"emit", "emit.txt"}
 
 
 # ── (d) a port → not flagged ─────────────────────────────────────────────

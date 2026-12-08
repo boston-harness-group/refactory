@@ -121,13 +121,16 @@ def find_unread_agent_outputs(
     for node in graph.nodes.values():
         if node.kind != "agent":
             continue
+        # A model call is wasted only when nothing it produced is consumed.
+        any_consumed = (
+            any(f in all_fact_reads for f in node.produces)
+            or any(p in all_file_reads or p in port_paths for p in node.writes)
+        )
+        if any_consumed:
+            continue
         for fact in node.produces:
-            if fact in all_fact_reads:
-                continue
             findings.append({"node": node.id, "output": fact, "kind": "fact"})
         for path in node.writes:
-            if path in all_file_reads or path in port_paths:
-                continue
             findings.append({"node": node.id, "output": path, "kind": "file"})
     return findings
 
