@@ -183,8 +183,8 @@ BUILDER_CHECKLIST = (
     "## Must-do checklist (read first)\n"
     "1. Run `refactory-self-check` before stopping; fix until it passes. "
     "Full check on one sample: structure, smoke, empty input, cases. "
-    "After you stop, all samples run; "
-    "a failure comes back to you.\n"
+    "When you stop, the same check runs before the stop completes; "
+    "you stay in this session until it passes.\n"
     "2. `$TMPDIR` for temp files, never `/tmp`. Stay in the run folder.\n"
     "3. A crash or import error is a failure — raise it; never fake success.\n"
     "4. Match `## What the tool needs`: requirements.txt, SECRETS, NETWORK, INPUTS.\n"
@@ -899,7 +899,7 @@ def wire_build_loop(
                            "self_check_fixup_count", "total_self_check_fixups_used",
                            "builder_tests", "draft_delivery",
                            "finish_rounds", "fix_now",
-                           "resume_session_of")
+                           "resume_session_of", "_inline_sc_last")
     graph.add(Node(
         "prepare_check", "gate", evaluator=f"{OPS}:prepare_check", role="validation",
         resource_role="final_validation",
@@ -1121,6 +1121,7 @@ def wire_build_loop(
     graph.connect("emit", "materialise")
     graph.connect("materialise", "prepare_check")
     graph.connect("prepare_check", ENTRY, condition="reloop")
+    graph.connect("prepare_check", "emit", condition="fixup")
     graph.connect("prepare_check", "fork_qa", condition="proceed")
     graph.connect("prepare_check", "report", condition="draft")
     graph.connect("fork_qa", "join_qa")

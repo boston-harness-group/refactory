@@ -504,11 +504,11 @@ _SAMPLES_AS_GIVEN = (
 #: (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "After you stop, the run runs the mode on all samples (on "
+    + "When you stop, the run runs the mode on all samples (on "
     "copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, all at once, before any review: a mode that fails "
-    "there, reports success on one of its cases, runs a script on the person's folder or "
-    "whose agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    "input scripts swapped for a probe, all at once, before the stop completes: a mode that "
+    "fails there, reports success on one of its cases, runs a script on the person's folder "
+    "or whose agent reaches outside its run stays in this session until fixed. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 
@@ -518,11 +518,11 @@ PACKAGE_SELF_CHECK = (
 #: empty input and the adversarial cases at once, before its focused QA.
 PACKAGE_SELF_CHECK_FAST = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "After you stop, the focused check runs the mode on all samples "
+    + "When you stop, the focused check runs the mode on all samples "
     "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the focused QA: a mode that fails there, "
+    "input scripts swapped for a probe, before the stop completes: a mode that fails there, "
     "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run, comes back to you to fix. " + _SAMPLES_AS_GIVEN
+    "agent reaches outside its run stays in this session until fixed. " + _SAMPLES_AS_GIVEN
     + "Never run the mode on the person's input itself.\n"
 )
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
