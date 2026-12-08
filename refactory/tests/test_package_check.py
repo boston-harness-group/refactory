@@ -1388,8 +1388,9 @@ def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path, monkeypatch):
 
 
 def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
-    """B1/W17: a worker dispatched without a DSH_HOME env override (e.g. code_reviewer
-    in an unconfined run) still gets profiles in tool_home from self._dsh_home.
+    """B1/W17: a non-workspace worker dispatched without a DSH_HOME env override
+    (e.g. code_reviewer in an unconfined run, cwd=workdir) still gets profiles in
+    tool_home from self._dsh_home.
 
     Mutation guard: restoring the override-only condition (requiring env_dsh to be
     truthy before copying) makes the test fail."""
@@ -1403,12 +1404,10 @@ def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
     (profiles / "cordis.yml").write_text("name: graph\n")
     (profiles / "credential-token.json").write_text("{}")
 
-    cwd = tmp_path / "workspace"
-    cwd.mkdir()
-    tool_home = tool_dsh_home(cwd)
-
     run_dir = tmp_path / "run"
     run_dir.mkdir()
+    tool_home = tool_dsh_home(run_dir)
+
     receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{}")
@@ -1420,10 +1419,10 @@ def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
 
     client = DshModelClient(provider="p", model="m", dsh_home=home)
     client._worker_receipt = receipt
-    client._cwd = cwd
+    client._cwd = run_dir.resolve()
     client._env_overrides = {}
     client._in_run = False
-    client._confine = False
+    client._confine = True
     client._runtime_root = tmp_path / "rt"
     client._provider_config = {}
     client._seal = None
