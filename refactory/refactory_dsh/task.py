@@ -504,6 +504,43 @@ def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str
     return secrets
 
 
+def grader_short_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:
+    """Short grader-only values (< 8 chars) that no visible field of ANY instance holds.
+
+    Unlike ``grader_secrets`` (which subtracts per-instance visible values), this uses
+    the union of visible values across all instances so a short string that is a
+    legitimate visible choice in any item is never flagged. This avoids false positives
+    when one item's gold label happens to be another item's visible choice."""
+    from refactory_dsh.nn.graph import Graph
+
+    def strings(value: Any) -> set[str]:
+        if isinstance(value, str):
+            return {value} if 0 < len(value) < 8 else set()
+        if isinstance(value, dict):
+            return set().union(*(strings(v) for v in value.values())) if value else set()
+        if isinstance(value, (list, tuple)):
+            return set().union(*(strings(v) for v in value)) if value else set()
+        return set()
+
+    all_visible: set[str] = set()
+    all_grader: set[str] = set()
+    graph = Graph.from_state(state.get("graph") or {})
+    refs = sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref})
+    for ref in refs:
+        try:
+            task = load_task(ref)
+            instances = task.instances(part=part) if part else task.instances()
+        except Exception:  # noqa: BLE001
+            continue
+        hidden = set(getattr(task, "grader_fields", ()) or ())
+        for instance in instances:
+            all_visible |= strings({k: v for k, v in instance.metadata.items()
+                                    if k not in hidden})
+            for name in hidden:
+                all_grader |= strings(instance.metadata.get(name))
+    return all_grader - all_visible
+
+
 def offers_train_feedback(state: dict[str, Any]) -> bool:
     """Whether a data node's Task of ``state`` says what a train attempt is told
     (it overrides `Task.train_feedback`). The default loop then asks for gold feedback
@@ -652,6 +689,14 @@ def node_item(item: dict[str, Any], task: Task | None) -> dict[str, Any]:
     hidden = set(getattr(task, "grader_fields", ()) or ())
     if not hidden:
         return item
+    return {key: value for key, value in item.items() if key not in hidden}
+
+
+def record_metadata(item: dict[str, Any], task: Task | None) -> dict[str, Any]:
+    """The item's metadata for a per-item record: without ``id``, ``path`` and the Task's
+    grader-only fields. Item records travel in ``item_scores`` (a node-visible fact) and
+    in per-pass ``.item_record.json``, so they must not carry the answer."""
+    hidden = {"id", "path"} | set(getattr(task, "grader_fields", ()) or ())
     return {key: value for key, value in item.items() if key not in hidden}
 
 
