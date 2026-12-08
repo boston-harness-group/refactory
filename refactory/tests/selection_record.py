@@ -660,6 +660,21 @@ def _result_to_dict(r: ScenarioResult) -> dict[str, Any]:
     }
 
 
+def all_record_keys() -> list[str]:
+    """All scenario|mode|picker|batch keys the grid produces, without running anything."""
+    all_scenarios: list[ScenarioSpec] = [fn() for fn in SYNTHETIC_SCENARIOS]
+    all_scenarios.extend(_real_scenarios())
+    result: list[str] = []
+    for scenario in all_scenarios:
+        for mode in SELECTION_MODES:
+            for picker in PICKERS:
+                for batch in BATCH_SIZES:
+                    if not _is_compatible(mode, picker, batch):
+                        continue
+                    result.append(f"{scenario.label}|{mode}|{picker or 'none'}|batch{batch}")
+    return sorted(result)
+
+
 def generate_record(*, keys: set[str] | None = None) -> dict[str, Any]:
     """Run scenarios under compatible combinations and return the record.
 
