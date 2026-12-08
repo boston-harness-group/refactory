@@ -181,6 +181,10 @@ def _data_graph(pkg: str, n_items: int, parallelism: int) -> Graph:
 
 def test_walker_data_parallelism_exceeds_max_workers(tmp_path, monkeypatch):
     """A data node with parallelism > MAX_WORKERS reaches beyond MAX_WORKERS."""
+    import refactory_dsh.nn.fork as fork_mod
+    low_cap = 2
+    monkeypatch.setattr(fork_mod, "MAX_WORKERS", low_cap)
+
     pkg = f"dataops_{uuid.uuid4().hex[:8]}"
     _data_body_op(tmp_path, pkg)
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -193,8 +197,8 @@ def test_walker_data_parallelism_exceeds_max_workers(tmp_path, monkeypatch):
     assert log_file.exists(), "body ops did not write concurrency log"
 
     peak = _peak_concurrency(log_file)
-    assert peak > MAX_WORKERS, (
-        f"peak {peak} did not exceed MAX_WORKERS ({MAX_WORKERS}); "
+    assert peak > low_cap, (
+        f"peak {peak} did not exceed lowered MAX_WORKERS ({low_cap}); "
         "data parallelism must not be capped by the fork cap"
     )
 
