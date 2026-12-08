@@ -17,6 +17,7 @@ from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
+from ..unread_outputs import ReadTracker, agent_reads, find_unread_agent_outputs
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
 from .failures import (
     ExecutionError,
@@ -66,6 +67,7 @@ class Executor:
     #: Optional callback ``(event, node_id, item_id, index, total)`` for per-item progress.
     on_item: Callable[..., None] | None = field(default=None, repr=False)
 
+    read_tracker: ReadTracker = field(default_factory=ReadTracker, init=False, repr=False)
     _gate_iterations: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _outcome: str = field(default="pending", init=False, repr=False)
     #: Whether the visit being started is a failed op's one retry (`_try_visit`).
@@ -735,6 +737,19 @@ class Executor:
                 gate_stop_id = m.group(1)
         if isinstance(error, str) and "halted the run" in error:
             halted = True
+        unread = find_unread_agent_outputs(
+            self.graph, self.read_tracker,
+            knobs=self.ctx.knobs,
+            score_reads_all_facts=True,
+        )
+        if unread:
+            from refactory_dsh.live import emit as _emit_unread
+            for finding in unread:
+                _emit_unread(self.ctx.workdir, "run_warning", node_id=finding["node"],
+                             state="warning",
+                             summary=f"unread-model-output: agent node {finding['node']!r} "
+                                     f"produced {finding['output']!r} ({finding['kind']}) "
+                                     f"but nothing reads it")
         return RunResult(
             facts=dict(self.ctx.facts),
             iterations=len(self.steps),
@@ -749,6 +764,7 @@ class Executor:
             gate_exhausted=list(self.record.gate_exhausted),
             item_records=list(self._item_records),
             verified=_verified(self.ctx.workdir) if error is None else None,
+            unread_outputs=unread,
         )
 
     # ── one branch of a fork, or one pass of a data node ───────────────────
@@ -875,6 +891,18 @@ class Executor:
                 reason=f"max_iterations of {_mi}; "
                 f"retry {verdict!r} was refused before dispatching {target!r}",
             )
+
+    def _record_node_reads(self, node: Node) -> None:
+        """Drain the context's tracked reads and record them for this node."""
+        runtime_fact_r, runtime_file_r = self.ctx.drain_reads()
+        if node.kind == "agent":
+            fact_r, file_r = agent_reads(node, self.ctx.knobs)
+        else:
+            fact_r = runtime_fact_r | set(node.inputs)
+            file_r = runtime_file_r | set(node.reads)
+        self.read_tracker.record_node(node.id, fact_r, file_r)
+        from ..unread_outputs import persist_reads
+        persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
 
     def _outputs_of(self, step: str) -> tuple[str, ...]:
         """The files and facts ``step`` makes (`items.no_answer`)."""
@@ -1179,6 +1207,10 @@ class Executor:
                     self.ctx.facts[key] = value
             self.ctx._produced.update(payload.get("_produced", []))  # noqa: SLF001
             self.ctx.writes_made.extend(payload.get("writes_made", []))
+            from .context import _TrackedDict
+            if isinstance(self.ctx.facts, _TrackedDict):
+                self.ctx.facts._reads.update(payload.get("_fact_reads", []))
+            self.ctx._file_reads.update(payload.get("_file_reads", []))
             # Gap 20 / correction C: emit run_warning events for stderr lines
             # matching the spine's RUN_WARNING pattern (execute.ts:166,177-178).
             _child_stderr = payload.get("_stderr", "")
@@ -1261,23 +1293,21 @@ class Executor:
         self._outcome = "pending"
         if self.ctx.budget is not None:
             self.ctx.budget.checkpoint_node(node.resource_phase)
-        # A user gate with no answer yet waits for a person, which is the run's status, not
-        # a visit: the spine logs no visit for it either. So its answer is read before the
-        # visit starts, and a `GateStop` leaves no started or failed node behind.
         answer = self._answered_verdict(node) if node.kind == "gate" and node.gate_kind == "user" else None
         self._outcome = "running"
         if self._reserve_step is None:
             self._record(node.id, outcome="running")
-        # The one retry of a failed op (`_try_visit`) is the same visit, as the spine's
-        # runner retries inside one command: its start says so.
         retry = {"retry": True} if self._retrying else {}
         emit(self.ctx.workdir, "node_started", node_id=node.id, state="running", summary=render(node.notes, self.ctx),
              **retry)
+        self.ctx.drain_reads()
         try:
             result = self._dispatch(node, answer)
         except BaseException as exc:
+            self._record_node_reads(node)
             emit(self.ctx.workdir, "node_failed", node_id=node.id, state="failed", summary=f"{type(exc).__name__}: {exc}")
             raise
+        self._record_node_reads(node)
         self._outcome = "completed"
         self._next_after_completion = result[0]
         if node.kind in ("op", "agent"):

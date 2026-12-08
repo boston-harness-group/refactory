@@ -248,6 +248,7 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             _captured_stderr = _capture_stderr.getvalue()
             _captured_stdout = _capture_stdout.getvalue()
 
+            fact_reads, file_reads = ctx.drain_reads()
             conn.send(("ok", {
                 "result": result,
                 "facts": dict(ctx.facts),
@@ -255,6 +256,8 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
                 "_produced": list(ctx._produced),
                 "_stderr": _captured_stderr,
                 "_stdout": _captured_stdout,
+                "_fact_reads": list(fact_reads),
+                "_file_reads": list(file_reads),
             }))
         except SystemExit:
             raise  # propagate SIGTERM

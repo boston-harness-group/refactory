@@ -120,6 +120,8 @@ STAGE_SAYS = {
                  "run again"),
     "authored": ("the tool's result differs from the person's expected answers beside "
                  "the sample"),
+    "unread-model-output": ("an agent node's output is never read by any later node, "
+                            "score() or declared port: the model call is wasted"),
 }
 
 
@@ -444,6 +446,13 @@ def problems_text(problems: list[str]) -> str:
             + "\n".join(f"- {problem}" for problem in problems))
 
 
+def _check_unread_outputs(smoke: dict[str, Any], view: Path) -> list[dict[str, str]]:
+    """Check the smoke run for agent outputs nothing reads."""
+    if not smoke.get("ok"):
+        return []
+    return smoke.get("unread_outputs") or []
+
+
 def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
     """Smoke on one sample as a fail-fast gate before the full check.
 
@@ -575,6 +584,12 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     probe = ctx.read_json("probe.json", {}) or {}
     platform = ctx.read_json("platform-cases.json", {}) or {}
     authored = ctx.read_json("authored-cases.json", {}) or {}
+    unread = _check_unread_outputs(smoke, view)
+    if unread:
+        detail = ("the package check found an agent node whose output nothing reads: "
+                  + "; ".join(f"node {u['node']!r} produced {u['output']!r} ({u['kind']}) "
+                              "but no later node, score() or port consumes it" for u in unread))
+        return result(False, detail, stage="unread-model-output", findings=unread)
     adversarial_detail = cases.get("status") or "none declared"
     if cases.get("status") == "inconclusive":
         inconclusive_cases = [c for c in cases.get("cases", []) if c.get("status") == "inconclusive"]

@@ -62,6 +62,11 @@ def noop(ctx: Any) -> None:
     pass
 
 
+def read_plan(ctx: Any) -> None:
+    """Read the 'plan' fact without declaring inputs — for unread-output tests."""
+    _ = ctx.facts.get("plan")
+
+
 def record_item(ctx: Any) -> dict[str, Any]:
     """Append the current item's id, so a test can see one pass per item."""
     item = ctx.read_json("current_item.json", {}) or {}

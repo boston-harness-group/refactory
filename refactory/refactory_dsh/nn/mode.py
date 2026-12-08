@@ -149,6 +149,8 @@ class RunResult:
     #: False when the run finished but its independent verifier did not pass the result
     #: (``reviews/verification-result.json``, C60); None when nothing says either way.
     verified: bool | None = None
+    #: Agent outputs that no later node, ``score()`` or port consumed.
+    unread_outputs: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def outcome(self) -> str:

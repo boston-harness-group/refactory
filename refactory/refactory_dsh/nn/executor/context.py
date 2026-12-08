@@ -14,6 +14,27 @@ from .failures import ExecutionError
 _SENTINEL = object()
 
 
+class _TrackedDict(dict):
+    """A dict that records which keys are read via ``[]`` and ``.get()``."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._reads: set[str] = set()
+
+    def __getitem__(self, key: str) -> Any:
+        self._reads.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self._reads.add(key)
+        return super().get(key, default)
+
+    def drain_reads(self) -> set[str]:
+        reads = self._reads
+        self._reads = set()
+        return reads
+
+
 class ModelClient(Protocol):
     """The one thing an agent node needs: text in, text out."""
 
@@ -60,7 +81,7 @@ class RunContext:
         self.workdir = Path(workdir)
         self.workdir.mkdir(parents=True, exist_ok=True)
         self.knobs: dict[str, Any] = dict(knobs or {})
-        self.facts: dict[str, Any] = dict(facts or {})
+        self.facts: dict[str, Any] = _TrackedDict(facts or {})
         #: Verdicts for gates a person or an agent answers, by node id. Empty in a
         #: headless run, which is why such a gate stops rather than deciding.
         self.verdicts: dict[str, str] = dict(verdicts or {})
@@ -84,6 +105,7 @@ class RunContext:
         self.read_renames: dict[str, str] = {}
         self._produced: set[str] = set()
         self.writes_made: list[str] = []
+        self._file_reads: set[str] = set()
         #: A code or verdict node's declaration (`refactory_dsh.snippet.spec`): its code,
         #: inputs and out-edge labels. ``None`` for every other node.
         self.snippet: dict[str, Any] | None = None
@@ -142,6 +164,7 @@ class RunContext:
 
     def read_text(self, name: str) -> str:
         self._check_item_read(name)
+        self._file_reads.add(name)
         return self.path(name).read_text()
 
     def write_json(self, name: str, payload: Any) -> Path:
@@ -153,6 +176,7 @@ class RunContext:
         import json
 
         self._check_item_read(name)
+        self._file_reads.add(name)
         target = self.path(name)
         if not target.exists():
             return default
@@ -163,6 +187,7 @@ class RunContext:
 
     def exists(self, name: str) -> bool:
         self._check_item_read(name)
+        self._file_reads.add(name)
         return self.path(name).exists()
 
     def _pass_item_files(self) -> dict[str, str]:
@@ -249,6 +274,15 @@ class RunContext:
         """The current node's declared reads, for gate discovery."""
         return self._declared_reads
 
+    def drain_reads(self) -> tuple[set[str], set[str]]:
+        """Return and clear the fact and file reads recorded since the last drain."""
+        fact_reads: set[str] = set()
+        if isinstance(self.facts, _TrackedDict):
+            fact_reads = self.facts.drain_reads()
+        file_reads = self._file_reads
+        self._file_reads = set()
+        return fact_reads, file_reads
+
     def _check_produces(self) -> None:
         if not self.enforce_writes:
             return
@@ -291,6 +325,8 @@ class RunContext:
                     if key in self.facts:
                         if key not in saved_facts or saved_facts[key] != self.facts[key]:
                             saved_facts[key] = self.facts[key]
+                if isinstance(self.facts, _TrackedDict) and isinstance(saved_facts, _TrackedDict):
+                    saved_facts._reads.update(self.facts._reads)
                 self.workdir = saved_workdir
                 self.facts = saved_facts
 

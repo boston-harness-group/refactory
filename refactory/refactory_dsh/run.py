@@ -594,6 +594,12 @@ def run_node(
             ctx.set_fact(key, value)
     ctx._check_produces()  # noqa: SLF001
     _write_facts()
+    from refactory_dsh.nn.unread_outputs import persist_reads
+    fact_reads, file_reads = ctx.drain_reads()
+    decl = declarations(directory, node_id)
+    fact_reads |= set(decl.get("inputs") or ())
+    file_reads |= set(decl.get("reads") or ())
+    persist_reads(directory, node_id, fact_reads, file_reads)
     if is_retryable:
         from refactory_dsh.node_retry import clear_spent
 

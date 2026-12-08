@@ -1553,6 +1553,7 @@ def smoke(
         " 'changed_is_diff': changed_is_diff,"
         " 'output_scope': output_scope,"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
+        " 'unread_outputs': getattr(result, 'unread_outputs', None) or [],"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
     from refactory_dsh import toolchain

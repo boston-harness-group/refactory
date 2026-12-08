@@ -3307,6 +3307,7 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "warnings": warnings,
         "incident_reruns": {"excluded": sorted(excluded_ids)} if excluded_ids else None,
         "item_errors": item_errors or None,
+        "unread_outputs": result.payload.get("unread_outputs") or [],
         "status": ("pass" if ok else "split_refused" if refused else
                    smoke_failure_kind(ctx, error, workdir=workdir, project=project,
                                       timed_out=result.timed_out, returncode=result.returncode)),
