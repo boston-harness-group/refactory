@@ -244,10 +244,13 @@ def test_clean_scorer_perfect(tmp_path: Path):
 
     ds = generate_one(1000, "train_000")
     item = {"id": ds.dataset_id, "answer": "{}"}
+    store_region = {
+        s["store_id"]: s["region"] for s in ds.clean_stores
+    }
 
     csv_path = tmp_path / "clean.csv"
     cols = [
-        "order_id", "store_id", "month",
+        "order_id", "store_id", "region", "month",
         "category", "price", "quantity",
     ]
     rows = sorted(ds.clean_orders, key=lambda r: r["order_id"])
@@ -257,7 +260,9 @@ def test_clean_scorer_perfect(tmp_path: Path):
     )
     writer.writeheader()
     for r in rows:
-        writer.writerow({c: r[c] for c in cols})
+        row = {c: r[c] for c in cols if c != "region"}
+        row["region"] = store_region.get(r["store_id"], "Unknown")
+        writer.writerow(row)
     csv_path.write_text(buf.getvalue())
 
     out = ScorerOutput(reply="", files={"clean.csv": csv_path})
@@ -351,18 +356,21 @@ def test_report_scorer_all_elements(tmp_path: Path):
 
     report_path = tmp_path / "report.md"
     pct = effect.get("effect_pct", 0.0)
+    ci_lo = effect.get("ci_lo", 0.0)
+    ci_hi = effect.get("ci_hi", 0.0)
     report_path.write_text(
         f"# Sales Analysis Findings\n\n"
         f"Region: {effect['region']}\n"
         f"Month: {effect['month']}\n"
         f"Effect size: {round(pct * 100, 1)}%\n"
+        f"CI: [{ci_lo:.4f}, {ci_hi:.4f}]\n"
     )
     out = ScorerOutput(
         reply="", files={"report.md": report_path},
     )
     verdict = report_scorer(item, out)
-    assert verdict.score >= 0.75, (
-        f"expected >= 0.75, got {verdict.score}: "
+    assert verdict.score >= 0.8, (
+        f"expected >= 0.8, got {verdict.score}: "
         f"{verdict.prediction}"
     )
 
@@ -683,8 +691,33 @@ def test_find_effect_test_empty_candidates_returns_nothing():
 # ── model-matters mutation tests ────────────────────────────────────────
 
 
+def _build_clean_decisions(decisions: dict, *, skip_region: bool = False) -> list:
+    """Build the fix_decisions list from compute_correct_decisions output."""
+    result: list[dict] = []
+    for d in decisions["duplicates"]:
+        result.append(d)
+    for d in decisions["legitimate_repeats"]:
+        result.append(d)
+    for d in decisions["cents_fixes"]:
+        result.append(d)
+    for d in decisions["premium_keeps"]:
+        result.append(d)
+    if not skip_region:
+        for sidx, correct in decisions["typo_fixes"].items():
+            result.append({
+                "store_row": int(sidx),
+                "correct_region": correct,
+            })
+        for sidx, correct in decisions["wrong_region_fixes"].items():
+            result.append({
+                "store_row": int(sidx),
+                "correct_region": correct,
+            })
+    return result
+
+
 def test_clean_model_matters(tmp_path: Path):
-    """Right decisions → high score; empty decisions → score drops ≥ 0.3."""
+    """Three levels: right > no-region-fixes > empty, gap ≥ 0.05."""
     from refactory_packages.sales_v1.generate import (
         generate_one, compute_correct_decisions,
     )
@@ -693,65 +726,42 @@ def test_clean_model_matters(tmp_path: Path):
 
     ds = generate_one(1000, "train_000")
     decisions = compute_correct_decisions(ds)["clean"]
-
-    model_decisions = []
-    for d in decisions["duplicates"]:
-        model_decisions.append(d)
-    for d in decisions["legitimate_repeats"]:
-        model_decisions.append(d)
-    for d in decisions["cents_fixes"]:
-        model_decisions.append(d)
-    for d in decisions["premium_keeps"]:
-        model_decisions.append(d)
-    for sidx, correct in decisions["typo_fixes"].items():
-        model_decisions.append({
-            "store_row": int(sidx),
-            "correct_region": correct,
-        })
-    for sidx, correct in decisions["wrong_region_fixes"].items():
-        model_decisions.append({
-            "store_row": int(sidx),
-            "correct_region": correct,
-        })
-
-    # Good decisions
-    good_ctx = _FakeCtx(facts={
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
-        "fix_decisions": json.dumps(model_decisions),
-    })
-    clean_apply(good_ctx)
-    good_csv = tmp_path / "good_clean.csv"
-    good_csv.write_text(good_ctx.written_files["clean.csv"])
     item = {"id": ds.dataset_id, "answer": "{}"}
-    good_verdict = clean_scorer(
-        item, ScorerOutput(reply="", files={"clean.csv": good_csv}),
-    )
-
-    # Empty decisions
-    bad_ctx = _FakeCtx(facts={
+    base = {
         "dirty_orders_json": json.dumps(ds.dirty_orders),
         "dirty_stores_json": json.dumps(ds.dirty_stores),
-        "fix_decisions": "[]",
-    })
-    clean_apply(bad_ctx)
-    bad_csv = tmp_path / "bad_clean.csv"
-    bad_csv.write_text(bad_ctx.written_files["clean.csv"])
-    bad_verdict = clean_scorer(
-        item, ScorerOutput(reply="", files={"clean.csv": bad_csv}),
-    )
+    }
 
-    assert good_verdict.score >= 0.85, (
-        f"good decisions score {good_verdict.score} < 0.85"
+    def _score(decs: list) -> float:
+        ctx = _FakeCtx(facts={
+            **base, "fix_decisions": json.dumps(decs),
+        })
+        clean_apply(ctx)
+        p = tmp_path / f"clean_{id(decs)}.csv"
+        p.write_text(ctx.written_files["clean.csv"])
+        v = clean_scorer(
+            item, ScorerOutput(reply="", files={"clean.csv": p}),
+        )
+        return v.score
+
+    right = _score(_build_clean_decisions(decisions))
+    no_region = _score(
+        _build_clean_decisions(decisions, skip_region=True),
     )
-    assert good_verdict.score - bad_verdict.score >= 0.3, (
-        f"score drop {good_verdict.score - bad_verdict.score} < 0.3 "
-        f"(good={good_verdict.score}, bad={bad_verdict.score})"
+    empty = _score([])
+
+    assert right > no_region > empty, (
+        f"ordering failed: right={right}, "
+        f"no_region={no_region}, empty={empty}"
+    )
+    assert right - no_region >= 0.05, (
+        f"right-no_region={right - no_region:.4f} < 0.05 "
+        f"(right={right}, no_region={no_region})"
     )
 
 
 def test_summarize_model_matters(tmp_path: Path):
-    """Right breakdowns → high score; empty → score drops ≥ 0.3."""
+    """Three levels: right > dirty-stores > empty, gap ≥ 0.05."""
     from refactory_packages.sales_v1.generate import generate_one
     from refactory_packages.sales_v1.ops import (
         summarize_aggregate, summarize_write,
@@ -766,52 +776,46 @@ def test_summarize_model_matters(tmp_path: Path):
             "effect_month": ds.true_effect["month"],
         }),
     }
-    base_facts = {
-        "clean_orders_json": json.dumps(ds.clean_orders),
-        "clean_stores_json": json.dumps(ds.clean_stores),
-        "promotions_json": json.dumps(ds.promotions),
-    }
-
-    # Good choice
-    good_ctx = _FakeCtx(facts={
-        **base_facts,
-        "breakdown_choice": json.dumps({
-            "breakdowns": ["region_month_promo"],
-        }),
+    right_choice = json.dumps({
+        "breakdowns": ["region_month_promo"],
     })
-    agg_result = summarize_aggregate(good_ctx)
-    good_ctx.facts["summary_json"] = agg_result["summary_json"]
-    summarize_write(good_ctx)
-    good_csv = tmp_path / "good_summary.csv"
-    good_csv.write_text(good_ctx.written_files["summary.csv"])
-    good_verdict = summarize_scorer(
-        item,
-        ScorerOutput(reply="", files={"summary.csv": good_csv}),
-    )
 
-    # Empty choice
-    bad_ctx = _FakeCtx(facts={**base_facts, "breakdown_choice": "{}"})
-    agg_bad = summarize_aggregate(bad_ctx)
-    bad_ctx.facts["summary_json"] = agg_bad["summary_json"]
-    summarize_write(bad_ctx)
-    bad_csv = tmp_path / "bad_summary.csv"
-    bad_csv.write_text(bad_ctx.written_files["summary.csv"])
-    bad_verdict = summarize_scorer(
-        item,
-        ScorerOutput(reply="", files={"summary.csv": bad_csv}),
-    )
+    def _score(
+        stores: list, choice: str,
+    ) -> float:
+        ctx = _FakeCtx(facts={
+            "clean_orders_json": json.dumps(ds.clean_orders),
+            "clean_stores_json": json.dumps(stores),
+            "promotions_json": json.dumps(ds.promotions),
+            "breakdown_choice": choice,
+        })
+        agg = summarize_aggregate(ctx)
+        ctx.facts["summary_json"] = agg["summary_json"]
+        summarize_write(ctx)
+        p = tmp_path / f"summary_{id(stores)}_{id(choice)}.csv"
+        p.write_text(ctx.written_files["summary.csv"])
+        v = summarize_scorer(
+            item,
+            ScorerOutput(reply="", files={"summary.csv": p}),
+        )
+        return v.score
 
-    assert good_verdict.score >= 0.8, (
-        f"good score {good_verdict.score} < 0.8"
+    right = _score(ds.clean_stores, right_choice)
+    dirty = _score(ds.dirty_stores, right_choice)
+    empty = _score(ds.clean_stores, "{}")
+
+    assert right > dirty > empty, (
+        f"ordering failed: right={right}, "
+        f"dirty={dirty}, empty={empty}"
     )
-    assert good_verdict.score - bad_verdict.score >= 0.3, (
-        f"score drop {good_verdict.score - bad_verdict.score} < 0.3 "
-        f"(good={good_verdict.score}, bad={bad_verdict.score})"
+    assert right - dirty >= 0.05, (
+        f"right-dirty={right - dirty:.4f} < 0.05 "
+        f"(right={right}, dirty={dirty})"
     )
 
 
 def test_find_effect_model_matters(tmp_path: Path):
-    """Right selection → score 1.0; empty → score 0.0."""
+    """Three levels: right > wrong-pct+decoy > empty, gap ≥ 0.05."""
     from refactory_packages.sales_v1.generate import generate_one
     from refactory_packages.sales_v1.ops import find_effect_write
     from refactory_packages.sales_v1.tasks import find_effect_scorer
@@ -829,50 +833,45 @@ def test_find_effect_model_matters(tmp_path: Path):
         "answer": json.dumps(answer),
     }
 
-    # Good selection
-    good_sel = json.dumps({
+    def _score(selection: dict) -> float:
+        ctx = _FakeCtx(facts={
+            "effect_selection": json.dumps(selection),
+        })
+        find_effect_write(ctx)
+        p = tmp_path / f"effect_{id(selection)}.json"
+        p.write_text(json.dumps(ctx.written_json["effect.json"]))
+        v = find_effect_scorer(
+            item,
+            ScorerOutput(reply="", files={"effect.json": p}),
+        )
+        return v.score
+
+    right = _score({
         "region": ds.true_effect["region"],
         "month": ds.true_effect["month"],
         "effect_pct": ds.spec.effect_pct,
         "decoy_reported": False,
     })
-    good_ctx = _FakeCtx(facts={"effect_selection": good_sel})
-    find_effect_write(good_ctx)
-    good_path = tmp_path / "good_effect.json"
-    good_path.write_text(
-        json.dumps(good_ctx.written_json["effect.json"]),
-    )
-    good_verdict = find_effect_scorer(
-        item,
-        ScorerOutput(
-            reply="", files={"effect.json": good_path},
-        ),
-    )
+    partial = _score({
+        "region": ds.true_effect["region"],
+        "month": ds.true_effect["month"],
+        "effect_pct": 0.99,
+        "decoy_reported": True,
+    })
+    empty = _score({})
 
-    # Empty selection
-    bad_ctx = _FakeCtx(facts={"effect_selection": "{}"})
-    find_effect_write(bad_ctx)
-    bad_path = tmp_path / "bad_effect.json"
-    bad_path.write_text(
-        json.dumps(bad_ctx.written_json["effect.json"]),
+    assert right > partial > empty, (
+        f"ordering failed: right={right}, "
+        f"partial={partial}, empty={empty}"
     )
-    bad_verdict = find_effect_scorer(
-        item,
-        ScorerOutput(
-            reply="", files={"effect.json": bad_path},
-        ),
-    )
-
-    assert good_verdict.score == 1.0, (
-        f"good score {good_verdict.score}"
-    )
-    assert good_verdict.score - bad_verdict.score >= 0.3, (
-        f"score drop {good_verdict.score - bad_verdict.score} < 0.3"
+    assert right - partial >= 0.05, (
+        f"right-partial={right - partial:.4f} < 0.05 "
+        f"(right={right}, partial={partial})"
     )
 
 
 def test_report_model_matters(tmp_path: Path):
-    """Good report → score ≥ 0.75; empty → score 0.0."""
+    """Three levels: right > no-ci > empty, gap ≥ 0.05."""
     from refactory_packages.sales_v1.generate import (
         generate_one, compute_true_effect,
     )
@@ -883,42 +882,41 @@ def test_report_model_matters(tmp_path: Path):
     effect = compute_true_effect(ds)
     item = {"id": ds.dataset_id, "answer": json.dumps(effect)}
     pct = effect.get("effect_pct", 0.0)
+    ci_lo = effect.get("ci_lo", 0.0)
+    ci_hi = effect.get("ci_hi", 0.0)
 
-    # Good report
-    good_text = (
+    def _score(text: str) -> float:
+        ctx = _FakeCtx(facts={"report_text": text})
+        report_write(ctx)
+        p = tmp_path / f"report_{id(text)}.md"
+        p.write_text(ctx.written_files["report.md"])
+        v = report_scorer(
+            item,
+            ScorerOutput(reply="", files={"report.md": p}),
+        )
+        return v.score
+
+    right = _score(
         f"# Findings\n\n"
         f"Region: {effect['region']}\n"
         f"Month: {effect['month']}\n"
         f"Effect: {round(pct * 100, 1)}%\n"
+        f"CI: [{ci_lo:.4f}, {ci_hi:.4f}]\n"
     )
-    good_ctx = _FakeCtx(facts={"report_text": good_text})
-    report_write(good_ctx)
-    good_path = tmp_path / "good_report.md"
-    good_path.write_text(good_ctx.written_files["report.md"])
-    good_verdict = report_scorer(
-        item,
-        ScorerOutput(
-            reply="", files={"report.md": good_path},
-        ),
+    no_ci = _score(
+        f"# Findings\n\n"
+        f"Region: {effect['region']}\n"
+        f"Month: {effect['month']}\n"
     )
+    empty = _score("")
 
-    # Empty report
-    bad_ctx = _FakeCtx(facts={"report_text": ""})
-    report_write(bad_ctx)
-    bad_path = tmp_path / "bad_report.md"
-    bad_path.write_text(bad_ctx.written_files["report.md"])
-    bad_verdict = report_scorer(
-        item,
-        ScorerOutput(
-            reply="", files={"report.md": bad_path},
-        ),
+    assert right > no_ci > empty, (
+        f"ordering failed: right={right}, "
+        f"no_ci={no_ci}, empty={empty}"
     )
-
-    assert good_verdict.score >= 0.75, (
-        f"good score {good_verdict.score}"
-    )
-    assert good_verdict.score - bad_verdict.score >= 0.3, (
-        f"score drop {good_verdict.score - bad_verdict.score} < 0.3"
+    assert right - no_ci >= 0.05, (
+        f"right-no_ci={right - no_ci:.4f} < 0.05 "
+        f"(right={right}, no_ci={no_ci})"
     )
 
 

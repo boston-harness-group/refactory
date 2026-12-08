@@ -73,9 +73,15 @@ def clean_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
     ds = _get_dataset(item["id"])
-    true_clean = sorted(
-        ds.clean_orders, key=lambda r: r["order_id"],
-    )
+    store_region = {
+        s["store_id"]: s["region"] for s in ds.clean_stores
+    }
+    true_by_id: dict[int, dict[str, Any]] = {}
+    for r in ds.clean_orders:
+        row = dict(r)
+        row["region"] = store_region.get(r["store_id"], "Unknown")
+        true_by_id[r["order_id"]] = row
+
     try:
         text = Path(output.files["clean.csv"]).read_text()
     except (KeyError, Exception):
@@ -84,30 +90,26 @@ def clean_scorer(
         )
 
     reader = csv.DictReader(io.StringIO(text))
-    result_rows = sorted(
-        list(reader), key=lambda r: int(r.get("order_id", 0)),
-    )
-
-    if len(result_rows) != len(true_clean):
-        return Verdict(
-            score=0.0, passed=False,
-            prediction=(
-                f"row count {len(result_rows)} != {len(true_clean)}"
-            ),
-        )
+    result_by_id: dict[int, dict[str, str]] = {}
+    for r in reader:
+        try:
+            oid = int(r.get("order_id", 0))
+        except (ValueError, TypeError):
+            continue
+        result_by_id[oid] = r
 
     cols = [
-        "order_id", "store_id", "month",
+        "order_id", "store_id", "region", "month",
         "category", "price", "quantity",
     ]
     matches = 0
     total = 0
-    for i, true_row in enumerate(true_clean):
-        if i >= len(result_rows):
-            break
-        result_row = result_rows[i]
+    for oid, true_row in true_by_id.items():
+        result_row = result_by_id.get(oid)
         for col in cols:
             total += 1
+            if result_row is None:
+                continue
             try:
                 if col == "price":
                     tv = float(true_row[col])
@@ -122,10 +124,30 @@ def clean_scorer(
             except (ValueError, KeyError):
                 pass
 
-    score = matches / total if total > 0 else 0.0
+    extra_ids = set(result_by_id.keys()) - set(true_by_id.keys())
+    total += len(extra_ids) * len(cols)
+
+    order_score = matches / total if total > 0 else 0.0
+
+    result_store_regions: dict[int, str] = {}
+    for r in result_by_id.values():
+        sid = int(r.get("store_id", 0))
+        if sid not in result_store_regions:
+            result_store_regions[sid] = r.get("region", "")
+    n_stores = len(store_region)
+    store_ok = sum(
+        1 for sid, reg in store_region.items()
+        if result_store_regions.get(sid) == reg
+    )
+    store_score = store_ok / n_stores if n_stores > 0 else 1.0
+
+    score = round(0.65 * order_score + 0.35 * store_score, 6)
     return Verdict(
         score=score, passed=score > 0.9,
-        prediction=f"{matches}/{total} cells match",
+        prediction=(
+            f"orders {matches}/{total} cells; "
+            f"stores {store_ok}/{n_stores} regions"
+        ),
     )
 
 
@@ -188,29 +210,65 @@ def summarize_scorer(
     reader = csv.DictReader(io.StringIO(text))
     result_rows = list(reader)
 
-    required_cols = {
-        "region", "month", "total_revenue", "order_count",
-    }
-    if result_rows:
-        actual_cols = set(result_rows[0].keys())
-        if not required_cols.issubset(actual_cols):
-            missing = required_cols - actual_cols
-            return Verdict(
-                score=0.0, passed=False,
-                prediction=f"missing cols: {missing}",
-            )
+    true_agg: dict[tuple[str, int], dict[str, float]] = {}
+    for r in true_summary:
+        k = (r["region"], r["month"])
+        if k not in true_agg:
+            true_agg[k] = {"total_revenue": 0.0, "order_count": 0}
+        true_agg[k]["total_revenue"] += r["total_revenue"]
+        true_agg[k]["order_count"] += r["order_count"]
 
-    true_key = {(r["region"], r["month"]) for r in true_summary}
-    result_key = {
-        (r.get("region", ""), int(r.get("month", 0)))
-        for r in result_rows
-    }
-    overlap = len(true_key & result_key)
-    total = len(true_key)
-    score = overlap / total if total > 0 else 0.0
+    result_agg: dict[tuple[str, int], dict[str, float]] = {}
+    for r in result_rows:
+        try:
+            k = (r.get("region", ""), int(r.get("month", 0)))
+        except (ValueError, TypeError):
+            continue
+        if k not in result_agg:
+            result_agg[k] = {"total_revenue": 0.0, "order_count": 0}
+        try:
+            result_agg[k]["total_revenue"] += float(
+                r.get("total_revenue", 0),
+            )
+            result_agg[k]["order_count"] += int(
+                float(r.get("order_count", 0)),
+            )
+        except (ValueError, TypeError):
+            pass
+
+    value_cols = ["total_revenue", "order_count"]
+    all_cols = ["region", "month"] + value_cols
+    matches = 0
+    total = 0
+    for k, true_vals in true_agg.items():
+        result_vals = result_agg.get(k)
+        for col in all_cols:
+            total += 1
+            if result_vals is None:
+                continue
+            if col in ("region", "month"):
+                matches += 1
+            elif col == "total_revenue":
+                tv = true_vals["total_revenue"]
+                rv = result_vals["total_revenue"]
+                if tv == 0:
+                    if rv == 0:
+                        matches += 1
+                elif abs(rv - tv) / abs(tv) < 0.02:
+                    matches += 1
+            elif col == "order_count":
+                if result_vals["order_count"] == int(
+                    true_vals["order_count"],
+                ):
+                    matches += 1
+
+    extra_keys = set(result_agg.keys()) - set(true_agg.keys())
+    total += len(extra_keys) * len(all_cols)
+
+    score = matches / total if total > 0 else 0.0
     return Verdict(
         score=score, passed=score > 0.8,
-        prediction=f"{overlap}/{total} groups match",
+        prediction=f"{matches}/{total} cells match",
     )
 
 
@@ -376,15 +434,19 @@ def report_scorer(
             score=0.0, passed=False, prediction="no report.md",
         )
 
-    score = 0.0
+    matches = 0
+    total = 0
     notes: list[str] = []
 
+    total += 1
     if answer.get("region", "") in report_text:
-        score += 0.25
-        notes.append("region mentioned")
+        matches += 1
+        notes.append("region")
+
+    total += 1
     if str(answer.get("month", "")) in report_text:
-        score += 0.25
-        notes.append("month mentioned")
+        matches += 1
+        notes.append("month")
 
     effect_pct = answer.get("effect_pct", 0.0)
     pct_strs = [
@@ -392,21 +454,31 @@ def report_scorer(
         f"{effect_pct:.1%}",
         f"{effect_pct:.4f}",
         str(round(effect_pct * 100, 1)),
+        str(round(effect_pct * 100, 2)),
     ]
+    total += 1
     if any(s in report_text for s in pct_strs):
-        score += 0.25
-        notes.append("effect size mentioned")
+        matches += 1
+        notes.append("effect_pct")
 
-    if (
-        "effect" in report_text.lower()
-        or "finding" in report_text.lower()
-    ):
-        score += 0.25
-        notes.append("findings discussed")
+    for ci_key in ("ci_lo", "ci_hi"):
+        ci_val = answer.get(ci_key, 0.0)
+        if ci_val is None:
+            continue
+        total += 1
+        ci_strs = [
+            f"{ci_val:.4f}",
+            f"{ci_val:.2%}",
+            str(round(ci_val * 100, 1)),
+        ]
+        if any(s in report_text for s in ci_strs):
+            matches += 1
+            notes.append(ci_key)
 
+    score = matches / total if total > 0 else 0.0
     return Verdict(
-        score=score, passed=score >= 0.75,
-        prediction="; ".join(notes),
+        score=score, passed=score >= 0.6,
+        prediction=f"{matches}/{total} numbers: {', '.join(notes)}",
     )
 
 

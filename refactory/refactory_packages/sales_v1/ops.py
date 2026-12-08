@@ -282,9 +282,13 @@ def clean_apply(ctx: Any) -> dict[str, Any]:
             row["category"] = "Unknown"
         cleaned.append(row)
 
+    store_region = {s["store_id"]: s["region"] for s in stores}
+    for row in cleaned:
+        row["region"] = store_region.get(row.get("store_id"), "Unknown")
+
     cleaned.sort(key=lambda o: o.get("order_id", 0))
     cols = [
-        "order_id", "store_id", "month",
+        "order_id", "store_id", "region", "month",
         "category", "price", "quantity",
     ]
     ctx.write_text("clean.csv", _rows_to_csv(cleaned, cols))
