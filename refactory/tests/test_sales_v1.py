@@ -1083,9 +1083,9 @@ def test_answer_key_matches_measured_truth():
             f"{ds.dataset_id}: effect not detectable, "
             f"ci_lo={measured.get('ci_lo', 0)}"
         )
-        assert 0.08 <= measured["effect_pct"] <= 0.45, (
+        assert 0.14 <= measured["effect_pct"] <= 0.25, (
             f"{ds.dataset_id}: effect_pct {measured['effect_pct']} "
-            f"outside expected range"
+            f"outside 14-25% range"
         )
 
 

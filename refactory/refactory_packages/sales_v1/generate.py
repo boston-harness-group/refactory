@@ -387,7 +387,11 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
             and strongest["region"] == spec.effect_region
             and strongest["month"] == spec.effect_month
         ):
-            break
+            measured = compute_true_effect_from(
+                clean_orders, clean_stores, spec, seed,
+            )
+            if 0.14 <= measured["effect_pct"] <= 0.25:
+                break
 
     measured = compute_true_effect_from(
         clean_orders, clean_stores, spec, seed,
