@@ -892,7 +892,7 @@ class Executor:
                 f"retry {verdict!r} was refused before dispatching {target!r}",
             )
 
-    def _record_node_reads(self, node: Node) -> None:
+    def _record_node_reads(self, node: Node, *, failed: bool = False) -> None:
         """Drain the context's tracked reads and record them for this node."""
         runtime_fact_r, runtime_file_r = self.ctx.drain_reads()
         if node.kind == "agent":
@@ -902,7 +902,7 @@ class Executor:
             file_r = runtime_file_r | set(node.reads)
         self.read_tracker.record_node(node.id, fact_r, file_r)
         is_spine_run = node.kind == "op" or (node.kind == "gate" and node.evaluator)
-        if is_spine_run:
+        if is_spine_run and not failed:
             from ..unread_outputs import persist_reads
             persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r)
 
@@ -1306,7 +1306,7 @@ class Executor:
         try:
             result = self._dispatch(node, answer)
         except BaseException as exc:
-            self._record_node_reads(node)
+            self._record_node_reads(node, failed=True)
             emit(self.ctx.workdir, "node_failed", node_id=node.id, state="failed", summary=f"{type(exc).__name__}: {exc}")
             raise
         self._record_node_reads(node)
