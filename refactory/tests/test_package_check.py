@@ -1387,6 +1387,57 @@ def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path, monkeypatch):
         "symlinks outside allowed roots are not followed"
 
 
+def test_tool_home_gets_profiles_without_env_override(tmp_path, monkeypatch):
+    """B1/W17: a worker dispatched without a DSH_HOME env override (e.g. code_reviewer
+    in an unconfined run) still gets profiles in tool_home from self._dsh_home.
+
+    Mutation guard: restoring the override-only condition (requiring env_dsh to be
+    truthy before copying) makes the test fail."""
+    import subprocess
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.workspace import tool_dsh_home
+
+    home = tmp_path / "real-dsh-home"
+    profiles = home / "profiles" / "graph"
+    profiles.mkdir(parents=True)
+    (profiles / "cordis.yml").write_text("name: graph\n")
+    (profiles / "credential-token.json").write_text("{}")
+
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    tool_home = tool_dsh_home(cwd)
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+    client = DshModelClient(provider="p", model="m", dsh_home=home)
+    client._worker_receipt = receipt
+    client._cwd = cwd
+    client._env_overrides = {}
+    client._in_run = False
+    client._confine = False
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
+
+    assert (tool_home / "profiles" / "graph" / "cordis.yml").exists(), \
+        "tool_home gets profiles from self._dsh_home when no env override"
+    assert not (tool_home / "profiles" / "graph" / "credential-token.json").exists(), \
+        "credential files are excluded"
+
+
 def test_non_confined_dispatch_keeps_original_dsh_home(tmp_path, monkeypatch):
     """A dispatch outside any confinement keeps the caller's DSH_HOME unchanged.
 
