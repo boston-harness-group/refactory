@@ -1666,7 +1666,7 @@ class DshModelClient:
             tool_home = (tool_dsh_home(cwd) if cwd is not None
                          and not getattr(self, "_in_run", False) else None)
             if tool_home is not None:
-                env_dsh = (self._env_overrides or {}).get("DSH_HOME", "")
+                env_dsh = (getattr(self, "_env_overrides", None) or {}).get("DSH_HOME", "")
                 src_profiles = Path(env_dsh) / "profiles" if env_dsh else None
                 dst_profiles = tool_home / "profiles"
                 if src_profiles and src_profiles.is_dir() and not dst_profiles.is_dir():
