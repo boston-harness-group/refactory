@@ -188,7 +188,8 @@ def _connects(edit: Mapping[str, Any], group: Mapping[str, Any], before: Mapping
 
 def count(steps: Sequence[Any], parent_state: Mapping[str, Any] | None, *,
           source: str = "", class_name: str = "", package: str = "",
-          knob_values: dict[str, Any] | None = None) -> dict[str, Any]:
+          knob_values: dict[str, Any] | None = None,
+          edit_route: Any = None) -> dict[str, Any]:
     """``{"logical", "raw", "structural", "knob", "chars", "groups"}`` for a proposal's
     edits applied to ``parent_state``: the changes it makes by the rule above, its raw
     edit count, how many edits are structural and how many knob edits, the knob text
@@ -200,13 +201,17 @@ def count(steps: Sequence[Any], parent_state: Mapping[str, Any] | None, *,
     states: list[Mapping[str, Any]] = [dict(parent_state or {})]
     for edit in steps:
         try:
-            from refactory_dsh.code_edits import Refusal, apply_code_op
-            result = apply_code_op(source, class_name, edit, package=package,
-                                  knob_values=knob_values)
-            if isinstance(result, Refusal):
-                break
-            source = result.source
-            states.append(result.state)
+            if edit_route is not None and edit_route.is_graph:
+                with edit_route.graph_data():
+                    states.append(nn_edits.apply(edit, states[-1]))
+            else:
+                from refactory_dsh.code_edits import Refusal, apply_code_op
+                result = apply_code_op(source, class_name, edit, package=package,
+                                      knob_values=knob_values)
+                if isinstance(result, Refusal):
+                    break
+                source = result.source
+                states.append(result.state)
         except Exception:  # noqa: BLE001 - the refusal is another check's to say
             break
     applied = len(states) - 1

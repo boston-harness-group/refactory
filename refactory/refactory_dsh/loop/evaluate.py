@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
-from refactory_dsh.code_edits import require_state_from_code
 from refactory_dsh import history as run_history
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
@@ -477,8 +476,7 @@ class _EvaluateMixin:
                             slot_dir = self.root / ".refactory" / "item-slots"
                             eval_kwargs["item_slots_dir"] = str(slot_dir)
                             eval_kwargs["item_slots"] = self._resolved_max_items_in_flight
-                        # Only a state its own code builds is run (`code_edits`).
-                        require_state_from_code(candidate)
+                        self.edit_route.require_state_from_code(candidate)
                         result = self.evaluator.evaluate(
                             self.mode_class(state=candidate.state), candidate.state,
                             trial_dir, **eval_kwargs,

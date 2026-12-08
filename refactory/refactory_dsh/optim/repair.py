@@ -222,6 +222,7 @@ def _touched(parent_state: Mapping[str, Any], state: Mapping[str, Any], graph: A
 def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
                     source: str = "", class_name: str = "", package: str = "",
                     knob_values: dict[str, Any] | None = None,
+                    edit_route: Any = None,
                     ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str], str]:
     """``state`` with a ``file_text`` op before each added or changed step whose ``{{name}}``
     slot names a file rather than a fact, handing it the file's whole text; the edits that
@@ -269,12 +270,16 @@ def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
             edit = {"op": "insert_before", "target": node_id,
                     "node": file_text_node(reader, matches[0], slot)}
             try:
-                from refactory_dsh.code_edits import Refusal, apply_code_op
-                r = apply_code_op(source, class_name, edit, package=package,
-                                  knob_values=knob_values)
-                if isinstance(r, Refusal):
-                    continue
-                state, source = r.state, r.source
+                if edit_route is not None and edit_route.is_graph:
+                    with edit_route.graph_data():
+                        state = nn_edits.apply(edit, state)
+                else:
+                    from refactory_dsh.code_edits import Refusal, apply_code_op
+                    r = apply_code_op(source, class_name, edit, package=package,
+                                      knob_values=knob_values)
+                    if isinstance(r, Refusal):
+                        continue
+                    state, source = r.state, r.source
             except nn_edits.EditError:
                 continue
             added.append(edit)

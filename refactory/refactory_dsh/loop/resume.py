@@ -132,11 +132,13 @@ class _ResumeMixin:
         """Seed the population and refuse to search a mode that cannot be run."""
         if self._start_time is None:
             self._start_time = time.time()
-        # The seed is what the mode's CODE builds, with this run's inputs passed as
-        # values at load (`Mode(knobs=...)`): the code is the harness's only source of
-        # truth, and every candidate after it is a patch of that code. A mode whose
-        # code cannot be read is refused here, said, never searched on graph data.
-        self._seed_code, seed_state = self._load_seed_code()
+        if self.edit_route.is_code:
+            self._seed_code, seed_state = self._load_seed_code()
+        else:
+            self._seed_code = ("", "", "", "")
+            seed_state = self.mode.state_dict()
+            for name, value in self.config.knobs.items():
+                seed_state = nn_edits.configure(seed_state, name, value)
         if self.config.knobs:
             # The loop's own mode is what the report and the seed candidate's parent
             # read, so it has to carry the same configuration as the population.
@@ -321,8 +323,9 @@ class _ResumeMixin:
         if tools_not_offered:
             self._journal("tools_not_offered", reason=tools_not_offered)
         seed = Candidate.from_state(seed_state)
-        seed.source, seed.source_file, seed.class_name, seed.package = self._seed_code
-        seed.run_inputs = dict(self.config.knobs)
+        if self.edit_route.is_code:
+            seed.source, seed.source_file, seed.class_name, seed.package = self._seed_code
+            seed.run_inputs = dict(self.config.knobs)
         # Persist the original seed state for tool-policy admission checks.
         # Anchored here and restored on resume, not derived from population[0].
         self._original_seed_state = seed_state
@@ -412,6 +415,12 @@ class _ResumeMixin:
             return
         if not isinstance(recorded, dict):
             return
+        recorded_route = recorded.get("edit_route", "code")
+        if recorded_route != self.config.edit_route:
+            raise LoopError(
+                f"this run used edit_route {recorded_route!r} and this resume asks for "
+                f"{self.config.edit_route!r}; a run's edit route cannot change mid-run "
+                "(its candidates are in one format). Start a new run instead")
         overrides = (self.config.resolved_profile or {}).get("overrides")
         defaults = LoopConfig()
         for key in self.RESUME_KEEPS:
@@ -617,6 +626,7 @@ class _ResumeMixin:
         if getattr(self.optimizer, "uses_model", False):
             return
         sampler = RandomOptimizer(seed=self.config.seed)
+        sampler.edit_route = self.edit_route
         sampler.allow_code_nodes = bool(self.config.allow_code_nodes)
         sampler.step_routes = self.optimizer.step_routes
         sampler.sealed_tools = self.optimizer.sealed_tools

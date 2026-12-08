@@ -5,6 +5,23 @@ change, a proposer's edit, create/edit's `graph-op` — produces **code**: an ed
 harness's `mode.py` (`declare()` and `build()`). Nothing edits a graph's data and converts it
 back. A graph exists only as what loading that code builds, and every check runs on it.
 
+## Edit routes
+
+The outer loop supports two edit routes, chosen per run via `LoopConfig.edit_route`:
+
+| Route | Default | What a candidate holds | How an edit is applied |
+|---|---|---|---|
+| `"code"` | **yes** | source of `mode.py`, class name, package, launch values | `apply_edit_via_code` patches the parent's source; the loaded state is the result |
+| `"graph"` | no | graph state dict (no source code) | `nn_edits.apply` edits the state directly |
+
+Both routes keep every check: `validate_state`, protected and grader nodes, frozen knobs, the
+exam guard, `E-new-node-tools`, the integrity judge. The route is set once at run start and
+recorded in `config.json`, the journal and the report; a resume that asks for a different route
+is refused (`LoopError`).
+
+The routing logic lives in one module, `loop/edit_route.py` (`EditRoute`). No other module
+inspects the route string directly; each site calls a method on the `EditRoute` object.
+
 ## The shape
 
 ```
@@ -95,7 +112,8 @@ An **equivalence test** (`tests/test_code_edits_equivalence.py`) applies every o
 every shipped mode, through the state engine (`nn.edits`, kept only as the test's reference and
 for create/edit/design) and through the code path, and requires the graph loaded from the
 patched code to equal the state engine's result exactly (the knob-default distinction aside).
-The outer loop no longer has a state route.
+The outer loop's default route is code; the graph route (`edit_route="graph"`) reopens
+the state path for runs that need it.
 
 Operators plan only on code. When nothing sets the code simulator
 (`code_edits.simulate_with_code`, which `apply_code_op` uses), an operator raises

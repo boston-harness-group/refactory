@@ -85,6 +85,7 @@ class _ContextMixin:
             edges=described["edges"],
             node_states=described.get("node_states", []),
             parent_code=described.get("code"),
+            edit_route=self.edit_route,
             # What each node has before it, so a prompt names a fact that is there.
             available=described.get("available", {}),
             wiring_warnings=list(described.get("warnings") or ()),
@@ -1122,7 +1123,8 @@ class _ContextMixin:
             return summary(count(candidate.own_edits(), parent.state,
                                source=parent.source, class_name=parent.class_name,
                                package=parent.package,
-                               knob_values=parent.run_inputs or None))
+                               knob_values=parent.run_inputs or None,
+                               edit_route=self.edit_route))
         except Exception:  # noqa: BLE001 - a count is a report, never a failure
             return None
 
@@ -1287,7 +1289,9 @@ class _ContextMixin:
         if parent is None:
             return {**described(self.mode), "code": code_of(seed)}, ""
         try:
-            # What the parent's code builds: the code is the candidate, never its graph.
+            if self.edit_route.is_graph:
+                mode = self.mode_class(state=parent.state)
+                return {**described(mode), "code": None}, ""
             from refactory_dsh.code_edits import load_mode_from_source
 
             if not parent.source:
