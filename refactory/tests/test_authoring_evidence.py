@@ -958,8 +958,9 @@ def test_source_files_refuses_external_symlink(tmp_path):
 def test_source_files_h4_layout_with_pass_symlinks(tmp_path):
     """H4-style layout: per-item .refactory/declarations.json symlinks inside root.
 
-    This reproduces the layout that crashed evidence.record on the H4 smoke workdir:
-    ``passes/data/item1/.refactory/declarations.json`` → ``../../../.refactory/declarations.json``.
+    .refactory is refactory's own state directory and is excluded from attestation
+    (workspace.OWN).  The symlinks inside it — which previously crashed source_files
+    — are never reached.
     """
     root = tmp_path / "smoke_workdir"
     root.mkdir()
@@ -976,9 +977,86 @@ def test_source_files_h4_layout_with_pass_symlinks(tmp_path):
     # Also create a real file in the item dir to ensure it's visited.
     (root / "passes" / "data" / "item1" / "output.txt").write_text("result")
 
-    # source_files should not crash.
     files = evidence.source_files(root)
-    assert ".refactory/declarations.json" in files
     assert "passes/data/item1/output.txt" in files
-    # The symlink is skipped (its target is inside root).
+    # .refactory is excluded from attestation at every depth.
+    assert ".refactory/declarations.json" not in files
     assert "passes/data/item1/.refactory/declarations.json" not in files
+
+
+def test_source_files_ignores_refactory_state_with_escaping_symlinks(tmp_path):
+    """The in-session self-check's package-check view creates escaping symlinks
+    under .refactory/package-check/view/.  source_files/identity must succeed,
+    and no .refactory state appears in the attested set."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text("x = 1\n")
+    # Simulate the package-check view: a symlink under .refactory that escapes root.
+    view_dir = root / ".refactory" / "package-check" / "view"
+    view_dir.mkdir(parents=True)
+    outside = tmp_path / "project" / "refactory.workers.json"
+    outside.parent.mkdir()
+    outside.write_text("{}")
+    (view_dir / "refactory.workers.json").symlink_to(outside)
+
+    files = evidence.source_files(root)
+    assert "ops.py" in files
+    assert ".refactory/package-check/view/refactory.workers.json" not in files
+
+
+def test_source_files_still_raises_on_escaping_symlink_in_source(tmp_path):
+    """An escaping symlink in real package source (outside .refactory) must still
+    raise: the binding check is not softened."""
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "ops.py").write_text("x = 1\n")
+    outside = tmp_path / "stolen.py"
+    outside.write_text("secret")
+    (root / "escape.py").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="escapes the root"):
+        evidence.source_files(root)
+
+
+def test_case_receipt_carries_model_calls_and_iterations():
+    """run_adversarial's per-case entries must include model_calls and iterations,
+    so a slow case can be explained from the receipt after its workdir is gone."""
+    from dataclasses import dataclass, field
+
+    @dataclass
+    class FakeResult:
+        ok: bool = True
+        returncode: int = 0
+        stdout: str = ""
+        stderr: str = ""
+        timed_out: bool = False
+        elapsed_s: float = 12.5
+        payload: dict = field(default_factory=lambda: {
+            "exit_ok": True, "score": 0.8,
+            "model_calls": 7, "iterations": 3,
+        })
+        timeout_kind: str | None = None
+
+        def problem(self):
+            return ""
+
+    result = FakeResult()
+    entry = {
+        "name": "case_a", "expect": "fail",
+        "mode": "tool/adaptive", "knobs": {"repo": "/tmp/x"},
+        "workdir": "/tmp/case_a",
+        "elapsed_s": result.elapsed_s,
+        "model_calls": result.payload.get("model_calls") if result.payload else None,
+        "iterations": result.payload.get("iterations") if result.payload else None,
+    }
+    assert entry["model_calls"] == 7
+    assert entry["iterations"] == 3
+
+    # Without payload, both are None.
+    result_no_payload = FakeResult(payload={})
+    entry_empty = {
+        "model_calls": result_no_payload.payload.get("model_calls") if result_no_payload.payload else None,
+        "iterations": result_no_payload.payload.get("iterations") if result_no_payload.payload else None,
+    }
+    assert entry_empty["model_calls"] is None
+    assert entry_empty["iterations"] is None

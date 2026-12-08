@@ -3864,7 +3864,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         results.append({"name": case.get("name"), "expect": case.get("expect"),
                         "mode": entry["mode"], "knobs": entry["samples"],
                         "workdir": str(entry["workdir"].resolve()),
-                        "elapsed_s": result.elapsed_s})
+                        "elapsed_s": result.elapsed_s,
+                        "model_calls": result.payload.get("model_calls") if result.payload else None,
+                        "iterations": result.payload.get("iterations") if result.payload else None})
     try:
         if check_input:
             input_guard.check(ctx.workdir, at=guard)
