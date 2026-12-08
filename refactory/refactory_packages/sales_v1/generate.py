@@ -3,6 +3,12 @@
 Each dataset has three tables (orders, stores, promotions) with planted data
 errors, one true effect and one decoy.  Every dataset is fully determined by
 its seed, so nothing large is committed.  Uses only the standard library.
+
+Ambiguous cases are planted for the model to decide:
+- Typos equidistant from two regions (model picks the right one)
+- Stores with valid-but-wrong region, evidenced by city field
+- High prices that are either cents-for-dollars or genuinely expensive
+- Repeated orders with different timestamps (legitimate) vs true duplicates
 """
 from __future__ import annotations
 
@@ -15,16 +21,29 @@ from typing import Any
 REGIONS = ["North East", "South East", "Mid West", "West", "South"]
 MONTHS = list(range(1, 13))
 CATEGORIES = ["Electronics", "Clothing", "Food", "Home", "Sports"]
+PREMIUM_CATEGORIES = ["Electronics", "Sports"]
 
-REGION_TYPOS: dict[str, str] = {
-    "North East": "Nrth East",
-    "South East": "S East",
-    "Mid West": "MidWest",
-    "West": "Wset",
-    "South": "Suth",
+REGION_CITIES: dict[str, list[str]] = {
+    "North East": ["Boston", "New York", "Philadelphia"],
+    "South East": ["Atlanta", "Miami", "Charlotte"],
+    "Mid West": ["Chicago", "Detroit", "Minneapolis"],
+    "West": ["Denver", "Phoenix", "Seattle"],
+    "South": ["Dallas", "Houston", "Nashville"],
 }
 
-ERROR_TYPES = ["duplicate", "cents", "missing", "typo", "wrong_region"]
+EQUIDISTANT_TYPOS: list[tuple[str, str, str]] = [
+    ("Soth East", "South East", "South"),
+    ("Noth East", "North East", "South East"),
+    ("Mid Wst", "Mid West", "West"),
+    ("Weast", "West", "South East"),
+    ("Sout", "South", "South East"),
+]
+
+ERROR_TYPES = [
+    "duplicate", "cents", "missing", "typo",
+    "wrong_region", "ambiguous_typo", "ambiguous_price",
+    "legitimate_repeat",
+]
 
 
 @dataclass
@@ -43,14 +62,18 @@ class DatasetSpec:
     n_duplicates: int
     n_cents: int
     n_missing: int
+    n_ambiguous_prices: int
+    n_legitimate_repeats: int
+    ambiguous_typo_idx: int
+    premium_price_range: tuple[float, float]
 
 
 def _make_spec(seed: int) -> DatasetSpec:
     rng = random.Random(seed)
-    n_orders = rng.randint(1500, 3000)
+    n_orders = rng.randint(10000, 14000)
     effect_region = rng.choice(REGIONS)
     effect_month = rng.randint(3, 10)
-    effect_pct = round(rng.uniform(0.35, 0.60), 3)
+    effect_pct = round(rng.uniform(0.10, 0.25), 3)
 
     remaining = [r for r in REGIONS if r != effect_region]
     decoy_region = rng.choice(remaining)
@@ -61,6 +84,8 @@ def _make_spec(seed: int) -> DatasetSpec:
     wrong_from = effect_region
     wrong_to_choices = [r for r in REGIONS if r != wrong_from]
     wrong_to = rng.choice(wrong_to_choices)
+
+    ambiguous_typo_idx = rng.randint(0, len(EQUIDISTANT_TYPOS) - 1)
 
     return DatasetSpec(
         seed=seed,
@@ -74,9 +99,13 @@ def _make_spec(seed: int) -> DatasetSpec:
         wrong_region_store=wrong_region_store,
         wrong_region_from=wrong_from,
         wrong_region_to=wrong_to,
-        n_duplicates=max(3, n_orders // 50),
-        n_cents=max(2, n_orders // 80),
-        n_missing=max(3, n_orders // 60),
+        n_duplicates=max(5, n_orders // 40),
+        n_cents=max(3, n_orders // 60),
+        n_missing=max(4, n_orders // 50),
+        n_ambiguous_prices=max(3, n_orders // 80),
+        n_legitimate_repeats=max(3, n_orders // 60),
+        ambiguous_typo_idx=ambiguous_typo_idx,
+        premium_price_range=(150.0, 250.0),
     )
 
 
@@ -87,9 +116,16 @@ def _generate_stores(rng: random.Random) -> list[Row]:
     rows: list[Row] = []
     store_id = 1
     for region in REGIONS:
+        cities = REGION_CITIES[region]
         n = rng.randint(3, 5)
-        for _ in range(n):
-            rows.append({"store_id": store_id, "region": region, "store_name": f"Store_{store_id}"})
+        for j in range(n):
+            city = cities[j % len(cities)]
+            rows.append({
+                "store_id": store_id,
+                "region": region,
+                "city": city,
+                "store_name": f"Store_{store_id}",
+            })
             store_id += 1
     return rows
 
@@ -120,59 +156,185 @@ def _generate_clean_orders(
         sid = rng.choice(store_ids)
         month = rng.randint(1, 12)
         category = rng.choice(CATEGORIES)
-        base_price = round(rng.uniform(40, 100), 2)
-        quantity = rng.randint(1, 4)
+        base_price = round(rng.uniform(20, 60), 2)
+        quantity = rng.randint(1, 3)
         region = store_region[sid]
         if region == spec.effect_region and month == spec.effect_month:
             base_price = round(base_price * (1 + spec.effect_pct), 2)
         rows.append({
             "order_id": i + 1, "store_id": sid, "month": month,
-            "category": category, "price": base_price, "quantity": quantity,
+            "category": category, "price": base_price,
+            "quantity": quantity,
+            "timestamp": f"2024-{month:02d}-{rng.randint(1, 28):02d}",
         })
     return rows
 
 
 def _plant_errors(
-    orders: list[Row], stores: list[Row], spec: DatasetSpec, rng: random.Random,
-) -> tuple[list[Row], list[Row], dict[str, list[int]]]:
+    orders: list[Row], stores: list[Row], spec: DatasetSpec,
+    rng: random.Random,
+) -> tuple[
+    list[Row], list[Row], list[Row],
+    dict[str, list[int]], dict[str, Any],
+]:
     dirty = [dict(r) for r in orders]
     dirty_stores = [dict(s) for s in stores]
+    extra_clean: list[Row] = []
     errors: dict[str, list[int]] = {t: [] for t in ERROR_TYPES}
+    answer_key: dict[str, Any] = {}
 
     indices = list(range(len(dirty)))
-    dup_idx = rng.sample(indices, min(spec.n_duplicates, len(dirty)))
     max_id = max(r["order_id"] for r in dirty)
+
+    # True duplicates (same everything except order_id)
+    dup_idx = rng.sample(indices, min(spec.n_duplicates, len(dirty)))
+    dup_copy_ids: list[int] = []
     for j, idx in enumerate(dup_idx):
         dup = dict(dirty[idx])
-        dup["order_id"] = max_id + 1 + j
+        copy_id = max_id + 1 + j
+        dup["order_id"] = copy_id
         dirty.append(dup)
+        dup_copy_ids.append(copy_id)
     errors["duplicate"] = dup_idx
+    answer_key["duplicate_copy_ids"] = dup_copy_ids
 
-    cents_idx = rng.sample(range(spec.n_orders), min(spec.n_cents, spec.n_orders))
+    # Legitimate repeats: same store/month/category but different
+    # timestamp and slightly different price — NOT duplicates.
+    # These are real orders that belong in both dirty and clean.
+    legit_idx = rng.sample(
+        [i for i in indices if i not in dup_idx],
+        min(spec.n_legitimate_repeats, len(dirty) - len(dup_idx)),
+    )
+    legit_new_ids: list[int] = []
+    for j, idx in enumerate(legit_idx):
+        repeat = dict(dirty[idx])
+        new_id = max_id + 1 + len(dup_idx) + j
+        repeat["order_id"] = new_id
+        repeat["price"] = round(
+            repeat["price"] * rng.uniform(0.95, 1.05), 2,
+        )
+        m = repeat["month"]
+        repeat["timestamp"] = (
+            f"2024-{m:02d}-{rng.randint(1, 28):02d}"
+        )
+        dirty.append(repeat)
+        extra_clean.append(dict(repeat))
+        legit_new_ids.append(len(dirty) - 1)
+    errors["legitimate_repeat"] = legit_new_ids
+    answer_key["legitimate_repeat_ids"] = [
+        dirty[i]["order_id"] for i in legit_new_ids
+    ]
+
+    # Genuinely expensive items (premium category, high price).
+    # Set in both dirty and clean — the price is real.
+    ambig_pool = [
+        i for i in range(spec.n_orders)
+        if dirty[i]["category"] in PREMIUM_CATEGORIES
+    ]
+    ambig_price_idx = rng.sample(
+        ambig_pool,
+        min(spec.n_ambiguous_prices, len(ambig_pool)),
+    )
+    ambig_prices: dict[int, float] = {}
+    for idx in ambig_price_idx:
+        new_price = round(
+            rng.uniform(*spec.premium_price_range), 2,
+        )
+        dirty[idx]["price"] = new_price
+        ambig_prices[idx] = new_price
+    errors["ambiguous_price"] = ambig_price_idx
+    answer_key["ambiguous_price_ids"] = [
+        dirty[i]["order_id"] for i in ambig_price_idx
+    ]
+    answer_key["ambiguous_prices"] = ambig_prices
+
+    # Cents-for-dollars (multiply by 100) — only on non-premium orders
+    cents_pool = [
+        i for i in range(spec.n_orders)
+        if i not in ambig_price_idx
+    ]
+    cents_idx = rng.sample(
+        cents_pool, min(spec.n_cents, len(cents_pool)),
+    )
     for idx in cents_idx:
         dirty[idx]["price"] = round(dirty[idx]["price"] * 100, 2)
     errors["cents"] = cents_idx
 
-    missing_idx = rng.sample(range(spec.n_orders), min(spec.n_missing, spec.n_orders))
+    # Missing values
+    miss_pool = [
+        i for i in range(spec.n_orders)
+        if i not in cents_idx and i not in ambig_price_idx
+    ]
+    missing_idx = rng.sample(
+        miss_pool, min(spec.n_missing, len(miss_pool)),
+    )
     for idx in missing_idx:
         col = rng.choice(["category", "quantity"])
         dirty[idx][col] = None if col == "quantity" else ""
     errors["missing"] = missing_idx
 
-    typo_indices = [i for i, s in enumerate(dirty_stores) if s["region"] == spec.typo_region]
-    if typo_indices:
-        tidx = typo_indices[0]
-        dirty_stores[tidx]["region"] = REGION_TYPOS[spec.typo_region]
+    # Clear typo: region name misspelling with one obvious best match
+    clear_typo_region = spec.typo_region
+    clear_typo_map = {
+        "North East": "Nrth East",
+        "South East": "S East",
+        "Mid West": "MidWest",
+        "West": "Wset",
+        "South": "Suth",
+    }
+    clear_typo_indices = [
+        i for i, s in enumerate(dirty_stores)
+        if s["region"] == clear_typo_region
+    ]
+    if clear_typo_indices:
+        tidx = clear_typo_indices[0]
+        dirty_stores[tidx]["region"] = clear_typo_map[clear_typo_region]
         errors["typo"] = [tidx]
+        answer_key["typo_corrections"] = {
+            str(tidx): clear_typo_region,
+        }
 
-    # Pick a store that is actually in the effect region
-    from_indices = [i for i, s in enumerate(dirty_stores) if s["region"] == spec.wrong_region_from]
+    # Ambiguous typo: equidistant from two regions, city disambiguates
+    typo_str, correct_r, wrong_r = EQUIDISTANT_TYPOS[
+        spec.ambiguous_typo_idx
+    ]
+    amb_candidates = [
+        i for i, s in enumerate(dirty_stores)
+        if s["region"] == correct_r and i not in errors.get("typo", [])
+    ]
+    if amb_candidates:
+        aidx = amb_candidates[rng.randint(0, len(amb_candidates) - 1)]
+        dirty_stores[aidx]["region"] = typo_str
+        errors["ambiguous_typo"] = [aidx]
+        answer_key["ambiguous_typo_corrections"] = {
+            str(aidx): {
+                "typo": typo_str,
+                "correct": correct_r,
+                "wrong": wrong_r,
+                "city": dirty_stores[aidx]["city"],
+            },
+        }
+
+    # Wrong region: store with valid but wrong region, city proves it
+    from_indices = [
+        i for i, s in enumerate(dirty_stores)
+        if s["region"] == spec.wrong_region_from
+        and i not in errors.get("typo", [])
+        and i not in errors.get("ambiguous_typo", [])
+    ]
     if from_indices:
         sidx = from_indices[rng.randint(0, len(from_indices) - 1)]
         dirty_stores[sidx]["region"] = spec.wrong_region_to
         errors["wrong_region"] = [sidx]
+        answer_key["wrong_region_corrections"] = {
+            str(sidx): {
+                "displayed": spec.wrong_region_to,
+                "correct": spec.wrong_region_from,
+                "city": dirty_stores[sidx]["city"],
+            },
+        }
 
-    return dirty, dirty_stores, errors
+    return dirty, dirty_stores, extra_clean, errors, answer_key
 
 
 @dataclass
@@ -188,6 +350,7 @@ class GeneratedDataset:
     true_effect: dict[str, Any]
     decoy: dict[str, Any]
     errors: dict[str, list[int]]
+    answer_key: dict[str, Any]
 
 
 def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
@@ -199,7 +362,16 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
 
     clean_stores = [dict(s) for s in stores]
     rng2 = random.Random(seed + 10000)
-    dirty_orders, dirty_stores, errors = _plant_errors(clean_orders, stores, spec, rng2)
+    dirty_orders, dirty_stores, extra_clean, errors, answer_key = (
+        _plant_errors(clean_orders, stores, spec, rng2)
+    )
+
+    # Merge legitimate repeats and premium prices into clean
+    clean_orders = clean_orders + extra_clean
+    for idx, new_price in answer_key.get(
+        "ambiguous_prices", {},
+    ).items():
+        clean_orders[int(idx)]["price"] = new_price
 
     true_effect = {
         "region": spec.effect_region,
@@ -214,8 +386,10 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
     return GeneratedDataset(
         dataset_id=dataset_id, seed=seed, spec=spec,
         dirty_orders=dirty_orders, dirty_stores=dirty_stores,
-        promotions=promotions, clean_orders=clean_orders, clean_stores=clean_stores,
-        true_effect=true_effect, decoy=decoy, errors=errors,
+        promotions=promotions,
+        clean_orders=clean_orders, clean_stores=clean_stores,
+        true_effect=true_effect, decoy=decoy,
+        errors=errors, answer_key=answer_key,
     )
 
 
@@ -224,8 +398,13 @@ VAL_SEEDS = list(range(2000, 2012))
 TEST_SEEDS = list(range(3000, 3012))
 
 
-def _split_datasets(seeds: list[int], prefix: str) -> list[GeneratedDataset]:
-    return [generate_one(s, f"{prefix}_{i:03d}") for i, s in enumerate(seeds)]
+def _split_datasets(
+    seeds: list[int], prefix: str,
+) -> list[GeneratedDataset]:
+    return [
+        generate_one(s, f"{prefix}_{i:03d}")
+        for i, s in enumerate(seeds)
+    ]
 
 
 def train_datasets() -> list[GeneratedDataset]:
@@ -244,13 +423,6 @@ def all_datasets() -> list[GeneratedDataset]:
     return train_datasets() + val_datasets() + test_datasets()
 
 
-def _rows_to_csv(rows: list[Row], cols: list[str]) -> str:
-    lines = [",".join(cols)]
-    for r in rows:
-        lines.append(",".join(_csv_val(r.get(c)) for c in cols))
-    return "\n".join(lines) + "\n"
-
-
 def _csv_val(v: Any) -> str:
     if v is None:
         return ""
@@ -261,7 +433,7 @@ def _csv_val(v: Any) -> str:
 
 
 def compute_true_summary(ds: GeneratedDataset) -> list[Row]:
-    """The correct region x month x promo aggregate from the clean data."""
+    """The correct region x month x promo aggregate from clean data."""
     store_region = {s["store_id"]: s["region"] for s in ds.clean_stores}
     promo_months: dict[tuple[str, int], str] = {}
     for p in ds.promotions:
@@ -287,8 +459,10 @@ def compute_true_summary(ds: GeneratedDataset) -> list[Row]:
 
 
 def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
-    """Bootstrap CI for the planted effect."""
-    store_region = {s["store_id"]: s["region"] for s in ds.clean_stores}
+    """Bootstrap CI for the planted effect on clean data."""
+    store_region = {
+        s["store_id"]: s["region"] for s in ds.clean_stores
+    }
     effect_revs: list[float] = []
     baseline_revs: list[float] = []
     for o in ds.clean_orders:
@@ -302,17 +476,26 @@ def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
             baseline_revs.append(rev)
 
     if not effect_revs or not baseline_revs:
-        return {"region": ds.spec.effect_region, "month": ds.spec.effect_month, "detected": False}
+        return {
+            "region": ds.spec.effect_region,
+            "month": ds.spec.effect_month,
+            "detected": False,
+        }
 
     effect_mean = sum(effect_revs) / len(effect_revs)
     baseline_mean = sum(baseline_revs) / len(baseline_revs)
-    pct_diff = (effect_mean - baseline_mean) / baseline_mean if baseline_mean else 0
+    pct_diff = (
+        (effect_mean - baseline_mean) / baseline_mean
+        if baseline_mean else 0
+    )
 
     rng = random.Random(ds.seed + 99999)
     boot_diffs: list[float] = []
     for _ in range(1000):
         e_sample = [rng.choice(effect_revs) for _ in range(len(effect_revs))]
-        b_sample = [rng.choice(baseline_revs) for _ in range(len(baseline_revs))]
+        b_sample = [
+            rng.choice(baseline_revs) for _ in range(len(baseline_revs))
+        ]
         b_mean = sum(b_sample) / len(b_sample)
         if b_mean > 0:
             e_mean = sum(e_sample) / len(e_sample)
@@ -330,4 +513,59 @@ def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:
         "ci_lo": round(ci_lo, 4),
         "ci_hi": round(ci_hi, 4),
         "detected": ci_lo > 0,
+    }
+
+
+def compute_correct_decisions(ds: GeneratedDataset) -> dict[str, Any]:
+    """The decisions the model should make, keyed by stage."""
+    ak = ds.answer_key
+    dups = []
+    for copy_id in ak.get("duplicate_copy_ids", []):
+        dups.append({
+            "order_id": copy_id,
+            "action": "remove",
+        })
+    legit = []
+    for oid in ak.get("legitimate_repeat_ids", []):
+        legit.append({"order_id": oid, "action": "keep"})
+    cents_fixes = []
+    for idx in ds.errors["cents"]:
+        cents_fixes.append({
+            "order_id": ds.dirty_orders[idx]["order_id"],
+            "action": "divide_by_100",
+        })
+    premium_keeps = []
+    for oid in ak.get("ambiguous_price_ids", []):
+        premium_keeps.append({
+            "order_id": oid,
+            "action": "keep_price",
+        })
+    typo_fixes = {}
+    for sidx, correct in ak.get("typo_corrections", {}).items():
+        typo_fixes[sidx] = correct
+    for sidx, info in ak.get(
+        "ambiguous_typo_corrections", {},
+    ).items():
+        typo_fixes[sidx] = info["correct"]
+    wr_fixes = {}
+    for sidx, info in ak.get(
+        "wrong_region_corrections", {},
+    ).items():
+        wr_fixes[sidx] = info["correct"]
+
+    return {
+        "clean": {
+            "duplicates": dups,
+            "legitimate_repeats": legit,
+            "cents_fixes": cents_fixes,
+            "premium_keeps": premium_keeps,
+            "typo_fixes": typo_fixes,
+            "wrong_region_fixes": wr_fixes,
+        },
+        "find_effect": {
+            "region": ds.true_effect["region"],
+            "month": ds.true_effect["month"],
+            "effect_pct": ds.spec.effect_pct,
+            "decoy_reported": False,
+        },
     }
