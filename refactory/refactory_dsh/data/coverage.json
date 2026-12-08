@@ -453,6 +453,86 @@
       "purpose": "draft, check, and let a person approve before publishing. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
       "reviewed_schema": "dffe322d53699f95ce1f401b7a297232487846418c63fc6f5c08ae7f9f204d8d"
     },
+    "sales_v1/clean": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: detect and fix data errors in raw sales data.",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/clean",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "detect and fix data errors (duplicates, unit outliers, missing values, region-name typos) in raw sales data to produce clean.csv. Benchmark package for chain validation.",
+      "reviewed_schema": "3089eda8ed9da1be2c0f6b1cf5186ed0539a1c626fe9f985c565e5778c8e815e"
+    },
+    "sales_v1/find_effect": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: test candidate effects with bootstrap CI.",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/find_effect",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "identify the genuine promotional effect and reject decoys using bootstrap CI on summary data. Benchmark package for chain validation.",
+      "reviewed_schema": "50c693c1a4a58e96cef06cba85974e116cb12ebfecc96ec7e68dbb2292acf687"
+    },
+    "sales_v1/pipeline_flat": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: full pipeline in one mode (bar V3 baseline).",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/pipeline_flat",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "full sales analysis pipeline (clean, summarize, find_effect, report) in a single flat mode. Bar V3 baseline for chain validation.",
+      "reviewed_schema": "323aaa8706df4f44a344d1c096b3a7150d1b6eafa3a76e529c949c46a83681bf"
+    },
+    "sales_v1/report": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: write a findings report from the effect analysis.",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/report",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "write a findings report from the identified effect, including region, month, effect size, and a table. Benchmark package for chain validation.",
+      "reviewed_schema": "a5aefed7a2f0a4a16775f2b46c1365d5e30f63ee66b126e4d57fae0262dfa121"
+    },
+    "sales_v1/summarize": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: aggregate clean data by region x month x promo.",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/summarize",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.",
+      "reviewed_schema": "38a4c068593d4b68dae4d31666f9008eb39eb9db6dcc4f1301527bbb5cfeacb7"
+    },
     "spreadsheetbench/agent": {
       "doc": "refactory/docs/spreadsheetbench.md",
       "examples": [

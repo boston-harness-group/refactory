@@ -1,0 +1,471 @@
+{
+  "name": "sales_v1-pipeline_flat",
+  "nodes": {
+    "clean_apply": {
+      "id": "clean_apply",
+      "reads": [],
+      "writes": [
+        "clean.csv"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:clean_apply",
+      "callable_name": "refactory_packages.sales_v1.ops:clean_apply",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "clean_decide": {
+      "id": "clean_decide",
+      "reads": [],
+      "writes": [
+        "fix_decisions.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{fix_instruction}}\n\nIssues found:\n{{issues_json}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "clean_detect": {
+      "id": "clean_detect",
+      "reads": [],
+      "writes": [
+        "issues.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:clean_detect",
+      "callable_name": "refactory_packages.sales_v1.ops:clean_detect",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "data": {
+      "id": "data",
+      "reads": [],
+      "writes": [
+        "current_item.json"
+      ],
+      "blocking": true,
+      "task_ref": "refactory_packages.sales_v1.tasks:PipelineFlatTask",
+      "source_path": null,
+      "source_format": null,
+      "inline_items": [],
+      "subgraph_entry": "prepare",
+      "subgraph_exit": "report_write",
+      "parallelism": 4,
+      "split": "all",
+      "shuffle": false,
+      "shuffle_seed": null,
+      "limit": null,
+      "max_items": 500,
+      "_type": "DataNode"
+    },
+    "effect_propose": {
+      "id": "effect_propose",
+      "reads": [],
+      "writes": [
+        "candidate_effects.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{propose_instruction}}\n\nSummary data:\n{{summary_json}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "effect_select": {
+      "id": "effect_select",
+      "reads": [],
+      "writes": [
+        "effect_selection.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{select_instruction}}\n\nTest results:\n{{candidates_json}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "effect_test": {
+      "id": "effect_test",
+      "reads": [],
+      "writes": [
+        "candidates.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:find_effect_test",
+      "callable_name": "refactory_packages.sales_v1.ops:find_effect_test",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "effect_write": {
+      "id": "effect_write",
+      "reads": [],
+      "writes": [
+        "effect.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:find_effect_write",
+      "callable_name": "refactory_packages.sales_v1.ops:find_effect_write",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "finish": {
+      "id": "finish",
+      "reads": [],
+      "writes": [
+        "done.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:done",
+      "callable_name": "refactory_packages.sales_v1.ops:done",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "prepare": {
+      "id": "prepare",
+      "reads": [
+        "current_item.json"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:pipeline_prepare",
+      "callable_name": "refactory_packages.sales_v1.ops:pipeline_prepare",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "report_agent": {
+      "id": "report_agent",
+      "reads": [],
+      "writes": [
+        "report_text.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{report_instruction}}\n\nEffect analysis results:\n{{effect_json}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "report_write": {
+      "id": "report_write",
+      "reads": [],
+      "writes": [
+        "report.md"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:report_write",
+      "callable_name": "refactory_packages.sales_v1.ops:report_write",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "summarize_aggregate": {
+      "id": "summarize_aggregate",
+      "reads": [],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_aggregate",
+      "callable_name": "refactory_packages.sales_v1.ops:summarize_aggregate",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "summarize_choose": {
+      "id": "summarize_choose",
+      "reads": [],
+      "writes": [
+        "breakdown_choice.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{breakdown_instruction}}\n\nQuestion: {{question}}\n\nAvailable columns: region, month, promo, revenue, order_count",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "summarize_write": {
+      "id": "summarize_write",
+      "reads": [],
+      "writes": [
+        "summary.csv"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_write",
+      "callable_name": "refactory_packages.sales_v1.ops:summarize_write",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    }
+  },
+  "edges": [
+    {
+      "source": "clean_apply",
+      "target": "summarize_choose",
+      "condition": null
+    },
+    {
+      "source": "clean_decide",
+      "target": "clean_apply",
+      "condition": null
+    },
+    {
+      "source": "clean_detect",
+      "target": "clean_decide",
+      "condition": null
+    },
+    {
+      "source": "data",
+      "target": "finish",
+      "condition": null
+    },
+    {
+      "source": "effect_propose",
+      "target": "effect_test",
+      "condition": null
+    },
+    {
+      "source": "effect_select",
+      "target": "effect_write",
+      "condition": null
+    },
+    {
+      "source": "effect_test",
+      "target": "effect_select",
+      "condition": null
+    },
+    {
+      "source": "effect_write",
+      "target": "report_agent",
+      "condition": null
+    },
+    {
+      "source": "prepare",
+      "target": "clean_detect",
+      "condition": null
+    },
+    {
+      "source": "report_agent",
+      "target": "report_write",
+      "condition": null
+    },
+    {
+      "source": "summarize_aggregate",
+      "target": "summarize_write",
+      "condition": null
+    },
+    {
+      "source": "summarize_choose",
+      "target": "summarize_aggregate",
+      "condition": null
+    },
+    {
+      "source": "summarize_write",
+      "target": "effect_propose",
+      "condition": null
+    }
+  ],
+  "start_node": "data",
+  "terminal": true,
+  "knob_values": {
+    "fix_instruction": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+    "breakdown_instruction": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+    "propose_instruction": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+    "select_instruction": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+    "report_instruction": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+    "data_parallelism": 4.0,
+    "clean_decide__system_prompt": "",
+    "effect_propose__system_prompt": "",
+    "effect_select__system_prompt": "",
+    "report_agent__system_prompt": "",
+    "summarize_choose__system_prompt": ""
+  },
+  "knob_specs": {
+    "fix_instruction": {
+      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to decide ambiguous fixes",
+      "required": false
+    },
+    "breakdown_instruction": {
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to choose breakdowns",
+      "required": false
+    },
+    "propose_instruction": {
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to propose candidate effects",
+      "required": false
+    },
+    "select_instruction": {
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to select the true effect",
+      "required": false
+    },
+    "report_instruction": {
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to write the report",
+      "required": false
+    },
+    "data_parallelism": {
+      "default": 4,
+      "kind": "int",
+      "lo": 1,
+      "hi": 32,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "concurrent items",
+      "required": false
+    },
+    "clean_decide__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for clean_decide",
+      "required": false
+    },
+    "effect_propose__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for effect_propose",
+      "required": false
+    },
+    "effect_select__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for effect_select",
+      "required": false
+    },
+    "report_agent__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for report_agent",
+      "required": false
+    },
+    "summarize_choose__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for summarize_choose",
+      "required": false
+    }
+  }
+}

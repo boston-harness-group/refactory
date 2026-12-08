@@ -1,0 +1,85 @@
+"""Clean mode: detect and fix data errors in the raw orders/stores tables."""
+from __future__ import annotations
+
+from refactory_dsh import nn
+from refactory_dsh.nn.declarations import Port
+
+TASK = "refactory_packages.sales_v1.tasks:CleanTask"
+OPS = "refactory_packages.sales_v1.ops"
+
+
+class Clean(nn.Mode):
+    name = "clean"
+    description = "detect and fix data errors in raw sales data to produce clean.csv"
+
+    @classmethod
+    def declare(cls) -> dict[str, nn.Knob]:
+        return {
+            "fix_instruction": nn.Knob(
+                "You are given a list of data issues found in a sales dataset. "
+                "For each ambiguous issue, decide whether to fix it and how. "
+                "Reply with a JSON array of fix decisions. For typos, map to the "
+                "closest standard region name. For duplicates, keep the first. "
+                "For price outliers (cents), divide by 100. For missing values, "
+                "use the column median or 'Unknown'.",
+                "str",
+                description="instruction for the model to decide ambiguous fixes",
+            ),
+            "data_parallelism": nn.Knob(
+                4, "int", lo=1, hi=32, frozen=True,
+                description="concurrent items",
+            ),
+        }
+
+    def ports(self) -> tuple[Port, ...]:
+        return (Port("clean_csv", "clean.csv", media_type="text/csv",
+                     description="cleaned orders table"),)
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node(
+            "data", "data", subgraph_entry="prepare", subgraph_exit="apply",
+            task_ref=TASK, writes=("current_item.json",),
+            produces=("item_scores",),
+            parallelism_knob="data_parallelism", knobs=("data_parallelism",),
+        ))
+        graph.add(nn.Node(
+            "prepare", "op", call=f"{OPS}:clean_prepare",
+            reads=("current_item.json",),
+            produces=("dirty_orders_json", "dirty_stores_json", "question"),
+        ))
+        graph.add(nn.Node(
+            "detect", "op", call=f"{OPS}:clean_detect",
+            writes=("issues.json",),
+            produces=("issues_json", "n_issues"),
+        ))
+        graph.add(nn.Node(
+            "decide", "agent",
+            prompt_template=(
+                "{{fix_instruction}}\n\n"
+                "Issues found:\n{{issues_json}}"
+            ),
+            knobs=("fix_instruction",),
+            writes=("fix_decisions.txt",),
+            produces=("fix_decisions",),
+            tool_policy="none",
+            role="solver",
+        ))
+        graph.add(nn.Node(
+            "apply", "op", call=f"{OPS}:clean_apply",
+            writes=("clean.csv",),
+            produces=("clean_rows", "clean_orders_json", "clean_stores_json"),
+        ))
+        graph.add(nn.Node(
+            "finish", "op", call=f"{OPS}:done",
+            writes=("done.json",), produces=("done",),
+        ))
+        graph.connect("prepare", "detect")
+        graph.connect("detect", "decide")
+        graph.connect("decide", "apply")
+        graph.connect("data", "finish")
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+        return sum(scores) / len(scores) if scores else 0.0

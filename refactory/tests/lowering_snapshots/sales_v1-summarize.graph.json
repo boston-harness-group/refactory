@@ -1,0 +1,165 @@
+{
+  "name": "sales_v1-summarize",
+  "nodes": {
+    "aggregate": {
+      "id": "aggregate",
+      "reads": [],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_aggregate",
+      "callable_name": "refactory_packages.sales_v1.ops:summarize_aggregate",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "choose": {
+      "id": "choose",
+      "reads": [],
+      "writes": [
+        "breakdown_choice.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{breakdown_instruction}}\n\nQuestion: {{question}}\n\nAvailable columns: region, month, promo, revenue, order_count",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    },
+    "data": {
+      "id": "data",
+      "reads": [],
+      "writes": [
+        "current_item.json"
+      ],
+      "blocking": true,
+      "task_ref": "refactory_packages.sales_v1.tasks:SummarizeTask",
+      "source_path": null,
+      "source_format": null,
+      "inline_items": [],
+      "subgraph_entry": "prepare",
+      "subgraph_exit": "write",
+      "parallelism": 4,
+      "split": "all",
+      "shuffle": false,
+      "shuffle_seed": null,
+      "limit": null,
+      "max_items": 500,
+      "_type": "DataNode"
+    },
+    "finish": {
+      "id": "finish",
+      "reads": [],
+      "writes": [
+        "done.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:done",
+      "callable_name": "refactory_packages.sales_v1.ops:done",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "prepare": {
+      "id": "prepare",
+      "reads": [
+        "current_item.json"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_prepare",
+      "callable_name": "refactory_packages.sales_v1.ops:summarize_prepare",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "write": {
+      "id": "write",
+      "reads": [],
+      "writes": [
+        "summary.csv"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_write",
+      "callable_name": "refactory_packages.sales_v1.ops:summarize_write",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    }
+  },
+  "edges": [
+    {
+      "source": "aggregate",
+      "target": "write",
+      "condition": null
+    },
+    {
+      "source": "choose",
+      "target": "aggregate",
+      "condition": null
+    },
+    {
+      "source": "data",
+      "target": "finish",
+      "condition": null
+    },
+    {
+      "source": "prepare",
+      "target": "choose",
+      "condition": null
+    }
+  ],
+  "start_node": "data",
+  "terminal": true,
+  "knob_values": {
+    "breakdown_instruction": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+    "data_parallelism": 4.0,
+    "choose__system_prompt": ""
+  },
+  "knob_specs": {
+    "breakdown_instruction": {
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to choose breakdowns",
+      "required": false
+    },
+    "data_parallelism": {
+      "default": 4,
+      "kind": "int",
+      "lo": 1,
+      "hi": 32,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "concurrent items",
+      "required": false
+    },
+    "choose__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for choose",
+      "required": false
+    }
+  }
+}

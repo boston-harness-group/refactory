@@ -1,0 +1,149 @@
+{
+  "name": "sales_v1-report",
+  "nodes": {
+    "data": {
+      "id": "data",
+      "reads": [],
+      "writes": [
+        "current_item.json"
+      ],
+      "blocking": true,
+      "task_ref": "refactory_packages.sales_v1.tasks:ReportTask",
+      "source_path": null,
+      "source_format": null,
+      "inline_items": [],
+      "subgraph_entry": "prepare",
+      "subgraph_exit": "write",
+      "parallelism": 4,
+      "split": "all",
+      "shuffle": false,
+      "shuffle_seed": null,
+      "limit": null,
+      "max_items": 500,
+      "_type": "DataNode"
+    },
+    "finish": {
+      "id": "finish",
+      "reads": [],
+      "writes": [
+        "done.json"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:done",
+      "callable_name": "refactory_packages.sales_v1.ops:done",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "prepare": {
+      "id": "prepare",
+      "reads": [
+        "current_item.json"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:report_prepare",
+      "callable_name": "refactory_packages.sales_v1.ops:report_prepare",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "write": {
+      "id": "write",
+      "reads": [],
+      "writes": [
+        "report.md"
+      ],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:report_write",
+      "callable_name": "refactory_packages.sales_v1.ops:report_write",
+      "notes": "",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
+    "write_report": {
+      "id": "write_report",
+      "reads": [],
+      "writes": [
+        "report_text.txt"
+      ],
+      "blocking": true,
+      "role": "solver",
+      "model": "",
+      "prompt_template": "{{report_instruction}}\n\nEffect analysis results:\n{{effect_json}}",
+      "tools": [],
+      "timeout": null,
+      "max_iterations": 1,
+      "post_checks": [],
+      "retry": {
+        "on": [
+          "crash"
+        ],
+        "times": 2,
+        "timeout_factor": 1
+      },
+      "missing_on_crash": true,
+      "tool_policy": "none",
+      "_type": "AgentNode"
+    }
+  },
+  "edges": [
+    {
+      "source": "data",
+      "target": "finish",
+      "condition": null
+    },
+    {
+      "source": "prepare",
+      "target": "write_report",
+      "condition": null
+    },
+    {
+      "source": "write_report",
+      "target": "write",
+      "condition": null
+    }
+  ],
+  "start_node": "data",
+  "terminal": true,
+  "knob_values": {
+    "report_instruction": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+    "data_parallelism": 4.0,
+    "write_report__system_prompt": ""
+  },
+  "knob_specs": {
+    "report_instruction": {
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "instruction for the model to write the report",
+      "required": false
+    },
+    "data_parallelism": {
+      "default": 4,
+      "kind": "int",
+      "lo": 1,
+      "hi": 32,
+      "enum": [],
+      "values": [],
+      "frozen": true,
+      "description": "concurrent items",
+      "required": false
+    },
+    "write_report__system_prompt": {
+      "default": "",
+      "kind": "str",
+      "lo": null,
+      "hi": null,
+      "enum": [],
+      "values": [],
+      "frozen": false,
+      "description": "system prompt for write_report",
+      "required": false
+    }
+  }
+}

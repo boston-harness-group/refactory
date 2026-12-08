@@ -199,6 +199,6 @@ describe('the refactory tool against the real loop', () => {
     expect(summary).toContain('gate_strategy (user)')
     expect(summary).toContain('knobs: ')
     // About one line per mode: a dumped payload runs to hundreds; the catalogue grows.
-    expect(summary.split('\n').length).toBeLessThan(66)
+    expect(summary.split('\n').length).toBeLessThan(71)
   }, 120_000)
 })

@@ -16575,6 +16575,1041 @@ draft, check, and let a person approve before publishing. Inspect declared ports
 }
 ```
 
+## sales_v1/clean
+
+detect and fix data errors (duplicates, unit outliers, missing values, region-name typos) in raw sales data to produce clean.csv. Benchmark package for chain validation.
+
+```json
+{
+  "description": "detect and fix data errors in raw sales data to produce clean.csv",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "decide",
+      "target": "apply"
+    },
+    {
+      "condition": null,
+      "source": "detect",
+      "target": "decide"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "detect"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "sales_v1/clean",
+  "nodes": [
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_apply",
+      "id": "apply",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "decide",
+      "kind": "agent",
+      "knobs": [
+        "fix_instruction",
+        "decide__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_detect",
+      "id": "detect",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    },
+    "decide__system_prompt": {
+      "default": "",
+      "description": "system prompt for decide",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "fix_instruction": {
+      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "description": "instruction for the model to decide ambiguous fixes",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "cleaned orders table",
+      "media_type": "text/csv",
+      "name": "clean_csv",
+      "path": "clean.csv"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: detect and fix data errors in raw sales data.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/clean",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "detect and fix data errors (duplicates, unit outliers, missing values, region-name typos) in raw sales data to produce clean.csv. Benchmark package for chain validation.",
+    "reviewed_schema": "3089eda8ed9da1be2c0f6b1cf5186ed0539a1c626fe9f985c565e5778c8e815e"
+  }
+}
+```
+
+## sales_v1/find_effect
+
+identify the genuine promotional effect and reject decoys using bootstrap CI on summary data. Benchmark package for chain validation.
+
+```json
+{
+  "description": "identify the genuine promotional effect and reject decoys",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "propose"
+    },
+    {
+      "condition": null,
+      "source": "propose",
+      "target": "test"
+    },
+    {
+      "condition": null,
+      "source": "select",
+      "target": "write"
+    },
+    {
+      "condition": null,
+      "source": "test",
+      "target": "select"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "sales_v1/find_effect",
+  "nodes": [
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "propose",
+      "kind": "agent",
+      "knobs": [
+        "propose_instruction",
+        "propose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "",
+      "id": "select",
+      "kind": "agent",
+      "knobs": [
+        "select_instruction",
+        "select__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_test",
+      "id": "test",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_write",
+      "id": "write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    },
+    "propose__system_prompt": {
+      "default": "",
+      "description": "system prompt for propose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "propose_instruction": {
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "description": "instruction for the model to propose candidate effects",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "values": []
+    },
+    "select__system_prompt": {
+      "default": "",
+      "description": "system prompt for select",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "select_instruction": {
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "description": "instruction for the model to select the true effect",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "identified effect with region, month, and size",
+      "media_type": "application/json",
+      "name": "effect_json",
+      "path": "effect.json"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: test candidate effects with bootstrap CI.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/find_effect",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "identify the genuine promotional effect and reject decoys using bootstrap CI on summary data. Benchmark package for chain validation.",
+    "reviewed_schema": "50c693c1a4a58e96cef06cba85974e116cb12ebfecc96ec7e68dbb2292acf687"
+  }
+}
+```
+
+## sales_v1/pipeline_flat
+
+full sales analysis pipeline (clean, summarize, find_effect, report) in a single flat mode. Bar V3 baseline for chain validation.
+
+```json
+{
+  "description": "full sales analysis pipeline in a single flat mode (clean\u2192summarize\u2192find_effect\u2192report)",
+  "edges": [
+    {
+      "condition": null,
+      "source": "clean_apply",
+      "target": "summarize_choose"
+    },
+    {
+      "condition": null,
+      "source": "clean_decide",
+      "target": "clean_apply"
+    },
+    {
+      "condition": null,
+      "source": "clean_detect",
+      "target": "clean_decide"
+    },
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "effect_propose",
+      "target": "effect_test"
+    },
+    {
+      "condition": null,
+      "source": "effect_select",
+      "target": "effect_write"
+    },
+    {
+      "condition": null,
+      "source": "effect_test",
+      "target": "effect_select"
+    },
+    {
+      "condition": null,
+      "source": "effect_write",
+      "target": "report_agent"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "clean_detect"
+    },
+    {
+      "condition": null,
+      "source": "report_agent",
+      "target": "report_write"
+    },
+    {
+      "condition": null,
+      "source": "summarize_aggregate",
+      "target": "summarize_write"
+    },
+    {
+      "condition": null,
+      "source": "summarize_choose",
+      "target": "summarize_aggregate"
+    },
+    {
+      "condition": null,
+      "source": "summarize_write",
+      "target": "effect_propose"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "sales_v1/pipeline_flat",
+  "nodes": [
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_apply",
+      "id": "clean_apply",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "clean_decide",
+      "kind": "agent",
+      "knobs": [
+        "fix_instruction",
+        "clean_decide__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_detect",
+      "id": "clean_detect",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "effect_propose",
+      "kind": "agent",
+      "knobs": [
+        "propose_instruction",
+        "effect_propose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "",
+      "id": "effect_select",
+      "kind": "agent",
+      "knobs": [
+        "select_instruction",
+        "effect_select__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_test",
+      "id": "effect_test",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_write",
+      "id": "effect_write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:pipeline_prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "report_agent",
+      "kind": "agent",
+      "knobs": [
+        "report_instruction",
+        "report_agent__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:report_write",
+      "id": "report_write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_aggregate",
+      "id": "summarize_aggregate",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "summarize_choose",
+      "kind": "agent",
+      "knobs": [
+        "breakdown_instruction",
+        "summarize_choose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_write",
+      "id": "summarize_write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "breakdown_instruction": {
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "description": "instruction for the model to choose breakdowns",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "values": []
+    },
+    "clean_decide__system_prompt": {
+      "default": "",
+      "description": "system prompt for clean_decide",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    },
+    "effect_propose__system_prompt": {
+      "default": "",
+      "description": "system prompt for effect_propose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "effect_select__system_prompt": {
+      "default": "",
+      "description": "system prompt for effect_select",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "fix_instruction": {
+      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "description": "instruction for the model to decide ambiguous fixes",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "values": []
+    },
+    "propose_instruction": {
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "description": "instruction for the model to propose candidate effects",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "values": []
+    },
+    "report_agent__system_prompt": {
+      "default": "",
+      "description": "system prompt for report_agent",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "report_instruction": {
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "description": "instruction for the model to write the report",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "values": []
+    },
+    "select_instruction": {
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "description": "instruction for the model to select the true effect",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "values": []
+    },
+    "summarize_choose__system_prompt": {
+      "default": "",
+      "description": "system prompt for summarize_choose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "",
+      "media_type": "text/csv",
+      "name": "clean_csv",
+      "path": "clean.csv"
+    },
+    {
+      "description": "",
+      "media_type": "text/csv",
+      "name": "summary_csv",
+      "path": "summary.csv"
+    },
+    {
+      "description": "",
+      "media_type": "application/json",
+      "name": "effect_json",
+      "path": "effect.json"
+    },
+    {
+      "description": "",
+      "media_type": "text/markdown",
+      "name": "report_md",
+      "path": "report.md"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: full pipeline in one mode (bar V3 baseline).",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/pipeline_flat",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "full sales analysis pipeline (clean, summarize, find_effect, report) in a single flat mode. Bar V3 baseline for chain validation.",
+    "reviewed_schema": "323aaa8706df4f44a344d1c096b3a7150d1b6eafa3a76e529c949c46a83681bf"
+  }
+}
+```
+
+## sales_v1/report
+
+write a findings report from the identified effect, including region, month, effect size, and a table. Benchmark package for chain validation.
+
+```json
+{
+  "description": "write a findings report from the identified effect",
+  "edges": [
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "write_report"
+    },
+    {
+      "condition": null,
+      "source": "write_report",
+      "target": "write"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "sales_v1/report",
+  "nodes": [
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:report_prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:report_write",
+      "id": "write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "write_report",
+      "kind": "agent",
+      "knobs": [
+        "report_instruction",
+        "write_report__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    }
+  ],
+  "parameters": {
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    },
+    "report_instruction": {
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "description": "instruction for the model to write the report",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "values": []
+    },
+    "write_report__system_prompt": {
+      "default": "",
+      "description": "system prompt for write_report",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "findings report",
+      "media_type": "text/markdown",
+      "name": "report_md",
+      "path": "report.md"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: write a findings report from the effect analysis.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/report",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "write a findings report from the identified effect, including region, month, effect size, and a table. Benchmark package for chain validation.",
+    "reviewed_schema": "a5aefed7a2f0a4a16775f2b46c1365d5e30f63ee66b126e4d57fae0262dfa121"
+  }
+}
+```
+
+## sales_v1/summarize
+
+aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.
+
+```json
+{
+  "description": "aggregate clean sales data by region, month, and promotion",
+  "edges": [
+    {
+      "condition": null,
+      "source": "aggregate",
+      "target": "write"
+    },
+    {
+      "condition": null,
+      "source": "choose",
+      "target": "aggregate"
+    },
+    {
+      "condition": null,
+      "source": "data",
+      "target": "finish"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "choose"
+    }
+  ],
+  "gates": [],
+  "guidance": "",
+  "id": "sales_v1/summarize",
+  "nodes": [
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_aggregate",
+      "id": "aggregate",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "choose",
+      "kind": "agent",
+      "knobs": [
+        "breakdown_instruction",
+        "choose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "",
+      "id": "data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_prepare",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_write",
+      "id": "write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "breakdown_instruction": {
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "description": "instruction for the model to choose breakdowns",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "values": []
+    },
+    "choose__system_prompt": {
+      "default": "",
+      "description": "system prompt for choose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "summary table aggregated by region/month/promo",
+      "media_type": "text/csv",
+      "name": "summary_csv",
+      "path": "summary.csv"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: aggregate clean data by region x month x promo.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/summarize",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.",
+    "reviewed_schema": "38a4c068593d4b68dae4d31666f9008eb39eb9db6dcc4f1301527bbb5cfeacb7"
+  }
+}
+```
+
 ## spreadsheetbench/agent
 
 solve a SpreadsheetBench item as SkillOpt's Claude Code agent harness does (claude_code_exec, mode single): one sealed Claude Code session with Read and Bash, given SkillOpt's prompt byte for byte, works in a workspace holding the input, the skill as .agents/skills/skillopt-target/SKILL.md, task.md and run_solution.py, its commands seeing only that workspace and the pinned interpreter as python, and writes solution.py; that code (else the reply's first fenced block) is run against a copy of the input in the code sandbox and graded by SkillOpt's cell comparison (SB_GRADER=recalc by default). No gold feedback reaches the agent, as in SkillOpt's single path. The session ends on inactivity with no wall (SkillOpt: 600 s per item). Needs the claude_code worker in skip (bypassPermissions) mode; the thinking budget (16384) is a frozen knob. The skill is the only unfrozen knob; the steps other than the protected ones can be edited and new steps added, within what the frozen knobs fix. Requires SB_DATA. Optimize only when scored; higher is better.
