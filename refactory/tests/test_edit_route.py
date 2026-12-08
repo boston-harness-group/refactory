@@ -705,6 +705,68 @@ def test_all_specs_covered():
         f"operators in _specs() with no test case: {sorted(missing)}")
 
 
+# ── structure-fuzz walk: both routes agree on accepted edits ─────────────
+
+def _fuzz_walk_cases() -> list[tuple[str, dict, dict, str, str]]:
+    """Short walks of core-operator edits on each fuzz seed: each accepted edit
+    becomes a case checked on both routes."""
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).parent))
+    import structure_fuzz as _sf  # noqa: E402
+
+    out: list[tuple[str, dict, dict, str, str]] = []
+    with on_graph_data():
+        for name, seed in _sf.seeds().items():
+            applier = _sf.Applier(seed)
+            parent = applier.seed_candidate()
+            gen = _sf.EditGenerator(random.Random(42), code_nodes=False)
+            current = parent
+            seen: set[str] = {current.id}
+            for step in range(6):
+                edit = gen.edit(current.state)
+                outcome = applier.attempt(current, edit, seen)
+                if isinstance(outcome, list):
+                    continue
+                out.append((f"{name}/{edit.get('op', '?')}@{step}",
+                            edit, dict(applier.seed_state),
+                            applier._class_name, applier._package))
+                current = outcome
+                seen.add(current.id)
+    return out
+
+
+_FUZZ_WALK = _fuzz_walk_cases()
+
+
+@pytest.mark.parametrize("label,edit,seed_state,cls,pkg",
+                         _FUZZ_WALK,
+                         ids=[c[0] for c in _FUZZ_WALK])
+def test_fuzz_walk_route_parity(label, edit, seed_state, cls, pkg):
+    """Accepted structure-fuzz edits produce the same graph on both routes."""
+    source = (_fuzz_source() if not pkg
+              else _mode_source(pkg.split(".")[-1], "skill_graph.py"))
+
+    seed_g = _seed_candidate(seed_state)
+    opt_g = _make_optimizer("graph")
+    out_g = opt_g.attempt(Proposal(edit=edit, parent=seed_g.id),
+                          seed_g, (), False, (), seed_state=seed_state)
+
+    seed_c = _seed_candidate(seed_state, source=source,
+                             class_name=cls, package=pkg)
+    opt_c = _make_optimizer("code")
+    out_c = opt_c.attempt(Proposal(edit=edit, parent=seed_c.id),
+                          seed_c, (), False, (), seed_state=seed_state)
+
+    g_ok = isinstance(out_g, Candidate)
+    c_ok = isinstance(out_c, Candidate)
+    assert g_ok == c_ok, (
+        f"route disagreement on {label}: "
+        f"graph={'accepted' if g_ok else out_g}, code={'accepted' if c_ok else out_c}")
+    if g_ok:
+        assert out_g.state["graph"] == out_c.state["graph"], (
+            f"graph mismatch on {label}")
+
+
 # ── structural-edit E2E with scripted proposer ───────────────────────────
 
 class _StructuralProposer(Optimizer):
