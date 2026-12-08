@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from refactory_dsh import nn
 from refactory_dsh.task import node_item
 from refactory_dsh.tasks import ScorerOutput
@@ -39,6 +41,7 @@ def test_different_seeds_differ():
     assert a.clean_orders != b.clean_orders
 
 
+@pytest.mark.slow
 def test_split_counts():
     from refactory_packages.sales_v1.generate import (
         train_datasets, val_datasets, test_datasets,
@@ -1247,8 +1250,6 @@ def test_report_walker_runs(tmp_path: Path):
 
 # ── task-check tests ──────────────────────────────────────────────────
 
-import pytest
-
 
 _TASK_REFS = [
     "refactory_packages.sales_v1.tasks:CleanTask",
@@ -1259,6 +1260,7 @@ _TASK_REFS = [
 ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("task_ref", _TASK_REFS, ids=[
     r.split(":")[-1] for r in _TASK_REFS
 ])
