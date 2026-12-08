@@ -10,7 +10,7 @@ the Loop's own code.
 Usage::
 
     # generate the record
-    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record -x -q
+    SELECTION_RECORD_REGEN=1 uv run python -m pytest tests/test_selection_record.py::test_selection_record_keys -x -q
 
     # check against the record
     uv run python -m pytest tests/test_selection_record.py -x -q
@@ -658,6 +658,21 @@ def _result_to_dict(r: ScenarioResult) -> dict[str, Any]:
         "final_winner_val": r.final_winner_val,
         "total_val_evaluations": r.total_val_evaluations,
     }
+
+
+def all_record_keys() -> list[str]:
+    """All scenario|mode|picker|batch keys the grid produces, without running anything."""
+    all_scenarios: list[ScenarioSpec] = [fn() for fn in SYNTHETIC_SCENARIOS]
+    all_scenarios.extend(_real_scenarios())
+    result: list[str] = []
+    for scenario in all_scenarios:
+        for mode in SELECTION_MODES:
+            for picker in PICKERS:
+                for batch in BATCH_SIZES:
+                    if not _is_compatible(mode, picker, batch):
+                        continue
+                    result.append(f"{scenario.label}|{mode}|{picker or 'none'}|batch{batch}")
+    return sorted(result)
 
 
 def generate_record(*, keys: set[str] | None = None) -> dict[str, Any]:
