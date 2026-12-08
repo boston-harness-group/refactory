@@ -50,7 +50,7 @@ from refactory_dsh.feedback import FIRST_ATTEMPT_WRONG, clear_told_wrong, told_w
 from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.nn import Node
 from refactory_dsh.nn.executor import CURRENT_ITEM, ITEMS_OVERRIDE, load_items
-from refactory_dsh.task import Task, TaskError, VerifyResult, instance_of, load_task
+from refactory_dsh.task import Task, TaskError, VerifyResult, instance_of, load_task, record_metadata
 
 #: The working directory a node command runs in, when the runtime says so.
 WORKDIR_ENV = "REFACTORY_WORKDIR"
@@ -1402,13 +1402,16 @@ def command_end(
     pass_dir = prepare_pass_dir(workdir, node.id, item_id, index, starting=False,
                                 task_ref=node.task_ref or "")
 
+    if task is None:
+        task = _task_of(node, workdir)
+
     # F4 parity: when the caller says the item's subgraph failed, skip verify
     # and write a failure record directly, as the walker does.
     if failed_reason is not None:
         exc = RuntimeError(failed_reason)
         instance = instance_of(item)
         exchanges = _read_and_clear_exchanges(pass_dir)
-        metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+        metadata = record_metadata(item, task)
         record = make_item_record(
             item_id, None, error=exc,
             exchanges=exchanges,
@@ -1448,8 +1451,6 @@ def command_end(
         return result
 
     if task is None:
-        task = _task_of(node, workdir)
-    if task is None:
         # Merge declared produces even when there is no task.
         _merge_unless_concurrent(workdir, pass_dir, node.produces, concurrent)
         mark_pass_complete(pass_dir)
@@ -1458,7 +1459,7 @@ def command_end(
     instance = instance_of(item)
     # Read per-node exchanges from the pass directory sidecar.
     exchanges = _read_and_clear_exchanges(pass_dir)
-    metadata = {k: v for k, v in item.items() if k not in ("id", "path")}
+    metadata = record_metadata(item, task)
     # Pass part and seed from subset.json to task.verify (ask 5)
     from refactory_dsh.task import part_seed_kwargs, subset_part_seed
     _verify_part, _verify_seed = subset_part_seed(workdir)

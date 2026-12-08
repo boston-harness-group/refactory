@@ -1816,3 +1816,100 @@ def test_mutation_takeover_suggestion_checker_catches_bad_anchor(monkeypatch):
     patch_core_op(monkeypatch, "_placement_anchors", bad_anchors)
     _finds("refusal_suggestion", seeds=("fuzz_data_pass", "fuzz_gates",
                                         "fuzz_skip_path"), edits=4000)
+
+
+# ── #881: short grader-only value check ────────────────────────────────
+
+
+def test_short_secret_caught_in_current_item(tmp_path):
+    """A short grader-only value in current_item.json is a leak: the check catches it
+    even though the content search skips short strings (#881)."""
+    item_dir = tmp_path / "node" / "pass_0" / "item_q1"
+    item_dir.mkdir(parents=True)
+    (item_dir / "current_item.json").write_text(json.dumps({
+        "id": "q1", "question": "Pick one.", "answer": "X",
+    }))
+    violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
+                                 short_secrets={"X"})
+    assert any("short value" in str(v) for v in violations), \
+        f"short grader-only value not caught: {violations}"
+
+
+def test_short_secret_in_step_output_not_flagged(tmp_path):
+    """A step that produces the gold label as its answer is fine: the check does not
+    flag a model output that happens to match the gold label."""
+    item_dir = tmp_path / "node" / "pass_0" / "item_q1"
+    item_dir.mkdir(parents=True)
+    (item_dir / "answer.txt").write_text("X")
+    (item_dir / "current_item.json").write_text(json.dumps({
+        "id": "q1", "question": "Pick one.",
+    }))
+    violations = sf.check_grader(set(), {"answer"}, tmp_path, None,
+                                 short_secrets={"X"})
+    assert not violations, f"false positive on step output: {violations}"
+
+
+def test_short_secret_cross_instance_not_flagged(tmp_path):
+    """A gold label for one item that is a visible choice in another item must not be
+    flagged. Regression test for the false positive that broke livemath_skill_graph."""
+    from refactory_dsh import task as task_module
+    from refactory_dsh.task import grader_short_secrets
+
+    class CrossInstanceTask(task_module.Task):
+        name = "_cross_instance_probe"
+        grader_fields = ("correct_label",)
+
+        def instances(self):
+            return [
+                task_module.TaskInstance(id="q0", metadata={
+                    "question": "Q0",
+                    "choices": [{"label": "A"}, {"label": "B"},
+                                {"label": "C"}, {"label": "D"}],
+                    "correct_label": "B",
+                }),
+                task_module.TaskInstance(id="q1", metadata={
+                    "question": "Q1",
+                    "choices": [{"label": "A"}, {"label": "B"}],
+                    "correct_label": "D",
+                }),
+            ]
+
+        def verify(self, instance, workspace, **kw):
+            return task_module.VerifyResult(passed=True, score=1.0)
+
+    task_module.register_task("_cross_instance_probe", CrossInstanceTask)
+    try:
+        state = {"graph": {
+            "start": "data",
+            "nodes": {
+                "data": {"id": "data", "kind": "data",
+                         "task_ref": "_cross_instance_probe",
+                         "subgraph_entry": "work", "subgraph_exit": "work"},
+                "work": {"id": "work", "kind": "op", "call": "loop_ops:noop"},
+            },
+            "edges": [],
+        }}
+        short = grader_short_secrets(state)
+        assert "D" not in short, (
+            f'"D" is a visible choice in q0 and must not be flagged: {short}')
+        assert "B" not in short, (
+            f'"B" is both a visible choice and a gold label — must not be flagged: {short}')
+
+        dir_0 = tmp_path / "node" / "pass_0" / "item_q0"
+        dir_0.mkdir(parents=True)
+        (dir_0 / "current_item.json").write_text(json.dumps({
+            "id": "q0", "question": "Q0",
+            "choices": [{"label": "A"}, {"label": "B"},
+                        {"label": "C"}, {"label": "D"}],
+        }))
+        dir_1 = tmp_path / "node" / "pass_0" / "item_q1"
+        dir_1.mkdir(parents=True)
+        (dir_1 / "current_item.json").write_text(json.dumps({
+            "id": "q1", "question": "Q1",
+            "choices": [{"label": "A"}, {"label": "B"}],
+        }))
+        violations = sf.check_grader(set(), {"correct_label"}, tmp_path, None,
+                                     short_secrets=short)
+        assert not violations, f"false positive across instances: {violations}"
+    finally:
+        task_module.TASKS.pop("_cross_instance_probe", None)
