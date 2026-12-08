@@ -411,7 +411,8 @@ def render(template: str, ctx: RunContext) -> str:
     """
     import re
 
-    values = {**ctx.knobs, **ctx.facts_view()}
+    _fv = ctx.facts_view() if hasattr(ctx, "facts_view") else ctx.facts
+    values = {**ctx.knobs, **_fv}
 
     def replace(match: re.Match[str]) -> str:
         key = match.group(1).strip()
