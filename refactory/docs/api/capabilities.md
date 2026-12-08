@@ -5464,6 +5464,56 @@ Documentation: [refactory/docs/worker-routing.md](../../../refactory/docs/worker
 }
 ```
 
+## cli:chain
+
+Inspect and validate chain modes: show their stages, wiring, and contracts, or validate that contracts are satisfiable and compilation succeeds.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "inspect and validate chain modes",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "chain_command": "show"
+      },
+      "explanation": "Show stages, wiring and contracts for a chain mode."
+    },
+    {
+      "arguments": {
+        "chain_command": "validate"
+      },
+      "explanation": "Validate a chain mode's contracts and compilation."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable; use the CLI route.",
+    "cli": "refactory chain show <package>/<name> | refactory chain validate <package>/<name>",
+    "panel": "Unavailable; use the CLI route."
+  },
+  "parameters": {
+    "chain_command": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "show",
+        "validate"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Inspect and validate chain modes: show their stages, wiring, and contracts, or validate that contracts are satisfiable and compilation succeeds.",
+  "reviewed_schema": "240816874c09edddc0d7736140c071cee0bf3c608ce8aa25d22e4c0556851395"
+}
+```
+
 ## cli:create
 
 Build a new package of modes. Equivalent to refactory run --mode create.

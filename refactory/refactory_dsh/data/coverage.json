@@ -728,6 +728,30 @@
       "purpose": "Read one candidate and its parent diff using the run and candidate IDs.",
       "reviewed_schema": "94afab565e1fcda9c75ccda9a93b861a75c546a40ccd8ff970a4f12f782c7f5d"
     },
+    "cli:chain": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "chain_command": "show"
+          },
+          "explanation": "Show stages, wiring and contracts for a chain mode."
+        },
+        {
+          "arguments": {
+            "chain_command": "validate"
+          },
+          "explanation": "Validate a chain mode's contracts and compilation."
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable; use the CLI route.",
+        "cli": "refactory chain show <package>/<name> | refactory chain validate <package>/<name>",
+        "panel": "Unavailable; use the CLI route."
+      },
+      "purpose": "Inspect and validate chain modes: show their stages, wiring, and contracts, or validate that contracts are satisfiable and compilation succeeds.",
+      "reviewed_schema": "240816874c09edddc0d7736140c071cee0bf3c608ce8aa25d22e4c0556851395"
+    },
     "cli:create": {
       "doc": "refactory/docs/cli.md",
       "examples": [
