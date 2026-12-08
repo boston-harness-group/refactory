@@ -57,9 +57,11 @@ one pnpm patch in `patches/` supplies a model-route change, declared under
   editing the upstream `@deepseek-ai/dsh-web-app` manifest. Its manifest declares
   our occupant packages — and `@deepseek-ai/dsh-workflow-spine`, which the `ceo`
   preset mounts — so the loader resolves them the way the deleted pnpm patch did.
-- `@deepseek-ai/dsh-headless` accepts `--provider` and `--model` and makes a named
-  selection the model-selection middleware's current one, so
-  `refactory_dsh/model.py`'s completion client uses the model a caller named.
+- `@deepseek-ai/dsh-headless` says on stderr why a turn that did not complete ended
+  (`max-tokens`, or the recorded reason), where upstream exits 1 silently. It no longer
+  adds `--provider`/`--model`: `refactory_dsh/model.py` selects a worker's model with an
+  `agent-default-model` row in the worker's `--patch` layer
+  (`workers.model_selection_rows`), which upstream headless honours as is.
 
 One dependency is vendored rather than patched: `vendor/node-addon-system` replaces
 `@deepseek-ai/node-addon-system` through an override, because its `flock` generated a

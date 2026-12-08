@@ -19,7 +19,7 @@ uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
 uv run refactory model show
 ```
 
-`model set` changes only that entry and leaves every other byte of the file as it was. Refactory passes the choice to every DSH process it starts with `--provider`/`--model`; it never reads the `graph` or `headless` profile's own default, and a run with no choice is refused before any model call (see [First run](#first-run)).
+`model set` changes only that entry and leaves every other byte of the file as it was. Refactory passes the choice to every DSH process it starts: to the `graph` profile as `--provider`/`--model`, and to a `headless` worker as an `agent-default-model` row in the worker's own `--patch` layer, which holds for that process only and is never written back. It never reads the `graph` or `headless` profile's own default, and a run with no choice is refused before any model call (see [First run](#first-run)).
 
 The pinned harness (0.2.0-rc.2) keeps settings in each profile's own patch, not in a global `settings.yaml`: a `$DSH_HOME/settings.yaml` is imported once, into whichever profile boots first, and renamed `settings.yaml.imported` ([why](rc2-home-isolation.md)). Provider routes for nested workers and the credential check live in the `headless` profile, by hand:
 
@@ -332,8 +332,9 @@ For a DSH source checkout, set `DSH_ROOT` to its root after installing its depen
 The source launcher resolves `tsx` and the checkout's TypeScript configuration there;
 agent processes still run in their item directories. `DSH_CLI` continues to select an
 external executable directly. A custom/source runtime must support the flags supplied
-to it: upstream headless profiles without this fork's `--provider`/`--model` extension
-can select their route through the profile's `agent-default-model` configuration.
+to it. Headless workers need no fork extension for their model: refactory selects it
+with an `agent-default-model` row in the worker's `--patch` layer, which an upstream
+headless profile reads as is.
 
 ## Inspect context before an interactive workflow
 

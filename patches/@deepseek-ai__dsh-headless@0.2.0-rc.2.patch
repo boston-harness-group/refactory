@@ -1,61 +1,8 @@
-diff --git a/cordis.patch.yml b/cordis.patch.yml
-index bb5eb2a..d931e78 100644
---- a/cordis.patch.yml
-+++ b/cordis.patch.yml
-@@ -29,6 +29,8 @@
-         task: !!js ctx.headlessStartup.task
-         sessionId: !!js ctx.headlessStartup.sessionId
-         json: !!js ctx.headlessStartup.json
-+        provider: !!js ctx.headlessStartup.provider
-+        model: !!js ctx.headlessStartup.model
- 
- - id: hmr
-   disabled: true
 diff --git a/lib/index.js b/lib/index.js
 index 0b3c309..c8aa9c4 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -106,7 +106,9 @@ const inject = [
- const Config = z.object({
- 	task: z.string(),
- 	sessionId: z.string(),
--	json: z.boolean()
-+	json: z.boolean(),
-+	provider: z.string(),
-+	model: z.string()
- });
- /** Aggregate the last assistant text and turn outcome in one owned interval. */
- function summarize(session, firstSeq) {
-@@ -300,13 +302,25 @@ async function run(ctx, config, io) {
- 	const task = config.task === void 0 || config.task === "-" ? await internals.readStdin() : config.task;
- 	if (task.trim() === "") throw new Error("a task is required, for example: dsh --profile headless \"run the tests\"");
- 	const selection = defaultModel.currentSelection();
-+	// `--provider`/`--model` pick the route for this invocation only; nothing is
-+	// written back to settings, so one run against another model cannot change
-+	// what the next one uses. A named model has to become the selection itself,
-+	// because the model-selection middleware rewrites every request from its own
-+	// `current` and would otherwise silently discard `agentOptions`.
-+	const provider = config.provider || selection.provider;
-+	const model = config.model || selection.model;
-+	const named = (config.provider ?? "") !== "" || (config.model ?? "") !== "";
-+	const current = named ? {
-+		provider,
-+		model
-+	} : selection;
- 	const agentOptions = {
--		provider: selection.provider,
--		model: selection.model
-+		provider,
-+		model
- 	};
- 	const setup = (agentCtx) => {
- 		installModelSelection(agentCtx, {
--			current: selection,
-+			current,
- 			assembled: void 0
- 		});
- 	};
-@@ -342,6 +356,8 @@ async function run(ctx, config, io) {
+@@ -342,6 +342,8 @@ async function run(ctx, config, io) {
  		if (projection === void 0) io.stdout.write(outcome.text + "\n");
  		else projection.finish(outcome.text);
  		if (outcome.reason?.kind === "error") io.stderr.write(`dsh: ${outcome.reason.error.code}: ${outcome.reason.error.message}\n`);
@@ -64,43 +11,3 @@ index 0b3c309..c8aa9c4 100644
  		io.exit(outcome.reason?.kind === "completed" ? 0 : 1);
  	} finally {
  		projection?.dispose();
-diff --git a/lib/startup.js b/lib/startup.js
-index c2ce95c..c653080 100644
---- a/lib/startup.js
-+++ b/lib/startup.js
-@@ -16,7 +16,8 @@ const internals = {
- //#region lib/types/startup.js
- /**
- * The one-shot app's command-line provider: it parses the task positional,
--* `--session-id`, `--json`, and `--help`, then publishes
-+* `--session-id`, `--json`, the optional model selection, and `--help`, then
-+* publishes
- * {@link HEADLESS_STARTUP_SERVICE}. The runner is an ordinary consumer whose
- * lazy config waits for that service.
- * @module @deepseek-ai/dsh-headless/startup
-@@ -32,12 +33,13 @@ const HEADLESS_STARTUP_SERVICE = "headlessStartup";
- * @returns a fresh program, so one process can parse more than once (tests).
- */
- function headlessCommand() {
--	return new Command().name("dsh --profile headless").description("Answer one task and exit; the answer goes to stdout and diagnostics to stderr.").helpOption("-h, --help", "show this help").option("--json", "write newline-delimited run events to stdout instead of the final message").option("--session-id <id>", "adopt the persisted Session with this id; an unknown id is an error").argument("[task...]", "the task text; multiple words are joined by spaces, and `-` reads stdin").addHelpText("after", `
-+	return new Command().name("dsh --profile headless").description("Answer one task and exit; the answer goes to stdout and diagnostics to stderr.").helpOption("-h, --help", "show this help").option("--json", "write newline-delimited run events to stdout instead of the final message").option("--session-id <id>", "adopt the persisted Session with this id; an unknown id is an error").option("-p, --provider <provider>", "provider route for this run (default: the runtime default)").option("--model <model>", "model id for this run (defaults to the provider route default)").argument("[task...]", "the task text; multiple words are joined by spaces, and `-` reads stdin").addHelpText("after", `
- Examples:
-   dsh --profile headless "run the tests"          answer one task and exit
-   echo "run the tests" | dsh --profile headless   read the task from stdin
-   dsh --profile headless --json "run the tests"   emit machine-readable run events
-   dsh --profile headless --session-id session-… "continue"   resume an existing Session
-+  dsh --profile headless --model deepseek-v4-pro "review it"  answer with a named model
- `);
- }
- /**
-@@ -84,7 +86,9 @@ function apply(ctx) {
- 		ctx.provide(HEADLESS_STARTUP_SERVICE, {
- 			task,
- 			sessionId,
--			json: options.json === true
-+			json: options.json === true,
-+			provider: options.provider,
-+			model: options.model
- 		});
- 	});
- 	parseCmdline(ctx, program);
