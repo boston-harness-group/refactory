@@ -385,6 +385,36 @@ def test_plain_command_runs_sample_mutation(tmp_path, monkeypatch):
     assert sample_called, "_run_sample must be called without any flag"
 
 
+def test_self_check_cleans_up_temp_dir(tmp_path, monkeypatch):
+    """_run_sample removes its temp directory after the check finishes, even on
+    failure.  Mutation: removing the finally/rmtree makes the directory survive."""
+    from refactory_dsh import package_check, self_check_command
+
+    ws_root = tmp_path / "ws"
+    ws_root.mkdir()
+    clone = ws_root / "repo"
+    clone.mkdir()
+    (clone / ".git").mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "brief.json").write_text("{}")
+
+    sc_context = {"acceptance": "package", "workspace_root": str(ws_root),
+                  "path": str(clone), "base": "", "run_dir": str(run_dir),
+                  "name": "my_pkg", "smoke_timeout_s": 30}
+
+    monkeypatch.setattr(package_check, "main", lambda argv: 0)
+    monkeypatch.setattr(package_check, "check",
+                        lambda *a, **kw: SimpleNamespace(ok=True, payload={}, stdout=""))
+
+    import tempfile, glob
+    before = set(glob.glob(tempfile.gettempdir() + "/refactory-self-check-*"))
+    self_check_command._run_sample(sc_context)
+    after = set(glob.glob(tempfile.gettempdir() + "/refactory-self-check-*"))
+    leaked = after - before
+    assert not leaked, f"temp dir not cleaned up: {leaked}"
+
+
 def test_probe_finding_explains_working_copy():
     """ProbeFinding's message explains that ctx.knob() points at the writable copy,
     names input-copies/ as internal, and names the run's working copy path.
