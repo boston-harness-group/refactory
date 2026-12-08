@@ -1667,12 +1667,10 @@ class DshModelClient:
                          and not getattr(self, "_in_run", False) else None)
             if tool_home is not None:
                 env_dsh = (getattr(self, "_env_overrides", None) or {}).get("DSH_HOME", "")
-                src_profiles = Path(env_dsh) / "profiles" if env_dsh else None
-                dst_profiles = tool_home / "profiles"
-                if src_profiles and src_profiles.is_dir() and not dst_profiles.is_dir():
-                    import shutil
+                if env_dsh and not (tool_home / "profiles").is_dir():
+                    from refactory_dsh.run_confine import _copy_dsh_profiles
                     tool_home.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(src_profiles, dst_profiles)
+                    _copy_dsh_profiles(Path(env_dsh), tool_home)
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
                         tool_home=tool_home,

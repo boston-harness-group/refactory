@@ -3127,7 +3127,6 @@ _NORMALIZE_SC_RE = _re.compile(
     r"/\.refactory/worktrees/[a-f0-9]+|"
     r"/tmp/[^\s/]+|"
     r"\b[a-f0-9]{8,}\b|"
-    r"\b\d+(?:\.\d+)?s?\b|"
     r"\([\d.]+s\)"
     r")"
 )

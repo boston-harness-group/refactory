@@ -1153,6 +1153,64 @@ def test_inline_no_progress_distinguishes_different_findings_when_failing_ids_em
     assert v2 == "fixup", "different finding text: also an inline fixup, not no-progress"
 
 
+def test_inline_no_progress_allows_count_change(tmp_path, monkeypatch):
+    """A finding whose error count changed (e.g. '3 errors' → '2 errors') is NOT
+    collapsed as no-progress: the fix-up made real progress.
+
+    Mutation guard: stripping standalone numbers from the normalize regex makes
+    these two findings share the same key, and the second round returns ``reloop``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter(["3 errors in module foo", "2 errors in module foo"])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding: inline fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "count changed: still a fixup, not no-progress"
+
+
+def test_inline_no_progress_collapses_same_finding_different_duration(tmp_path, monkeypatch):
+    """The same finding text with only a duration change IS collapsed as no-progress."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter(["timeout (150s) in check", "timeout (200s) in check"])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop", "same text modulo duration: no progress"
+
+
 def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
     """A → B → A falls through on the second A because A was already seen.
 
@@ -1249,49 +1307,84 @@ def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatc
 
 
 def test_normalize_finding_strips_volatile_fragments():
-    """Unit test for _normalize_finding: volatile paths, hex ids, durations are stripped."""
+    """Unit test for _normalize_finding: volatile paths, hex ids, durations are stripped;
+    counts (standalone numbers) are preserved so error-count changes are not collapsed."""
     from refactory_dsh.design_ops import _normalize_finding
 
     base = "text outside SEARCH/REPLACE pairs"
     assert _normalize_finding(base) == base, "stable text unchanged"
     assert _normalize_finding(
-        "failed in /.refactory/worktrees/abc123def456 after 42s"
-    ) == "failed in _ after _"
+        "failed in /.refactory/worktrees/abc123def456"
+    ) == "failed in _"
     assert _normalize_finding(
         "error (150s) in /tmp/run-1234"
     ) == "error _ in _"
     a = _normalize_finding("ValueError: /tmp/run-1234/x is not a git repo")
     b = _normalize_finding("ValueError: /tmp/run-5678/x is not a git repo")
     assert a == b, "differing tmp paths normalise the same"
+    assert _normalize_finding("3 errors") == "3 errors", "counts are preserved"
+    assert _normalize_finding("3 errors") != _normalize_finding("2 errors"), \
+        "different counts produce different keys"
 
 
-def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path):
-    """B1/W16: a confined agent whose shell-env plugin overrides DSH_HOME to
-    tool_dsh_home(cwd) gets profiles copied from the sanitized .agent/dsh-home.
+def test_tool_home_gets_profiles_from_sanitized_dsh_home(tmp_path, monkeypatch):
+    """B1/W16: _complete copies profiles from env DSH_HOME to tool_home via
+    _copy_dsh_profiles (not bare copytree), so credentials are excluded and
+    symlinks outside allowed roots are not followed.
 
-    Without this, a reviewer's bash commands (like ``refactory run``) see an
-    empty DSH_HOME and fail with ``ProfileError: graph does not exist``."""
-    import shutil
+    Mutation guards: removing the _copy_dsh_profiles call, or replacing it
+    with bare shutil.copytree, fails this test."""
+    import copy
+    import subprocess
+    from refactory_dsh.model import DshModelClient
     from refactory_dsh.workspace import tool_dsh_home
 
-    sanitized = tmp_path / "run" / ".agent" / "dsh-home"
+    sanitized = tmp_path / "sanitized-dsh-home"
     profiles = sanitized / "profiles" / "graph"
     profiles.mkdir(parents=True)
     (profiles / "cordis.yml").write_text("name: graph\n")
+    (profiles / "credential-token.json").write_text("{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "evil.txt").write_text("should not appear")
+    (profiles / "dangling-link").symlink_to(outside / "evil.txt")
 
-    cwd = tmp_path / "run"
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
     tool_home = tool_dsh_home(cwd)
     assert not (tool_home / "profiles").is_dir(), "tool_home starts empty"
 
-    env_dsh = str(sanitized)
-    src_profiles = Path(env_dsh) / "profiles"
-    dst_profiles = tool_home / "profiles"
-    if src_profiles.is_dir() and not dst_profiles.is_dir():
-        tool_home.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src_profiles, dst_profiles)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+    client = DshModelClient(provider="p", model="m", dsh_home=tmp_path / "unused")
+    client._worker_receipt = receipt
+    client._cwd = cwd
+    client._env_overrides = {"DSH_HOME": str(sanitized)}
+    client._in_run = False
+    client._confine = True
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
 
     assert (tool_home / "profiles" / "graph" / "cordis.yml").exists(), \
         "tool_home gets the graph profile from the sanitized home"
+    assert not (tool_home / "profiles" / "graph" / "credential-token.json").exists(), \
+        "credential files are excluded by _copy_dsh_profiles"
+    assert not (tool_home / "profiles" / "graph" / "dangling-link").exists(), \
+        "symlinks outside allowed roots are not followed"
 
 
 def test_non_confined_dispatch_keeps_original_dsh_home(tmp_path, monkeypatch):
