@@ -125,7 +125,12 @@ QA_LIVE_RUN = (
     "produces: one or two live runs, no more. The run's own smoke, empty-input and "
     "adversarial runs are already in `smoke.json`, `empty-input.json` and "
     "`adversarial.json` in the run directory when the artifact is a package, and the "
-    "check's result arrives beside you: read them instead of redoing them.\n\n"
+    "check's result arrives beside you: read them instead of redoing them. "
+    "Your review environment cannot launch new model-backed or sandbox-dependent runs "
+    "of the pipeline (no provisioned profile, no model access). Use the runtime's "
+    "existing run outputs as end-to-end evidence; do not attempt your own pipeline "
+    "runs and do not write `UNAVAILABLE:` about the review environment's lack of "
+    "model or sandbox access — that is by design, not a missing dependency.\n\n"
 )
 
 #: PR CI's per-test time budget (`--time-budget` in `.github/workflows/ci.yml`): a test

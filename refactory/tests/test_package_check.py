@@ -1117,6 +1117,42 @@ def test_inline_no_progress_ignores_free_text(tmp_path, monkeypatch):
     assert v2 == "reloop", "same stage, different text → still no progress"
 
 
+def test_inline_no_progress_distinguishes_different_findings_when_failing_ids_empty(
+    tmp_path, monkeypatch,
+):
+    """W16: two failures with the same stage and empty failing_ids but genuinely
+    different finding text are separate findings, not no-progress.
+
+    Mutation guard: removing the ``text`` key from the no-progress key when
+    failing_ids is empty makes the second round return ``reloop``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter([
+        "text outside SEARCH/REPLACE pairs",
+        "wrote verdict.json",
+    ])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding: inline fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "different finding text: also an inline fixup, not no-progress"
+
+
 def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
     """A → B → A falls through on the second A because A was already seen.
 
@@ -1210,6 +1246,38 @@ def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatc
     assert len(entries) == 1
     assert entries[0]["outcome"] == "pass"
     assert ctx.facts.get("_inline_sc_seen", "") == "", "inline tracker cleared on pass"
+
+
+def test_normalize_finding_strips_volatile_fragments():
+    """Unit test for _normalize_finding: volatile paths, hex ids, durations are stripped."""
+    from refactory_dsh.design_ops import _normalize_finding
+
+    base = "text outside SEARCH/REPLACE pairs"
+    assert _normalize_finding(base) == base, "stable text unchanged"
+    assert _normalize_finding(
+        "failed in /.refactory/worktrees/abc123def456 after 42s"
+    ) == "failed in _ after _"
+    assert _normalize_finding(
+        "error (150s) in /tmp/run-1234"
+    ) == "error _ in _"
+    a = _normalize_finding("ValueError: /tmp/run-1234/x is not a git repo")
+    b = _normalize_finding("ValueError: /tmp/run-5678/x is not a git repo")
+    assert a == b, "differing tmp paths normalise the same"
+
+
+def test_qa_live_run_prohibits_unavailable_for_model_access():
+    """B1/W16: QA must not write UNAVAILABLE about the review environment's lack of
+    model or sandbox access — the runtime already ran the pipeline.
+
+    Mutation guard: removing the prohibition lets QA write UNAVAILABLE about not being
+    able to run model-backed probes, which triggers stop_unrepairable and halts a run
+    that has a real verdict."""
+    from refactory_dsh.build_loop import QA_LIVE_RUN
+
+    assert "UNAVAILABLE" in QA_LIVE_RUN, "prohibition references UNAVAILABLE"
+    assert "model" in QA_LIVE_RUN.lower(), "prohibition names model access"
+    assert "by design" in QA_LIVE_RUN or "not a missing dependency" in QA_LIVE_RUN, \
+        "prohibition explains that the lack of model access is intentional"
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):
