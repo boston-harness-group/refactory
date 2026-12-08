@@ -1554,6 +1554,18 @@ class DshModelClient:
             shield = call.runner
         else:
             shield = None
+            if workdir is not None and self._dsh_home is not None:
+                dsh_local, model_local = run_confine.prepare_dsh_home(
+                    run_dir, dsh_home=self._dsh_home)
+                env = dict(env or {})
+                env["DSH_HOME"] = str(dsh_local)
+                env["REFACTORY_MODEL_DSH_HOME"] = str(model_local)
+                from refactory_dsh.secrets import GRANTED_ENV
+                granted = [n for n in (os.environ.get(GRANTED_ENV, "").split(":")) if n]
+                for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
+                    if name not in granted:
+                        granted.append(name)
+                env[GRANTED_ENV] = ":".join(granted)
         client = copy.copy(self)
         client._run_fence = fence
         client._in_run = in_run
