@@ -929,7 +929,8 @@ class _ResumeMixin:
                 if c.source and not c.source_file:
                     c.source_file = _sf
         for c in self.population:
-            self.edit_route.require_state_from_code(c)
+            if c.source:
+                self.edit_route.require_state_from_code(c)
         self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
         self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
                              + rescore_measurements)
