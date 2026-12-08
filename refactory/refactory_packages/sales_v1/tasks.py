@@ -11,14 +11,62 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
 
 from . import generate
 
 _GROUND_TRUTH_CACHE: dict[str, generate.GeneratedDataset] = {}
+_REF_DIR: Path | None = None
+
+_JSON_FENCE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
+
+
+def _ref_dir() -> Path:
+    global _REF_DIR
+    if _REF_DIR is None:
+        _REF_DIR = Path(tempfile.mkdtemp(prefix="sales_v1_ref_"))
+    return _REF_DIR
+
+
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    """Extract a JSON object from text that may contain code fences or prose."""
+    text = text.strip()
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except (json.JSONDecodeError, ValueError):
+        pass
+    m = _JSON_FENCE.search(text)
+    if m:
+        try:
+            obj = json.loads(m.group(1).strip())
+            if isinstance(obj, dict):
+                return obj
+        except (json.JSONDecodeError, ValueError):
+            pass
+    for i, ch in enumerate(text):
+        if ch == "{":
+            depth = 0
+            for j in range(i, len(text)):
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            obj = json.loads(text[i : j + 1])
+                            if isinstance(obj, dict):
+                                return obj
+                        except (json.JSONDecodeError, ValueError):
+                            pass
+                        break
+    return None
 
 
 def _get_dataset(dataset_id: str) -> generate.GeneratedDataset:
@@ -68,6 +116,28 @@ class CleanDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         return self._items[index]
+
+    def reference_output(
+        self, item: dict[str, Any],
+    ) -> Mapping[str, Path] | None:
+        ds = _get_dataset(item["id"])
+        store_region = {
+            s["store_id"]: s["region"] for s in ds.clean_stores
+        }
+        cols = [
+            "order_id", "store_id", "month", "category",
+            "price", "quantity", "region",
+        ]
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for o in ds.clean_orders:
+            row = {c: o[c] for c in cols if c != "region"}
+            row["region"] = store_region.get(o["store_id"], "")
+            w.writerow(row)
+        p = _ref_dir() / f"clean_{item['id']}.csv"
+        p.write_text(buf.getvalue())
+        return {"clean.csv": p}
 
 
 def clean_scorer(
@@ -214,6 +284,37 @@ class SummarizeDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         return self._items[index]
 
+    def reference_output(
+        self, item: dict[str, Any],
+    ) -> Mapping[str, Path] | None:
+        orders = json.loads(item["clean_orders_json"])
+        stores = json.loads(item["clean_stores_json"])
+        store_region = {s["store_id"]: s["region"] for s in stores}
+        agg: dict[tuple[str, int], dict[str, float]] = {}
+        for o in orders:
+            region = store_region.get(o["store_id"], "Unknown")
+            month = o["month"]
+            k = (region, month)
+            if k not in agg:
+                agg[k] = {"total_revenue": 0.0, "order_count": 0}
+            agg[k]["total_revenue"] += round(
+                o["price"] * o["quantity"], 2,
+            )
+            agg[k]["order_count"] += 1
+        cols = ["region", "month", "total_revenue", "order_count"]
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=cols)
+        w.writeheader()
+        for (region, month), vals in sorted(agg.items()):
+            w.writerow({
+                "region": region, "month": month,
+                "total_revenue": vals["total_revenue"],
+                "order_count": int(vals["order_count"]),
+            })
+        p = _ref_dir() / f"summary_{item['id']}.csv"
+        p.write_text(buf.getvalue())
+        return {"summary.csv": p}
+
 
 def summarize_scorer(
     item: dict[str, Any], output: ScorerOutput,
@@ -344,6 +445,21 @@ class FindEffectDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         return self._items[index]
 
+    def reference_output(
+        self, item: dict[str, Any],
+    ) -> Mapping[str, Path] | None:
+        summary = json.loads(item["summary_json"])
+        local = generate.find_strongest_effect(summary)
+        effect: dict[str, Any] = {
+            "region": local["region"] if local else "",
+            "month": local["month"] if local else 0,
+            "effect_pct": local["effect_pct"] if local else 0.0,
+            "decoy_reported": False,
+        }
+        p = _ref_dir() / f"effect_{item['id']}.json"
+        p.write_text(json.dumps(effect, indent=2))
+        return {"effect.json": p}
+
 
 def find_effect_scorer(
     item: dict[str, Any], output: ScorerOutput,
@@ -353,19 +469,18 @@ def find_effect_scorer(
     local = generate.find_strongest_effect(summary)
 
     try:
-        result = json.loads(
-            Path(output.files["effect.json"]).read_text(),
-        )
+        text = Path(output.files["effect.json"]).read_text()
     except (KeyError, Exception):
         return Verdict(
             score=0.0, passed=False,
             prediction="no effect.json",
         )
 
-    if not isinstance(result, dict):
+    result = _extract_json_object(text)
+    if result is None:
         return Verdict(
             score=0.0, passed=False,
-            prediction="effect.json is not a JSON object",
+            prediction="no valid JSON object in effect.json",
         )
 
     score = 0.0
@@ -454,6 +569,27 @@ class ReportDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         return self._items[index]
 
+    def reference_output(
+        self, item: dict[str, Any],
+    ) -> Mapping[str, Path] | None:
+        answer = json.loads(item.get("effect_json", item["answer"]))
+        lines = [
+            "# Sales Analysis Report",
+            "",
+            f"Region: {answer['region']}",
+            f"Month: {answer['month']}",
+            f"Effect: {answer['effect_pct']:.2%}",
+        ]
+        if answer.get("ci_lo") is not None:
+            lines.append(
+                f"CI: [{answer['ci_lo']:.4f}, {answer['ci_hi']:.4f}]"
+            )
+        pct_val = answer["effect_pct"]
+        lines.append(f"Raw: {pct_val:.4f} ({round(pct_val * 100, 1)}%)")
+        p = _ref_dir() / f"report_{item['id']}.md"
+        p.write_text("\n".join(lines))
+        return {"report.md": p}
+
 
 def report_scorer(
     item: dict[str, Any], output: ScorerOutput,
@@ -541,6 +677,20 @@ class PipelineFlatDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         return self._items[index]
 
+    def reference_output(
+        self, item: dict[str, Any],
+    ) -> Mapping[str, Path] | None:
+        answer = json.loads(item["answer"])
+        effect = {
+            "region": answer["effect_region"],
+            "month": answer["effect_month"],
+            "effect_pct": answer["effect_pct"],
+            "decoy_reported": False,
+        }
+        p = _ref_dir() / f"flat_effect_{item['id']}.json"
+        p.write_text(json.dumps(effect, indent=2))
+        return {"effect.json": p}
+
 
 def pipeline_flat_scorer(
     item: dict[str, Any], output: ScorerOutput,
@@ -550,9 +700,8 @@ def pipeline_flat_scorer(
     notes: list[str] = []
 
     try:
-        result = json.loads(
-            Path(output.files["effect.json"]).read_text(),
-        )
+        text = Path(output.files["effect.json"]).read_text()
+        result = _extract_json_object(text) or {}
     except (KeyError, Exception):
         result = {}
 

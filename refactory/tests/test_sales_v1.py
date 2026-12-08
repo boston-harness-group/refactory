@@ -1243,3 +1243,31 @@ def test_report_walker_runs(tmp_path: Path):
     model = _FakeModel("# Report\n\nNo findings.")
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
+
+
+# ── task-check tests ──────────────────────────────────────────────────
+
+import pytest
+
+
+_TASK_REFS = [
+    "refactory_packages.sales_v1.tasks:CleanTask",
+    "refactory_packages.sales_v1.tasks:SummarizeTask",
+    "refactory_packages.sales_v1.tasks:FindEffectTask",
+    "refactory_packages.sales_v1.tasks:ReportTask",
+    "refactory_packages.sales_v1.tasks:PipelineFlatTask",
+]
+
+
+@pytest.mark.parametrize("task_ref", _TASK_REFS, ids=[
+    r.split(":")[-1] for r in _TASK_REFS
+])
+def test_task_check_passes(task_ref: str):
+    from refactory_dsh.task_check import run_checks
+
+    report = run_checks(task_ref, items_limit=2)
+    for check in report.checks:
+        assert check.status in ("PASS", "SKIP", "WARN"), (
+            f"{check.name}: {check.status} — {check.message}"
+        )
+    assert report.exit_code == 0, report.render()
