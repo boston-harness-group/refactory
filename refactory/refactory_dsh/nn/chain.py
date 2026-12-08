@@ -109,6 +109,7 @@ class Chain:
         self._bare_nodes: list[Node] = []
         self._connections: list[tuple[str, str, str | None]] = []
         self._compiled_modes: dict[str, Mode] = {}
+        self._component_boundaries: dict[str, dict[str, Any]] = {}
 
     def add(self, item: Component | Node) -> None:
         if isinstance(item, Component):
@@ -159,6 +160,11 @@ class Chain:
             comp_graph = mode.graph()
             component_graphs[comp.name] = comp_graph
             _namespace_and_merge(graph, comp_graph, comp, all_ids)
+            self._component_boundaries[comp.name] = {
+                "entry_id": _prefixed_id(comp.name, comp_graph.start),
+                "exit_ids": [_prefixed_id(comp.name, t)
+                             for t in comp_graph.terminals()],
+            }
 
         for node in self._bare_nodes:
             if node.id in all_ids:
@@ -262,6 +268,7 @@ class Chain:
                 "node_ids": node_ids.get(comp.name, []),
                 "knob_names": knob_names.get(comp.name, []),
                 "frozen": comp.frozen,
+                **self._component_boundaries.get(comp.name, {}),
             }
             for comp in self._components
         }
@@ -724,6 +731,8 @@ def stage1_refusal(
     node_to_comp: dict[str, str] = {}
     knob_to_comp: dict[str, str] = {}
     frozen_comps: set[str] = set()
+    entry_ids: dict[str, str] = {}
+    exit_id_sets: dict[str, set[str]] = {}
     for comp_name, info in chain_meta.items():
         if info.get("frozen"):
             frozen_comps.add(comp_name)
@@ -731,6 +740,10 @@ def stage1_refusal(
             node_to_comp[nid] = comp_name
         for kn in info.get("knob_names", ()):
             knob_to_comp[kn] = comp_name
+        if "entry_id" in info:
+            entry_ids[comp_name] = info["entry_id"]
+        if "exit_ids" in info:
+            exit_id_sets[comp_name] = set(info["exit_ids"])
 
     old_graph = Graph.from_state((before.get("graph") or {}))
     new_graph = Graph.from_state((after.get("graph") or {}))
@@ -765,26 +778,46 @@ def stage1_refusal(
 
     old_edge_set = {(e.source, e.target, e.condition) for e in old_graph.edges}
     new_edge_set = {(e.source, e.target, e.condition) for e in new_graph.edges}
+
+    def _check_edge(s: str, t: str, *, removed: bool) -> str | None:
+        s_comp = node_to_comp.get(s)
+        t_comp = node_to_comp.get(t)
+        if s_comp is not None and s_comp == t_comp:
+            frozen = s_comp in frozen_comps
+            label = f"frozen component {s_comp!r}" if frozen else f"component {s_comp!r}"
+            return (
+                f"E-chain-component-internal edge {s!r} → {t!r} is internal to "
+                f"{label}; stage-1 edits may not rewire component edges"
+            )
+        if not removed:
+            if t_comp is not None:
+                comp_entry = entry_ids.get(t_comp)
+                if comp_entry is not None and t != comp_entry:
+                    label = f"component {t_comp!r}"
+                    return (
+                        f"E-chain-component-internal edge into {t!r} bypasses "
+                        f"the entry node of {label}; cross-component edges must "
+                        f"enter at the entry node"
+                    )
+            if s_comp is not None:
+                comp_exits = exit_id_sets.get(s_comp)
+                if comp_exits is not None and s not in comp_exits:
+                    label = f"component {s_comp!r}"
+                    return (
+                        f"E-chain-component-internal edge from {s!r} bypasses "
+                        f"an exit node of {label}; cross-component edges must "
+                        f"leave from an exit node"
+                    )
+        return None
+
     for s, t, _c in sorted(old_edge_set - new_edge_set):
-        s_comp = node_to_comp.get(s)
-        t_comp = node_to_comp.get(t)
-        if s_comp is not None and s_comp == t_comp:
-            frozen = s_comp in frozen_comps
-            label = f"frozen component {s_comp!r}" if frozen else f"component {s_comp!r}"
-            return (
-                f"E-chain-component-internal edge {s!r} → {t!r} is internal to "
-                f"{label}; stage-1 edits may not rewire component edges"
-            )
+        reason = _check_edge(s, t, removed=True)
+        if reason is not None:
+            return reason
     for s, t, _c in sorted(new_edge_set - old_edge_set):
-        s_comp = node_to_comp.get(s)
-        t_comp = node_to_comp.get(t)
-        if s_comp is not None and s_comp == t_comp:
-            frozen = s_comp in frozen_comps
-            label = f"frozen component {s_comp!r}" if frozen else f"component {s_comp!r}"
-            return (
-                f"E-chain-component-internal edge {s!r} → {t!r} is internal to "
-                f"{label}; stage-1 edits may not rewire component edges"
-            )
+        reason = _check_edge(s, t, removed=False)
+        if reason is not None:
+            return reason
 
     for kn, comp in sorted(knob_to_comp.items()):
         frozen = comp in frozen_comps

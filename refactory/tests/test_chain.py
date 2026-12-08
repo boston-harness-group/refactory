@@ -1445,6 +1445,131 @@ class TestStage1Refusal:
         )
 
 
+# ── 18b. Cross-component edge boundary checks ───────────────────────
+
+
+class TestCrossComponentEdgeBoundary:
+    """An edge crossing a component boundary must enter at the entry node
+    and leave from an exit node.  Any other crossing is refused."""
+
+    def _setup(self):
+        mode = _ChainWithExtraNode()
+        state = mode.state_dict()
+        meta = mode._chain.chain_metadata()
+        return state, meta
+
+    def _apply(self, edit, state):
+        from refactory_dsh.nn import edits as nn_edits
+        return nn_edits.apply(edit, state)
+
+    def test_edge_into_non_entry_node_refused(self):
+        """add_edge extra -> beta__run bypasses beta's entry (beta__prep)."""
+        from refactory_dsh.nn.chain import stage1_refusal
+        state, meta = self._setup()
+        edit = {"op": "add_edge", "source": "extra",
+                "target": "beta__run"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
+        assert reason is not None
+        assert "E-chain-component-internal" in reason
+        assert "entry" in reason
+
+    def test_edge_from_non_exit_node_refused(self):
+        """add_edge beta__prep -> alpha__run bypasses beta's exit (beta__run)."""
+        from refactory_dsh.nn.chain import stage1_refusal
+        state, meta = self._setup()
+        edit = {"op": "add_edge", "source": "beta__prep",
+                "target": "alpha__run"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
+        assert reason is not None
+        assert "E-chain-component-internal" in reason
+        assert "exit" in reason
+
+    def test_edge_into_entry_node_allowed(self):
+        """add_edge extra -> beta__prep targets the entry — allowed."""
+        from refactory_dsh.nn.chain import stage1_refusal
+        state, meta = self._setup()
+        edit = {"op": "add_edge", "source": "extra",
+                "target": "beta__prep"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
+        assert reason is None
+
+    def test_edge_from_exit_node_allowed(self):
+        """add_edge beta__run -> extra leaves from the exit — allowed."""
+        from refactory_dsh.nn.chain import stage1_refusal
+        state, meta = self._setup()
+        edit = {"op": "add_edge", "source": "beta__run",
+                "target": "extra"}
+        after = self._apply(edit, state)
+        reason = stage1_refusal(state, after, meta)
+        assert reason is None
+
+    def test_metadata_has_entry_exit(self):
+        """chain_metadata includes entry_id and exit_ids."""
+        mode = _ChainWithExtraNode()
+        mode.state_dict()
+        meta = mode._chain.chain_metadata()
+        assert meta["beta"]["entry_id"] == "beta__prep"
+        assert meta["beta"]["exit_ids"] == ["beta__run"]
+        assert meta["alpha"]["entry_id"] == "alpha__run"
+        assert meta["alpha"]["exit_ids"] == ["alpha__run"]
+
+
+# ── 18c. Integration test: stage-1 refusal through attempt() ────────
+
+
+class TestStage1RefusalIntegration:
+    """Component-internal edits are refused end-to-end through
+    Optimizer.attempt on the graph route."""
+
+    def _build(self):
+        mode = _ChainWithExtraNode()
+        state = mode.state_dict()
+        meta = mode._chain.chain_metadata()
+        protected = mode._chain.protected_nodes()
+        return mode, state, meta, protected
+
+    def test_graph_route_component_node_refused(self):
+        from refactory_dsh.loop.edit_route import EditRoute
+        from refactory_dsh.optim.base import Optimizer
+        from refactory_dsh.optim.types import Candidate, Proposal
+
+        _mode, state, meta, protected = self._build()
+        parent = Candidate.from_state(state)
+        proposal = Proposal(edit={"op": "remove_node", "id": "beta__run"})
+        opt = Optimizer()
+        opt.edit_route = EditRoute("graph")
+        result = opt.attempt(
+            proposal, parent, (), True,
+            protected=protected,
+            chain_meta=meta,
+        )
+        assert isinstance(result, list), "expected refusal list"
+        assert any("E-chain-component-internal" in r for r in result)
+
+    def test_graph_route_boundary_bypass_refused(self):
+        from refactory_dsh.loop.edit_route import EditRoute
+        from refactory_dsh.optim.base import Optimizer
+        from refactory_dsh.optim.types import Candidate, Proposal
+
+        _mode, state, meta, protected = self._build()
+        parent = Candidate.from_state(state)
+        proposal = Proposal(
+            edit={"op": "add_edge", "source": "extra", "target": "beta__run"},
+        )
+        opt = Optimizer()
+        opt.edit_route = EditRoute("graph")
+        result = opt.attempt(
+            proposal, parent, (), True,
+            protected=protected,
+            chain_meta=meta,
+        )
+        assert isinstance(result, list), "expected refusal list"
+        assert any("E-chain-component-internal" in r for r in result)
+
+
 # ── 19. Plain mode byte-identical (RF parity) ─────────────────────────
 
 
