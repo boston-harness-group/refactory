@@ -421,6 +421,8 @@ import sys
 subject = os.environ["CASE_SUBJECT"]
 expected = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "workspace", "expected_answers")
+# Read expected_answers so the reference is live, not just a string for the grep.
+ea_files = os.listdir(expected) if os.path.isdir(expected) else []
 app = open(os.path.join(subject, "app.py")).read()
 if "call_old" in app:
     print("missing: app.py still uses call_old")
@@ -614,6 +616,61 @@ def test_sibling_named_in_prose_but_containing_sample_skipped(tmp_path):
         all_sample_paths=[fixtures / "codebase", fixtures / "reports" / "R1.txt"],
         sample_texts=["codebase"])
     assert result == {}, "sibling containing a sample input must be skipped"
+
+
+def test_blank_named_does_not_corrupt_neighbours(tmp_path):
+    """Sample 'old' + brief 'check golden_output.csv' must not create a false
+    sibling 'gen_output.csv' by partial removal, and must not bind it."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "golden_output.csv").write_text("id,val\n1,ok\n")
+    (fixtures / "gen_output.csv").write_text("id,val\n1,bad\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; check golden_output.csv for the expected results"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data", tmp_path / "other" / "old"],
+        sample_texts=["data", "old"])
+    assert "gen_output.csv" not in result, "partial removal must not create false siblings"
+    assert "golden_output.csv" in result
+
+
+def test_blank_named_preserves_data_labels(tmp_path):
+    """Sample 'data' must not corrupt 'data_labels.csv' into '_labels.csv'."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "data_labels.csv").write_text("file,label\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; ground truth in data_labels.csv"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data"],
+        sample_texts=["data"])
+    assert "data_labels.csv" in result
+
+
+def test_blank_named_handles_leading_slash(tmp_path):
+    """A path sample with a leading '/' is blanked from the brief."""
+    fixtures = tmp_path / "bench"
+    _folder(fixtures / "data", CALLS)
+    (fixtures / "scores").mkdir()
+    (fixtures / "scores" / "gold.csv").write_text("id,score\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+
+    copied = {"target": str(fixtures / "data")}
+    brief = "input at data; gold standard at /abs/scores (see gold.csv)"
+    result = success_author._copy_expected_answers(
+        copied, brief, workspace,
+        all_sample_paths=[fixtures / "data"],
+        sample_texts=["data", "/abs/scores"])
+    assert result == {}, "path sample with leading / must be blanked"
 
 
 @pytest.mark.parametrize("acceptance, present", [("package", True), ("tests", False)])

@@ -200,12 +200,12 @@ def _copy_expected_answers(copied: dict[str, str], brief_text: str,
     file-name lists: a sibling whose name the brief text names whole (outside the sample
     paths the brief gives) is copied.  A sibling that is or contains any sample input is
     never an expected answer."""
-    from refactory_dsh.create_ops import _named_in
+    from refactory_dsh.create_ops import _blank_named, _named_in
 
     resolved = list(all_sample_paths or [])
     filtered_brief = brief_text
     for text in (sample_texts or []):
-        filtered_brief = filtered_brief.replace(text, "")
+        filtered_brief = _blank_named(text, filtered_brief)
     expected: dict[str, str] = {}
     for _knob, source_path in copied.items():
         parent = Path(source_path).parent
