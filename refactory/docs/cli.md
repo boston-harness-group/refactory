@@ -421,6 +421,13 @@ The `--graph` argument is the path to the run's `.refactory/code-graph/` directo
 
 The three are also persistent settings, read for design runs only: the project's `refactory.workers.json` may carry `"code_graph": {"enabled": false, "timeout_s": 600, "max_files": 50000}`, and `REFACTORY_CODE_GRAPH`, `REFACTORY_CODE_GRAPH_TIMEOUT_S` and `REFACTORY_CODE_GRAPH_MAX_FILES` set the same things. The project file wins over the environment, `--no-graph` over both, and `--knob` over everything. `install.sh` installs graphify with `uv tool install` (its own environment, so a later `uv sync` keeps it); if that fails it warns with the reason and design mode greps instead.
 
+## Chain inspection
+
+| command | what it does |
+|---|---|
+| `refactory chain show <package>/<name>` | show a chain mode's stages, wiring, and contracts. |
+| `refactory chain validate <package>/<name>` | validate that a chain mode's contracts are satisfiable and that the chain compiles. |
+
 ## Everything else
 
 | command | what it does |
