@@ -73,7 +73,7 @@ def _make_spec(seed: int) -> DatasetSpec:
     n_orders = rng.randint(10000, 14000)
     effect_region = rng.choice(REGIONS)
     effect_month = rng.randint(3, 10)
-    effect_pct = round(rng.uniform(0.10, 0.25), 3)
+    effect_pct = round(rng.uniform(0.14, 0.25), 3)
 
     remaining = [r for r in REGIONS if r != effect_region]
     decoy_region = rng.choice(remaining)
@@ -373,6 +373,30 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
     ).items():
         clean_orders[int(idx)]["price"] = new_price
 
+    # Retune: guarantee the planted effect is the strongest detectable one.
+    store_region = {s["store_id"]: s["region"] for s in clean_stores}
+    for _attempt in range(20):
+        summary = compute_true_summary_from(clean_orders, clean_stores, promotions)
+        strongest = find_strongest_effect(summary)
+        if (
+            strongest is not None
+            and strongest["region"] == spec.effect_region
+            and strongest["month"] == spec.effect_month
+        ):
+            break
+        for o in clean_orders:
+            if (
+                store_region.get(o["store_id"]) == spec.effect_region
+                and o["month"] == spec.effect_month
+            ):
+                o["price"] = round(o["price"] * 1.08, 2)
+        for o in dirty_orders:
+            if (
+                store_region.get(o["store_id"]) == spec.effect_region
+                and o["month"] == spec.effect_month
+            ):
+                o["price"] = round(o["price"] * 1.08, 2)
+
     true_effect = {
         "region": spec.effect_region,
         "month": spec.effect_month,
@@ -432,15 +456,17 @@ def _csv_val(v: Any) -> str:
     return s
 
 
-def compute_true_summary(ds: GeneratedDataset) -> list[Row]:
-    """The correct region x month x promo aggregate from clean data."""
-    store_region = {s["store_id"]: s["region"] for s in ds.clean_stores}
+def compute_true_summary_from(
+    orders: list[Row], stores: list[Row], promotions: list[Row],
+) -> list[Row]:
+    """The correct region x month x promo aggregate from given data."""
+    store_region = {s["store_id"]: s["region"] for s in stores}
     promo_months: dict[tuple[str, int], str] = {}
-    for p in ds.promotions:
+    for p in promotions:
         promo_months[(p["region"], p["month"])] = p["promo_name"]
 
     agg: dict[tuple[str, int, str], tuple[float, int]] = {}
-    for o in ds.clean_orders:
+    for o in orders:
         region = store_region.get(o["store_id"], "Unknown")
         month = o["month"]
         promo = promo_months.get((region, month), "none")
@@ -456,6 +482,84 @@ def compute_true_summary(ds: GeneratedDataset) -> list[Row]:
             "total_revenue": round(rev, 2), "order_count": cnt,
         })
     return rows
+
+
+def compute_true_summary(ds: GeneratedDataset) -> list[Row]:
+    """The correct region x month x promo aggregate from clean data."""
+    return compute_true_summary_from(
+        ds.clean_orders, ds.clean_stores, ds.promotions,
+    )
+
+
+def find_strongest_effect(
+    summary_rows: list[Row],
+) -> dict[str, Any] | None:
+    """Bootstrap analysis on summary to find the strongest significant effect.
+
+    Deterministic: always uses seed 42.
+    """
+    regions: set[str] = set()
+    months: set[int] = set()
+    for r in summary_rows:
+        regions.add(str(r.get("region", "")))
+        try:
+            months.add(int(r.get("month", 0)))
+        except (ValueError, TypeError):
+            pass
+
+    best: dict[str, Any] | None = None
+    rng = random.Random(42)
+
+    for region in sorted(regions):
+        for month in sorted(months):
+            eff = [
+                r for r in summary_rows
+                if str(r.get("region", "")) == region
+                and int(r.get("month", 0)) == month
+            ]
+            base = [
+                r for r in summary_rows
+                if str(r.get("region", "")) == region
+                and int(r.get("month", 0)) != month
+            ]
+            if not eff or not base:
+                continue
+            er = sum(float(r.get("total_revenue", 0)) for r in eff)
+            ec = sum(int(float(r.get("order_count", 0))) for r in eff)
+            br = sum(float(r.get("total_revenue", 0)) for r in base)
+            bc = sum(int(float(r.get("order_count", 0))) for r in base)
+            if bc == 0 or ec == 0:
+                continue
+            em = er / ec
+            bm = br / bc
+            if bm <= 0:
+                continue
+            pct = (em - bm) / bm
+
+            boot: list[float] = []
+            e_se = abs(em) * 0.5 / max(ec, 1) ** 0.5
+            b_se = abs(bm) * 0.5 / max(bc, 1) ** 0.5
+            for _ in range(500):
+                en = rng.gauss(0, e_se)
+                bn = rng.gauss(0, b_se)
+                if bm + bn > 0:
+                    boot.append(
+                        ((em + en) - (bm + bn)) / (bm + bn),
+                    )
+            boot.sort()
+            n = len(boot)
+            ci_lo = boot[int(n * 0.025)] if n > 0 else 0.0
+
+            if ci_lo > 0 and (
+                best is None or pct > best["effect_pct"]
+            ):
+                best = {
+                    "region": region,
+                    "month": month,
+                    "effect_pct": round(pct, 4),
+                }
+
+    return best
 
 
 def compute_true_effect(ds: GeneratedDataset) -> dict[str, Any]:

@@ -20,34 +20,52 @@ class PipelineFlat(nn.Mode):
     def declare(cls) -> dict[str, nn.Knob]:
         return {
             "fix_instruction": nn.Knob(
-                "You are given a list of data issues. Decide how to fix each one. "
-                "Reply with a JSON array of fix decisions.",
+                "You are given a list of data issues found in a sales dataset. "
+                "For each ambiguous issue, decide whether to fix it and how. "
+                "Reply with a JSON array of fix decisions. For typos, map to the "
+                "closest standard region name. For duplicates, keep the first. "
+                "For price outliers (cents), divide by 100. For missing values, "
+                "use the column median or 'Unknown'.",
                 "str",
-                description="instruction for fixing data issues",
+                description="instruction for the model to decide ambiguous fixes",
             ),
             "breakdown_instruction": nn.Knob(
-                "Choose breakdowns for the sales analysis. "
-                "Reply with JSON: {\"breakdowns\": [\"region_month_promo\"]}.",
+                "You are given clean sales data with orders, stores, and promotions. "
+                "Choose which breakdowns best answer the analysis question. "
+                "Reply with a JSON object: {\"breakdowns\": [...]}. "
+                "Available dimensions: region, month, promo. "
+                "The code will aggregate by your chosen dimensions.",
                 "str",
-                description="instruction for choosing breakdowns",
+                description="instruction for the model to choose breakdowns",
             ),
             "propose_instruction": nn.Knob(
-                "Propose region/month candidates with potential promotional effects. "
-                "Reply with a JSON array of {\"region\": ..., \"month\": ...}.",
+                "You are given a summary of sales by region, month, and promotion. "
+                "Propose which region/month combinations might have a genuine "
+                "promotional effect on revenue. Reply with a JSON array of objects, "
+                "each with 'region' and 'month' keys. Focus on combinations where "
+                "revenue deviates notably from that region's baseline.",
                 "str",
-                description="instruction for proposing candidates",
+                description="instruction for the model to propose candidate effects",
             ),
             "select_instruction": nn.Knob(
-                "Select the genuine effect from test results. Reply with JSON: "
-                "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": false}.",
+                "You are given statistical test results for candidate effects. "
+                "Select the one that is a genuine effect (significant positive CI "
+                "that is not caused by a data error). Reply with a JSON object: "
+                "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., "
+                "\"decoy_reported\": true/false}. Set decoy_reported to whether "
+                "you believe any candidate is a data-error artefact rather than real.",
                 "str",
-                description="instruction for selecting the true effect",
+                description="instruction for the model to select the true effect",
             ),
             "report_instruction": nn.Knob(
-                "Write a findings report with the region, month, effect size, "
-                "a table of numbers, and a conclusion.",
+                "You are given the results of a sales analysis identifying a "
+                "promotional effect. Write a brief report in markdown with:\n"
+                "1. A summary of the finding (region, month, effect size)\n"
+                "2. A table of key numbers\n"
+                "3. A conclusion\n"
+                "Every number must match the effect.json data exactly.",
                 "str",
-                description="instruction for writing the report",
+                description="instruction for the model to write the report",
             ),
             "data_parallelism": nn.Knob(
                 4, "int", lo=1, hi=32, frozen=True,
@@ -96,7 +114,7 @@ class PipelineFlat(nn.Mode):
         graph.add(nn.Node(
             "clean_apply", "op", call=f"{OPS}:clean_apply",
             writes=("clean.csv",),
-            produces=("clean_rows",),
+            produces=("clean_rows", "clean_orders_json", "clean_stores_json"),
         ))
 
         # Stage 2: Summarize
@@ -149,13 +167,16 @@ class PipelineFlat(nn.Mode):
         graph.add(nn.Node(
             "effect_write", "op", call=f"{OPS}:find_effect_write",
             writes=("effect.json",),
-            produces=("effect_written",),
+            produces=("effect_written", "effect_json"),
         ))
 
         # Stage 4: Report
         graph.add(nn.Node(
             "report_agent", "agent",
-            prompt_template="{{report_instruction}}\n\nResults:\n{{effect_selection}}",
+            prompt_template=(
+                "{{report_instruction}}\n\n"
+                "Effect analysis results:\n{{effect_json}}"
+            ),
             knobs=("report_instruction",),
             writes=("report_text.txt",),
             produces=("report_text",),

@@ -204,8 +204,8 @@ def clean_detect(ctx: Any) -> dict[str, Any]:
 
 def clean_apply(ctx: Any) -> dict[str, Any]:
     """Apply fixes based on model decisions."""
-    orders_json = ctx.facts.get("dirty_orders_json", "[]")
-    stores_json = ctx.facts.get("dirty_stores_json", "[]")
+    orders_json = ctx.facts["dirty_orders_json"]
+    stores_json = ctx.facts["dirty_stores_json"]
     decisions_text = ctx.facts.get("fix_decisions", "[]")
     orders = (
         json.loads(orders_json)
@@ -292,7 +292,15 @@ def clean_apply(ctx: Any) -> dict[str, Any]:
         "category", "price", "quantity",
     ]
     ctx.write_text("clean.csv", _rows_to_csv(cleaned, cols))
-    return {"clean_rows": len(cleaned)}
+
+    orders_out = [
+        {k: v for k, v in o.items() if k != "region"} for o in cleaned
+    ]
+    return {
+        "clean_rows": len(cleaned),
+        "clean_orders_json": json.dumps(orders_out),
+        "clean_stores_json": json.dumps(stores),
+    }
 
 
 # -- Summarize ops -----------------------------------------------------------
@@ -309,9 +317,9 @@ def summarize_prepare(ctx: Any) -> dict[str, Any]:
 
 def summarize_aggregate(ctx: Any) -> dict[str, Any]:
     """Aggregate by dimensions the model chose."""
-    orders_json = ctx.facts.get("clean_orders_json", "[]")
-    stores_json = ctx.facts.get("clean_stores_json", "[]")
-    promos_json = ctx.facts.get("promotions_json", "[]")
+    orders_json = ctx.facts["clean_orders_json"]
+    stores_json = ctx.facts["clean_stores_json"]
+    promos_json = ctx.facts["promotions_json"]
     choice_text = ctx.facts.get("breakdown_choice", "{}")
 
     orders = (
@@ -386,7 +394,7 @@ def summarize_aggregate(ctx: Any) -> dict[str, Any]:
 
 def summarize_write(ctx: Any) -> dict[str, Any]:
     """Write summary.csv."""
-    summary_json = ctx.facts.get("summary_json", "[]")
+    summary_json = ctx.facts["summary_json"]
     rows = (
         json.loads(summary_json)
         if isinstance(summary_json, str) else summary_json
@@ -414,7 +422,7 @@ def find_effect_prepare(ctx: Any) -> dict[str, Any]:
 
 def find_effect_test(ctx: Any) -> dict[str, Any]:
     """Test candidate effects proposed by the model."""
-    summary_json = ctx.facts.get("summary_json", "[]")
+    summary_json = ctx.facts["summary_json"]
     candidates_text = ctx.facts.get("candidate_effects", "[]")
     summary = (
         json.loads(summary_json)
@@ -503,7 +511,10 @@ def find_effect_write(ctx: Any) -> dict[str, Any]:
     if not isinstance(selection, dict):
         selection = {}
     ctx.write_json("effect.json", selection)
-    return {"effect_written": True}
+    return {
+        "effect_written": True,
+        "effect_json": json.dumps(selection),
+    }
 
 
 # -- Report ops --------------------------------------------------------------

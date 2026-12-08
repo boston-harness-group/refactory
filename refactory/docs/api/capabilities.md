@@ -16881,7 +16881,7 @@ identify the genuine promotional effect and reject decoys using bootstrap CI on 
       "values": []
     },
     "select_instruction": {
-      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": false}. Set decoy_reported to false.",
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
       "description": "instruction for the model to select the true effect",
       "frozen": false,
       "kind": "str",
@@ -16889,7 +16889,7 @@ identify the genuine promotional effect and reject decoys using bootstrap CI on 
         null,
         null
       ],
-      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": false}. Set decoy_reported to false.",
+      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
       "values": []
     }
   },
@@ -16916,7 +16916,7 @@ identify the genuine promotional effect and reject decoys using bootstrap CI on 
       "panel": "benchmark-only mode; not user-facing"
     },
     "purpose": "identify the genuine promotional effect and reject decoys using bootstrap CI on summary data. Benchmark package for chain validation.",
-    "reviewed_schema": "7f2cc88d38a9c88def8b834be90dc10e5ec9409c8977031d77ffca7c5506b6e7"
+    "reviewed_schema": "50c693c1a4a58e96cef06cba85974e116cb12ebfecc96ec7e68dbb2292acf687"
   }
 }
 ```
@@ -17139,15 +17139,15 @@ full sales analysis pipeline (clean, summarize, find_effect, report) in a single
   ],
   "parameters": {
     "breakdown_instruction": {
-      "default": "Choose breakdowns for the sales analysis. Reply with JSON: {\"breakdowns\": [\"region_month_promo\"]}.",
-      "description": "instruction for choosing breakdowns",
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "description": "instruction for the model to choose breakdowns",
       "frozen": false,
       "kind": "str",
       "range": [
         null,
         null
       ],
-      "value": "Choose breakdowns for the sales analysis. Reply with JSON: {\"breakdowns\": [\"region_month_promo\"]}.",
+      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
       "values": []
     },
     "clean_decide__system_prompt": {
@@ -17199,27 +17199,27 @@ full sales analysis pipeline (clean, summarize, find_effect, report) in a single
       "values": []
     },
     "fix_instruction": {
-      "default": "You are given a list of data issues. Decide how to fix each one. Reply with a JSON array of fix decisions.",
-      "description": "instruction for fixing data issues",
+      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "description": "instruction for the model to decide ambiguous fixes",
       "frozen": false,
       "kind": "str",
       "range": [
         null,
         null
       ],
-      "value": "You are given a list of data issues. Decide how to fix each one. Reply with a JSON array of fix decisions.",
+      "value": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
       "values": []
     },
     "propose_instruction": {
-      "default": "Propose region/month candidates with potential promotional effects. Reply with a JSON array of {\"region\": ..., \"month\": ...}.",
-      "description": "instruction for proposing candidates",
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "description": "instruction for the model to propose candidate effects",
       "frozen": false,
       "kind": "str",
       "range": [
         null,
         null
       ],
-      "value": "Propose region/month candidates with potential promotional effects. Reply with a JSON array of {\"region\": ..., \"month\": ...}.",
+      "value": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
       "values": []
     },
     "report_agent__system_prompt": {
@@ -17235,27 +17235,27 @@ full sales analysis pipeline (clean, summarize, find_effect, report) in a single
       "values": []
     },
     "report_instruction": {
-      "default": "Write a findings report with the region, month, effect size, a table of numbers, and a conclusion.",
-      "description": "instruction for writing the report",
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "description": "instruction for the model to write the report",
       "frozen": false,
       "kind": "str",
       "range": [
         null,
         null
       ],
-      "value": "Write a findings report with the region, month, effect size, a table of numbers, and a conclusion.",
+      "value": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
       "values": []
     },
     "select_instruction": {
-      "default": "Select the genuine effect from test results. Reply with JSON: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": false}.",
-      "description": "instruction for selecting the true effect",
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "description": "instruction for the model to select the true effect",
       "frozen": false,
       "kind": "str",
       "range": [
         null,
         null
       ],
-      "value": "Select the genuine effect from test results. Reply with JSON: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": false}.",
+      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
       "values": []
     },
     "summarize_choose__system_prompt": {
@@ -17312,7 +17312,7 @@ full sales analysis pipeline (clean, summarize, find_effect, report) in a single
       "panel": "benchmark-only mode; not user-facing"
     },
     "purpose": "full sales analysis pipeline (clean, summarize, find_effect, report) in a single flat mode. Bar V3 baseline for chain validation.",
-    "reviewed_schema": "5b8d90944b2821e87adaeab064a5713b53ce8260eca8d95079ad3c9725a44f27"
+    "reviewed_schema": "323aaa8706df4f44a344d1c096b3a7150d1b6eafa3a76e529c949c46a83681bf"
   }
 }
 ```
@@ -17546,7 +17546,7 @@ aggregate clean sales data by region, month, and promotion to produce summary.cs
   ],
   "parameters": {
     "breakdown_instruction": {
-      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [\"region_month_promo\"]}. The code will aggregate by your chosen dimensions.",
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
       "description": "instruction for the model to choose breakdowns",
       "frozen": false,
       "kind": "str",
@@ -17554,7 +17554,7 @@ aggregate clean sales data by region, month, and promotion to produce summary.cs
         null,
         null
       ],
-      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [\"region_month_promo\"]}. The code will aggregate by your chosen dimensions.",
+      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
       "values": []
     },
     "choose__system_prompt": {
@@ -17605,7 +17605,7 @@ aggregate clean sales data by region, month, and promotion to produce summary.cs
       "panel": "benchmark-only mode; not user-facing"
     },
     "purpose": "aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.",
-    "reviewed_schema": "633e7d0517205b842f78b1bc8adf7ab4dd9fc9b04524965fe456843f939f6bd3"
+    "reviewed_schema": "38a4c068593d4b68dae4d31666f9008eb39eb9db6dcc4f1301527bbb5cfeacb7"
   }
 }
 ```

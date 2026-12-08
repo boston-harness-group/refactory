@@ -68,7 +68,7 @@ class Clean(nn.Mode):
         graph.add(nn.Node(
             "apply", "op", call=f"{OPS}:clean_apply",
             writes=("clean.csv",),
-            produces=("clean_rows",),
+            produces=("clean_rows", "clean_orders_json", "clean_stores_json"),
         ))
         graph.add(nn.Node(
             "finish", "op", call=f"{OPS}:done",

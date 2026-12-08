@@ -286,14 +286,13 @@ def test_clean_scorer_no_file():
 def test_find_effect_scorer_correct(tmp_path: Path):
     from refactory_packages.sales_v1.generate import (
         generate_one, compute_true_summary, compute_true_effect,
+        find_strongest_effect,
     )
-    from refactory_packages.sales_v1.tasks import (
-        find_effect_scorer, _find_strongest_effect,
-    )
+    from refactory_packages.sales_v1.tasks import find_effect_scorer
 
     ds = generate_one(1000, "train_000")
     true_summary = compute_true_summary(ds)
-    local = _find_strongest_effect(true_summary)
+    local = find_strongest_effect(true_summary)
     item = {
         "id": ds.dataset_id,
         "summary_json": json.dumps(true_summary),
@@ -837,16 +836,14 @@ def test_summarize_model_matters(tmp_path: Path):
 def test_find_effect_model_matters(tmp_path: Path):
     """Three levels: right > wrong-pct+decoy > empty, gap ≥ 0.05."""
     from refactory_packages.sales_v1.generate import (
-        generate_one, compute_true_summary,
+        generate_one, compute_true_summary, find_strongest_effect,
     )
     from refactory_packages.sales_v1.ops import find_effect_write
-    from refactory_packages.sales_v1.tasks import (
-        find_effect_scorer, _find_strongest_effect,
-    )
+    from refactory_packages.sales_v1.tasks import find_effect_scorer
 
     ds = generate_one(1000, "train_000")
     true_summary = compute_true_summary(ds)
-    local = _find_strongest_effect(true_summary)
+    local = find_strongest_effect(true_summary)
     item = {
         "id": ds.dataset_id,
         "summary_json": json.dumps(true_summary),
@@ -1037,6 +1034,82 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
     assert sum_v.score >= 0.95, (
         f"summarize local score should stay near 1: {sum_v.score}"
     )
+
+
+# ── generator guarantees ───────────────────────────────────────────────
+
+
+def test_local_truth_equals_planted_all_datasets():
+    """On every dataset, find_strongest_effect on clean data returns the planted effect."""
+    from refactory_packages.sales_v1.generate import (
+        all_datasets, compute_true_summary, find_strongest_effect,
+    )
+
+    for ds in all_datasets():
+        summary = compute_true_summary(ds)
+        local = find_strongest_effect(summary)
+        assert local is not None, (
+            f"{ds.dataset_id}: no significant effect found"
+        )
+        assert local["region"] == ds.true_effect["region"], (
+            f"{ds.dataset_id}: region {local['region']} "
+            f"!= planted {ds.true_effect['region']}"
+        )
+        assert local["month"] == ds.true_effect["month"], (
+            f"{ds.dataset_id}: month {local['month']} "
+            f"!= planted {ds.true_effect['month']}"
+        )
+
+
+# ── flat-vs-chain parity ──────────────────────────────────────────────
+
+
+def test_flat_matches_chain_prompts_and_knobs():
+    """Pipeline flat uses the same prompts and knob defaults as the four chain stages."""
+    from refactory_packages.sales_v1.clean_mode import Clean
+    from refactory_packages.sales_v1.find_effect_mode import FindEffect
+    from refactory_packages.sales_v1.pipeline_flat_mode import PipelineFlat
+    from refactory_packages.sales_v1.report_mode import Report
+    from refactory_packages.sales_v1.summarize_mode import Summarize
+
+    flat_knobs = PipelineFlat.declare()
+    chain_knobs = {
+        **Clean.declare(),
+        **Summarize.declare(),
+        **FindEffect.declare(),
+        **Report.declare(),
+    }
+
+    shared = set(flat_knobs) & set(chain_knobs)
+    for name in sorted(shared):
+        assert flat_knobs[name].default == chain_knobs[name].default, (
+            f"knob {name!r} default differs: "
+            f"flat={flat_knobs[name].default!r} vs chain={chain_knobs[name].default!r}"
+        )
+
+    flat_graph = PipelineFlat().build()
+    chain_templates = {}
+    for cls, node_name in [
+        (Clean, "decide"),
+        (Summarize, "choose"),
+        (FindEffect, "propose"),
+        (FindEffect, "select"),
+        (Report, "write_report"),
+    ]:
+        g = cls().build()
+        chain_templates[node_name] = g.nodes[node_name].prompt_template
+
+    flat_map = {
+        "decide": "clean_decide",
+        "choose": "summarize_choose",
+        "propose": "effect_propose",
+        "select": "effect_select",
+        "write_report": "report_agent",
+    }
+    for chain_name, flat_name in flat_map.items():
+        assert flat_graph.nodes[flat_name].prompt_template == chain_templates[chain_name], (
+            f"prompt template {chain_name}/{flat_name} differs"
+        )
 
 
 # ── package ─────────────────────────────────────────────────────────────

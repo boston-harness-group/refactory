@@ -483,7 +483,7 @@
         "panel": "benchmark-only mode; not user-facing"
       },
       "purpose": "identify the genuine promotional effect and reject decoys using bootstrap CI on summary data. Benchmark package for chain validation.",
-      "reviewed_schema": "7f2cc88d38a9c88def8b834be90dc10e5ec9409c8977031d77ffca7c5506b6e7"
+      "reviewed_schema": "50c693c1a4a58e96cef06cba85974e116cb12ebfecc96ec7e68dbb2292acf687"
     },
     "sales_v1/pipeline_flat": {
       "doc": "refactory/docs/tasks.md",
@@ -499,7 +499,7 @@
         "panel": "benchmark-only mode; not user-facing"
       },
       "purpose": "full sales analysis pipeline (clean, summarize, find_effect, report) in a single flat mode. Bar V3 baseline for chain validation.",
-      "reviewed_schema": "5b8d90944b2821e87adaeab064a5713b53ce8260eca8d95079ad3c9725a44f27"
+      "reviewed_schema": "323aaa8706df4f44a344d1c096b3a7150d1b6eafa3a76e529c949c46a83681bf"
     },
     "sales_v1/report": {
       "doc": "refactory/docs/tasks.md",
@@ -531,7 +531,7 @@
         "panel": "benchmark-only mode; not user-facing"
       },
       "purpose": "aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.",
-      "reviewed_schema": "633e7d0517205b842f78b1bc8adf7ab4dd9fc9b04524965fe456843f939f6bd3"
+      "reviewed_schema": "38a4c068593d4b68dae4d31666f9008eb39eb9db6dcc4f1301527bbb5cfeacb7"
     },
     "spreadsheetbench/agent": {
       "doc": "refactory/docs/spreadsheetbench.md",

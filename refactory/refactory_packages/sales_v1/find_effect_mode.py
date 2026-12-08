@@ -29,7 +29,8 @@ class FindEffect(nn.Mode):
                 "Select the one that is a genuine effect (significant positive CI "
                 "that is not caused by a data error). Reply with a JSON object: "
                 "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., "
-                "\"decoy_reported\": false}. Set decoy_reported to false.",
+                "\"decoy_reported\": true/false}. Set decoy_reported to whether "
+                "you believe any candidate is a data-error artefact rather than real.",
                 "str",
                 description="instruction for the model to select the true effect",
             ),
@@ -88,7 +89,7 @@ class FindEffect(nn.Mode):
         graph.add(nn.Node(
             "write", "op", call=f"{OPS}:find_effect_write",
             writes=("effect.json",),
-            produces=("effect_written",),
+            produces=("effect_written", "effect_json"),
         ))
         graph.add(nn.Node(
             "finish", "op", call=f"{OPS}:done",

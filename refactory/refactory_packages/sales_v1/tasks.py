@@ -11,7 +11,6 @@ from __future__ import annotations
 import csv
 import io
 import json
-import random
 from pathlib import Path
 from typing import Any
 
@@ -346,80 +345,12 @@ class FindEffectDataset(Dataset):
         return self._items[index]
 
 
-def _find_strongest_effect(
-    summary_rows: list[dict[str, Any]],
-) -> dict[str, Any] | None:
-    """Bootstrap analysis on summary to find the strongest significant effect."""
-    regions: set[str] = set()
-    months: set[int] = set()
-    for r in summary_rows:
-        regions.add(str(r.get("region", "")))
-        try:
-            months.add(int(r.get("month", 0)))
-        except (ValueError, TypeError):
-            pass
-
-    best: dict[str, Any] | None = None
-    rng = random.Random(42)
-
-    for region in sorted(regions):
-        for month in sorted(months):
-            eff = [
-                r for r in summary_rows
-                if str(r.get("region", "")) == region
-                and int(r.get("month", 0)) == month
-            ]
-            base = [
-                r for r in summary_rows
-                if str(r.get("region", "")) == region
-                and int(r.get("month", 0)) != month
-            ]
-            if not eff or not base:
-                continue
-            er = sum(float(r.get("total_revenue", 0)) for r in eff)
-            ec = sum(int(float(r.get("order_count", 0))) for r in eff)
-            br = sum(float(r.get("total_revenue", 0)) for r in base)
-            bc = sum(int(float(r.get("order_count", 0))) for r in base)
-            if bc == 0 or ec == 0:
-                continue
-            em = er / ec
-            bm = br / bc
-            if bm <= 0:
-                continue
-            pct = (em - bm) / bm
-
-            boot: list[float] = []
-            e_se = abs(em) * 0.5 / max(ec, 1) ** 0.5
-            b_se = abs(bm) * 0.5 / max(bc, 1) ** 0.5
-            for _ in range(500):
-                en = rng.gauss(0, e_se)
-                bn = rng.gauss(0, b_se)
-                if bm + bn > 0:
-                    boot.append(
-                        ((em + en) - (bm + bn)) / (bm + bn),
-                    )
-            boot.sort()
-            n = len(boot)
-            ci_lo = boot[int(n * 0.025)] if n > 0 else 0.0
-
-            if ci_lo > 0 and (
-                best is None or pct > best["effect_pct"]
-            ):
-                best = {
-                    "region": region,
-                    "month": month,
-                    "effect_pct": round(pct, 4),
-                }
-
-    return best
-
-
 def find_effect_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
     """Local: truth is the effect a correct analysis of the input summary finds."""
     summary = json.loads(item.get("summary_json", "[]"))
-    local = _find_strongest_effect(summary)
+    local = generate.find_strongest_effect(summary)
 
     try:
         result = json.loads(
@@ -614,40 +545,120 @@ class PipelineFlatDataset(Dataset):
 def pipeline_flat_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
+    answer = json.loads(item["answer"])
+    score = 0.0
+    notes: list[str] = []
+
     try:
         result = json.loads(
             Path(output.files["effect.json"]).read_text(),
         )
     except (KeyError, Exception):
-        return Verdict(
-            score=0.0, passed=False,
-            prediction="no effect.json",
+        result = {}
+
+    if isinstance(result, dict):
+        if result.get("region") == answer["effect_region"]:
+            score += 0.3
+            notes.append("region")
+        if result.get("month") == answer["effect_month"]:
+            score += 0.3
+            notes.append("month")
+        found_pct = result.get("effect_pct", 0.0)
+        if abs(found_pct - answer["effect_pct"]) <= 0.05:
+            score += 0.2
+            notes.append("pct")
+        if not result.get("decoy_reported", True):
+            score += 0.2
+            notes.append("decoy_rejected")
+
+    stage_scores: list[str] = []
+    try:
+        cv = clean_scorer(
+            {"id": item["id"], "answer": "{}"},
+            ScorerOutput(
+                reply="", files={"clean.csv": output.files["clean.csv"]},
+            ),
         )
+        stage_scores.append(f"clean={cv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("clean=N/A")
 
-    if not isinstance(result, dict):
-        return Verdict(
-            score=0.0, passed=False,
-            prediction="effect.json is not a JSON object",
+    try:
+        clean_csv_text = Path(output.files["clean.csv"]).read_text()
+        reader = csv.DictReader(io.StringIO(clean_csv_text))
+        clean_orders = []
+        for r in reader:
+            clean_orders.append({
+                "order_id": int(r["order_id"]),
+                "store_id": int(r["store_id"]),
+                "month": int(r["month"]),
+                "category": r["category"],
+                "price": float(r["price"]),
+                "quantity": int(r["quantity"]),
+            })
+        ds = _get_dataset(item["id"])
+        sum_item = {
+            "id": item["id"],
+            "clean_orders_json": json.dumps(clean_orders),
+            "clean_stores_json": json.dumps(ds.clean_stores),
+            "answer": "{}",
+        }
+        sv = summarize_scorer(
+            sum_item,
+            ScorerOutput(
+                reply="",
+                files={"summary.csv": output.files["summary.csv"]},
+            ),
         )
+        stage_scores.append(f"summ={sv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("summ=N/A")
 
-    answer = json.loads(item["answer"])
-    score = 0.0
-    notes: list[str] = []
+    try:
+        summary_text = Path(output.files["summary.csv"]).read_text()
+        reader2 = csv.DictReader(io.StringIO(summary_text))
+        summary_rows = list(reader2)
+        fe_item = {
+            "id": item["id"],
+            "summary_json": json.dumps(summary_rows),
+            "answer": item["answer"],
+        }
+        fv = find_effect_scorer(
+            fe_item,
+            ScorerOutput(
+                reply="",
+                files={"effect.json": output.files["effect.json"]},
+            ),
+        )
+        stage_scores.append(f"effect={fv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("effect=N/A")
 
-    if result.get("region") == answer["effect_region"]:
-        score += 0.35
-        notes.append("region correct")
-    if result.get("month") == answer["effect_month"]:
-        score += 0.35
-        notes.append("month correct")
-    found_pct = result.get("effect_pct", 0.0)
-    if abs(found_pct - answer["effect_pct"]) <= 0.05:
-        score += 0.3
-        notes.append("size within +/-5pp")
+    try:
+        effect_text = Path(output.files["effect.json"]).read_text()
+        rp_item = {
+            "id": item["id"],
+            "effect_json": effect_text,
+            "answer": item["answer"],
+        }
+        rv = report_scorer(
+            rp_item,
+            ScorerOutput(
+                reply="",
+                files={"report.md": output.files["report.md"]},
+            ),
+        )
+        stage_scores.append(f"report={rv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("report=N/A")
+
+    prediction = "; ".join(notes)
+    if stage_scores:
+        prediction += " | " + " ".join(stage_scores)
 
     return Verdict(
         score=score, passed=score >= 0.7,
-        prediction="; ".join(notes),
+        prediction=prediction,
     )
 
 

@@ -18,7 +18,8 @@ class Summarize(nn.Mode):
             "breakdown_instruction": nn.Knob(
                 "You are given clean sales data with orders, stores, and promotions. "
                 "Choose which breakdowns best answer the analysis question. "
-                "Reply with a JSON object: {\"breakdowns\": [\"region_month_promo\"]}. "
+                "Reply with a JSON object: {\"breakdowns\": [...]}. "
+                "Available dimensions: region, month, promo. "
                 "The code will aggregate by your chosen dimensions.",
                 "str",
                 description="instruction for the model to choose breakdowns",
