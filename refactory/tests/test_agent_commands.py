@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -228,17 +229,46 @@ def test_a_command_whose_shell_is_gone_is_stopped(agent_shell, tmp_path, monkeyp
             shell.kill()
 
 
-def test_the_waiting_shell_says_the_command_is_still_running(agent_shell, monkeypatch, capsys):
-    """A long, quiet command keeps its shell printing, so the quiet-command guard (which
-    stops a command silent for its window) does not stop a full check that is working.
-    Mutation: no progress line fails this."""
-    monkeypatch.setattr(agent_commands, "PROGRESS_S", 0.5)
-    _fake_refactory(monkeypatch, "import time; time.sleep(2)")
+def test_a_quiet_command_that_works_is_said_to_be_working(agent_shell, monkeypatch, capsys):
+    """A command printing nothing while its run works (a worker's activity file touched on
+    each streamed frame, in the command's own temporary folder) keeps its shell told it is
+    still working, so the quiet-command guard does not stop it. Mutation: no
+    `_report_work` fails this."""
+    monkeypatch.setattr(agent_commands, "PROGRESS_S", 0.3)
+    _fake_refactory(monkeypatch, "import os, tempfile, time\n"
+                                 "w = os.path.join(tempfile.mkdtemp(), 'run', '.refactory', 'workers')\n"
+                                 "os.makedirs(w)\n"
+                                 "for _ in range(12):\n"
+                                 "    open(os.path.join(w, 'worker-1.activity'), 'w').write('x'); "
+                                 "time.sleep(0.2)")
     with agent_commands.serve(agent_shell):
         code = agent_commands.delegate(["self-check", "ctx.json"])
     assert code == 0
-    assert "`refactory self-check` is still running in the build's own process" in (
+    assert "`refactory self-check` is still working in the build's own process" in (
         capsys.readouterr().out)
+
+
+def test_a_hung_command_goes_quiet(agent_shell, monkeypatch, capsys):
+    """A command with no sign of work says nothing more, so the quiet-command guard stops
+    it (#952 review: a timer's progress line kept a hung check alive for 4 h). Mutation:
+    a progress line on a timer, whatever the work, fails this."""
+    monkeypatch.setattr(agent_commands, "PROGRESS_S", 0.3)
+    _fake_refactory(monkeypatch, "import time; time.sleep(2.5)")
+    with agent_commands.serve(agent_shell):
+        code = agent_commands.delegate(["self-check", "ctx.json"])
+    assert code == 0
+    assert "still working" not in capsys.readouterr().out
+
+
+def test_a_commands_temporary_folder_goes_with_it(agent_shell, tmp_path, monkeypatch, capsys):
+    """The command's own temporary folder (where its runs' work is looked for) is removed
+    when it ends."""
+    seen = tmp_path / "tmpdir"
+    _fake_refactory(monkeypatch, f"import os; open({str(seen)!r}, 'w').write(os.environ['TMPDIR'])")
+    with agent_commands.serve(agent_shell):
+        assert agent_commands.delegate(["self-check", "ctx.json"]) == 0
+    work = Path(seen.read_text())
+    assert work.name.startswith("refactory-agent-command-") and not work.exists()
 
 
 def test_a_shell_may_run_only_so_many_commands_at_once(agent_shell, tmp_path, monkeypatch, capsys):
@@ -257,3 +287,64 @@ def test_a_shell_may_run_only_so_many_commands_at_once(agent_shell, tmp_path, mo
     assert code == 2
     assert "still running; wait for one to finish" in capsys.readouterr().out
     assert _gone(slow, 5)
+
+
+def test_two_requests_picked_up_together_cannot_both_take_the_last_slot(
+        agent_shell, tmp_path, monkeypatch):
+    """The count and the slot are one step (#952 review): with one slot and two requests
+    claimed in the same pass, one runs and the other is refused. Mutation: counting in
+    one lock and taking the slot in another lets both start."""
+    pids = tmp_path / "pids"
+    monkeypatch.setattr(agent_commands, "MAX_RUNNING", 1)
+    _fake_refactory(monkeypatch, "import os, time; "
+                                 f"open({str(pids)!r}, 'a').write(str(os.getpid()) + chr(10)); "
+                                 "time.sleep(600)")
+    folder = agent_commands.requests_dir(agent_shell)
+    folder.mkdir()
+    for which in ("a", "b"):
+        (folder / f"{which}.request").write_text(json.dumps(
+            {"argv": ["self-check", which], "cwd": str(tmp_path)}))
+    with agent_commands.serve(agent_shell):
+        for _ in range(100):
+            if list(folder.glob("*.result")):
+                break
+            time.sleep(0.05)
+        time.sleep(1.0)
+        started = pids.read_text().split() if pids.exists() else []
+        refused = [r for r in folder.glob("*.result") if json.loads(r.read_text())["code"] == 2]
+    assert len(started) == 1, started
+    assert len(refused) == 1
+    assert all(_gone(int(pid), 5) for pid in started)
+
+
+def test_a_stopped_command_takes_what_it_started_with_it(agent_shell, tmp_path, monkeypatch):
+    """A command's runs start process groups of their own (a smoke's spine); when the
+    command is stopped, they stop too and write no more into its folder (#952 follow-up:
+    a stopped check's spine wrote on for 25 s). Mutation: ending only the command's own
+    process fails this."""
+    import signal
+
+    pids = tmp_path / "pids"
+    monkeypatch.setattr(agent_commands, "ORPHAN_AFTER_S", 1.0)
+    _fake_refactory(monkeypatch, "import os, subprocess, sys, time\n"
+                                 "kid = subprocess.Popen([sys.executable, '-c', 'import time; "
+                                 "time.sleep(600)'], start_new_session=True)\n"
+                                 f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{kid.pid}}')\n"
+                                 "time.sleep(600)")
+    folder = agent_commands.requests_dir(agent_shell)
+    folder.mkdir()
+    with agent_commands.serve(agent_shell):
+        (folder / "x.alive").touch()
+        (folder / "x.request").write_text(json.dumps(
+            {"argv": ["self-check"], "cwd": str(tmp_path), "heartbeat": True}))
+        for _ in range(200):
+            if pids.exists() and len(pids.read_text().split()) == 2:
+                break
+            time.sleep(0.05)
+        command, kid = (int(pid) for pid in pids.read_text().split())
+        stopped = _gone(command, 20) and _gone(kid, 10)
+        if not stopped:
+            for pid in (command, kid):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+    assert stopped, "the command's own process group outlived it"
