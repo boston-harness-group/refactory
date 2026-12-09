@@ -1594,6 +1594,166 @@ def test_the_selection_order(tmp_path):
     assert select(["docs/guide.md", "pkg/generated.py"]).tests == []
 
 
+def _hop_repo(root: Path, **sizes: int) -> Path:
+    """``pkg/low.py`` changes; ``pkg/mid_*.py`` import it, one inside a function as
+    ``design_ops`` imports ``create_ops.blocking_findings``; a test of each mid module; a
+    test of an unrelated module; and a direct test of ``low``. ``sizes`` pads a test file
+    (by its short name) to that many bytes, its estimated cost."""
+    def test(name: str, imports: str) -> tuple[str, str]:
+        body = f"{imports}\n\n\ndef test_{name}():\n    pass\n"
+        return f"tests/test_{name}.py", body + "#" * max(0, sizes.get(name, 0) - len(body) - 1) + "\n"
+
+    return _target(root, {
+        "pkg/__init__.py": "",
+        "pkg/low.py": "def finding(text):\n    return text\n",
+        "pkg/mid_a.py": "def gate(text):\n    from pkg.low import finding\n    return finding(text)\n",
+        "pkg/mid_b.py": "import pkg.low\n",
+        "pkg/mid_c.py": "from pkg import low\n",
+        "pkg/other.py": "O = 1\n",
+        "pkg/top.py": "from pkg import mid_a\n",
+        **dict([test("low", "from pkg.low import finding"),
+                test("mid_a", "def _load():\n    import pkg.mid_a as ops\n    return ops"),
+                test("mid_b", "from pkg import mid_b"),
+                test("mid_c", "from pkg.mid_c import low"),
+                test("other", "from pkg import other"),
+                test("top", "from pkg import top")]),
+    })
+
+
+def test_a_test_that_reaches_the_change_through_one_module_is_selected_last(tmp_path):
+    """dm-149: the builder changed `create_ops.blocking_findings`; `test_design_claims`
+    imports `design_ops`, which imports it inside a function. The selection now runs that
+    test, after everything it selected before, and still not a test that cannot reach the
+    change: not one of an unrelated module, and not one two modules away."""
+    repo = _hop_repo(tmp_path / "repo", low=400, mid_a=100, mid_b=110, mid_c=120)
+    files = test_selection.repository_files(repo)
+    selection = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert selection.importers == ["tests/test_low.py"]
+    assert selection.hop == ["tests/test_mid_a.py", "tests/test_mid_b.py", "tests/test_mid_c.py"]
+    assert selection.tests == ["tests/test_low.py", *selection.hop]
+    assert "tests/test_other.py" not in selection.tests
+    assert "tests/test_top.py" not in selection.tests
+    assert selection.record()["hop"] == selection.hop and selection.hop_over_cap == []
+
+
+def test_the_second_hop_adds_at_most_its_share_of_the_selection_cheapest_first(tmp_path):
+    """The hop never more than doubles the selection's estimated cost: the cheapest tests
+    that fit run, the rest are recorded and left to the full check; the selection before
+    the hop is what it was."""
+    repo = _hop_repo(tmp_path / "repo", low=1000, mid_a=600, mid_b=300, mid_c=5000)
+    files = test_selection.repository_files(repo)
+    selection = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert selection.hop == ["tests/test_mid_b.py", "tests/test_mid_a.py"]
+    assert selection.hop_over_cap == ["tests/test_mid_c.py"]
+    assert selection.tests == ["tests/test_low.py", *selection.hop]
+    before = [name for name in selection.tests if name not in selection.hop]
+    cost = test_selection.estimated_costs(selection.tests, repo, {})
+    assert (sum(cost[name] for name in selection.hop)
+            <= test_selection.HOP_SHARE * sum(cost[name] for name in before))
+
+
+def test_a_hub_change_and_a_replayed_selection_take_no_second_hop(tmp_path):
+    """A hub's change already runs the engine tests; a selection replayed on recorded
+    imports lists no files, so it has no source modules to read. Neither adds a hop."""
+    repo = _hop_repo(tmp_path / "repo", low=1000)
+    files = test_selection.repository_files(repo)
+    imports = test_selection.import_map(repo, files)
+    replayed = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK,
+                                     imports=imports)
+    assert replayed.hop == [] and replayed.tests == ["tests/test_low.py"]
+    # A hub that imports the changed module is no hop: a quarter of the suite imports it.
+    other = repo / "tests" / "test_other.py"
+    other.write_text("from pkg import mid_b\n" + other.read_text())
+    assert test_selection.hubs(test_selection.import_map(repo, files)) == {"pkg/mid_b.py"}
+    through_hub = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert sorted(through_hub.hop) == ["tests/test_mid_a.py", "tests/test_mid_c.py"]
+    # Every test imports `pkg.low` once it is a hub: a quarter of them or more.
+    for name in ("mid_a", "mid_b", "other"):
+        path = repo / "tests" / f"test_{name}.py"
+        path.write_text("import pkg.low\n" + path.read_text())
+    hub = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert hub.hubs_changed == ["pkg/low.py"] and hub.hop == []
+
+
+def test_the_second_hop_follows_only_the_names_the_change_touched(tmp_path):
+    """With the base, a module that imports only unchanged names of the changed module is
+    no hop, nor is one that imports the module whole and reads only an unchanged name from
+    it; one that imports a function calling the changed helper is, and so is one that
+    reads that function from the whole module. Its tests count when they take a name of it
+    that uses the change (``gate`` calls ``_gate``, which imports ``finding``), not one
+    that does not (``OTHER``). A change at the module's top level beyond its functions,
+    classes and assignments (an import) makes every name count."""
+    low = ("import re\n\n\nCONST = 1\n\n\ndef _marks(line):\n    return line.startswith('B')\n\n\n"
+           "def finding(text):\n    return [line for line in text.splitlines() if _marks(line)]\n")
+    repo = _target(tmp_path / "repo", {
+        "pkg/__init__.py": "", "pkg/low.py": low,
+        "pkg/mid_a.py": ("OTHER = 1\n\n\ndef _gate(text):\n    from pkg.low import finding\n"
+                         "    return finding(text)\n\n\ndef gate(text):\n    return _gate(text)\n"),
+        "pkg/mid_b.py": "from pkg import low\n\n\ndef gate(text):\n    return low.finding(text)\n",
+        "pkg/mid_d.py": "from pkg.low import CONST\n",
+        "pkg/mid_e.py": "import pkg.low\n\nLIMIT = pkg.low.CONST\n",
+        "pkg/other.py": "O = 1\n", "pkg/data.json": "{}\n",
+        "tests/test_low.py": "from pkg import low\n" + "#" * 2000 + "\n",
+        # Tests of another module: `pkg.low` stays short of a hub.
+        **{f"tests/test_other_{n}.py": "from pkg import other\n" for n in range(3)},
+        "tests/test_mid_a.py": "from pkg import mid_a\n\nGATE = mid_a.gate\n",
+        "tests/test_mid_a_other.py": "from pkg.mid_a import OTHER\n",
+        "tests/test_mid_b.py": "from pkg.mid_b import gate\n",
+        "tests/test_mid_d.py": "from pkg import mid_d\n\nC = mid_d.CONST\n",
+        "tests/test_mid_e.py": "import pkg.mid_e\n\nL = pkg.mid_e.LIMIT\n"})
+    base = git(repo, "rev-parse", "HEAD").strip()
+    files = test_selection.repository_files(repo)
+    (repo / "pkg" / "low.py").write_text(low.replace("startswith('B')", "startswith('BLOCKING')"))
+    assert test_selection.changed_names(repo, base, "pkg/low.py") == {"_marks", "finding"}
+    named = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files,
+                                  base=base)
+    assert sorted(named.hop) == ["tests/test_mid_a.py", "tests/test_mid_b.py"]
+    # A changed file no module imports (data) does not make every name count.
+    (repo / "pkg" / "data.json").write_text('{"a": 1}\n')
+    assert test_selection.select(["pkg/low.py", "pkg/data.json"], repo, {}, check_command=CHECK,
+                                 files=files, base=base).hop == named.hop
+    # Without the base every name counts.
+    every = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert sorted(every.hop) == ["tests/test_mid_a.py", "tests/test_mid_a_other.py",
+                                 "tests/test_mid_b.py", "tests/test_mid_d.py", "tests/test_mid_e.py"]
+    (repo / "pkg" / "low.py").write_text("import json\n" + low)
+    assert test_selection.changed_names(repo, base, "pkg/low.py") is None
+    widened = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files,
+                                    base=base)
+    assert sorted(widened.hop) == sorted(every.hop)
+
+
+def test_the_import_scan_parses_a_file_once_per_version(tmp_path, monkeypatch):
+    """The scans of the tests and of the source modules share a cache keyed by each file's
+    version: selecting again parses nothing, and an edit parses only the edited file."""
+    repo = _hop_repo(tmp_path / "repo")
+    files = test_selection.repository_files(repo)
+    parsed: list[str] = []
+    real = test_selection._parse
+    monkeypatch.setattr(test_selection, "_parse",
+                        lambda name, text: parsed.append(name) or real(name, text))
+    monkeypatch.setattr(test_selection, "_SPECS", {})
+    first = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert "tests/test_mid_a.py" in parsed and "pkg/mid_a.py" in parsed
+    parsed.clear()
+    assert test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK,
+                                 files=files).tests == first.tests
+    assert parsed == []
+    (repo / "pkg" / "mid_b.py").write_text("import pkg.other\n")
+    again = test_selection.select(["pkg/low.py"], repo, {}, check_command=CHECK, files=files)
+    assert parsed == ["pkg/mid_b.py"] and "tests/test_mid_b.py" not in again.tests
+
+
+def test_dm149s_broken_test_is_selected_on_this_repository():
+    """On this repository, a change to `create_ops` (where `blocking_findings` lives)
+    selects `test_design_claims`, which reaches it only through `design_ops`."""
+    selection = test_selection.select(
+        ["refactory/refactory_dsh/create_ops.py", "refactory/tests/test_gate_stale_findings.py"],
+        REPO_ROOT, {}, check_command=REPOSITORY_CHECK)
+    assert "refactory/tests/test_design_claims.py" not in selection.importers
+    assert "refactory/tests/test_design_claims.py" in selection.hop
+
+
 #: The files b39a's and b39b's attempt 1 changed (their commits e48abd40a9 and 21b7aabe4).
 B39A_TOUCHED = """packages/refactory/tool-refactory/src/generated-help.ts
 packages/workflow/workflow-spine/tests/fixtures/design-graph.json refactory/docs/api/capabilities.md

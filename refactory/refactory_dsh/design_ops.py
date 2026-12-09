@@ -2699,7 +2699,8 @@ def _fixup_self_check(ctx: Any, command: str, check_timeout: int, prev_record: d
                              "commit": str(ctx.facts.get("commit") or ""),
                              "fixups_before": _fixups_used(ctx)}
     touched, changed_since = _fixup_changes(root, found, last)
-    selection = self_check_selection(root, command, touched, prev_record, earlier)
+    selection = self_check_selection(root, command, touched, prev_record, earlier,
+                                     base=found.base if found is not None else "")
     # What the worktree holds beside the commit as the self-check runs: its passes are
     # shared only with a check copy that holds the same (`_mergeable_passes`).
     from refactory_dsh import base_check
@@ -2893,13 +2894,15 @@ def _mergeable_passes(ctx: Any, command: str, timeout: float) -> list[str]:
 
 
 def self_check_selection(root: Path, command: str, touched: list[str], prev_record: dict[str, Any],
-                         earlier: list[dict[str, Any]], *, files: list[str] | None = None) -> Any:
+                         earlier: list[dict[str, Any]], *, files: list[str] | None = None,
+                         base: str = "") -> Any:
     """The tests a self-check runs for a change that touched ``touched`` in ``root``.
 
     The one selection: `_fixup_self_check` calls it for the attempt, and the builder's
     ``refactory-targeted-tests`` (`targeted_tests`) for its workspace, so the builder runs
     what the self-check will run. ``earlier`` are the run's self-checks so far, oldest first:
-    the last one's failing tests run first, and every one's timings order the rest.
+    the last one's failing tests run first, and every one's timings order the rest. ``base``
+    is the commit the change is made on, whose diff names what the second hop follows.
     """
     from refactory_dsh import test_selection
 
@@ -2908,7 +2911,7 @@ def self_check_selection(root: Path, command: str, touched: list[str], prev_reco
                                  first=list(last.get("failing_ids", [])),
                                  costs=test_selection.costs_from_record(earlier, root),
                                  bounds=test_selection.lower_bounds(earlier),
-                                 alone=test_selection.run_alone(earlier))
+                                 alone=test_selection.run_alone(earlier), base=base)
 
 
 def targeted_command(command: str, names: list[str], root: Path) -> tuple[str, str | None]:

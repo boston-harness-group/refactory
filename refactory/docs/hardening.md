@@ -2605,6 +2605,15 @@ The engine reads the repository's own imports; it names no test or file.
   it, and it never puts a file's cost below its size estimate. While no file there has
   finished, sizes have no rate in seconds to weigh a bound against, so the files with
   only a bound run after the others.
+- **The second hop**, last, when a source changed but no hub did: the tests that
+  import a source module that imports a changed one (`test_selection.source_importers`,
+  nested imports included), so a test of `design_ops` runs when the `create_ops`
+  function it calls changed (dm-149: `test_design_claims` and
+  `create_ops.blocking_findings`). A hub is no hop. Cheapest first, and at most
+  `HOP_SHARE` (1.0) of the estimated cost of everything selected before them, so the
+  hop at most doubles a selection; the rest are recorded as `how_selected.hop_over_cap`
+  and left to the full check. Each file's imports are parsed once per version of the
+  file in a process (`_SPECS`).
 
 Only tests the check's pytest steps collect are selected (their path arguments),
 and the hubs are counted among them. A TypeScript runner gets only the spec files

@@ -183,7 +183,7 @@ def selection(context: dict[str, Any]) -> tuple[list[str], Any]:
                     if name and (root / name).is_file() and not workspace._excluded(Path(name))})
     chosen = design_ops.self_check_selection(
         root, context["check"], touched, context.get("prev_record") or {},
-        list(context.get("earlier") or ()), files=files)
+        list(context.get("earlier") or ()), files=files, base=str(context["base"]))
     return touched, chosen
 
 

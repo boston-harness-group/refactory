@@ -24,6 +24,13 @@ The selection, in order:
   the time limit does not hide cheap ones behind it (`estimated_costs`). A file a chunk
   was stopped with at the limit runs in a chunk of its own until one finishes it
   (`run_alone`); until then its time is a lower bound, which never lowers its estimate.
+- **The second hop**, when a source file changed but no hub did: the tests that import a
+  source module that imports a name the change touched (`source_importers`,
+  `changed_names`) and take from it a name that uses it (`names_using`), so a test of
+  ``design_ops.gate_design_review`` runs when the ``create_ops`` function it calls
+  changed. Cheapest first, last, and at most `HOP_SHARE` of the estimated cost of
+  everything before it; the rest are recorded as ``hop_over_cap`` and left to the full
+  check.
 
 For a TypeScript runner only the spec files the emission touched are selected: the
 check's own vitest invocation (``vitest run``) has no related-file selection, and
@@ -40,6 +47,10 @@ from typing import Any
 
 #: A source module at least this share of the Python test files import is a hub.
 HUB_SHARE = 0.25
+
+#: The second hop (`Selection.hop`) adds at most this share of the estimated cost of the
+#: test files selected before it, cheapest first: it at most doubles a selection.
+HOP_SHARE = 1.0
 
 #: Files that are only read, never run or imported: an emission of these alone selects nothing.
 DOC_SUFFIXES = (".md", ".rst", ".txt")
@@ -60,12 +71,14 @@ class Selection:
     structural: list[str] = field(default_factory=list)
     first: list[str] = field(default_factory=list)
     alone: list[str] = field(default_factory=list)  # files that run one per chunk (`run_alone`)
+    hop: list[str] = field(default_factory=list)  # second-hop importers, within `HOP_SHARE`
+    hop_over_cap: list[str] = field(default_factory=list)  # second-hop importers left out
 
     def record(self) -> dict[str, Any]:
         return {"first": self.first, "engine": self.engine, "hubs_changed": self.hubs_changed,
                 "touched_tests": self.touched_tests, "last_failures": self.last_failures,
                 "importers": self.importers, "structural": self.structural,
-                "alone": self.alone}
+                "alone": self.alone, "hop": self.hop, "hop_over_cap": self.hop_over_cap}
 
 
 def is_test_file(path: str) -> bool:
@@ -106,6 +119,80 @@ def _resolve(module: str, roots: list[Path], known: set[str]) -> str | None:
     return None
 
 
+#: An import statement as `_parse` reads it: ``(level, module, names)``, where
+#: ``names`` is None for ``import module`` and the imported names for ``from module import``.
+_Spec = tuple[int, str, tuple[str, ...] | None]
+
+#: A file as `_parse` reads it: its import statements, nested ones included, and the
+#: attribute names it reads (``module.name``).
+_Parsed = tuple[list[_Spec], frozenset[str]]
+
+#: Parsed files by (file, mtime, size): a selection made again in the same process (each
+#: self-check of a run, the second-hop scan of the source modules) parses only the files
+#: that changed since. Cleared when it grows past `_SPECS_MAX`.
+_SPECS: dict[tuple[str, int, int], _Parsed] = {}
+_SPECS_MAX = 50_000
+
+
+def _parse(name: str, text: str) -> _Parsed:
+    """A Python file's import statements and attribute names; none when it does not parse."""
+    try:
+        tree = ast.parse(text, filename=name)
+    except (SyntaxError, ValueError):
+        return [], frozenset()
+    specs: list[_Spec] = []
+    attributes: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            specs += [(0, alias.name, None) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            specs.append((node.level, node.module or "",
+                          tuple(alias.name for alias in node.names)))
+        elif isinstance(node, ast.Attribute):
+            attributes.add(node.attr)
+    return specs, frozenset(attributes)
+
+
+def _cached(root: Path, name: str) -> _Parsed | None:
+    """`_parse` of ``root / name``, once per version of the file; None when unreadable."""
+    path = root / name
+    try:
+        stat = path.stat()
+        key = (str(path.absolute()), stat.st_mtime_ns, stat.st_size)
+        if key not in _SPECS:
+            if len(_SPECS) >= _SPECS_MAX:
+                _SPECS.clear()
+            _SPECS[key] = _parse(name, path.read_text(errors="replace"))
+    except OSError:
+        return None
+    return _SPECS[key]
+
+
+def _resolve_specs(name: str, specs: list[_Spec], roots: list[Path], known: set[str]) -> set[str]:
+    own = [Path(name).parent, *roots]
+    found: set[str] = set()
+    for level, module, names in specs:
+        if names is None:
+            resolved = _resolve(module, own, known)
+            if resolved:
+                found.add(resolved)
+            continue
+        if level:
+            package = Path(name).parent
+            for _ in range(level - 1):
+                package = package.parent
+            bases = [package]
+        else:
+            bases = own
+        for alias in names:
+            dotted = f"{module}.{alias}" if module else alias
+            resolved = _resolve(dotted, bases, known) or (
+                _resolve(module, bases, known) if module else None)
+            if resolved:
+                found.add(resolved)
+    return found
+
+
 def imports_of(test: str, text: str, roots: list[Path], known: set[str]) -> set[str]:
     """The repository files a Python test file imports, depth 1.
 
@@ -113,33 +200,7 @@ def imports_of(test: str, text: str, roots: list[Path], known: set[str]) -> set[
     the package otherwise. A test's own directory comes first, as pytest puts it on the
     path; a relative import resolves from the test's package.
     """
-    try:
-        tree = ast.parse(text, filename=test)
-    except (SyntaxError, ValueError):
-        return set()
-    own = [Path(test).parent, *roots]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                resolved = _resolve(alias.name, own, known)
-                if resolved:
-                    found.add(resolved)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                package = Path(test).parent
-                for _ in range(node.level - 1):
-                    package = package.parent
-                bases, module = [package], node.module or ""
-            else:
-                bases, module = own, node.module or ""
-            for alias in node.names:
-                dotted = f"{module}.{alias.name}" if module else alias.name
-                resolved = _resolve(dotted, bases, known) or (
-                    _resolve(module, bases, known) if module else None)
-                if resolved:
-                    found.add(resolved)
-    return found
+    return _resolve_specs(test, _parse(test, text)[0], roots, known)
 
 
 def import_map(root: Path, files: list[str], extra: tuple[str, ...] = (),
@@ -155,12 +216,150 @@ def import_map(root: Path, files: list[str], extra: tuple[str, ...] = (),
     for name in files:
         if not name.endswith(".py") or not is_test_file(name) or not _in_scope(name, scope):
             continue
-        try:
-            text = (root / name).read_text(errors="replace")
-        except OSError:
-            continue
-        found[name] = imports_of(name, text, roots, known) - {name}
+        parsed = _cached(root, name)
+        if parsed is not None:
+            found[name] = _resolve_specs(name, parsed[0], roots, known) - {name}
     return found
+
+
+def source_importers(root: Path, files: list[str], modules: dict[str, set[str] | None],
+                     extra: tuple[str, ...] = ()) -> set[str]:
+    """The repository's source modules (not tests) that import a changed name of ``modules``.
+
+    The second hop of `select`: a test that imports one of these reaches ``modules``
+    through it (a test of ``design_ops`` that ``create_ops.blocking_findings`` breaks).
+    ``modules`` maps each changed module to its changed names (`changed_names`), or None
+    when every name counts. ``from module import name`` counts only for a changed name; a
+    module imported whole (``import module``, ``from package import module``) counts when
+    the importer reads a changed name as an attribute (``module.name``). Parsed through the
+    same cache as `import_map`.
+    """
+    known = set(files) | set(extra)
+    roots = _import_roots(files)
+    found: set[str] = set()
+    for name in files:
+        if not name.endswith(".py") or is_test_file(name) or not _source(name) or name in modules:
+            continue
+        parsed = _cached(root, name)
+        if parsed and _reaches(name, parsed, roots, known, modules):
+            found.add(name)
+    return found
+
+
+def _reaches(name: str, parsed: _Parsed, roots: list[Path], known: set[str],
+             modules: dict[str, set[str] | None]) -> bool:
+    """Whether a file's imports take a changed name of ``modules``, or one of them whole
+    with a changed name read from it."""
+    specs, attributes = parsed
+
+    def whole(target: str | None) -> bool:
+        return target in modules and (modules[target] is None
+                                      or bool(attributes & modules[target]))
+
+    own = [Path(name).parent, *roots]
+    for level, module, names in specs:
+        if names is None:
+            if whole(_resolve(module, own, known)):
+                return True
+            continue
+        bases = own
+        if level:
+            package = Path(name).parent
+            for _ in range(level - 1):
+                package = package.parent
+            bases = [package]
+        for alias in names:
+            if whole(_resolve(f"{module}.{alias}" if module else alias, bases, known)):
+                return True
+            target = _resolve(module, bases, known) if module else None
+            if target in modules and (modules[target] is None or alias == "*"
+                                      or alias in modules[target]):
+                return True
+    return False
+
+
+def changed_names(root: Path, base: str, path: str) -> set[str] | None:
+    """The top-level names of the Python module ``path`` whose code differs from ``base``.
+
+    A function, class or assigned name counts when its statement changed, appeared or
+    went, or when its statement uses a name that counts (a function that calls a changed
+    helper), to a fixed point. None (every name counts) when anything else at the top
+    level changed (an import, a conditional block), the file is new, or either side does
+    not parse. A module's docstring and comments never count.
+    """
+    try:
+        head = ast.parse((root / path).read_text(errors="replace"))
+        shown = subprocess.run(["git", "-C", str(root), "show", f"{base}:{path}"],
+                               capture_output=True, timeout=60, check=False)
+        if shown.returncode:
+            return None
+        old = ast.parse(shown.stdout.decode(errors="replace"))
+    except (OSError, SyntaxError, ValueError, subprocess.SubprocessError):
+        return None
+    new_defs, new_rest = _top_level(head)
+    old_defs, old_rest = _top_level(old)
+    if [code for code, _ in new_rest] != [code for code, _ in old_rest]:
+        return None
+    return _closed(new_defs, {item for item in new_defs.keys() | old_defs.keys()
+                              if (new_defs.get(item) or ("",))[0]
+                              != (old_defs.get(item) or ("",))[0]})
+
+
+def names_using(root: Path, path: str, used: set[str]) -> set[str] | None:
+    """The top-level names of the Python module ``path`` that use one of ``used`` (as a
+    name or an attribute), or use a name that does, to a fixed point: what a module that
+    imports a changed function passes the change on through. None (every name) when a
+    statement other than a function, class or assignment uses one, or it does not parse."""
+    try:
+        named, rest = _top_level(ast.parse((root / path).read_text(errors="replace")))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    if any(uses & used for _, uses in rest):
+        return None
+    return _closed(named, {item for item, (_, uses) in named.items() if uses & used})
+
+
+def _closed(named: dict[str, tuple[str, set[str]]], names: set[str]) -> set[str]:
+    """``names`` and every named statement of ``named`` that uses one, to a fixed point."""
+    names = set(names)
+    grew = True
+    while grew:
+        grew = False
+        for item, (_, uses) in named.items():
+            if item not in names and uses & names:
+                names.add(item)
+                grew = True
+    return names
+
+
+def _uses(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {
+        n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+
+
+def _top_level(tree: ast.Module) -> tuple[dict[str, tuple[str, set[str]]],
+                                          list[tuple[str, set[str]]]]:
+    """A module's named top-level statements, each as (its code, the names it uses), and
+    the others as (code, names used)."""
+    named: dict[str, tuple[str, set[str]]] = {}
+    rest: list[tuple[str, set[str]]] = []
+    for index, node in enumerate(tree.body):
+        if (index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            targets = [node.name]
+        elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target.id]
+        else:
+            rest.append((ast.dump(node), _uses(node)))
+            continue
+        uses = _uses(node)
+        for target in targets:
+            named[target] = (ast.dump(node), uses)
+    return named, rest
 
 
 def pytest_scope(check_command: str, root: Path) -> list[str] | None:
@@ -371,7 +570,7 @@ def select(touched: list[str], root: Path, prev_record: dict[str, Any] | None = 
            check_command: str = "", files: list[str] | None = None,
            imports: dict[str, set[str]] | None = None, first: list[str] = (),
            costs: dict[str, float] | None = None, bounds: list[str] = (),
-           alone: list[str] = ()) -> Selection:
+           alone: list[str] = (), base: str = "") -> Selection:
     """The self-check's selection for an emission that changed ``touched`` in ``root``.
 
     ``touched`` are paths from the repository root (`base_check._all_changed_files`);
@@ -384,7 +583,9 @@ def select(touched: list[str], root: Path, prev_record: dict[str, Any] | None = 
     last self-check found failing, on a fix-up; ``costs`` the seconds earlier self-checks
     timed test files at (`costs_from_record`), ``bounds`` those of them that are only lower
     bounds (`lower_bounds`); ``alone`` the files to run one per chunk (`run_alone`), kept
-    in ``Selection.alone`` when the selection holds them.
+    in ``Selection.alone`` when the selection holds them. ``base`` is the commit the change
+    is made on: the second hop follows only the names it changed (`changed_names`), and
+    every name without it.
     """
     from refactory_dsh.changed_functions import is_generated
 
@@ -450,9 +651,51 @@ def select(touched: list[str], root: Path, prev_record: dict[str, Any] | None = 
         if name not in whole:
             whole.add(name)
             ordered.append(name)
+    if sources and not selection.hubs_changed:
+        # The changed Python modules, each with the names it changed (every name without
+        # the base, or for a deleted module): only a Python module is imported.
+        names = {module: changed_names(root, base, module) if base and module in sources
+                 else None for module in changed if module.endswith(".py")}
+        ordered += _second_hop(selection, root, files, imports, names, hub_set, whole,
+                               costs or {}, bounds, tuple(sources) + tuple(gone))
     selection.tests = ordered
     selection.alone = _kept(alone, ordered)
     return selection
+
+
+def _second_hop(selection: Selection, root: Path, files: list[str],
+                imports: dict[str, set[str]], names: dict[str, set[str] | None],
+                hub_set: set[str], whole: set[str], costs: dict[str, float], bounds: list[str],
+                extra: tuple[str, ...]) -> list[str]:
+    """The tests that take, from a non-hub source module importing a changed name
+    (``names``, each changed module's), a name that uses it (`names_using`); not yet
+    selected, cheapest first, within `HOP_SHARE` of the cost of the files ``whole`` (the
+    ones selected before them). Sets ``selection.hop`` and ``selection.hop_over_cap``."""
+    via = source_importers(root, files, names, extra) - hub_set - set(names)
+    if not via:
+        return []
+    every = any(changed is None for changed in names.values())
+    used = set().union(*(changed for changed in names.values() if changed is not None))
+    passed = {module: None if every else names_using(root, module, used) for module in via}
+    known, roots = set(files) | set(extra), _import_roots(files)
+    found = sorted(test for test, modules in imports.items()
+                   if test not in whole and modules & via
+                   and _reaches(test, _cached(root, test) or ([], frozenset()), roots, known,
+                                passed))
+    if not found:
+        return []
+    before = sorted(whole)
+    cost = estimated_costs([*before, *found], root, costs, bounds)
+    budget = HOP_SHARE * sum(cost[name] for name in before)
+    found.sort(key=lambda test: (cost[test], test))
+    spent = 0.0
+    for test in found:
+        if spent + cost[test] > budget:
+            selection.hop_over_cap.append(test)
+            continue
+        spent += cost[test]
+        selection.hop.append(test)
+    return list(selection.hop)
 
 
 def _kept(alone: list[str], tests: list[str]) -> list[str]:
