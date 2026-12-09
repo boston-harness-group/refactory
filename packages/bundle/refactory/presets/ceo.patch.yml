@@ -347,3 +347,4 @@
               steerCommand: !!js process.cwd() + '/.venv/bin/python'
               steerArgs: ['-m', 'refactory_dsh.console', 'steer', '--run']
               commandTimeoutMs: 3600000
+              maxConcurrentNodes: 6
