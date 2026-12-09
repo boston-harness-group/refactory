@@ -360,7 +360,7 @@ class TestV1Structure:
         assert node.gate_kind == "user"
         edge_pairs = {(e.source, e.target, e.condition) for e in g.edges}
         assert ("summarize__write", "check_summary", None) in edge_pairs
-        assert ("check_summary", "find_effect___item_view", "proceed") in edge_pairs
+        assert ("check_summary", "find_effect__prepare", "proceed") in edge_pairs
         assert ("check_summary", "summarize__choose", "reloop") in edge_pairs
 
     def test_data_node_wraps_pipeline(self):
@@ -373,14 +373,19 @@ class TestV1Structure:
 
     def test_expected_node_count(self):
         g = _chain_graph()
-        assert len(g.nodes) == 25
+        assert len(g.nodes) == 22
 
-    def test_item_view_ops_exist_for_wired_components(self):
+    def test_file_wire_renames_aggregate_reads(self):
         g = _chain_graph()
-        for comp in ("summarize", "find_effect", "report"):
-            view_id = f"{comp}{SEP}{ITEM_VIEW_SUFFIX}"
-            assert view_id in g.nodes, f"missing item_view for {comp}"
-            assert g.nodes[view_id].kind == "op"
+        agg = g.nodes["summarize__aggregate"]
+        assert "clean/clean_orders.json" in agg.reads
+        assert "clean/clean_stores.json" in agg.reads
+        assert "summarize/promotions.json" in agg.reads
+        renames = dict(agg.renames or {})
+        read_renames = renames.get("reads", {})
+        assert read_renames["clean_orders.json"] == "clean/clean_orders.json"
+        assert read_renames["clean_stores.json"] == "clean/clean_stores.json"
+        assert read_renames["promotions.json"] == "summarize/promotions.json"
 
     def test_all_component_agent_nodes_have_role(self):
         g = _chain_graph()

@@ -1,12 +1,10 @@
 """Chain mode: clean -> summarize -> check_summary gate -> find_effect -> report.
 
-Uses Chain/Component with real stage modes (by ID), item-field wires for
-each handoff, Chain(task=) for data-node fusion, and between= for gate
-placement.  Zero post-compile code.
+Uses Chain/Component with real stage modes (by ID), file wires for the
+clean->summarize handoff, Chain(task=) for data-node fusion, and between=
+for gate placement.  Zero post-compile code.
 """
 from __future__ import annotations
-
-from dataclasses import replace as _replace
 
 from refactory_dsh import nn
 from refactory_dsh.nn.chain import Chain, Component
@@ -98,20 +96,18 @@ class SalesChain(nn.Mode):
             "summarize", "sales_v1/summarize",
             knobs={"breakdown_instruction": "breakdown_instruction"},
             wire={
-                "clean_orders_json": "clean.clean_orders_file",
-                "clean_stores_json": "clean.clean_stores_file",
+                "clean_orders.json": "clean.clean_orders.json",
+                "clean_stores.json": "clean.clean_stores.json",
             },
         ))
         chain.add(Component(
             "find_effect", "sales_v1/find_effect",
             knobs={"propose_instruction": "propose_instruction",
                    "select_instruction": "select_instruction"},
-            wire={"summary_json": "summarize.summary_json"},
         ))
         chain.add(Component(
             "report", "sales_v1/report",
             knobs={"report_instruction": "report_instruction"},
-            wire={"effect_json": "find_effect.effect_json"},
         ))
 
         chain.add(nn.Node(
@@ -125,31 +121,7 @@ class SalesChain(nn.Mode):
 
         chain.connect("check_summary", "summarize.choose", "reloop")
 
-        graph = chain.compile()
-
-        # Summarize's ops read files via _load_json_fact (dynamic ctx.read_json
-        # calls).  In the chain, namespace prefixes make the bare filenames
-        # unresolvable.  Add read renames so every op resolves:
-        #   clean_orders/stores → clean's namespace (upstream handoff)
-        #   promotions          → summarize's own namespace (local write)
-        file_reads = {
-            "clean_orders.json": "clean/clean_orders.json",
-            "clean_stores.json": "clean/clean_stores.json",
-            "promotions.json": "summarize/promotions.json",
-        }
-        for nid in list(graph.nodes):
-            if not nid.startswith("summarize__"):
-                continue
-            node = graph.nodes[nid]
-            if node.kind not in ("op", "gate"):
-                continue
-            renames = dict(node.renames or {})
-            reads = dict(renames.get("reads", {}))
-            reads.update(file_reads)
-            renames["reads"] = reads
-            graph.nodes[nid] = _replace(node, renames=renames)
-
-        return graph
+        return chain.compile()
 
     def score(self, run: nn.RunResult) -> float:
         scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
