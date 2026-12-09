@@ -407,9 +407,10 @@ def scope_advisory(ctx: Any, root: Path) -> list[str]:
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
-    edit is also held to keeping the files it keeps (`kept_problems`), and every package
-    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`)."""
-    from refactory_dsh import adversarial, create_ops, registry
+    edit is also held to keeping the files it keeps (`kept_problems`), every package
+    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`), and
+    each mode to the contract the person approved (`package_contract.DRAFT`)."""
+    from refactory_dsh import adversarial, create_ops, package_contract, registry
 
     brief = ctx.read_json("brief.json", {}) or {}
     requirements = create_ops.package_requirements(ctx)
@@ -423,7 +424,8 @@ def structural(ctx: Any, view: Path) -> list[str]:
         advice: list[str] = []
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
-            requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+            requires_adversarial=requirements["is_new"], advice=advice,
+            contract_draft=package_contract.read(ctx.workdir)[0], **requirements)
         advice.extend(scope_advisory(ctx, root))
         from refactory_dsh import hygiene
         hygiene.advise(ctx, advice)
@@ -1135,9 +1137,9 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
-    project, the clone, and what the package is held to.
+    project, the clone, and what the package is held to, the approved contract included.
     """
-    from refactory_dsh import create_ops
+    from refactory_dsh import create_ops, package_contract
     from refactory_dsh.paths import project_for_nodes
 
     root = Path(root)
@@ -1154,6 +1156,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
         "requires_success": create_ops.adopt_success_check(workdir),
         "revision_of": str(facts.get("revision_of") or ""),
+        # The contract the person approved, which the build's check holds the package to.
+        "contract_draft": package_contract.read(workdir)[0],
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN
@@ -1224,7 +1228,8 @@ def main(argv: list[str] | None = None) -> int:
             requires_input=tuple(context.get("requires_input") or ()),
             is_new=bool(context.get("is_new", True)),
             requires_adversarial=bool(context.get("is_new", True)),
-            requires_success=context.get("requires_success") or None)
+            requires_success=context.get("requires_success") or None,
+            contract_draft=context.get("contract_draft") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")
