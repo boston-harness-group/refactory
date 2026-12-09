@@ -24,6 +24,12 @@
 # -), the caller's uid and gid, the paths to cover (colon-separated), the paths to make
 # read only (colon-separated), the network (none or outbound); then DSH's profile
 # arguments, --, the command.
+#
+# The same runner shields a package's own code (`run_confine.code_shield`), which names
+# what it reads from the shared /tmp and the folders besides its run it may write: in the
+# profile for bubblewrap (``--ro-bind``, ``--bind``), and in REFACTORY_SHIELD_READS and
+# REFACTORY_SHIELD_WRITES (colon-separated) for Landlock, which holds each open and puts
+# it back over the new /tmp. The command never sees those two variables.
 set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
@@ -67,7 +73,30 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     # lead through them (a folder held open from before would lead around them).
     workdir="$(pwd)"
     exec {root_fd}<"$root" || fail "cannot open $root"
+    # What the profile names under the shared /tmp (reads, then other writable folders),
+    # held open so each can be put back, at its own path, over the new /tmp.
+    IFS=: read -r -a reads <<< "${REFACTORY_SHIELD_READS:-}"
+    IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+    unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+    held=()
+    for p in "${reads[@]}" "${writes[@]}"; do
+        case "$p/" in /tmp/*) ;; *) held+=(-); continue ;; esac
+        [ -e "$p" ] || { held+=(-); continue; }
+        exec {fd}<"$p" || fail "cannot open $p"
+        held+=("$fd")
+    done
     mount -n -t tmpfs -o mode=1777 shield /tmp || fail "cannot give the command its own /tmp"
+    n=0
+    for p in "${reads[@]}" "${writes[@]}"; do
+        fd="${held[$n]}"; n=$((n + 1))
+        [ "$fd" = - ] && continue
+        if [ -d "/proc/self/fd/$fd" ]; then mkdir -p "$p"; else mkdir -p "$(dirname "$p")" && : > "$p"; fi
+        mount -n --no-canonicalize --bind "/proc/self/fd/$fd" "$p" || fail "cannot keep $p under the new /tmp"
+        if [ "$n" -le "${#reads[@]}" ]; then
+            mount -n -o remount,bind,ro "$p" || fail "cannot make $p read only"
+        fi
+        exec {fd}<&-
+    done
     case "$root/" in
         /tmp/*) { mkdir -p "$root" && mount -n --no-canonicalize --bind "/proc/self/fd/$root_fd" "$root"; } \
                     || fail "cannot keep $root under the new /tmp" ;;
@@ -79,7 +108,10 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     IFS=: read -r -a covered <<< "$cover"
     for c in "${covered[@]}"; do
         [ -n "$c" ] && [ -e "$c" ] || continue
-        if [ -d "$c" ] && [ ! -L "$c" ]; then
+        # What a link leads to is what gets covered, as under bubblewrap below: a DSH home
+        # kept as a link to another disk is a folder, not a file.
+        c="$(readlink -f -- "$c")"
+        if [ -d "$c" ]; then
             mount -n -t tmpfs -o mode=0700,size=64k shield "$c" || fail "cannot cover $c"
         else
             mount -n --bind /dev/null "$c" || fail "cannot cover $c"
@@ -92,8 +124,10 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     done
     for name in $(dropped "$granted"); do unset "$name"; done
     cd "$workdir" || fail "cannot enter $workdir"
+    also=()
+    for p in "${writes[@]}"; do [ -n "$p" ] && [ -e "$p" ] && also+=(--rw "$p"); done
     exec unshare --user --map-user="$uid" --map-group="$gid" -- \
-        "$landlock" --ro / --rw /dev/null --rw /tmp --rw "$root" -- "$@"
+        "$landlock" --ro / --rw /dev/null --rw /tmp "${also[@]}" --rw "$root" -- "$@"
     fail "cannot start the command"
 fi
 
@@ -138,7 +172,9 @@ case "$kind" in
             extra+=(--ro-bind "$k" "$k")
         done
         declare -A _dropped=()
-        for name in $(dropped "$granted"); do extra+=(--unsetenv "$name"); _dropped[$name]=1; done
+        for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do
+            extra+=(--unsetenv "$name"); _dropped[$name]=1
+        done
         for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
             [ -n "${_dropped[$name]:-}" ] && continue
             [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
@@ -162,6 +198,9 @@ case "$kind" in
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
         for name in $(dropped "$granted"); do unset "$name"; done
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
+        IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+        unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+        for w in "${writes[@]}"; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done
         if [ "$cover" = ":" ] || [ -z "$cover" ]; then
             ll_args+=(--ro /)
         else

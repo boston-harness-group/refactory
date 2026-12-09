@@ -489,7 +489,7 @@ class Mode:
             _secrets.record_names(Path(workdir), _secret_names)
 
         knobs = self.values()
-        if mark_run(Path(workdir), self, granted_secrets=_secret_names):
+        if mark_run(Path(workdir), self, granted_secrets=_secret_names, require=True):
             # Its inputs are copied into the run first, and its knobs name the copies.
             from refactory_dsh.run_confine import copy_inputs
 

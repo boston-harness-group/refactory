@@ -28,6 +28,10 @@ from refactory_dsh.nn import Graph, GraphError, Node
 from refactory_dsh.nn.executor import Executor, RunContext
 from tests_support import git, git_repo
 
+#: These tests state what confinement does by default, with a runner they stand in for
+#: (`conftest.default_confinement`).
+pytestmark = pytest.mark.usefixtures("default_confinement")
+
 ANSWER = "answer.txt"
 
 

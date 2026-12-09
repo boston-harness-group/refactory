@@ -57,6 +57,13 @@ class MemoryStore:
         }
 
     # ── what is declared ───────────────────────────────────────────────────
+    def outside_run(self) -> list[Path]:
+        """The folders outside the run this store writes: those of the retentions its
+        declarations use other than ``run`` (a shielded step is let write them,
+        `run_confine.code_shield`)."""
+        used = {memory.retention for memory in self._declared.values()} - {"run"}
+        return [self._roots[name] for name in sorted(used) if name in self._roots]
+
     def declarations(self) -> list[dict[str, Any]]:
         return [memory.to_state() for memory in self._declared.values()]
 

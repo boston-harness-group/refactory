@@ -197,10 +197,21 @@ def _confined(tmp_path: Path) -> run_confine.Confinement:
     return run_confine.find(run)
 
 
-def test_nothing_to_confine_with_warns_and_runs_unconfined(tmp_path, monkeypatch, capsys):
+def test_nothing_to_confine_with_is_refused_on_linux_and_warns_elsewhere(tmp_path, monkeypatch, capsys):
+    """On Linux an agent of a built mode that DSH's runner cannot confine is refused; on
+    another platform (macOS) it warns and runs, as before.
+
+    Mutation: drop the raise in apply() → the Linux half runs unconfined."""
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    with pytest.raises(run_confine.ConfinementRefused) as refused:
+        run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                          workdir=confinement.run, cwd=None, confine=False, env=None)
+    text = str(refused.value)
+    assert "no runner here" in text and "bubblewrap" in text and "=".join(OPT_OUT) in text
+    monkeypatch.setattr(run_confine, "_linux", lambda: False)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is False and call.fence == confinement.run
@@ -262,9 +273,14 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
     capsys.readouterr()
     monkeypatch.setattr(run_confine, "shield",
                         lambda kind, root, conf, where, **kw: (None, "can't shield"))
+    monkeypatch.setattr(run_confine, "_linux", lambda: False)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=place, confine=False, env=None)
     assert call.confine is False and "can't confine" in capsys.readouterr().err
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    with pytest.raises(run_confine.ConfinementRefused, match="its workspace could not be confined"):
+        run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                          workdir=confinement.run, cwd=place, confine=False, env=None)
 
 
 def test_the_worker_patch_confines_and_fences_and_never_approves(tmp_path):
@@ -415,6 +431,8 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime, tmp_path, monkeypatch):
+    """Off Linux with no runner (walker), and on a route whose permission mode leaves DSH's
+    own policy in charge (spine), the agents run unconfined with a warning."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     run = tmp_path / runtime
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
@@ -423,6 +441,7 @@ def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime
         from refactory_dsh.nn.executor import execute
 
         monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
+        monkeypatch.setattr(run_confine, "_linux", lambda: False)
         result = execute(_graph(), run, model=dsh.client(), max_steps=400)
         assert result.exit_ok, result.error
     else:
@@ -434,6 +453,92 @@ def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime
     assert dsh.calls() != []
     recorded = json.loads((run / run_confine.RECORD).read_text())
     assert "unconfined" in recorded
+
+
+#: A stand-in ``dsh`` whose "agent" lists DSH homes from its shell: each command goes
+#: through the runner its patch gives DSH's sandbox provider, as DSH's bash tool's would.
+#: It records only counts: entries listed, and bytes of a credential store read.
+PROBING_DSH = '''import json, os, pathlib, subprocess, sys
+root = pathlib.Path({root!r})
+rows = []
+argv = sys.argv[1:]
+for index, arg in enumerate(argv):
+    if arg == "--patch" and index + 1 < len(argv):
+        try:
+            found = json.loads(pathlib.Path(argv[index + 1]).read_text())
+            rows += found if isinstance(found, list) else []
+        except (OSError, ValueError):
+            pass
+sys.stdin.read()
+runner = next((row["config"]["runnerCommand"] for row in rows
+               if isinstance(row, dict) and row.get("id") == "sandbox"), None)
+seen = {{}}
+cwd = os.getcwd()
+for path in {paths!r} if runner else ():
+    done = subprocess.run(
+        [*runner, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", cwd, cwd, "--",
+         "bash", "-c", 'ls -A "$0" 2>/dev/null | wc -l; ls -A "$0"/profiles/graph 2>/dev/null | wc -l; '
+         'cat "$0"/.credentials.yaml 2>/dev/null | wc -c', path],
+        capture_output=True, text=True, timeout=60)
+    seen[path] = [done.returncode, *done.stdout.split()]
+with open(root / "seen.jsonl", "a") as log:
+    log.write(json.dumps({{"runner": bool(runner), "seen": seen,
+                          "DSH_HOME": os.environ.get("DSH_HOME")}}) + "\\n")
+print("right")
+'''
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_agents_shell_cannot_list_or_read_a_dsh_home(runtime, tmp_path, monkeypatch, _machine_shields):
+    """A confined agent's shell finds every DSH home empty: ``~/.dsh``, the home the run
+    really uses (``DSH_HOME`` at a path of its own choosing) and the model home
+    (``REFACTORY_MODEL_DSH_HOME``): no entries, no ``profiles/graph`` to copy, no credential
+    store. Its own ``DSH_HOME`` is the run's copy, which has no credentials.
+    (c2_g1_1209_1710: an unconfined QA agent listed ``~/.dsh/profiles/graph`` and tried to
+    copy it into the run's DSH home.)
+
+    Mutation: drop DSH_HOME from _named_by_environment and also_cover from apply → the
+    run's DSH home lists its profiles."""
+    if not sys.platform.startswith("linux") or not _machine_shields:
+        pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    workspace._sandbox_runner.cache_clear()
+    homes = {"home": tmp_path / "person" / ".dsh", "run": tmp_path / "x" / "dsh-home",
+             "model": tmp_path / "y" / "model-home"}
+    for home in homes.values():
+        (home / "profiles" / "graph").mkdir(parents=True)
+        (home / "profiles" / "graph" / "package.json").write_text("{}")
+        (home / ".credentials.yaml").write_text("version: 1\nrefs: {}\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "person"))
+    monkeypatch.setenv("DSH_HOME", str(homes["run"]))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(homes["model"]))
+    run = tmp_path / runtime
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    dsh = Recording(tmp_path / f"dsh-{runtime}")
+    (dsh.root / "fake_dsh.py").write_text(PROBING_DSH.format(
+        root=str(dsh.root), paths=[str(home) for home in homes.values()]))
+    (_walker if runtime == "walker" else lambda run, dsh: _spine(run, tmp_path, dsh))(run, dsh)
+    records = [json.loads(line) for line in (dsh.root / "seen.jsonl").read_text().splitlines()]
+    assert records and all(record["runner"] for record in records)
+    for record in records:
+        assert record["seen"] == {str(home): [0, "0", "0", "0"] for home in homes.values()}, record
+        own = Path(record["DSH_HOME"])
+        assert own.is_relative_to(run.resolve()) and not (own / ".credentials.yaml").exists()
+
+
+def test_on_linux_the_walker_refuses_an_agent_nothing_can_confine(tmp_path, monkeypatch):
+    """Mutation: drop the raise in apply() → the scripted dsh is called."""
+    from refactory_dsh.nn.executor import execute
+
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    run = tmp_path / "walker"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    dsh = Recording(tmp_path / "dsh-walker")
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    result = execute(_graph(), run, model=dsh.client(), max_steps=400)
+    assert dsh.calls() == []
+    assert "ConfinementRefused" in json.dumps(result.facts) + str(result.error)
 
 
 # ── the fence, through DSH's own pieces ───────────────────────────────────────
@@ -1366,21 +1471,12 @@ def test_each_run_of_the_self_check_is_scanned(tmp_path, project, inputs, monkey
 
 # ── C45 blocker fixes ───────────────────────────────────────────────────────
 
-def test_warn_and_run_simulating_no_sandbox_and_codex_backend(tmp_path, monkeypatch, capsys):
-    """Item 1: without a sandbox runner or on a Codex backend, the run proceeds
-    with a warning instead of refusing.
-
-    Mutation: restore ConfinementRefused raise in apply() → this test raises."""
+def test_a_codex_backend_warns_and_runs(tmp_path, monkeypatch, capsys):
+    """Item 1: on a Codex backend, which brings its own sandbox settings, the run proceeds
+    with a warning instead of refusing, on every platform."""
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    # No sandbox runner.
-    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner"))
-    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
-                             workdir=confinement.run, cwd=None, confine=False, env=None)
-    assert call.confine is False
-    assert "can't confine" in capsys.readouterr().err
-    # Codex backend.
-    capsys.readouterr()
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
     call = run_confine.apply(confinement, route={"worker_backend": "codex"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is False
@@ -1501,67 +1597,45 @@ def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path,
     assert ".ssh" not in grants_field, "credentials must not appear in grants"
 
 
-def test_deep_credential_paths_excluded_from_grants(tmp_path):
-    """Every CREDENTIALS entry with a slash is excluded from grants even when it
-    sits deeper than one level below HOME. A sibling file stays readable.
+def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
+    """Every credential path is left out of the Landlock read grants even when it sits
+    deeper than one level below HOME, and so are key files found by name. A sibling file
+    stays readable, and so does the rest of a home that holds another home.
 
-    Mutation: remove the ancestor recursion in _grant_dir_entries →
+    Mutation: remove the walk into folders that lead to a covered path →
     .config/git is granted whole, exposing .config/git/credentials."""
-    home = tmp_path / "fakehome"
-    home.mkdir()
+    home = tmp_path / "users" / "fakehome"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
     deep_creds = [c for c in run_confine.CREDENTIALS if "/" in c]
-    for cred in deep_creds:
+    for cred in (*deep_creds, ".enmaas-key", ".env"):
         (home / cred).parent.mkdir(parents=True, exist_ok=True)
         (home / cred).write_text("secret\n")
     (home / ".config" / "git" / "config").write_text("[user]\n")
     (home / ".cache" / "huggingface" / "model.bin").write_text("data\n")
     (home / ".local" / "share" / "icons").mkdir(parents=True, exist_ok=True)
     (home / ".local" / "share" / "icons" / "app.png").write_text("img\n")
+    (tmp_path / "beside.txt").write_text("x\n")
 
-    cred_set = set(run_confine.CREDENTIALS)
-    grants: list[str] = []
-    for entry in sorted(home.iterdir()):
-        rel = str(entry.relative_to(home))
-        if rel in cred_set:
-            continue
-        if entry.is_dir() and any(c.split("/", 1)[0] == rel for c in cred_set if "/" in c):
-            run_confine._grant_dir_entries(entry, home, cred_set, grants)
-        else:
-            grants.append(str(entry))
-
-    grants_text = "\n".join(grants)
-    for cred in deep_creds:
-        cred_path = str(home / cred)
-        assert cred_path not in grants, f"credential {cred} leaked into grants"
-        parent = str((home / cred).parent)
-        assert parent not in grants, f"ancestor {parent} of {cred} granted whole"
-    assert str(home / ".config" / "git" / "config") in grants, "sibling .config/git/config missing"
-    assert str(home / ".cache" / "huggingface" / "model.bin") in grants, "sibling model.bin missing"
-    assert str(home / ".local" / "share" / "icons") in grants, "sibling icons dir missing"
-
-
-def test_landlock_restrict_keeps_confinement_active(tmp_path, monkeypatch, capsys):
-    """With the landlock-restrict fallback, apply() sets confine=True (not False as before),
-    so DSH's workspace-write policy and the run fence remain active.
-
-    Mutation: remove fallback → confine=False, warning emitted."""
-    confinement = _confined(tmp_path)
-    monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
-    fake_launcher = tmp_path / "landlock-run"
-    fake_launcher.write_text("#!/bin/sh\nexec true\n")
-    fake_launcher.chmod(0o755)
-    monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
-    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
-    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
-                             workdir=confinement.run, cwd=None, confine=False, env=None)
-    assert call.confine is True, "landlock-restrict should keep confinement active"
-    assert call.runner is not None, "runner should be set"
-    err = capsys.readouterr().err
-    assert "can't confine" not in err
-    assert "socket" in err, "warning about sockets should be printed"
-    record = json.loads((confinement.run / run_confine.RECORD).read_text())
-    assert "restricted" in record, "RECORD should note the restriction"
+    covered = run_confine._credential_paths()
+    # However many entries the folders above this test's hold (a shared /tmp holds thousands).
+    monkeypatch.setattr(run_confine, "GRANT_ENTRIES", 10**9)
+    grants = run_confine._read_grants(covered)
+    for cred in (*deep_creds, ".enmaas-key", ".env"):
+        cred_path = home / cred
+        assert str(cred_path) in covered
+        assert not any(Path(grant) == cred_path or Path(grant) in cred_path.parents
+                       for grant in grants), f"credential {cred} leaked into grants"
+    for kept in (home / ".config" / "git" / "config", home / ".cache" / "huggingface" / "model.bin",
+                 home / ".local" / "share" / "icons", tmp_path / "beside.txt"):
+        assert any(Path(grant) == kept or Path(grant) in kept.parents for grant in grants), kept
+    assert "/" not in grants and str(home) not in grants
+    # A folder outside the homes with too many entries to name is granted whole, and said;
+    # a home never is.
+    monkeypatch.setattr(run_confine, "GRANT_ENTRIES", 0)
+    opened: list[str] = []
+    capped = run_confine._read_grants(covered, opened)
+    assert opened and str(home) not in capped and str(home) not in opened
 
 
 @needs_node
@@ -1633,19 +1707,33 @@ def test_confined_command_on_landlock_restrict_arm(tmp_path, monkeypatch, capsys
         shared.unlink(missing_ok=True)
 
 
-def test_create_self_check_completes_without_sandbox(tmp_path, project, monkeypatch, capsys):
-    """Item 1: create's own smoke (sandbox.smoke) completes when nothing can confine.
+def test_create_self_check_without_a_shield(tmp_path, project, monkeypatch, capsys):
+    """Create's own smoke (sandbox.smoke) is refused on Linux when nothing can shield the
+    package's code, runs with the opt-out (said in one line), and runs as before on
+    another platform.
 
-    Mutation: restore ConfinementRefused → smoke raises."""
+    Mutation: drop require_shield from smoke → the Linux half runs the smoke."""
     from refactory_dsh import sandbox, toolchain
 
-    monkeypatch.delenv(OPT_OUT[0], raising=False)
     seen = []
     monkeypatch.setattr(toolchain, "tool_env", lambda package, project: {})
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
     monkeypatch.setattr(sandbox, "run_sandboxed", lambda code, *, workdir, **kw: seen.append(
-        run_confine.find(workdir)) or sandbox.SandboxResult(ok=True))
+        (run_confine.find(workdir), kw)) or sandbox.SandboxResult(ok=True))
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    with pytest.raises(run_confine.ConfinementRefused, match="no runner here"):
+        sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
+    assert seen == []
+    monkeypatch.setenv(*OPT_OUT)
     sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
-    assert seen[0] is not None and seen[0].by == run_confine.SMOKE
+    assert seen[0][0] is not None and seen[0][0].by == run_confine.SMOKE
+    assert "runner" not in seen[0][1]
+    assert "=".join(OPT_OUT) in capsys.readouterr().err
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
+    assert len(seen) == 2 and "runner" not in seen[1][1]
 
 
 def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monkeypatch):
@@ -1910,7 +1998,7 @@ def test_dsh_home_granted_through_shield(tmp_path, monkeypatch):
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     captured_granted = {}
 
-    def spy_shield(kind, root, conf, where, *, granted=()):
+    def spy_shield(kind, root, conf, where, *, granted=(), **kw):
         captured_granted["names"] = granted
         return ("/bin/bash", "shield", "refactory-shield", "landlock"), ""
 
@@ -2050,7 +2138,7 @@ def test_confined_agent_gets_provider_api_key(tmp_path, monkeypatch):
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     captured_granted = {}
 
-    def spy_shield(kind, root, conf, where, *, granted=()):
+    def spy_shield(kind, root, conf, where, *, granted=(), **kw):
         captured_granted["names"] = granted
         return ("/bin/bash", "shield", "refactory-shield", "landlock"), ""
 

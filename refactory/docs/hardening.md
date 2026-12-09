@@ -1028,10 +1028,28 @@ model call both runtimes make (`DshModelClient.complete`) reads it and confines 
 | Sockets outside the run (tmux, ssh-agent, the session bus, docker) | their environment (`TMUX`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `DOCKER_HOST`, `XDG_RUNTIME_DIR`, ...) is removed; the shield gives each command its own `/tmp`, `/run/user`, `/proc` (a PID namespace) and network namespace, and puts `/dev/null` over the known socket files. Landlock governs none of these, so without bubblewrap the shield makes user, mount, PID and network namespaces itself; where it cannot, the run is refused | Enforced (Linux): abstract sockets and `/proc/<pid>/root` of host processes are out of reach too; a socket file in a folder of the agent's own choosing under `~` is not covered |
 | The host's own services and the person's credentials (`ssh localhost`) | the command's network namespace has its own loopback, so nothing on the host's loopback answers; a package that declares `NETWORK = True` gets outbound access through pasta, which maps neither the host's loopback nor its gateway; `~/.ssh`, `~/.gnupg`, `~/.config/gh`, `~/.aws`, `~/.netrc`, `~/.git-credentials`, the DSH home, Hugging Face's token and the like read empty; every variable that could carry a credential (`SSH_*`, `*_ASKPASS`, `*TOKEN*`, `*SECRET*`, `*API_KEY*`, ...) is dropped for the command (not for the worker, whose model calls go out from outside the shield) | Enforced (Linux); with `NETWORK`, a host service bound to a non-loopback address is reachable, though without the person's keys; a declared `NETWORK` without pasta is refused |
 | The run's `.refactory` (its record, the fence's log, its state) | read only for every command (the shield; its working folder is entered again through the new mounts); the fence refuses a `write`/`edit` into it; and the run is remembered in the environment of the process that started it (`REFACTORY_CONFINED_RUNS`), so a record that goes missing never opens it up | Enforced |
-| No runner, no shield, or a backend with its own sandbox | refused in one sentence naming `REFACTORY_WORKSPACE_SANDBOX=unconfined` | Enforced (fails closed) |
+| The package's own code steps (ops and code gates), and create's smoke of it | each runs behind the same shield as an agent's command (`run_confine.code_shield`): on the walker as a process of its own (`op_child.start_shielded`), on the spine by `python -m refactory_dsh.run` starting itself again behind it, and a smoke without a model whole (the package's import, its mode, its steps, its score). It reads the machine as before except the credentials and the shared `/tmp` (it has its own, and `TMPDIR` is `/tmp`), and writes only in the run, a declared memory's folder and the folder of the budget's ledger | Enforced (Linux). In a smoke with a model, and in a plain run, the package's import and its mode's own methods (`build`, `score`) still run in the driver's process, outside the shield |
+| DSH homes (`~/.dsh`, the home the run uses under `DSH_HOME` wherever it is, the model home under `REFACTORY_MODEL_DSH_HOME`, any folder in the home holding a `.credentials.yaml`) | each is an empty folder to an agent's command and to a code step: no profile to copy, no credential store. The agent's own `DSH_HOME` is the run's copy, without credentials. A run's output never says how to create, copy or relink a profile or a DSH home (`dsh_profile.NOT_A_RUNS_FIX`): that is the person's machine setup, and `refactory doctor` has the commands | Enforced (Linux) |
+| No runner or no shield on Linux | the run is refused before any of it starts, in one message: what happened, why, what to install (bubblewrap), and `REFACTORY_WORKSPACE_SANDBOX=unconfined` to run it with full access (then said in one warning per run) | Enforced (fails closed) |
+| A worker backend with its own sandbox settings, or a route whose permission mode is `default` | its agents run with that backend's settings, said in one warning; the package's code steps are shielded all the same | Warned |
 
 `HOME` stays the person's, read only: their git and pip settings apply, `pip install
---user` fails (install into a virtual environment in the run). The network is not cut.
+--user` fails (install into a virtual environment in the run). The network is off unless
+the package declares `NETWORK = True` or the run passes `--network`, for its code steps as
+for its agents' commands.
+
+**The credential list** (`run_confine._credential_paths`, the one list every shield
+covers). The places known tools keep their keys (`CREDENTIALS`: `~/.ssh`, `~/.aws`,
+`~/.config/gh`, `~/.dsh`, ...), and by rule rather than by one machine's names: a file
+directly in the home named like a key (`.env`, `.env.*`, `.*-key`, `.*_key`, `.*token*`,
+`.*secret*`, `.*credential*`); any folder directly in the home that holds a
+`.credentials.yaml` (a DSH home wherever it is kept), whole; the `.env` of any other
+folder directly in the home; the DSH homes the environment names; and each file a
+credential variable names (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_SHARED_CREDENTIALS_FILE`,
+`KUBECONFIG`, ...) unless the package was granted that variable (`SECRETS`). A covered file
+reads empty and a covered folder is empty. A key kept somewhere else (a file with an
+ordinary name, a `.env` deeper in a project) is not covered: keep keys where the rule
+finds them.
 
 create's self-check adds two fix-ups the builder gets before any review: the run fence's
 log is scanned after each run (`reach_scan`: refusals, sandbox denials, writes outside, a
@@ -1063,13 +1081,18 @@ a repository); a copy above 5000 files or 200 MB is made and its cost said in a 
 A package built before `INPUTS` runs as before, with a warning.
 
 **What it does not cover.** The shell's reads of other runs (read confinement is later
-work); ops (model-written too) still run with full access, though now on copies; a task item
-that carries its own `target` (a data pass) is used as given; on macOS (Seatbelt) no socket
-shield, and `/tmp` stays writable; package caches start empty in each run, so a download is
+work); the package's import and its mode's own methods in the driver's process (a plain
+run, a smoke with a model): only its steps are shielded there; a package added by hand
+(`trust: imported`) or promoted to `trusted` is not confined at all; a task item
+that carries its own `target` (a data pass) is used as given; **macOS: no shield for
+credentials** — an agent's commands get Seatbelt's write confinement only, a package's code
+steps get the credential variables dropped and nothing else, no run is refused, and `/tmp`
+stays writable (a known gap); package caches start empty in each run, so a download is
 repeated (a read-only shared cache layer is a possible follow-up); hand-written modes are
 unchanged.
 
-**Held by.** `tests/test_run_confine.py` and `tests/test_run_inputs.py` (both runtimes with
+**Held by.** `tests/test_run_confine.py`, `tests/test_safe_by_default.py` (the real shield
+where the machine has one) and `tests/test_run_inputs.py` (both runtimes with
 `--run-slow`).
 
 ---
