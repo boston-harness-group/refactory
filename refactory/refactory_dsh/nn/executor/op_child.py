@@ -179,6 +179,8 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
         for pkg_name, pkg_paths in args_dict.get("_package_paths", {}).items():
             pkg = importlib.import_module(pkg_name)
             pkg.__path__ = list(pkg_paths)
+            if pkg_name == "refactory_packages" and pkg_paths:
+                os.environ["_REFACTORY_WORKSPACE_PATHS"] = os.pathsep.join(pkg_paths)
         importlib.invalidate_caches()
         # SWEEP-3: Run ops in the run directory, matching the spine (execute.ts:204).
         # Set REFACTORY_PROJECT so project_for_nodes() still resolves to the

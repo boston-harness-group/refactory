@@ -1098,6 +1098,46 @@ def test_answer_key_matches_measured_truth():
         )
 
 
+@pytest.mark.slow
+def test_lazy_equals_eager():
+    """Disk-cached (lazy) datasets are identical to freshly generated ones."""
+    from refactory_packages.sales_v1.generate import (
+        all_seed_ids, generate_one, _DATASET_CACHE,
+    )
+
+    eager = {}
+    for seed, did in all_seed_ids():
+        ds = generate_one(seed, did)
+        eager[seed] = ds
+
+    _DATASET_CACHE.clear()
+
+    for seed, did in all_seed_ids():
+        cached = generate_one(seed, did)
+        orig = eager[seed]
+        assert cached.dirty_orders == orig.dirty_orders, (
+            f"seed {seed}: dirty_orders differ"
+        )
+        assert cached.clean_orders == orig.clean_orders, (
+            f"seed {seed}: clean_orders differ"
+        )
+        assert cached.dirty_stores == orig.dirty_stores, (
+            f"seed {seed}: dirty_stores differ"
+        )
+        assert cached.clean_stores == orig.clean_stores, (
+            f"seed {seed}: clean_stores differ"
+        )
+        assert cached.promotions == orig.promotions, (
+            f"seed {seed}: promotions differ"
+        )
+        assert cached.true_effect == orig.true_effect, (
+            f"seed {seed}: true_effect differ"
+        )
+        assert cached.decoy == orig.decoy, (
+            f"seed {seed}: decoy differ"
+        )
+
+
 # ── flat-vs-chain parity ──────────────────────────────────────────────
 
 
