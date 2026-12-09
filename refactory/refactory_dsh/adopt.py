@@ -691,15 +691,10 @@ def adopt(
     package, mode_name = mode.split("/", 1)
 
     from refactory_dsh.nn.chain import chain_stages, refuse_chain
-    try:
-        _, _revise_cls = registry.resolve(project, mode)
-        _stages = chain_stages(_revise_cls().graph())
-        if _stages:
-            raise AdoptionError(refuse_chain(mode, _stages))
-    except AdoptionError:
-        raise
-    except Exception:
-        pass
+    _, _revise_cls = registry.resolve(project, mode)
+    _stages = chain_stages(_revise_cls().graph())
+    if _stages:
+        raise AdoptionError(refuse_chain(mode, _stages))
 
     destination = registry.workspace_root(project) / as_name
     if destination.exists():

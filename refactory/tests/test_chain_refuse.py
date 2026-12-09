@@ -148,7 +148,7 @@ class TestGraphOpRefusesChain:
 # ── entry point: edit --revise ──────────────────────────────────────────
 
 
-class TestEditRefusesChain:
+class TestReviseRefusesChain:
 
     def test_edit_refuses_chain(self, capsys):
         """The edit --revise path in cli.py detects a chain and returns 2."""
@@ -160,14 +160,25 @@ class TestEditRefusesChain:
             assert code == 2
             assert "is a chain of" in capsys.readouterr().err
 
+    def test_create_refuses_chain(self, capsys):
+        """create --revise also refuses a chain."""
+        from refactory_dsh.cli import main as cli_main
+
+        with patch("refactory_dsh.registry.resolve", return_value=(MagicMock(), _ChainMode)), \
+             patch("refactory_dsh.paths.project_root", return_value=Path("/tmp")):
+            code = cli_main([
+                "create", "--revise", "pkg/chain_test",
+                "--task", "dummy:T", "fix the bug",
+            ])
+            assert code == 2
+            assert "is a chain of" in capsys.readouterr().err
+
     def test_edit_allows_normal(self, capsys):
         from refactory_dsh.cli import main as cli_main
 
         with patch("refactory_dsh.registry.resolve", return_value=(MagicMock(), _NormalMode)), \
              patch("refactory_dsh.paths.project_root", return_value=Path("/tmp")):
-            # Will fail later (no run_flags, etc.) but won't fail on chain check
             code = cli_main(["edit", "--revise", "pkg/normal", "fix the bug"])
-            # If it failed, it shouldn't be because of chain refusal
             captured = capsys.readouterr().err
             assert "is a chain of" not in captured
 
