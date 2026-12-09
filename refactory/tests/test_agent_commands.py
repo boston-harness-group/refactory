@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -314,3 +315,36 @@ def test_two_requests_picked_up_together_cannot_both_take_the_last_slot(
     assert len(started) == 1, started
     assert len(refused) == 1
     assert all(_gone(int(pid), 5) for pid in started)
+
+
+def test_a_stopped_command_takes_what_it_started_with_it(agent_shell, tmp_path, monkeypatch):
+    """A command's runs start process groups of their own (a smoke's spine); when the
+    command is stopped, they stop too and write no more into its folder (#952 follow-up:
+    a stopped check's spine wrote on for 25 s). Mutation: ending only the command's own
+    process fails this."""
+    import signal
+
+    pids = tmp_path / "pids"
+    monkeypatch.setattr(agent_commands, "ORPHAN_AFTER_S", 1.0)
+    _fake_refactory(monkeypatch, "import os, subprocess, sys, time\n"
+                                 "kid = subprocess.Popen([sys.executable, '-c', 'import time; "
+                                 "time.sleep(600)'], start_new_session=True)\n"
+                                 f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{kid.pid}}')\n"
+                                 "time.sleep(600)")
+    folder = agent_commands.requests_dir(agent_shell)
+    folder.mkdir()
+    with agent_commands.serve(agent_shell):
+        (folder / "x.alive").touch()
+        (folder / "x.request").write_text(json.dumps(
+            {"argv": ["self-check"], "cwd": str(tmp_path), "heartbeat": True}))
+        for _ in range(200):
+            if pids.exists() and len(pids.read_text().split()) == 2:
+                break
+            time.sleep(0.05)
+        command, kid = (int(pid) for pid in pids.read_text().split())
+        stopped = _gone(command, 20) and _gone(kid, 10)
+        if not stopped:
+            for pid in (command, kid):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+    assert stopped, "the command's own process group outlived it"

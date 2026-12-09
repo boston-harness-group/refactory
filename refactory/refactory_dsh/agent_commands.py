@@ -176,10 +176,39 @@ def _claim(request: Path) -> Path | None:
     return claimed
 
 
+def _tree(pid: int) -> list[int]:
+    """``pid`` and every process under it, read from /proc (empty where there is none)."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            # The fields after the command name, which can itself hold spaces or ")".
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            children.setdefault(int(fields[1]), []).append(int(entry.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    found, queue = [], [pid]
+    while queue:
+        current = queue.pop()
+        found.append(current)
+        queue.extend(children.get(current, ()))
+    return found
+
+
 def _end(proc: subprocess.Popen[str]) -> None:
+    """Stop ``proc`` and everything it started. Its runs start their own process groups
+    (a smoke's spine and workers), which stopping ``proc`` alone leaves running, still
+    writing (#952 follow-up), so every group in its tree is ended (`activity.end_groups`)."""
+    from refactory_dsh import activity
+
     if proc.poll() is not None:
         return
-    proc.terminate()
+    groups: list[int] = []
+    for pid in _tree(proc.pid):
+        with contextlib.suppress(OSError):
+            group = os.getpgid(pid)
+            if group not in groups:
+                groups.append(group)
+    activity.end_groups(groups or [proc.pid])
     try:
         proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
@@ -307,7 +336,7 @@ def _answer(folder: Path, claimed: Path, running: dict[str, subprocess.Popen[str
                         # The session ended while this one was starting (`serve`'s
                         # teardown sets `stop` before it collects what is running).
                         _end(proc)
-                    timer = threading.Timer(COMMAND_TIMEOUT_S, proc.terminate)
+                    timer = threading.Timer(COMMAND_TIMEOUT_S, _end, args=(proc,))
                     timer.daemon = True
                     timer.start()
                     if body.get("heartbeat"):
