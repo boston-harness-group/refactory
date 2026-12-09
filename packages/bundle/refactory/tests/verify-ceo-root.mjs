@@ -111,6 +111,8 @@ const GRAPH_DENIED = DENIED
  * applies to every child of the CEO, spawned or forked, on both shipped profiles.
  */
 const ALLOWED = codeDefaultList('DEFAULT_SUBAGENT_ALLOW')
+/** Allowed tools a catalog lists only when their provider has a credential. */
+const CREDENTIALED = ['web_search']
 
 /** The bundle list a profile's manifest declares, or [] when it is absent. */
 function bundlesOf(home, name) {
@@ -635,7 +637,10 @@ function checkSubagents(profile, records, ownScope, output = '') {
       child.tools.join(', '))
     check(['read', 'write', 'edit'].every(name => tools.has(name)),
       `${profile}: the ${tool} child keeps read, write and edit`, child.tools.join(', '))
-    const missing = ALLOWED.filter(name => !tools.has(name))
+    // Since dsh 0.2.2 `web_search` is in a catalog only when a search credential
+    // exists (the DeepSeek search provider reports itself not ready without one), and
+    // this run has none; it is still checked as never extra.
+    const missing = ALLOWED.filter(name => !tools.has(name) && !CREDENTIALED.includes(name))
     const extra = child.tools.filter(name => !ALLOWED.includes(name) && !ownScope.includes(name))
     check(missing.length === 0 && extra.length === 0, `${profile}: the ${tool} child gets exactly the allow-list`,
       `missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'}`)
