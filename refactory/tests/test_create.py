@@ -4200,15 +4200,18 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
                              "sympy_pack/exact" if edit else "")
     from refactory_dsh.build_loop import BUILDER_CHECKLIST
     from refactory_dsh.create import BUILT_TOOL_RULES
+    from refactory_dsh.package_contract import DRAFT_TASK
 
     # The design prompt carries design's layout contract, which the build loop's steps read
-    # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
-    # rules for an honest built tool (C33), about 1.7k of its size.
+    # (`design_contract.prompt_contract`), about 1.2k of its size, and create's the contract
+    # draft task (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded.
+    # The builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000,
-              "synthesize_strategy": 12000, "design": 4500,
+              "synthesize_strategy": 12000, "design": 4000,
               "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
-        assert len(prompt) < bounds[node], (node, len(prompt))
+        size = len(prompt) - (len(DRAFT_TASK) if node == "design" and DRAFT_TASK in prompt else 0)
+        assert size < bounds[node], (node, size)
         assert "def check_identity" not in prompt, node
     if edit:
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
