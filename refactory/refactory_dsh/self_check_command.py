@@ -211,8 +211,11 @@ def _run_sample(context: dict[str, Any]) -> int:
         return 2
 
     started = time.monotonic()
-    print(f"{COMMAND}: running the full package check "
-          f"(timeout {timeout_s}s)...", flush=True)
+    # The whole command's bound, not one run's: a builder sized its tool timeout on
+    # "timeout 300s" (one run's limit) and was killed mid-check (wave 19).
+    print(f"{COMMAND}: running the full package check. It runs the mode several times and "
+          f"usually takes 5-10 minutes, at most about {_whole_check_bound_s(timeout_s) // 60} "
+          "minutes; do not give this command a shorter timeout...", flush=True)
 
     _tmp = tempfile.mkdtemp(prefix="refactory-self-check-")
     try:
@@ -274,6 +277,13 @@ def _run_sample(context: dict[str, Any]) -> int:
 # chasing a missing profile read the credential store into their transcripts). The shell
 # asks the run's process, which already holds the model route, to run
 # `refactory self-check <context> --full-check-here` (`agent_commands`).
+
+
+def _whole_check_bound_s(timeout_s: int) -> int:
+    """How long the whole full check can take: the one-sample prepass, the smoke with the
+    stages beside it, the platform's cases that wait for the smoke (`package_check.check`),
+    each run up to ``timeout_s``, plus setup and judging."""
+    return 3 * int(timeout_s) + 300
 
 
 def _request_full_check(ws_root: Path) -> int:

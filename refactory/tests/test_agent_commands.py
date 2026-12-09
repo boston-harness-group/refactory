@@ -141,3 +141,119 @@ def test_a_command_that_cannot_start_still_answers_the_shell(agent_shell, monkey
         code = agent_commands.delegate(["self-check", "ctx.json"])
     assert code == 2
     assert "could not run the command: RuntimeError" in capsys.readouterr().out
+
+
+_SLOW_OR_FAST = ("import os, sys, time\n"
+                 "if 'slow' in sys.argv:\n"
+                 "    open(os.environ['PID_FILE'], 'w').write(str(os.getpid())); time.sleep(600)\n"
+                 "print('served', sys.argv[1:]); sys.exit(3)")
+
+
+def _wait_for_pid(pid_file: Path) -> int:
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text():
+            return int(pid_file.read_text())
+        time.sleep(0.05)
+    pytest.fail("the slow command never started")
+
+
+def _gone(pid: int, within_s: float) -> bool:
+    deadline = time.monotonic() + within_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def test_a_long_command_does_not_hold_back_the_next(agent_shell, tmp_path, monkeypatch, capsys):
+    """A command still running never keeps the shell's next one from being picked up
+    (wave 19: an orphaned full check held the service, and the builder's next two checks
+    got "not available to this shell"). Mutation: answering requests one at a time on
+    the service's own thread fails this (the second gets None)."""
+    pid_file = tmp_path / "pid"
+    monkeypatch.setenv("PID_FILE", str(pid_file))
+    _fake_refactory(monkeypatch, _SLOW_OR_FAST)
+    folder = agent_commands.requests_dir(agent_shell)
+    folder.mkdir()
+    with agent_commands.serve(agent_shell):
+        (folder / "slow.request").write_text(json.dumps(
+            {"argv": ["self-check", "slow"], "cwd": str(tmp_path)}))
+        slow = _wait_for_pid(pid_file)
+        code = agent_commands.delegate(["self-check", "fast"])
+    assert code == 3
+    assert "served ['self-check', 'fast']" in capsys.readouterr().out
+    assert _gone(slow, 5), "the session's end stops the long command too"
+
+
+def test_a_command_whose_shell_is_gone_is_stopped(agent_shell, tmp_path, monkeypatch):
+    """The agent's tool call times out and its shell is killed mid-command: the run's
+    process stops the command (it holds the run's environment, and nobody is waiting for
+    it) while the session goes on, and leaves nothing behind. Mutation: no heartbeat
+    watch (`_watch`) fails this."""
+    import signal
+    import subprocess
+
+    pid_file = tmp_path / "pid"
+    monkeypatch.setenv("PID_FILE", str(pid_file))
+    monkeypatch.setattr(agent_commands, "ORPHAN_AFTER_S", 2.0)
+    _fake_refactory(monkeypatch, _SLOW_OR_FAST)
+    shell = subprocess.Popen(
+        [sys.executable, "-c", "from refactory_dsh import agent_commands; "
+                               "agent_commands.delegate(['self-check', 'slow'])"],
+        cwd=str(tmp_path / "work"),
+        # This checkout's `agent_commands`, as the test's service is.
+        env={**os.environ, "DSH_HOME": str(agent_shell),
+             "PYTHONPATH": str(Path(agent_commands.__file__).parents[1])},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    folder = agent_commands.requests_dir(agent_shell)
+    try:
+        with agent_commands.serve(agent_shell):
+            slow = _wait_for_pid(pid_file)
+            shell.send_signal(signal.SIGKILL)
+            shell.wait(timeout=10)
+            stopped = _gone(slow, 20)
+            if not stopped:
+                os.kill(slow, signal.SIGKILL)
+            assert stopped, "the command outlived the shell that asked for it"
+            for _ in range(50):
+                if not list(folder.iterdir()):
+                    break
+                time.sleep(0.1)
+            assert not list(folder.iterdir()), sorted(p.name for p in folder.iterdir())
+    finally:
+        if shell.poll() is None:
+            shell.kill()
+
+
+def test_the_waiting_shell_says_the_command_is_still_running(agent_shell, monkeypatch, capsys):
+    """A long, quiet command keeps its shell printing, so the quiet-command guard (which
+    stops a command silent for its window) does not stop a full check that is working.
+    Mutation: no progress line fails this."""
+    monkeypatch.setattr(agent_commands, "PROGRESS_S", 0.5)
+    _fake_refactory(monkeypatch, "import time; time.sleep(2)")
+    with agent_commands.serve(agent_shell):
+        code = agent_commands.delegate(["self-check", "ctx.json"])
+    assert code == 0
+    assert "`refactory self-check` is still running in the build's own process" in (
+        capsys.readouterr().out)
+
+
+def test_a_shell_may_run_only_so_many_commands_at_once(agent_shell, tmp_path, monkeypatch, capsys):
+    """Past `MAX_RUNNING` commands still running, the next is refused, not started."""
+    pid_file = tmp_path / "pid"
+    monkeypatch.setenv("PID_FILE", str(pid_file))
+    monkeypatch.setattr(agent_commands, "MAX_RUNNING", 1)
+    _fake_refactory(monkeypatch, _SLOW_OR_FAST)
+    folder = agent_commands.requests_dir(agent_shell)
+    folder.mkdir()
+    with agent_commands.serve(agent_shell):
+        (folder / "slow.request").write_text(json.dumps(
+            {"argv": ["self-check", "slow"], "cwd": str(tmp_path)}))
+        slow = _wait_for_pid(pid_file)
+        code = agent_commands.delegate(["self-check", "fast"])
+    assert code == 2
+    assert "still running; wait for one to finish" in capsys.readouterr().out
+    assert _gone(slow, 5)
