@@ -666,9 +666,12 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
 #     outcomes.record_claim(ctx.workdir, outcomes.AFTER,
 #                           outcomes.claim_from_tests(run_tests(..., cwd=result)))
 #
+# When the reproduction is the agent's own (no reproducer or fix patch is given), record
+# BEFORE on its first version and act on the return the same way.
+#
 # The package check refuses a claim-driven mode whose smoke keeps no before-run, and runs
 # it once more with the claim already satisfied (`PROBE_ENV`), which must end
-# "not reproducible", change nothing and call no model.
+# "not reproducible" and change nothing, calling no model when the reproduction was given.
 
 #: The folder, in a run's directory, that keeps the evidence.
 RESULT_DIR = "result"
@@ -780,12 +783,13 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
     """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
     the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
     platform's "already satisfied" run (`PROBE_ENV`), the before-check is recorded, and
-    returned, as not holding. Only this module writes these files: under the package
+    returned, as not holding: act on the return, never on what the check found. Only this module writes these files: under the package
     check they are signed (`KEY_ENV`), so one written by hand is told apart."""
     import json
 
     if stage not in (BEFORE, AFTER):
         raise ValueError(f"a claim check is {BEFORE!r} or {AFTER!r}, not {stage!r}")
+    found = run.holds
     if stage == BEFORE and os.environ.get(PROBE_ENV) == PROBE_SATISFIED:
         run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
                        "satisfied on this input", output=run.output,
@@ -794,8 +798,11 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
         _snapshot_worktree_cwd(Path(workdir), run.invocation)
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
+    # Under the probe, what the tool's own check found too (`claim_check`: a check that
+    # said "holds" having run nothing is a placebo).
     payload = {"stage": stage, **run.to_json(),
-               **({"probe": PROBE_SATISFIED} if os.environ.get(PROBE_ENV) else {})}
+               **({"probe": PROBE_SATISFIED, "found": found}
+                  if os.environ.get(PROBE_ENV) else {})}
     (folder / f"claim-{stage}.json").write_text(json.dumps(_signed(payload), indent=2) + "\n")
     if stage == AFTER:
         before = read_claim(workdir, BEFORE)

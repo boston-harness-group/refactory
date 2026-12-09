@@ -246,6 +246,20 @@ The `branch_in_target` knob, off by default, makes the run's branch in the repos
 instead; declare it with `**repo_change.knobs()`, never turn it on by default. A built mode never runs `git init`, `chmod` or `git commit`
 in a target or input folder itself, nor makes one writable.
 
+A mode acting on a claim (a bug report, a defect: brief.json's `claim`) keeps its checks
+of the claim with `refactory_dsh.outcomes` and acts on what `record_claim` returns:
+
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,
+                                   outcomes.claim_from_tests(run_tests([...], cwd=copy)))
+    if not before.holds:
+        return outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
+
+A reproducer or fix patch given as input is checked this way before any agent; a test or
+script the agent writes is recorded on its first version. The package check runs the mode
+once with `record_claim` forced to return holds=False: it must end not reproducible, write
+nothing and, when the reproduction was given, call no model. A before-check that says the
+claim holds without running anything is a placebo and is refused.
+
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
 and `PACKAGE.ops`; the package name itself remains the bare name, e.g. `my_pkg`.
@@ -766,7 +780,7 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
- "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
+ "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null; then a node records it (`outcomes.record_claim`) and a branch ends `not_reproducible`>",
  "needs": {"libraries": "<and why, or 'none'>", "programs": "<external programs, or 'none'>", "services": "<and keys, or 'none'>"},
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
@@ -1669,6 +1683,16 @@ def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
                         f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
                         "no `id`")
     edges = _list_field(payload, "edges", problems)
+    claim = payload.get("claim")
+    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), list) else []
+    if isinstance(claim, str) and claim.strip() in {str(name) for name in inputs}:
+        said = json.dumps(nodes).lower()
+        if "not_reproducible" not in said and "not reproducible" not in said:
+            problems.append(
+                f"the strategy acts on the claim in `{claim.strip()}` but no node has the "
+                "honest branch: name the node that calls `outcomes.record_claim(..., BEFORE, "
+                "...)` and the branch that returns `outcomes.not_reproducible` when it does "
+                "not hold (the package check runs that branch)")
     try:
         graph = Graph.from_state({
             "start": str(payload.get("start") or ""),

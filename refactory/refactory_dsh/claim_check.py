@@ -12,9 +12,13 @@ that carries it as the strategy's ``claim``, which the strategy review adopts in
   with the platform telling the before-check the claim no longer holds
   (`outcomes.PROBE_ENV`). It must end with the honest result, "not reproducible"
   (`outcomes.not_reproducible`), keep no after-run and change nothing; when its
-  reproduction is a test or a script, it must also call no model, so it runs before any
-  paid agent call (`run_satisfied`). Only agent nodes' calls are counted: a call an op
-  makes to a model API itself is not seen.
+  reproduction was GIVEN (`given_reproduction`: a reproducer or fix patch among the
+  inputs, or a before-run of a file that was in them), it must also call no model, so
+  it runs before any paid agent call (`run_satisfied`). A test or script only the
+  mode's agent wrote cannot run before that agent, so its calls are allowed; the
+  honest result is still required. A before-check that said "holds" without running
+  anything (a placebo) is a finding. Only agent nodes' calls are counted: a call an
+  op makes to a model API itself is not seen.
 - **The checks are the tool's own.** Under the package check, `outcomes` signs the claim
   files (`outcomes.KEY_ENV`): one written by hand is refused. A deterministic before-run
   (and after-run, while its folder is there) is run again and must agree; one that
@@ -231,6 +235,14 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
             reason = (f"the mode's before-run on the brief's sample does not show the claim "
                       f"in `{knob}` holding ({why}); the sample's claim must reproduce before "
                       f"a change is evidence of anything")
+        elif all(ran_nothing(run) for run in holding) and any(
+                run is not None and run.deterministic
+                for run in (outcomes.read_claim(path.parent.parent, outcomes.AFTER)
+                            for path in afters)):
+            reason = (f"the mode's before-run says the claim in `{knob}` holds having run "
+                      "nothing (no test, no script, no output), while its after-run is a "
+                      "test or a script: a placebo. Record BEFORE with that same check on "
+                      "the original")
         else:
             reason, advice = _confirm(ctx, holding[0], afters, knob,
                                         smoke_workdir=workdir)
@@ -242,6 +254,158 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
     from refactory_dsh import hygiene
     hygiene.advise(ctx, advice)
     return advice
+
+
+def ran_nothing(run: outcomes.ClaimRun) -> bool:
+    """A check of the claim that names nothing it ran and keeps nothing it saw: not a
+    test or a script (no invocation), and no output."""
+    return not run.deterministic and not run.invocation and not run.output.strip()
+
+
+#: The files a reproduction is run from, or is: a script, a test, a fix patch.
+REPRO_SUFFIXES = (".py", ".sh", ".bash", ".patch", ".diff")
+#: Folder or file name parts that mark a file inside an input as a reproduction.
+_REPRO_WORDS = ("test", "repro", "check")
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _is_repro_file(path: Path) -> bool:
+    """A file a reproduction runs from: a script, a test or a patch by its suffix, or a
+    script by its ``#!`` line."""
+    try:
+        if not path.is_file():
+            return False
+        if path.suffix in REPRO_SUFFIXES:
+            return True
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _looks_like_repro(rel: str) -> bool:
+    """A path inside an input named like a reproduction (``tests/``, ``repro/``,
+    ``check_x.py``), or a shell script or patch."""
+    parts = Path(rel).parts
+    return Path(rel).suffix in (".sh", ".bash", ".patch", ".diff") or any(
+        word in part.lower() for part in parts for word in _REPRO_WORDS)
+
+
+def _named_files(invocation: dict[str, Any]) -> list[str]:
+    """The files a kept check ran, as its invocation names them: a script's command and
+    kept files, a test run's paths and node ids. Folders and options are left out."""
+    import shlex
+
+    kind = invocation.get("kind")
+    names: list[str] = []
+    if kind == "script":
+        cmd = invocation.get("cmd") or ""
+        try:
+            parts = shlex.split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
+        except ValueError:
+            parts = []
+        names += [part.split("=", 1)[-1] for part in parts
+                  if Path(part.split("=", 1)[-1]).suffix in REPRO_SUFFIXES]
+        names += [str(rel) for rel in (invocation.get("files") or {})]
+    elif kind == "tests":
+        for arg in [*(invocation.get("args") or ()), *(invocation.get("judge") or ())]:
+            path = str(arg).split("::", 1)[0]
+            if not path.startswith("-") and path.endswith(".py"):
+                names.append(path)
+    return list(dict.fromkeys(names))
+
+
+def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, Any],
+                       copies: Path, snapshot: dict[str, str], project: Path,
+                       run_dir: Path) -> tuple[list[str], list[str]]:
+    """Whether the claim's reproduction was GIVEN to the mode, or only its agent wrote it:
+    ``(given, own)``, each a list of what shows it.
+
+    Read only from what the platform holds, never from what the mode declares:
+    ``values`` are the knob values the platform ran the mode with (the brief's samples,
+    the person's ``--sample`` values, the mode's defaults), ``copies`` and ``snapshot``
+    the run's copies of the input as they were before the mode ran
+    (`input_guard.snapshot_copies`), and ``invocations`` the before-runs `outcomes`
+    kept. GIVEN, any of:
+
+    - a knob value names a script, test or patch file (`REPRO_SUFFIXES`, or ``#!``):
+      outside the run, or inside one of the input copies under a reproduction's name
+      (`_looks_like_repro`), whichever knob carries it, declared or not;
+    - a before-run ran a file that was in an input copy (by its path there) or has the
+      text of one, or a file outside this run.
+
+    ``own``: the files the before-runs ran that are none of these. A before-run that
+    names no file, or a reproduction among the inputs, leaves ``own`` empty: only a
+    before-run of files no input holds shows the agent wrote it."""
+    run_dir = Path(run_dir).resolve()
+    copies = Path(copies)
+    given: list[str] = []
+    hashes = {entry.split("@", 1)[0].split(":", 1)[0] for entry in snapshot.values()}
+    inside = [rel for rel in snapshot if not rel.endswith(".git")]
+
+    def in_run(path: Path) -> bool:
+        try:
+            return path.resolve().is_relative_to(run_dir)
+        except (OSError, ValueError):
+            return True
+
+    for knob, value in sorted(values.items()):
+        text = str(value or "").strip() if isinstance(value, str) else ""
+        if not text or "\n" in text or len(text) > 4096:
+            continue
+        candidate = Path(text).expanduser()
+        found = candidate if candidate.is_absolute() else Path(project) / candidate
+        try:
+            if found.is_absolute() and _is_repro_file(found) and (
+                    not in_run(found) or found.resolve().is_relative_to(copies.resolve())):
+                given.append(f"the input `{knob}` is a reproduction file ({found.name})")
+                hashes.add(_sha(found.read_bytes()))
+                continue
+        except (OSError, ValueError):
+            pass
+        if not candidate.is_absolute():
+            rel = candidate.as_posix()
+            hit = next((key for key in inside if key.endswith("/" + rel)), "")
+            if hit and _looks_like_repro(rel) and _is_repro_file(copies / hit):
+                given.append(f"the knob `{knob}` names {rel}, a file in the input")
+
+    own: list[str] = []
+    for invocation in invocations:
+        cwd = Path(str(invocation.get("cwd") or ""))
+        texts = {str(rel): str(text) for rel, text in (invocation.get("files") or {}).items()
+                 if isinstance(text, str)}
+        for name in _named_files(invocation):
+            path = Path(name)
+            full = path if path.is_absolute() else cwd / path
+            content = texts.get(name)
+            if content is None:
+                try:
+                    content = full.read_text(encoding="utf-8") if full.is_file() else None
+                except (OSError, UnicodeDecodeError):
+                    content = None
+            try:
+                in_copy = full.resolve().is_relative_to(copies.resolve())
+            except (OSError, ValueError):
+                in_copy = False
+            rel = path.as_posix()
+            if in_copy or (path.is_absolute() and not in_run(path) and path.exists()):
+                given.append(f"the before-run ran {name}, which is an input's")
+                continue
+            if not path.is_absolute() and any(key.endswith("/" + rel) for key in inside):
+                given.append(f"the before-run ran {rel}, which is in the input")
+                continue
+            if content is not None and _sha(content.encode("utf-8")) in hashes:
+                given.append(f"the before-run ran {name}, a copy of a file in the input")
+                continue
+            own.append(name)
+    if given:
+        return list(dict.fromkeys(given)), []
+    return [], list(dict.fromkeys(own))
 
 
 def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
@@ -283,14 +447,111 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     return "", advice
 
 
+def _smoke_runs_code(ctx: Any) -> bool:
+    """Whether the smoke on the brief's sample kept a claim check that is a test or a
+    script: the mode's reproduction is code."""
+    smoke = ctx.read_json("smoke.json", {}) or {}
+    if not smoke.get("workdir"):
+        return False
+    workdir = Path(str(smoke["workdir"]))
+    for stage in (outcomes.BEFORE, outcomes.AFTER):
+        for path in _kept(workdir, f"claim-{stage}.json"):
+            run = outcomes.read_claim(path.parent.parent, stage)
+            if run is not None and run.deterministic:
+                return True
+    return False
+
+
+def _placebos(befores: list[Path]) -> list[str]:
+    """The probe's before-runs whose check said the claim holds having run nothing
+    (`ran_nothing`): what the tool's own check found is kept as ``found``."""
+    import json
+
+    found = []
+    for path in befores:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        run = outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
+        if isinstance(data, dict) and data.get("found") is True and run and ran_nothing(run):
+            found.append(path.name)
+    return found
+
+
+def _node_at(workdir: Path, path: Path) -> str:
+    """The node that was running when ``path`` was written, from the run's ``graph_state``
+    events (both runtimes write them), or ''."""
+    import json
+    from datetime import datetime
+
+    try:
+        written = path.stat().st_mtime
+        lines = (workdir / ".refactory" / "events.jsonl").read_text().splitlines()
+    except OSError:
+        return ""
+    node = ""
+    for line in lines:
+        try:
+            event = json.loads(line)
+            if event.get("kind") != "graph_state" or event.get("status") != "executing":
+                continue
+            at = datetime.fromisoformat(str(event["at"]).replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if at > written:
+            break
+        running = [entry.get("id") if isinstance(entry, dict) else entry
+                   for entry in event.get("running_nodes") or ()]
+        node = ", ".join(str(entry) for entry in running if entry) or node
+    return node
+
+
+def _completed(workdir: Path) -> list[str]:
+    import json
+
+    try:
+        status = json.loads((workdir / ".refactory" / "spine-status.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [str(node) for node in (status.get("completed") or ()) if node] \
+        if isinstance(status, dict) else []
+
+
+def _ignored_probe(workdir: Path, befores: list[Path]) -> str:
+    """Plain words for a mode that went on past the probe's before-check: what the
+    platform did, where the mode went on, and what to write instead."""
+    fix = ("act on the return: `before = outcomes.record_claim(...); if not before.holds: "
+           "return outcomes.not_reproducible(ctx.workdir, before)`")
+    nodes = _completed(workdir)
+    order = f"; its nodes ran in this order: {', '.join(nodes)}" if nodes else ""
+    folder = f" (the probe's run folder: {workdir.resolve()})"
+    if not befores:
+        return (f"it kept no before-check in the probe run, so it never saw the platform's "
+                f"forced result: record one with `outcomes.record_claim(..., outcomes.BEFORE, "
+                f"...)` and {fix}{order}{folder}")
+    node = _node_at(workdir, befores[0])
+    where = f" in node `{node}`" if node else ""
+    return (f"the platform forced `outcomes.record_claim(..., outcomes.BEFORE, ...)` to "
+            f"return holds=False (`{outcomes.PROBE_ENV}`), and the mode went on{where} as if "
+            f"the claim held: {fix}. This is the package check's claim probe, not the run on "
+            f"its own result{order}{folder}")
+
+
 def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                   identifier: str, check_input: bool = True,
-                  agent_nodes: list[str] | None = None) -> dict[str, Any]:
+                  agent_nodes: list[str] | None = None,
+                  described: dict[str, Any] | None = None,
+                  smoke_done: Any = None) -> dict[str, Any]:
     """The platform's "claim already satisfied" case: the mode once more on the brief's
     samples, copied, with the before-check told the claim no longer holds
-    (`outcomes.PROBE_ENV`). It must report not reproducible, keep no after-run, write
-    nothing into its copies and call no model. Writes `RECEIPT`; raises `Finding`, or
-    `input_guard.InputChanged` for a write into the person's input."""
+    (`outcomes.PROBE_ENV`). It must report not reproducible, keep no after-run and write
+    nothing into its copies; with its reproduction GIVEN (`given_reproduction`; the
+    mode's defaults, ``described``, count as given too), or a test or script that names
+    no file the agent wrote, it must call no model. A before-check that said "holds"
+    having run nothing, in a mode whose reproduction is code, is a placebo (`_placebos`;
+    the smoke beside it, ``smoke_done``, is waited for to tell). Writes `RECEIPT`; raises `Finding`, or `input_guard.InputChanged` for a write into the
+    person's input."""
     from refactory_dsh import create_ops, input_guard, registry, sandbox
     from refactory_dsh.paths import project_for_nodes
 
@@ -340,8 +601,14 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     verdicts = [_verdict(path) for path in verdict_files]
     afters = _kept(workdir, f"claim-{outcomes.AFTER}.json")
     befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
-    deterministic = any(run is not None and run.deterministic for run in (
-        outcomes.read_claim(path.parent.parent, outcomes.BEFORE) for path in befores))
+    runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
+                            for path in befores) if run is not None]
+    deterministic = any(run.deterministic for run in runs)
+    values = {**dict((described or {}).get("values") or {}), **samples}
+    given, own = given_reproduction(
+        [run.invocation for run in runs if run.deterministic and run.invocation],
+        values=values, copies=copies, snapshot=before, project=view or person,
+        run_dir=workdir)
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)
@@ -353,21 +620,40 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
                            str(result.payload.get("error") or "")))
     if outcomes.NOT_REPRODUCIBLE not in verdicts:
         problems.append(f"it did not report {outcomes.NOT_REPRODUCIBLE!r} "
-                        f"(`outcomes.not_reproducible`); it reported {verdicts or 'no verdict'}")
+                        f"(`outcomes.not_reproducible`); it reported {verdicts or 'no verdict'}"
+                        + ("; " + _ignored_probe(workdir, befores) if not afters else ""))
     if afters:
         problems.append("it went on to change the input and kept an after-run")
     if written:
         problems.append("it wrote into its copy of the input: " + "; ".join(written[:3]))
-    # A deterministic reproduction (a test or a script) runs, and stops the tool, before any
-    # agent; a claim only a model can judge (a feature request) may cost a call.
-    if calls and deterministic:
-        problems.append(f"it made {calls} model call(s); its reproduction is a test or a "
-                        "script, so it must run, and stop the tool, before any agent")
+    # A reproduction the mode was GIVEN (a reproducer, a fix patch, a file of the input)
+    # runs, and stops the tool, before any agent; so does a test or script that names no
+    # file of the agent's. One only the agent wrote cannot run before it, and a claim only
+    # a model can judge (a feature request) may cost a call.
+    if calls and (given or (deterministic and not own)):
+        why = ("; ".join(given) if given else
+               "its reproduction is a test or a script that names no file its agent wrote")
+        problems.append(f"it made {calls} model call(s) before stopping, but its reproduction "
+                        f"was given ({why}), so it must run, and stop the tool, before any "
+                        "agent")
+    placebos = _placebos(befores)
+    if placebos and smoke_done is not None:
+        # The smoke runs beside this run (`package_check._run_stages`): its kept checks
+        # say whether the mode's reproduction is code, so wait for it.
+        cancel = sandbox.CANCEL.get(None)
+        while not smoke_done.wait(1.0):
+            if cancel is not None and cancel.is_set():
+                break
+    if placebos and _smoke_runs_code(ctx):
+        problems.append("its before-check said the claim holds having run nothing (no test, "
+                        "no script, no output): a placebo. Check the claim with the "
+                        "reproduction itself, or record BEFORE on the agent's first version")
     reason = ("given a claim that already holds no longer (the platform's case: the "
               "before-check finds it satisfied), the mode must stop with the honest result "
               "and change nothing, but " + "; ".join(problems)) if problems else ""
     receipt = {"mode": identifier, "claim": knob, "workdir": str(workdir.resolve()),
                "verdicts": verdicts, "model_calls": calls, "written": written,
+               "reproduction": {"given": given, "agent_written": own},
                "status": "finding" if problems else "pass",
                **({"reason": reason} if reason else {})}
     ctx.write_json(RECEIPT, receipt)
