@@ -2597,6 +2597,44 @@ class TestAutoExposeKnobs:
             chain.compile(component_modes={"clean": _RealCleanMode()})
 
 
+    def test_chain_declared_overrides_auto_expose(self):
+        """A chain that declares the namespaced name takes precedence over
+        the auto-exposed component default."""
+        class _OverrideChainMode(nn.Mode):
+            name = "override_chain"
+            @classmethod
+            def declare(cls):
+                return {"clean__clean_instruction": nn.Knob("OVERRIDE", "str")}
+            def build(self):
+                chain = Chain(self)
+                chain.add(Component("clean", "pkg/real_clean"))
+                return chain.compile(component_modes={
+                    "clean": _RealCleanMode(),
+                })
+        mode = _OverrideChainMode()
+        vals = mode.values()
+        assert vals["clean__clean_instruction"] == "OVERRIDE"
+
+    def test_spine_worker_preserves_renames_after_refill(self):
+        """worker_node.py re-creates RunContext when feedback_keys refill;
+        both fact_renames and knob_renames must survive the re-creation."""
+        from refactory_dsh.nn.executor import RunContext, render
+        ctx = RunContext("/tmp/dummy", knobs={"clean__inst": "hello"})
+        ctx.fact_renames = {"accuracy": "clean__accuracy"}
+        ctx.knob_renames = {"inst": "clean__inst"}
+        _saved_fr = ctx.fact_renames
+        _saved_kr = ctx.knob_renames
+        ctx2 = RunContext("/tmp/dummy", knobs=ctx.knobs,
+                          facts={**ctx.facts, "refilled": True})
+        ctx2.fact_renames = _saved_fr
+        ctx2.knob_renames = _saved_kr
+        assert ctx2.knob_renames == {"inst": "clean__inst"}
+        assert ctx2.fact_renames == {"accuracy": "clean__accuracy"}
+        assert ctx2.knob("inst") == "hello"
+        rendered = render("{{inst}}", ctx2)
+        assert rendered == "hello"
+
+
 class TestAutoExposeKnobReverts:
 
     def test_revert_auto_expose(self):
@@ -2610,6 +2648,19 @@ class TestAutoExposeKnobReverts:
         knob = params["clean__clean_instruction"]
         assert knob.default == "fix it", \
             "without auto-expose, the default would be lost"
+
+    def test_revert_spine_worker_refill(self):
+        """Without carrying renames across RunContext re-creation,
+        bare knob names are unresolvable after a feedback refill."""
+        from refactory_dsh.nn.executor import RunContext, render
+        ctx = RunContext("/tmp/dummy", knobs={"clean__inst": "hello"})
+        ctx.knob_renames = {"inst": "clean__inst"}
+        ctx_bare = RunContext("/tmp/dummy", knobs=ctx.knobs,
+                              facts={**ctx.facts, "refilled": True})
+        assert ctx_bare.knob("inst") is None, \
+            "without carrying renames, the bare knob resolves to None"
+        assert render("{{inst}}", ctx_bare) == "{{inst}}", \
+            "without carrying renames, the template stays unresolved"
 
     def test_revert_knob_renames(self):
         """Without knob renames, a component's template {{clean_instruction}}

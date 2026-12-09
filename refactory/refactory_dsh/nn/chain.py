@@ -466,8 +466,6 @@ def _auto_expose_component_knobs(
     chain's ``declare()`` already has that name or the component's explicit
     ``knobs`` mapping overrides it.
     """
-    from .knob import Knob
-
     chain_declared = set(owner._knobs)
     for comp in components:
         mode = compiled_modes[comp.name]

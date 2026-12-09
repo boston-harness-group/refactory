@@ -133,7 +133,11 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         feedback_keys=spec.get("feedback_keys"),
     )
     if refilled_keys:
+        _saved_fr = context.fact_renames
+        _saved_kr = context.knob_renames
         context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
+        context.fact_renames = _saved_fr
+        context.knob_renames = _saved_kr
     # The node's own role, as the walker's session records it; a spec from before the
     # role was written keeps the generic one.
     client = DshModelClient(**spec['model_context']).for_node(node, role=spec.get('role', 'worker'))
