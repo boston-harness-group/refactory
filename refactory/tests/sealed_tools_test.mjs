@@ -96,7 +96,7 @@ if (mode === 'provider') {
   const handle = await harness.create('sealed-tools-test', { provider: 'scripted', model: 'scripted-model' },
     { cwd: request.cwd })
   try {
-    handle.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }] }))
+    handle.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }))
     await handle.whenIdle()
     console.log(JSON.stringify({ sandbox: sandbox.config, offered, requests,
       hostile_executions: counts.hostile, bash_executions: counts.bash }))

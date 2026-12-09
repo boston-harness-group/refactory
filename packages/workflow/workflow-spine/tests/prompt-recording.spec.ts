@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
 import type { Config } from '../src/index.ts'
@@ -73,7 +74,7 @@ function configuredConfig(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -97,14 +98,12 @@ async function executeTool(
   agent?: Agent,
 ): Promise<{ isError: boolean; content: Array<{ type: string; text: string }> }> {
   const controller = new AbortController()
-  const result = await ctx.tools.execute({
-    callId: `call-${Date.now()}-${Math.random()}` as never,
-    name: toolName,
-    arguments: args,
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: `call-${Date.now()}-${Math.random()}` as never, name: toolName, arguments: JSON.stringify(args) }],
     signal: controller.signal,
     ...(agent !== undefined ? { agent } : {}),
   })
-  return result as { isError: boolean; content: Array<{ type: string; text: string }> }
+  return batch.results[0]!.result as unknown as { isError: boolean; content: Array<{ type: string; text: string }> }
 }
 
 /** An executable stub for the agent command bridge. */
@@ -157,6 +156,7 @@ describe('CEO-dispatched prompt recording and validation (#347, C2)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: REVIEWER_GRAPH, workdir, agentCommand: stub,
@@ -178,6 +178,7 @@ describe('CEO-dispatched prompt recording and validation (#347, C2)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: REVIEWER_GRAPH, workdir, agentCommand: stub,
@@ -202,6 +203,7 @@ describe('CEO-dispatched prompt recording and validation (#347, C2)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: PLAIN_GRAPH, workdir, agentCommand: stub,
@@ -242,6 +244,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: PLAIN_GRAPH, workdir, agentCommand: script,
@@ -265,6 +268,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: REVIEWER_GRAPH, workdir, agentCommand: stub,
@@ -304,6 +308,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: REVIEWER_GRAPH, workdir, agentCommand: stub,
@@ -335,6 +340,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
 
     /** Graph with parallel reviewer branches. */
@@ -395,6 +401,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
 
     /** Graph with parallel reviewer branches. */
@@ -460,6 +467,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     // Register a stub send_message tool
     root.tools.register(defineTool({
@@ -530,6 +538,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: REVIEWER_GRAPH, workdir: workdir1, agentCommand: stub,
@@ -555,6 +564,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     // Register send_message stub
     root.tools.register(defineTool({
@@ -630,6 +640,7 @@ else:
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerStubs(root)
     await root.plugin(spinePlugin, configuredConfig({
       graph: PLAIN_GRAPH, workdir, agentCommand: script,

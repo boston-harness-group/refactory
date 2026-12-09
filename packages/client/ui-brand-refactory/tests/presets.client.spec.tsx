@@ -46,7 +46,7 @@ function seat(current = 'standard') {
   const store = createSnapshotStore<AgentPresetSeatState>({ options, current, error: null, busy: false, introduce: false })
   const face: AgentPresetSeatInjected = {
     hooks: { developerTools: createSnapshotStore(false), agentPresetSeat: store },
-    load: vi.fn(async () => {}), introduced: vi.fn(),
+    load: vi.fn(async () => {}), introduced: vi.fn(), dismissRefusal: vi.fn(),
     select: vi.fn(async id => { store.update(state => { state.current = id }); return undefined }),
   }
   return { store, face }

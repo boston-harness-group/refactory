@@ -124,9 +124,10 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     context = RunContext(workdir, knobs=_knobs(), facts=_read_facts(workdir))
     _decl = declarations(workdir, node)
     context.fact_renames = dict(_decl.get("fact_renames") or {})
+    context.knob_renames = dict(_decl.get("knob_renames") or {})
     # Re-fill feedback keys before rendering — a failure to re-derive
     # a declared key refuses the dispatch (dm-120).
-    values = {**context.knobs, **context.facts_view()}
+    values = {**context.knobs_view(), **context.facts_view()}
     values, refilled_keys = fill_feedback(
         workdir, node, values,
         feedback_keys=spec.get("feedback_keys"),

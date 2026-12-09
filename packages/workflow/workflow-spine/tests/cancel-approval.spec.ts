@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
@@ -49,7 +50,7 @@ function configuredConfig(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -101,13 +102,11 @@ async function executeTool(
   args: unknown,
 ): Promise<{ isError: boolean; content: Array<{ type: string; text: string }> }> {
   const controller = new AbortController()
-  const result = await ctx.tools.execute({
-    callId: `call-${Date.now()}-${Math.random()}` as never,
-    name: toolName,
-    arguments: args,
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: `call-${Date.now()}-${Math.random()}` as never, name: toolName, arguments: JSON.stringify(args) }],
     signal: controller.signal,
   })
-  return result as { isError: boolean; content: Array<{ type: string; text: string }> }
+  return batch.results[0]!.result as unknown as { isError: boolean; content: Array<{ type: string; text: string }> }
 }
 
 describe('cancelled approval rewrite (#347, C3)', () => {
@@ -115,6 +114,7 @@ describe('cancelled approval rewrite (#347, C3)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerCancelStub(root, 'ASK_CANCELLED')
     await root.plugin(spinePlugin, configuredConfig({ workdir: scratch() }))
 
@@ -128,6 +128,7 @@ describe('cancelled approval rewrite (#347, C3)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerCancelStub(root, 'ASK_ABORTED')
     await root.plugin(spinePlugin, configuredConfig({ workdir: scratch() }))
 
@@ -141,6 +142,7 @@ describe('cancelled approval rewrite (#347, C3)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerCancelStub(root, 'ASK_TIMED_OUT')
     await root.plugin(spinePlugin, configuredConfig({ workdir: scratch() }))
 
@@ -154,6 +156,7 @@ describe('cancelled approval rewrite (#347, C3)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerSuccessStub(root)
     await root.plugin(spinePlugin, configuredConfig({ workdir: scratch() }))
 
@@ -167,6 +170,7 @@ describe('cancelled approval rewrite (#347, C3)', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     registerOtherCancelStub(root)
     await root.plugin(spinePlugin, configuredConfig({ workdir: scratch() }))
 

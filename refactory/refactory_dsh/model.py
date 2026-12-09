@@ -540,7 +540,7 @@ def failure_kind(cause: str) -> str:
     """What a failed completion's diagnostic line (`failure_cause`) says happened.
 
     ``output_limit``: the model used its whole output allowance without answering --
-    the DSH runner's ``dsh: max-tokens:`` or the Claude Code adapter's
+    the DSH runner's ``dsh: max-tokens:`` (`from_json_events`) or the Claude Code adapter's
     ``category: output-limit``. ``turn_cap``: the agent used its whole turn cap without
     finishing -- the Claude Code adapter's ``category: limit`` (when ``maxTurns`` is not
     set) or detected from the worker receipt's ``turn_limit_reached`` field (when it is;
@@ -601,6 +601,45 @@ RETRY_EVENT = "model_call_retried"
 #: The live event a timed-out completion records when its runtime then did not finish
 #: shutting down (a warning: the completion is still a timeout).
 SHUTDOWN_EVENT = "model_shutdown_unconfirmed"
+
+
+#: What a headless run that stopped at its output limit says (`failure_cause`).
+MAX_TOKENS_LINE = "dsh: max-tokens: the model reached its output token limit before it finished"
+
+
+def from_json_events(stdout: str, stderr: str) -> tuple[str, str]:
+    """The answer and diagnostics of a ``dsh --profile headless --json`` run.
+
+    The run's event stream ends with one ``final`` event carrying the answer and the
+    turn's end reason. The answer is returned as the plain run prints it, and a turn
+    that ended without completing gets the stderr line naming why: dsh itself names
+    only an error. Output with no ``final`` event (a run that failed before answering,
+    which dsh reports on stderr) is returned unchanged.
+    """
+    final = None
+    for line in reversed((stdout or "").splitlines()):
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "final":
+            final = event
+            break
+    if final is None:
+        return stdout, stderr
+    text = final.get("text")
+    reason = final.get("reason")
+    kind = reason.get("kind") if isinstance(reason, dict) else None
+    line = ""
+    if kind == "max-tokens":
+        line = MAX_TOKENS_LINE
+    elif kind not in ("completed", "error"):
+        line = f"dsh: the model turn ended without completing ({kind or 'no outcome recorded'})"
+    if line:
+        stderr = (stderr or "") + ("" if not stderr or stderr.endswith("\n") else "\n") + line + "\n"
+    return (text if isinstance(text, str) else "") + "\n", stderr
 
 
 def teardown_warning(stderr: str) -> str:
@@ -1700,9 +1739,14 @@ class DshModelClient:
                 self.route())
             if model_patch is not None:
                 cmd += ["--patch", str(model_patch)]
-        if self._worker_backend == "dsh" and getattr(self, "_resume_session", ""):
-            # Continue the builder's own session (`with_resume`, `_adopt_session`).
-            cmd += ["--session-id", self._resume_session]
+        if self._worker_backend == "dsh":
+            # The event stream's final event names why a turn ended, which the plain
+            # run does not print for an output limit (`from_json_events`). An external
+            # worker's bridge replaces the headless runner and prints its answer plainly.
+            cmd.append("--json")
+            if getattr(self, "_resume_session", ""):
+                # Continue the builder's own session (`with_resume`, `_adopt_session`).
+                cmd += ["--session-id", self._resume_session]
         cmd.append("-")
 
         scratch = Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model"
@@ -1762,12 +1806,8 @@ class DshModelClient:
                 attempt_stop = now + cap_s if stop_at is None else min(stop_at, now + cap_s)
                 budget_s = max(1, int(round(attempt_stop - now)))
                 try:
-                    # The agent's shell has its own empty DSH home; a `refactory run` there
-                    # is run by this process instead (`agent_commands`).
-                    from refactory_dsh.agent_commands import serve as _serve_agent_commands
-                    with _serve_agent_commands(getattr(self, "_tool_dsh_home", None)):
-                        proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
-                                                    target_workdir=target_workdir)
+                    proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
+                                                target_workdir=target_workdir)
                 except subprocess.TimeoutExpired as exc:
                     # The deadline passed first, so this is a timeout even when the runtime
                     # then failed to shut down: that failure is the timeout's detail and a
@@ -2196,6 +2236,8 @@ class DshModelClient:
                         # goes on, carrying the shutdown failure (`_complete`).
                         error.shutdown_failure = str(unconfirmed)  # type: ignore[attr-defined]
                     raise
+                if "--json" in cmd:
+                    stdout, stderr = from_json_events(stdout, stderr)
                 return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
             finally:
                 if task_file is not None:

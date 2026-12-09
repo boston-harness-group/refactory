@@ -2,7 +2,8 @@
  * Composed-layer test for the client-hmr disable.  Uses the full GUI profile
  * layer order — every bundle in PROFILE_TEMPLATES.web.bundles (today dsh-base,
  * dsh-web-app), then refactory, then refactory-web — and DSH's own
- * composeEntries / loadOverlayPatches from @deepseek-ai/dsh-app-boot.
+ * composeEntries / loadOverlayPatches from @deepseek-ai/dsh-app-boot (the
+ * templates themselves come from @deepseek-ai/dsh-official-bundles).
  *
  * All dependencies are resolved through the root @deepseek-ai/dsh dependency
  * via createRequire chains, exactly as refactory/tests/worker_permissions_test.mjs
@@ -23,7 +24,6 @@ const project = createRequire(join(repoRoot, 'package.json'))
 const installed = createRequire(project.resolve('@deepseek-ai/dsh/package.json'))
 
 const boot: {
-  PROFILE_TEMPLATES: { web: { bundles: string[] } }
   bundlePatchFiles: (bundle: Record<string, unknown>) => string[]
   loadOverlayPatches: (label: string, file: string) => Record<string, unknown>[]
   composeEntries: (
@@ -31,6 +31,8 @@ const boot: {
     warn?: (...args: unknown[]) => void,
   ) => Array<{ id?: string; name?: string; disabled?: boolean; [k: string]: unknown }>
 } = await import(pathToFileURL(installed.resolve('@deepseek-ai/dsh-app-boot')).href)
+const { PROFILE_TEMPLATES }: { PROFILE_TEMPLATES: { web: { bundles: string[] } } } =
+  await import(pathToFileURL(installed.resolve('@deepseek-ai/dsh-official-bundles')).href)
 
 /* ------------------------------------------------------------------ */
 /*  Build the full GUI profile layer order                            */
@@ -45,7 +47,7 @@ function loadBundleLayers(pkgDir: string): Record<string, unknown>[][] {
 }
 
 /** Template bundles from PROFILE_TEMPLATES.web (today dsh-base, dsh-web-app). */
-const templateLayers = boot.PROFILE_TEMPLATES.web.bundles.flatMap((b: string) => {
+const templateLayers = PROFILE_TEMPLATES.web.bundles.flatMap((b: string) => {
   const pkgDir = dirname(installed.resolve(b + '/package.json'))
   return loadBundleLayers(pkgDir)
 })

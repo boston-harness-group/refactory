@@ -3,11 +3,11 @@
 A thin wrapper: the script import probe (`probe_script_imports`, shared with
 ``design_ops._script_import_probe``), then the mode's check:
 
-- **Package mode:** structural check (``refactory-package-check``), then the full
-  package check (`package_check.check`) with the default samples: smoke,
-  empty-input run, adversarial cases, input probe — the same code path and
-  the same sample count as the post-stop self-check.  A failure exits non-zero
-  with the same fix-up message the post-stop check would produce (``stage_says``).
+- **Package mode:** the structural check (``refactory-package-check``): the package's
+  files, README, graph and contracts. It never runs the mode: running the mode needs a
+  model, a sandbox and case folders, which the builder's shell does not have and must
+  not reach. The run runs the full package check itself, once per attempt, after the
+  builder stops (`design_ops._package_self_check`).
 
 - **Design mode:** ``refactory-targeted-tests`` (test selection, run with proper
   output showing test names and assertions, exit 2 when untargetable).
@@ -29,6 +29,12 @@ from typing import Any
 
 COMMAND = "refactory-self-check"
 CONTEXT = "self-check.json"
+
+#: What a package builder's passing self-check says comes next: the mode runs only in
+#: the run's own check, after the builder stops.
+RUN_CHECKS_NEXT = ("This checked the package's structure and imports; it did not run the "
+                   "mode. Test what you changed with the package's own tests. When you stop, "
+                   "the run runs the mode on the brief's samples and its cases.")
 
 
 # ── shared: used by both this command and design_ops._script_import_probe ──
@@ -133,30 +139,15 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     """Put `COMMAND` on the PATH of the clone that ``prepared`` describes.
 
     The context carries what `main` needs: the acceptance kind, the workspace
-    root (where the other commands' context files live), the checkout path,
-    the base commit (for the import probe), the run directory (for the full
-    package check on one sample), the smoke settings the run was given, and the
-    run's model home.
-
-    The model home is resolved here, in the run's own process, because the
-    builder's shell cannot resolve it: its ``DSH_HOME`` is the workspace's own
-    empty tool home (`workspace.tool_dsh_home`) and its ``tool-env.sh`` unsets
-    every ``REFACTORY_*`` variable. The full package check's smoke then starts
-    DSH with the same profiles and model choice the post-stop check uses.
+    root (where the other commands' context files live), the checkout path and
+    the base commit (for the import probe).
     """
-    from refactory_dsh.dsh_profile import model_home
-
     root = Path(root)
     context: dict[str, Any] = {
         "acceptance": str(facts.get("acceptance") or "tests"),
         "workspace_root": str(root),
         "path": str(prepared["path"]),
         "base": str(prepared.get("base") or ""),
-        "run_dir": str(Path(workdir).resolve()),
-        "name": str(facts.get("name") or ""),
-        "smoke_timeout_s": int(facts.get("smoke_timeout_s")
-                               or facts.get("self_check_timeout_s") or 300),
-        "model_dsh_home": str(model_home()),
     }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
@@ -176,138 +167,11 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         env["PATH"] = f"{directory}:{ambient}" if ambient else str(directory)
 
 
-def _run_sample(context: dict[str, Any]) -> int:
-    """The full package check: ``package_check.check`` with the default samples.
-
-    Runs exactly the same code path as the post-stop self-check: structure,
-    smoke on all samples, empty-input run, adversarial cases, input probe,
-    including the reach scan.  Reports failures with ``stage_says`` — the same
-    message the fix-up would carry — so a builder who sees PASSED here will not
-    be sent back after stop.
-    """
-    import os
-    import shutil
-    import tempfile
-    import traceback
-
-    name = str(context.get("name") or "")
-    clone = Path(context["path"])
-    project_str = str(context.get("project") or "")
-    run_dir = Path(context.get("run_dir") or "")
-    timeout_s = int(context.get("smoke_timeout_s") or 300)
-
-    if not name:
-        print(f"{COMMAND}: no package name in the context.")
-        return 2
-    if not project_str:
-        from refactory_dsh import package_check
-        ws_root = Path(context.get("workspace_root") or "")
-        pc_ctx = ws_root / package_check.CONTEXT
-        if pc_ctx.exists():
-            pc = json.loads(pc_ctx.read_text())
-            project_str = str(pc.get("project") or "")
-    if not project_str:
-        print(f"{COMMAND}: cannot determine the project path.")
-        return 2
-
-    started = time.monotonic()
-    # The whole command's bound, not one run's: a builder sized its tool timeout on
-    # "timeout 300s" (one run's limit) and was killed mid-check (wave 19).
-    print(f"{COMMAND}: running the full package check. It runs the mode several times and "
-          f"usually takes 5-10 minutes, at most about {_whole_check_bound_s(timeout_s) // 60} "
-          "minutes; do not give this command a shorter timeout...", flush=True)
-
-    _tmp = tempfile.mkdtemp(prefix="refactory-self-check-")
-    try:
-        from refactory_dsh import package_check
-        from refactory_dsh.nn.executor.context import RunContext
-
-        os.environ["REFACTORY_PROJECT"] = project_str
-        # The run's model home (`install`), so the smoke's DSH launch and model
-        # choice resolve as in the post-stop check instead of from this shell's
-        # empty tool home (`dsh_profile.model_home`).
-        model_dsh_home = str(context.get("model_dsh_home") or "").strip()
-        if model_dsh_home:
-            os.environ["REFACTORY_MODEL_DSH_HOME"] = model_dsh_home
-        check_dir = Path(_tmp)
-        brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
-        if brief_src and brief_src.is_file():
-            shutil.copy2(brief_src, check_dir / "brief.json")
-        ctx = RunContext(
-            check_dir,
-            facts={"name": name, "artifact": str(clone)},
-            knobs={"smoke_timeout_s": timeout_s},
-            enforce_writes=False,
-        )
-        result = package_check.check(ctx)
-
-        elapsed = round(time.monotonic() - started, 1)
-        stage = str((result.payload or {}).get("stage") or "")
-        if result.ok:
-            score = (ctx.read_json("smoke.json", {}) or {}).get("score")
-            print(f"\n{COMMAND}: PASSED ({elapsed}s, score {score})")
-            return 0
-        detail = package_check.stage_says(ctx, stage)
-        print(f"\n{COMMAND}: FAILED ({elapsed}s):")
-        print(f"  {detail}")
-        receipt = ctx.read_json(
-            package_check._RECEIPTS.get(stage, ""), {}) or {}
-        stderr_tail = str(receipt.get("stderr") or "")[-2000:]
-        if stderr_tail.strip():
-            print(f"\nStderr:\n{stderr_tail}")
-        tail = str(result.stdout or "")[-2000:]
-        if tail.strip() and tail.strip() != detail.strip():
-            print(f"\nOutput tail:\n{tail}")
-        print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
-        return 1
-    except Exception:
-        elapsed = round(time.monotonic() - started, 1)
-        print(f"\n{COMMAND}: CRASHED ({elapsed}s):")
-        traceback.print_exc()
-        return 1
-    finally:
-        shutil.rmtree(_tmp, ignore_errors=True)
-
-
-# ── the full check runs in the run's own process, not the builder's shell ──
-#
-# The full check's smoke starts DSH with a model, which needs the run's profiles, model
-# choice and provider credentials. The builder's shell must need none of them: it runs
-# the agent's commands, so whatever it can reach the agent can read (wave 18: builders
-# chasing a missing profile read the credential store into their transcripts). The shell
-# asks the run's process, which already holds the model route, to run
-# `refactory self-check <context> --full-check-here` (`agent_commands`).
-
-
-def _whole_check_bound_s(timeout_s: int) -> int:
-    """How long the whole full check can take: the one-sample prepass, the smoke with the
-    stages beside it, the platform's cases that wait for the smoke (`package_check.check`),
-    each run up to ``timeout_s``, plus setup and judging."""
-    return 3 * int(timeout_s) + 300
-
-
-def _request_full_check(ws_root: Path) -> int:
-    """From the builder's shell: have the run's process run the full check."""
-    from refactory_dsh.agent_commands import delegate
-
-    print(f"{COMMAND}: running the full package check in the build's own process...",
-          flush=True)
-    code = delegate(["self-check", str(Path(ws_root) / CONTEXT), "--full-check-here"])
-    if code is None:
-        print(f"{COMMAND}: the full package check runs in the build's own process, which is "
-              "not available to this shell. The structural check above passed; the build runs "
-              "the full check itself after you finish.")
-        return 2
-    return code
-
-
 def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then the mode's check.
 
-    Package mode: structural check (``refactory-package-check``), then the full
-    package check (``package_check.check``) with the default samples: structure,
-    smoke, empty-input, adversarial cases, input probe.  A failure exits
-    non-zero with the same fix-up message the post-stop check would produce.
+    Package mode: the structural check (``refactory-package-check``). The mode itself
+    runs only in the run's full package check, after the builder stops.
 
     Design mode: ``refactory-targeted-tests`` (test selection, run with
     proper output showing test names and assertions, exit 2 when
@@ -315,22 +179,15 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog=COMMAND, description="Run the import probe, the structural check "
-        "and the full package check (package mode), or the "
+        "(package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
-    # The run's own process (`serve`) runs only the full check, in its environment.
-    parser.add_argument("--full-check-here", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
     # The workspace root is where clones.prepare writes each command's context
     # file; the clone (context["path"]) is one level below it.
     ws_root = Path(context.get("workspace_root") or Path(args.context).parent)
-    if args.full_check_here:
-        from refactory_dsh import package_check
-        pc_file = ws_root / package_check.CONTEXT
-        pc_context = json.loads(pc_file.read_text()) if pc_file.exists() else {}
-        return _run_sample({**context, "project": pc_context.get("project", "")})
     root = Path(context["path"])
     acceptance = str(context.get("acceptance") or "tests")
     base = str(context.get("base") or "")
@@ -367,9 +224,8 @@ def main(argv: list[str] | None = None) -> int:
             if code != 2:
                 print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
             return code
-
-        # Stage 3: the full package check, run by the build's own process (`serve`).
-        return _request_full_check(ws_root)
+        print(f"{COMMAND}: PASSED ({elapsed:.1f}s). {RUN_CHECKS_NEXT}")
+        return 0
 
     from refactory_dsh import targeted_tests
 

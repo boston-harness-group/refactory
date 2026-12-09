@@ -75,7 +75,7 @@ const handle = await harness.create('system-prompt-test', {
   provider: 'scripted', model: 'scripted-model',
 }, { cwd: request.cwd })
 try {
-  handle.followup(createUserMessage({ content: [{ type: 'text', text: request.task }] }))
+  handle.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: request.task }] }))
   await handle.whenIdle()
   if (request.scoped) {
     assert.equal(requests, 0, 'late scoped tool reached the provider')

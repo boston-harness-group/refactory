@@ -58,6 +58,11 @@ def _node_fact_renames(node: Node) -> dict[str, str]:
     return merged
 
 
+def _node_knob_renames(node: Node) -> dict[str, str]:
+    renames = node.renames or {}
+    return dict(renames.get("knobs") or {})
+
+
 @dataclass
 class Executor:
     """Walk a graph from its start node to a terminal."""
@@ -662,6 +667,7 @@ class Executor:
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
             self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             step_started = time.time()
             verdict: str | None = None
             try:
@@ -845,6 +851,7 @@ class Executor:
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
             self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             started = time.time()
             verdict: str | None = None
             try:
@@ -1109,6 +1116,7 @@ class Executor:
             "read_renames": dict((node.renames or {}).get("reads") or {}),
             "write_renames": dict((node.renames or {}).get("files") or {}),
             "fact_renames": _node_fact_renames(node),
+            "knob_renames": _node_knob_renames(node),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
             "attempt": self.ctx.attempt,
@@ -1435,7 +1443,7 @@ class Executor:
         client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
-        values = {**self.ctx.knobs, **self.ctx.facts_view()}
+        values = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         values, refilled_keys = fill_feedback(
             self.ctx.workdir, node.id, values,
             feedback_keys=node.feedback_keys if node.feedback_keys else None,
@@ -1492,7 +1500,7 @@ class Executor:
         if _st_s >= 0 and _st_e >= _st_s:
             _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
         _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
-        _vals = {**self.ctx.knobs, **self.ctx.facts_view()}
+        _vals = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
                        and k not in (refilled_keys or [])]
         if _unresolved:

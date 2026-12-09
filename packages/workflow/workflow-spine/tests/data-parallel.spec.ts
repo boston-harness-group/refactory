@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { describe, expect, it, afterEach } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
 import type { Config } from '../src/index.ts'
@@ -227,11 +228,12 @@ async function mountLoader(shell: object, overrides: Partial<Config>): Promise<C
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   root.provide('shell', shell)
   await root.plugin(spinePlugin, {
     toolPrefix: 'wf', maxIterations: 3, interactiveOpen: false, openCommand: '', openArgs: [],
     executeCommands: true, commandEnv: {}, commandTimeoutMs: 60_000, commandSandboxMode: 'danger-full-access',
-    dataCommand: `${PYTHON} -m refactory_dsh.items`, steerCommand: '', steerArgs: [], ceoDeny: [],
+    dataCommand: `${PYTHON} -m refactory_dsh.items`, steerCommand: '', steerArgs: [], ceoDeny: [], subagentAllow: [],
     ...overrides,
   } as Config)
   return root

@@ -15,6 +15,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import * as tool from '../src/index.ts'
 
@@ -42,6 +43,7 @@ async function setup() {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(LocalSubprocessRuntime)
   await ctx.plugin(tool, {
     toolName: 'refactory',
@@ -55,12 +57,11 @@ async function setup() {
 
 let counter = 0
 async function call(ctx: Context, args: Record<string, unknown>) {
-  return await ctx.tools.execute({
+  const batch = await ctx.tools.execute({
     signal: new AbortController().signal,
-    callId: ToolCallId(`call-${++counter}`),
-    name: 'refactory',
-    arguments: args,
+    calls: [{ type: 'tool-call', id: ToolCallId(`call-${++counter}`), name: 'refactory', arguments: JSON.stringify(args) }],
   })
+  return batch.results[0]!.result
 }
 
 /** The canonical payload the registry validated, as the browser card receives it. */
