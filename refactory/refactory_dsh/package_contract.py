@@ -299,7 +299,9 @@ def card(package_dir: Path | str, *, as_json: bool = False,
     if env_site:
         lines.append(f"import site; site.addsitedir({env_site!r})")
     lines.append("from refactory_dsh.cli import main")
-    argv = ["mode", "card", str(Path(package_dir)), *(["--json"] if as_json else [])]
+    # Absolute: the subprocess runs in a scratch folder of its own.
+    argv = ["mode", "card", str(Path(package_dir).resolve()),
+            *(["--json"] if as_json else [])]
     lines.append(f"raise SystemExit(main({argv!r}))")
     with tempfile.TemporaryDirectory(prefix="refactory-card-") as scratch:
         result = sandbox.run_sandboxed("\n".join(lines), workdir=Path(scratch),

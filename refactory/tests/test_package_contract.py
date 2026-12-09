@@ -202,3 +202,11 @@ def test_the_delivered_card_is_written(tmp_path, monkeypatch):
     delivery = (ctx.workdir / "delivery.md").read_text()
     assert "## What it takes and gives" in delivery
     assert card in delivery
+
+
+def test_the_card_is_generated_from_a_relative_package_path(tmp_path, monkeypatch):
+    """The card's subprocess runs in a scratch folder: a relative path still finds it."""
+    _stage(tmp_path, NAME, _package())
+    monkeypatch.chdir(registry.workspace_root(tmp_path))
+    cards, errors = package_contract.cards(Path(NAME), NAME)
+    assert errors == {} and list(cards) == [f"{NAME}/counter"], errors
