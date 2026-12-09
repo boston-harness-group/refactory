@@ -71,6 +71,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -1207,16 +1208,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # `check_package` links the person's project in behind the view (`project_for_nodes`).
     os.environ["REFACTORY_PROJECT"] = str(context["project"])
-    view = build_view(clone / OWN / "package-check" / "view", name,
-                      project=Path(context["project"]), source=clone)
-    problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
-        name, project_override=view,
-        requires_data_node=bool(context.get("requires_data_node")),
-        requires_task_refs=tuple(context.get("requires_task_refs") or ()),
-        requires_input=tuple(context.get("requires_input") or ()),
-        is_new=bool(context.get("is_new", True)),
-        requires_adversarial=bool(context.get("is_new", True)),
-        requires_success=context.get("requires_success") or None)
+    with tempfile.TemporaryDirectory(prefix="refactory-pkg-view-") as _view_tmp:
+        view = build_view(Path(_view_tmp) / "view", name,
+                          project=Path(context["project"]), source=clone)
+        problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
+            name, project_override=view,
+            requires_data_node=bool(context.get("requires_data_node")),
+            requires_task_refs=tuple(context.get("requires_task_refs") or ()),
+            requires_input=tuple(context.get("requires_input") or ()),
+            is_new=bool(context.get("is_new", True)),
+            requires_adversarial=bool(context.get("is_new", True)),
+            requires_success=context.get("requires_success") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")
