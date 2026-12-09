@@ -341,6 +341,7 @@ class RunContext:
                             saved_facts[key] = self.facts[key]
                 if isinstance(self.facts, _TrackedDict) and isinstance(saved_facts, _TrackedDict):
                     saved_facts._reads.update(self.facts._reads)
+                    saved_facts._misses.update(self.facts._misses)
                 self.workdir = saved_workdir
                 self.facts = saved_facts
 

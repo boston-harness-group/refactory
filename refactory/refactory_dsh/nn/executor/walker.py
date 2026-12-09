@@ -67,6 +67,8 @@ class Executor:
     #: Optional callback ``(event, node_id, item_id, index, total)`` for per-item progress.
     on_item: Callable[..., None] | None = field(default=None, repr=False)
 
+    ports: tuple[Any, ...] = field(default_factory=tuple, repr=False)
+
     read_tracker: ReadTracker = field(default_factory=ReadTracker, init=False, repr=False)
     _gate_iterations: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _outcome: str = field(default="pending", init=False, repr=False)
@@ -385,6 +387,15 @@ class Executor:
                             if failed_count == len(items):
                                 error = f"{node.id}: all {len(items)} items failed"
                                 break
+                        if task is not None:
+                            _graded = set(getattr(task, "graded_files", ()) or ())
+                            if hasattr(task, "_ds_graded_files"):
+                                _graded |= set(task._ds_graded_files or ())
+                            if _graded:
+                                self.read_tracker.record_node(node.id, set(), _graded)
+                                from ..unread_outputs import persist_reads
+                                persist_reads(self._run_workdir or self.ctx.workdir,
+                                              node.id, set(), _graded)
                         self.record.complete(node)
                         out = self.graph.out_edges(node.id)
                         current = out[0].target if out else None
@@ -624,6 +635,19 @@ class Executor:
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break
+                # Task.verify() reads graded files via Path.read_text(), not
+                # ctx.read_text(), so the tracker never sees them.  Record them
+                # as file reads by the data node so agents that write them are
+                # not falsely flagged as unread.
+                if task is not None:
+                    _graded = set(getattr(task, "graded_files", ()) or ())
+                    if hasattr(task, "_ds_graded_files"):
+                        _graded |= set(task._ds_graded_files or ())
+                    if _graded:
+                        self.read_tracker.record_node(node.id, set(), _graded)
+                        from ..unread_outputs import persist_reads
+                        persist_reads(self._run_workdir or self.ctx.workdir,
+                                      node.id, set(), _graded)
                 self.record.complete(node)
                 out = self.graph.out_edges(node.id)
                 current = out[0].target if out else None
@@ -741,6 +765,7 @@ class Executor:
         unread = find_unread_agent_outputs(
             self.graph, self.read_tracker,
             knobs=self.ctx.knobs,
+            ports=self.ports,
         )
         unproduced = find_unproduced_fact_reads(
             self.graph, self.read_tracker,
@@ -911,8 +936,7 @@ class Executor:
             file_r = runtime_file_r | set(node.reads)
             misses = runtime_misses
         self.read_tracker.record_node(node.id, fact_r, file_r, fact_misses=misses)
-        is_spine_run = node.kind == "op" or (node.kind == "gate" and node.evaluator)
-        if is_spine_run and not failed:
+        if not failed:
             from ..unread_outputs import persist_reads
             persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r,
                           fact_misses=misses)
@@ -1766,6 +1790,7 @@ def execute(
     enable_recovery: bool = False,
     item_gate: Any = None,
     on_item: Callable[..., None] | None = None,
+    ports: tuple[Any, ...] = (),
 ) -> RunResult:
     """Build a context and run the graph once.
 
@@ -1825,7 +1850,8 @@ def execute(
             pass
     try:
         executor = Executor(graph, ctx, max_steps=max_steps, enable_recovery=enable_recovery,
-                            record=record, item_gate=item_gate, on_item=on_item)
+                            record=record, item_gate=item_gate, on_item=on_item,
+                            ports=ports)
         if gate_iterations:
             executor._gate_iterations.update(gate_iterations)
         result = executor.run(start=start)

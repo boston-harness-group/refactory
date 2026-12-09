@@ -484,7 +484,8 @@ class Mode:
             knobs = copy_inputs(Path(workdir), self, knobs)
         return execute(
             self.graph(), Path(workdir), knobs=knobs,
-            model=model, task=task, memory=memory, **kwargs,
+            model=model, task=task, memory=memory,
+            ports=self.port_declarations(), **kwargs,
         )
 
     @classmethod

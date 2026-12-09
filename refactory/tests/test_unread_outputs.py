@@ -442,7 +442,12 @@ _MODE_CLASSES = _all_mode_classes()
 
 @pytest.mark.parametrize("mode_key", sorted(_MODE_CLASSES), ids=str)
 def test_detection_runs_on_mode(mode_key):
-    """Static detection builds and runs on every registered mode without error."""
+    """Static detection builds and runs on every registered mode without error.
+
+    Data nodes with a Task binding record the task's graded_files as reads,
+    matching what the walker does at runtime (Task.verify reads them via
+    Path.read_text, invisible to the tracker otherwise).
+    """
     cls = _MODE_CLASSES[mode_key]
     mode = cls()
     g = mode.graph()
@@ -451,6 +456,18 @@ def test_detection_runs_on_mode(mode_key):
         if node.kind == "agent":
             fr, fi = agent_reads(node, mode.values())
             tracker.record_node(node.id, fr, fi)
+        elif node.kind == "data" and node.task_ref:
+            from refactory_dsh.task import load_task
+            try:
+                task = load_task(node.task_ref)
+            except Exception:
+                task = None
+            graded: set[str] = set()
+            if task is not None:
+                graded = set(getattr(task, "graded_files", ()) or ())
+                if hasattr(task, "_ds_graded_files"):
+                    graded |= set(task._ds_graded_files or ())
+            tracker.record_node(node.id, set(node.inputs), set(node.reads) | graded)
         else:
             tracker.record_node(node.id, set(node.inputs), set(node.reads))
     ports = mode.port_declarations()
@@ -512,3 +529,116 @@ def test_walker_persists_reads(tmp_path):
     unread_only = [f for f in result.unread_outputs
                    if f["kind"] not in ("unproduced-read", "deferred-read")]
     assert findings == unread_only
+
+
+# ── (1) task graded_files count as reads by the data node ────────────────
+
+
+def test_task_graded_file_not_flagged(tmp_path):
+    """An agent that writes answer.txt, graded by the Task, is NOT flagged."""
+    from refactory_dsh.task import Task, TaskInstance, VerifyResult
+
+    class _GradingTask(Task):
+        graded_files = ("answer.txt",)
+
+        def instances(self, **kw):
+            return [TaskInstance(id="i1")]
+
+        def verify(self, instance, workspace, **kw):
+            from pathlib import Path
+            p = Path(workspace) / "answer.txt"
+            return VerifyResult(passed=p.exists(), score=1.0 if p.exists() else 0.0)
+
+    g = Graph()
+    g.add(Node("data", "data", subgraph_entry="solve", subgraph_exit="solve",
+               task_ref="loop_ops:_GradingTask",
+               writes=("current_item.json",), produces=("item_scores",)))
+    g.add(Node("solve", "agent", prompt_template="Solve",
+               writes=("answer.txt",)))
+    model = _FakeModel(["42"])
+    # Register the task class so load_task finds it.
+    import loop_ops
+    loop_ops._GradingTask = _GradingTask
+    try:
+        result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
+    finally:
+        del loop_ops._GradingTask
+    file_findings = [f for f in result.unread_outputs
+                     if f["output"] == "answer.txt" and is_sendback(f)]
+    assert not file_findings, f"answer.txt falsely flagged: {result.unread_outputs}"
+
+
+# ── (3) spine parity: agent reads persisted → agent→agent not flagged ────
+
+
+def test_agent_reads_persisted(tmp_path):
+    """Agent reads are persisted so spine-side analysis sees agent→agent chains."""
+    g = Graph()
+    g.add(Node("agent1", "agent", prompt_template="Plan",
+               produces=("plan",)))
+    g.add(Node("agent2", "agent", prompt_template="Execute: {{plan}}"))
+    g.connect("agent1", "agent2")
+    model = _FakeModel(["a plan", "done"])
+    result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
+    # Walker: agent1's "plan" fact is consumed by agent2's template.
+    plan_findings = [f for f in result.unread_outputs
+                     if f["output"] == "plan" and is_sendback(f)]
+    assert not plan_findings, f"agent1→agent2 chain falsely flagged: {result.unread_outputs}"
+    # Spine parity: load from disk, re-derive agent reads, same result.
+    tracker = load_tracker(tmp_path / "run")
+    findings = find_unread_agent_outputs(g, tracker)
+    plan_spine = [f for f in findings if f["output"] == "plan" and is_sendback(f)]
+    assert not plan_spine, f"spine-side falsely flags plan: {findings}"
+
+
+# ── (4) pass_scope merges _misses ────────────────────────────────────────
+
+
+def test_pass_scope_merges_misses(tmp_path):
+    """Misses tracked inside a pass_scope are visible after the scope exits."""
+    ctx = RunContext(tmp_path / "run")
+    from refactory_dsh.nn.executor.context import _TrackedDict
+    ctx.facts = _TrackedDict({"existing": 1})
+    with ctx.pass_scope(tmp_path / "pass", ("existing",)):
+        ctx.facts.get("missing_in_pass", "default")
+    misses = ctx.drain_misses()
+    assert "missing_in_pass" in misses
+
+
+# ── (5) end-to-end package_check: graded file → no send-back ────────────
+
+
+def test_package_check_graded_file_no_sendback():
+    """Static: a mode whose Task grades answer.txt → no send-back findings."""
+    tracker = ReadTracker()
+    g = Graph()
+    g.add(Node("data", "data", subgraph_entry="solve", subgraph_exit="solve",
+               writes=("current_item.json",), produces=("item_scores",)))
+    g.add(Node("solve", "agent", prompt_template="Solve",
+               writes=("answer.txt",)))
+    # Simulate what the walker records: data node reads graded files.
+    tracker.record_node("data", set(), {"answer.txt"})
+    tracker.record_node("solve", set(), set())
+    findings = find_unread_agent_outputs(g, tracker)
+    sendbacks = [f for f in findings if is_sendback(f)]
+    assert not sendbacks, f"graded file falsely flagged: {findings}"
+
+
+def test_package_check_sales_v1_sendback():
+    """Static: the sales_v1 bug — fix_decisions unread → send-back."""
+    tracker = ReadTracker()
+    g = Graph()
+    g.add(Node("decide", "agent",
+               prompt_template="{{fix_instruction}}\n\nIssues:\n{{issues_json}}",
+               writes=("fix_decisions.txt",), produces=("fix_decisions",),
+               role="solver"))
+    g.add(Node("apply", "op", call="sales_v1.ops:clean_apply",
+               writes=("clean.csv",), produces=("clean_rows",)))
+    g.connect("decide", "apply")
+    tracker.record_node("decide", {"fix_instruction", "issues_json"}, set())
+    tracker.record_node("apply", {"dirty_orders_json", "dirty_stores_json"}, set())
+    findings = find_unread_agent_outputs(g, tracker, knobs={"fix_instruction": "..."})
+    sendbacks = [f for f in findings if is_sendback(f)]
+    assert len(sendbacks) >= 2, f"expected send-backs for fix_decisions: {findings}"
+    assert any(f["output"] == "fix_decisions" for f in sendbacks)
+    assert any(f["output"] == "fix_decisions.txt" for f in sendbacks)
