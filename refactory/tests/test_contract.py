@@ -211,7 +211,7 @@ class TestRealModeCards:
         c = Contract.from_mode(Solve, "game24")
         assert c.scored is True
         assert c.needs.get("model") is True
-        assert c.item["fields"] == "undeclared"
+        assert c.item["fields"] == ["numbers", "numbers_str"]
 
     def test_design_card(self):
         from refactory_dsh.design import DesignMode
@@ -628,3 +628,78 @@ class TestFormatOf:
 
     def test_media_type_wins(self):
         assert _format_of("file.xyz", "application/json") == "json"
+
+
+# ── item_fields completeness ──────────────────────────────────────────────
+
+class TestItemFieldsComplete:
+    """Every registered Task with a data pass declares item_fields that match real items."""
+
+    def _modes_with_data(self):
+        import importlib
+        import os
+        import refactory_packages
+        from refactory_dsh.nn.package import Package
+
+        pkg_dir = os.path.dirname(refactory_packages.__file__)
+        result = []
+        for name in sorted(os.listdir(pkg_dir)):
+            if name.startswith("_") or name.startswith("."):
+                continue
+            init = os.path.join(pkg_dir, name, "__init__.py")
+            if not os.path.isfile(init):
+                continue
+            try:
+                mod = importlib.import_module(f"refactory_packages.{name}")
+                pkg = getattr(mod, "PACKAGE", None)
+                if isinstance(pkg, Package):
+                    pkg_root = os.path.join(pkg_dir, name)
+                    for mode_cls in pkg.modes:
+                        result.append((pkg.name, mode_cls, pkg_root))
+            except Exception:
+                continue
+        return result
+
+    def test_no_undeclared_item_fields(self):
+        """Every data-pass mode's card has declared item fields (not 'undeclared')."""
+        for pkg_name, mode_cls, pkg_root in self._modes_with_data():
+            contract = Contract.from_mode(mode_cls, pkg_name, package_root=Path(pkg_root))
+            fields = contract.item.get("fields")
+            assert fields != "undeclared", (
+                f"{pkg_name}/{mode_cls.name} has undeclared item_fields"
+            )
+
+    def test_declared_fields_match_items(self):
+        """For Tasks that can build items without external data, declared fields match actual items."""
+        from refactory_dsh.task import Task as BaseTask, _task_class, node_item
+
+        can_build = {
+            "banking77", "dataset_probe", "game24", "discovery_math",
+        }
+        for pkg_name, mode_cls, pkg_root in self._modes_with_data():
+            if pkg_name not in can_build:
+                continue
+            mode = mode_cls()
+            graph = mode.graph()
+            for node in graph.nodes.values():
+                if node.kind != "data" or not node.task_ref:
+                    continue
+                task_cls = _task_class(node.task_ref)
+                if task_cls is None:
+                    continue
+                declared = set(getattr(task_cls, "item_fields", ()) or ())
+                grader = set(getattr(task_cls, "grader_fields", ()) or ())
+                task = task_cls()
+                try:
+                    items = task.instances()
+                except Exception:
+                    continue
+                if not items:
+                    continue
+                first = {"id": items[0].id, **items[0].metadata}
+                visible = node_item(first, task)
+                actual = {k for k in visible if k != "id"}
+                assert declared == actual, (
+                    f"{pkg_name}/{mode_cls.name} task {node.task_ref}: "
+                    f"declared={sorted(declared)}, actual={sorted(actual)}"
+                )

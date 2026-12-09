@@ -182,6 +182,7 @@ class SpreadsheetBenchV2Task(Task):
     """SpreadsheetBench 2's 277 file-graded tasks, graded by V2's pipeline."""
 
     name = "spreadsheetbench_v2"
+    item_fields = ("instruction", "category", "answer_position", "input_name", "input_rel")
     graded_files = (PRED, FINAL)
     item_files = MappingProxyType({"input": INPUT})
     tool_environment = ToolEnvironment(summary=interpreter.SUMMARY, python=interpreter.interpreter,
