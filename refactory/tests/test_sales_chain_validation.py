@@ -442,54 +442,78 @@ class TestV1Structure:
         )
 
 
+def _bomb(name: str):
+    """Return a callable that raises if any code path calls it."""
+    def _raise(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError(
+            f"{name} was called — ops must not compute ground truth"
+        )
+    return _raise
+
+
 class TestV1NoAnswerLeak:
+    """Ops never compute ground truth — behavioral test via monkeypatch."""
 
-    def test_chain_ops_do_not_leak_ground_truth(self):
-        """Downstream ops must not call compute_true_summary or compute_true_effect
-        unconditionally. In the chain, file wires provide upstream output; only the
-        standalone fallback (guarded by `if ... is None`) may call them.
+    @pytest.mark.slow
+    def test_chain_walker_no_ground_truth(self, tmp_path, monkeypatch):
+        from refactory_packages.sales_v1 import generate
+        monkeypatch.setattr(generate, "compute_true_summary",
+                            _bomb("compute_true_summary"))
+        monkeypatch.setattr(generate, "compute_true_effect",
+                            _bomb("compute_true_effect"))
+        mode = _chain_mode()
+        workdir = tmp_path / "walker_no_leak"
+        _write_smoke_sample(workdir, ["val_000", "val_001", "val_002"])
+        result = mode.run(workdir, model=_SalesStubModel(),
+                          verdicts={"check_summary": "proceed"})
+        assert result.exit_ok, f"walker failed: {result.error}"
+        assert len(result.facts["item_scores"]) == 3
 
-        Static analysis via AST: resolve every downstream op's callable, parse its
-        source, and verify any call to compute_true_* is inside an `if` guard (the
-        standalone fallback), never at function-body top level.
-        """
-        import ast
-        import inspect
-        from refactory_dsh.nn.resolve import resolve
+    @pytest.mark.slow
+    @needs_spine
+    def test_chain_spine_no_ground_truth(self, tmp_path, monkeypatch):
+        from refactory_packages.sales_v1 import generate
+        monkeypatch.setattr(generate, "compute_true_summary",
+                            _bomb("compute_true_summary"))
+        monkeypatch.setattr(generate, "compute_true_effect",
+                            _bomb("compute_true_effect"))
+        mode = _chain_mode()
+        state = mode.state_dict()
+        graph = mode.graph()
+        agent_responses = {
+            nid: _stub_answer(nid)
+            for nid, n in graph.nodes.items() if n.kind == "agent"
+        }
+        workdir = tmp_path / "spine_no_leak"
+        _seed_ledger(workdir, "check_summary", "proceed")
+        rc = _chain_spine(graph, workdir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses, n_items=3)
+        assert rc == 0, f"spine failed with rc={rc}"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert len(facts["item_scores"]) >= 3
 
-        GROUND_TRUTH_CALLS = {"compute_true_summary", "compute_true_effect"}
-        g = _chain_graph()
-        leaks: list[str] = []
-
-        for nid, node in g.nodes.items():
-            if not hasattr(node, "call") or not node.call:
-                continue
-            comp = nid.split(SEP)[0]
-            if comp == "clean":
-                continue
-            fn = resolve(node.call)
-            source = inspect.getsource(fn)
-            tree = ast.parse(source)
-            func_def = tree.body[0]
-            assert isinstance(func_def, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for stmt in func_def.body:
-                if isinstance(stmt, ast.If):
-                    continue
-                for child in ast.walk(stmt):
-                    if isinstance(child, ast.Call):
-                        callee = child.func
-                        name = None
-                        if isinstance(callee, ast.Attribute):
-                            name = callee.attr
-                        elif isinstance(callee, ast.Name):
-                            name = callee.id
-                        if name in GROUND_TRUTH_CALLS:
-                            leaks.append(
-                                f"{nid} ({node.call}): top-level call to {name}"
-                            )
-        assert not leaks, (
-            f"answer leak — downstream ops call ground-truth generators "
-            f"outside an if-guard:\n" + "\n".join(f"  {l}" for l in leaks)
+    @pytest.mark.slow
+    def test_missing_upstream_fails_visibly(self, tmp_path):
+        """When summarize writes nothing, find_effect must fail visibly."""
+        from refactory_dsh.nn.executor.walker import execute
+        mode = _chain_mode()
+        graph = mode.graph()
+        graph.nodes["summarize__aggregate"].call = (
+            "_sales_test_helpers:noop_aggregate"
+        )
+        workdir = tmp_path / "walker_forced"
+        _write_smoke_sample(workdir, ["val_000"])
+        result = execute(graph, workdir, knobs=mode.values(),
+                         model=_SalesStubModel(),
+                         verdicts={"check_summary": "proceed"})
+        assert not result.exit_ok, (
+            "chain should fail when summarize writes nothing"
+        )
+        item_errors = " ".join(
+            s.get("error_text", "") for s in result.facts.get("item_scores", [])
+        )
+        assert "summary.json" in item_errors, (
+            f"error should mention summary.json, got: {result.error}"
         )
 
 

@@ -509,10 +509,12 @@ def summarize_write(ctx: Any) -> dict[str, Any]:
 def find_effect_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
     summary = ctx.read_json("summary.json", None)
-    if summary is None:
-        ds = _generate_item(ctx)
-        summary = generate.compute_true_summary(ds)
-        ctx.write_json("summary.json", summary)
+    if not summary:
+        raise RuntimeError(
+            "summary.json is missing or empty — in the chain this file "
+            "comes from the upstream summarize component via a file wire; "
+            "in standalone mode the task writes it during item setup"
+        )
     return {
         "summary_json": json.dumps(summary),
         "question": item.get("question", ""),
@@ -603,10 +605,12 @@ def find_effect_write(ctx: Any) -> dict[str, Any]:
 def report_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
     effect = ctx.read_json("effect.json", None)
-    if effect is None:
-        ds = _generate_item(ctx)
-        effect = generate.compute_true_effect(ds)
-        ctx.write_json("effect.json", effect)
+    if not effect:
+        raise RuntimeError(
+            "effect.json is missing or empty — in the chain this file "
+            "comes from the upstream find_effect component via a file wire; "
+            "in standalone mode the task writes it during item setup"
+        )
     return {
         "effect_json": json.dumps(effect),
         "question": item.get("question", ""),

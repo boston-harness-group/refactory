@@ -436,6 +436,11 @@ class FindEffectDataset(Dataset):
             }),
         }
 
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        ds = _get_dataset(item["id"])
+        summary = generate.compute_true_summary(ds)
+        (workspace / "summary.json").write_text(json.dumps(summary, indent=2))
+
     def reference_output(
         self, item: dict[str, Any],
     ) -> Mapping[str, Path] | None:
@@ -567,6 +572,11 @@ class ReportDataset(Dataset):
             ),
             "answer": json.dumps(effect_info),
         }
+
+    def setup(self, item: dict[str, Any], workspace: Path) -> None:
+        ds = _get_dataset(item["id"])
+        effect = generate.compute_true_effect(ds)
+        (workspace / "effect.json").write_text(json.dumps(effect, indent=2))
 
     def reference_output(
         self, item: dict[str, Any],

@@ -60,7 +60,6 @@ class FindEffect(nn.Mode):
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:find_effect_prepare",
             reads=("current_item.json", "summary.json"),
-            writes=("summary.json",),
             produces=("summary_json", "question"),
         ))
         graph.add(nn.Node(
