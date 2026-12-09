@@ -1762,8 +1762,12 @@ class DshModelClient:
                 attempt_stop = now + cap_s if stop_at is None else min(stop_at, now + cap_s)
                 budget_s = max(1, int(round(attempt_stop - now)))
                 try:
-                    proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
-                                                target_workdir=target_workdir)
+                    # The agent's shell has its own empty DSH home; a `refactory run` there
+                    # is run by this process instead (`agent_commands`).
+                    from refactory_dsh.agent_commands import serve as _serve_agent_commands
+                    with _serve_agent_commands(getattr(self, "_tool_dsh_home", None)):
+                        proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
+                                                    target_workdir=target_workdir)
                 except subprocess.TimeoutExpired as exc:
                     # The deadline passed first, so this is a timeout even when the runtime
                     # then failed to shut down: that failure is the timeout's detail and a

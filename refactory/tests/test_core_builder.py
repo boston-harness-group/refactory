@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +30,18 @@ from refactory_dsh.build_loop import BUILDER_CHECKLIST
 from refactory_dsh.self_check_command import (
     COMMAND, probe_script_imports,
 )
+
+
+@pytest.fixture
+def full_check_in_process(monkeypatch):
+    """Answer `refactory-self-check`'s full-check request in this process, as the run's
+    own process does (`self_check_command.serve` runs `--full-check-here`), so a test
+    can stub what the full check calls. The request's transport is tested on its own
+    (`test_the_full_check_runs_in_the_runs_process_not_the_shell`)."""
+    from refactory_dsh import self_check_command
+
+    monkeypatch.setattr(self_check_command, "_request_full_check", lambda root: self_check_command.main(
+        [str(Path(root) / self_check_command.CONTEXT), "--full-check-here"]))
 
 
 # ── Part 1: shared function ─────────────────────────────────────────────────
@@ -104,8 +117,8 @@ def test_probe_script_imports_allows_sys_path_fix(tmp_path):
 
 
 def test_self_check_delegates_to_package_check_main_in_package_mode(tmp_path, monkeypatch):
-    """In package mode, main() calls package_check.main() first, then runs one
-    sample via _run_sample — both steps without a flag."""
+    """In package mode, main() calls package_check.main() first, then asks the
+    build's own process for the full check (`_request_full_check`)."""
     from refactory_dsh import package_check, self_check_command
 
     ws_root = tmp_path / "ws"
@@ -126,8 +139,14 @@ def test_self_check_delegates_to_package_check_main_in_package_mode(tmp_path, mo
     monkeypatch.setattr(package_check, "main", lambda argv: (calls.append(argv[0]), 0)[1])
     monkeypatch.setattr(package_check, "check", lambda *a, **kw: SimpleNamespace(
         ok=True, payload={}, stdout="", elapsed_s=0.1))
+    requested: list[Path] = []
+    monkeypatch.setattr(self_check_command, "_run_sample",
+                        lambda *a, **k: pytest.fail("the shell must not run the full check"))
+    monkeypatch.setattr(self_check_command, "_request_full_check",
+                        lambda root: (requested.append(root), 0)[1])
 
     code = self_check_command.main([str(ws_root / self_check_command.CONTEXT)])
+    assert code == 0 and requested == [ws_root], "the full check is requested, not run here"
     assert len(calls) == 1, "should have called package_check.main exactly once"
     assert calls[0] == str(ws_root / package_check.CONTEXT)
 
@@ -184,7 +203,7 @@ def test_self_check_import_probe_runs_before_delegation(tmp_path, monkeypatch):
 # ── Part 1c: self-check runs the mode on one sample ──────────────────────────
 
 
-def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch):
+def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch, full_check_in_process):
     """``refactory-self-check`` runs sandbox.smoke on the package and
     reports a crash with its output (both runtimes: the command runs the same
     Python on both)."""
@@ -238,7 +257,7 @@ def test_self_check_run_reports_op_crash_with_traceback(tmp_path, monkeypatch):
     # The traceback detail is shown to the builder.
 
 
-def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch):
+def test_self_check_run_confined_tmp_write_visible(tmp_path, monkeypatch, full_check_in_process):
     """A confined agent's /tmp write shows up in the self-check output: the same
     confinement as the post-stop check catches it (both runtimes)."""
     from refactory_dsh import package_check, sandbox, self_check_command
@@ -331,7 +350,7 @@ def test_api_text_mentions_tmpdir():
     assert "/tmp" in API
 
 
-def test_plain_command_runs_sample_and_surfaces_crash(tmp_path, monkeypatch):
+def test_plain_command_runs_sample_and_surfaces_crash(tmp_path, monkeypatch, full_check_in_process):
     """The plain command (no flag) runs both the static check AND the one-sample
     run. An op crash in the sample surfaces with exit 1 (both runtimes).
     Mutation: removing the _run_sample call from main() would make this pass 0."""
@@ -358,7 +377,7 @@ def test_plain_command_runs_sample_and_surfaces_crash(tmp_path, monkeypatch):
     assert code == 1, "plain command must run the sample and propagate its failure"
 
 
-def test_plain_command_runs_sample_mutation(tmp_path, monkeypatch):
+def test_plain_command_runs_sample_mutation(tmp_path, monkeypatch, full_check_in_process):
     """Mutation: if _run_sample were gated on a removed flag, the plain command
     would return 0 after the static check. This test proves the sample always runs."""
     from refactory_dsh import package_check, self_check_command
@@ -462,6 +481,136 @@ def test_self_check_in_builder_shell_uses_the_runs_model_home(tmp_path, monkeypa
 
     assert seen["home"] == run_home, seen
     assert not any(tool_home.iterdir()), "nothing may be copied into the tool home"
+
+
+def _package_workspace(tmp_path: Path) -> tuple[Path, Path]:
+    from refactory_dsh import package_check, self_check_command
+
+    ws_root = tmp_path / "ws"
+    clone = ws_root / "repo"
+    (clone / ".git").mkdir(parents=True)
+    (ws_root / self_check_command.CONTEXT).write_text(json.dumps({
+        "acceptance": "package", "workspace_root": str(ws_root), "path": str(clone),
+        "base": "", "run_dir": str(tmp_path), "name": "my_pkg", "smoke_timeout_s": 30}))
+    (ws_root / package_check.CONTEXT).write_text(json.dumps({"project": str(tmp_path)}))
+    return ws_root, clone
+
+
+@pytest.fixture
+def builder_shell(tmp_path, monkeypatch):
+    """The builder's shell: DSH_HOME is the clone's own tool home (`workers.write_patch`)."""
+    from refactory_dsh.workspace import tool_dsh_home
+
+    ws_root, clone = _package_workspace(tmp_path)
+    tool_home = tool_dsh_home(clone)
+    tool_home.mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.chdir(clone)
+    return ws_root, tool_home
+
+
+def test_the_full_check_runs_in_the_runs_process_not_the_shell(builder_shell, monkeypatch, capsys):
+    """The builder's shell only asks; the run's process runs `refactory self-check
+    <context> --full-check-here` and the shell prints its output and exit code.
+    Mutation: `_request_full_check` running `_run_sample` itself fails this."""
+    from refactory_dsh import agent_commands, self_check_command
+
+    ws_root, tool_home = builder_shell
+    seen: list[list[str]] = []
+    monkeypatch.setattr(agent_commands, "_command", lambda argv: (seen.append(list(argv)), [
+        sys.executable, "-c", "print('refactory-self-check: PASSED (1.0s)')"])[1])
+    monkeypatch.setattr(self_check_command, "_run_sample",
+                        lambda *a, **k: pytest.fail("the shell must not run the full check"))
+    with agent_commands.serve(tool_home):
+        code = self_check_command._request_full_check(ws_root)
+    assert code == 0
+    assert seen == [["self-check", str(ws_root / self_check_command.CONTEXT), "--full-check-here"]]
+    assert "PASSED" in capsys.readouterr().out
+
+
+def test_the_full_check_failure_reaches_the_builder(builder_shell, monkeypatch, capsys):
+    """A failed full check comes back with its exit code and its message."""
+    from refactory_dsh import agent_commands, self_check_command
+
+    ws_root, tool_home = builder_shell
+    monkeypatch.setattr(agent_commands, "_command", lambda argv: [
+        sys.executable, "-c", "print('refactory-self-check: FAILED: x'); raise SystemExit(1)"])
+    with agent_commands.serve(tool_home):
+        code = self_check_command._request_full_check(ws_root)
+    assert code == 1
+    assert "FAILED: x" in capsys.readouterr().out
+
+
+def test_without_the_runs_process_the_shell_says_so_plainly(builder_shell, monkeypatch, capsys):
+    """Outside a build (no service) the shell does not try DSH itself, and the message
+    names no machine setup for an agent to attempt (wave 18: agents followed 'create
+    the profile' hints into the credential store)."""
+    from refactory_dsh import self_check_command
+
+    ws_root, _ = builder_shell
+    monkeypatch.setattr(self_check_command, "_run_sample",
+                        lambda *a, **k: pytest.fail("the shell must not run the full check"))
+    code = self_check_command._request_full_check(ws_root)
+    out = capsys.readouterr().out
+    assert code == 2
+    for word in ("DSH", "profile", "credential", "model set", "plugin"):
+        assert word not in out, out
+
+
+def test_full_check_here_runs_the_package_check(tmp_path, monkeypatch):
+    """`refactory self-check <context> --full-check-here` (what the run's process runs)
+    goes straight to the full check."""
+    from refactory_dsh import cli, package_check, self_check_command
+
+    ws_root, _ = _package_workspace(tmp_path)
+    monkeypatch.setenv("REFACTORY_PROJECT", "")
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", "")
+    calls: list[Any] = []
+    monkeypatch.setattr(package_check, "check", lambda ctx, **kw: (
+        calls.append(ctx), SimpleNamespace(ok=True, payload={}, stdout=""))[1])
+    code = cli.main(["self-check", str(ws_root / self_check_command.CONTEXT), "--full-check-here"])
+    assert code == 0 and len(calls) == 1
+
+
+def test_an_agents_session_serves_its_shell(tmp_path, monkeypatch):
+    """`DshModelClient` keeps the service up while the agent's session runs: a command
+    the agent's shell asks for mid-session is answered. Mutation: dropping `serve`
+    around `_run_completion` makes the shell's request go unserved (None)."""
+    from refactory_dsh import agent_commands
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.workspace import tool_dsh_home
+
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    run_dir = tmp_path / "run"
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+    monkeypatch.setattr(agent_commands, "_command", lambda argv: [
+        sys.executable, "-c", "raise SystemExit(5)"])
+    codes: list[Any] = []
+
+    def session(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        monkeypatch.setenv("DSH_HOME", str(tool_dsh_home(cwd.resolve())))
+        codes.append(agent_commands.delegate(["self-check", "ctx.json"]))
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", session)
+    client = DshModelClient(provider="p", model="m", dsh_home=tmp_path / "home")
+    client._worker_receipt = receipt
+    client._cwd = cwd.resolve()
+    client._env_overrides = {}
+    client._in_run = False
+    client._confine = True
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
+    assert codes == [5]
+
 
 
 def test_probe_finding_explains_working_copy():
@@ -1242,7 +1391,7 @@ def test_self_check_command_is_installed_alongside_targeted_tests(tmp_path):
     assert context["workspace_root"] == str(ws_root)
 
 
-def test_real_layout_package_mode_finds_context(tmp_path, monkeypatch):
+def test_real_layout_package_mode_finds_context(tmp_path, monkeypatch, full_check_in_process):
     """With a real layout (workspace root ≠ clone), the installed command in
     package mode finds package-check.json at the workspace root, not the clone.
     Mutation: the old lookup (in the clone) fails this test."""
@@ -1306,7 +1455,7 @@ def test_real_layout_design_mode_finds_context(tmp_path, monkeypatch):
     assert not (clone / targeted_tests.CONTEXT).exists()
 
 
-def test_old_lookup_in_clone_would_fail(tmp_path, monkeypatch):
+def test_old_lookup_in_clone_would_fail(tmp_path, monkeypatch, full_check_in_process):
     """Mutation: if main() looked for context files in the clone (context["path"])
     instead of the workspace root, it would exit 2 for a missing context."""
     from refactory_dsh import package_check, self_check_command

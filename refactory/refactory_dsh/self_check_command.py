@@ -266,6 +266,31 @@ def _run_sample(context: dict[str, Any]) -> int:
         shutil.rmtree(_tmp, ignore_errors=True)
 
 
+# ── the full check runs in the run's own process, not the builder's shell ──
+#
+# The full check's smoke starts DSH with a model, which needs the run's profiles, model
+# choice and provider credentials. The builder's shell must need none of them: it runs
+# the agent's commands, so whatever it can reach the agent can read (wave 18: builders
+# chasing a missing profile read the credential store into their transcripts). The shell
+# asks the run's process, which already holds the model route, to run
+# `refactory self-check <context> --full-check-here` (`agent_commands`).
+
+
+def _request_full_check(ws_root: Path) -> int:
+    """From the builder's shell: have the run's process run the full check."""
+    from refactory_dsh.agent_commands import delegate
+
+    print(f"{COMMAND}: running the full package check in the build's own process...",
+          flush=True)
+    code = delegate(["self-check", str(Path(ws_root) / CONTEXT), "--full-check-here"])
+    if code is None:
+        print(f"{COMMAND}: the full package check runs in the build's own process, which is "
+              "not available to this shell. The structural check above passed; the build runs "
+              "the full check itself after you finish.")
+        return 2
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then the mode's check.
 
@@ -283,12 +308,19 @@ def main(argv: list[str] | None = None) -> int:
         "and the full package check (package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
+    # The run's own process (`serve`) runs only the full check, in its environment.
+    parser.add_argument("--full-check-here", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
     # The workspace root is where clones.prepare writes each command's context
     # file; the clone (context["path"]) is one level below it.
     ws_root = Path(context.get("workspace_root") or Path(args.context).parent)
+    if args.full_check_here:
+        from refactory_dsh import package_check
+        pc_file = ws_root / package_check.CONTEXT
+        pc_context = json.loads(pc_file.read_text()) if pc_file.exists() else {}
+        return _run_sample({**context, "project": pc_context.get("project", "")})
     root = Path(context["path"])
     acceptance = str(context.get("acceptance") or "tests")
     base = str(context.get("base") or "")
@@ -326,10 +358,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
             return code
 
-        # Stage 3: run the mode on one sample in a sandbox.
-        pc_context = json.loads(ctx_file.read_text()) if ctx_file.exists() else {}
-        merged = {**context, "project": pc_context.get("project", "")}
-        return _run_sample(merged)
+        # Stage 3: the full package check, run by the build's own process (`serve`).
+        return _request_full_check(ws_root)
 
     from refactory_dsh import targeted_tests
 
