@@ -18,6 +18,8 @@ from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
+
+
 from .failures import (
     ExecutionError,
     GateStop,
@@ -46,6 +48,19 @@ from .op_child import (
 #: in the run directory; this is what makes them usable by a restart instead of only
 #: by a reader.
 PROGRESS = ".refactory/progress.json"
+
+
+def _node_fact_renames(node: Node) -> dict[str, str]:
+    """Merge a node's produce renames and wire input read renames."""
+    renames = node.renames or {}
+    merged = dict(renames.get("facts") or {})
+    merged.update(renames.get("fact_reads") or {})
+    return merged
+
+
+def _node_knob_renames(node: Node) -> dict[str, str]:
+    renames = node.renames or {}
+    return dict(renames.get("knobs") or {})
 
 
 @dataclass
@@ -318,6 +333,7 @@ class Executor:
                         task.verify, part=_walker_part, seed=_walker_seed)
 
                 scores: list[dict[str, Any]] = []
+                _comp_scores: dict[str, list[dict[str, Any]]] = {}
                 _data_halted = False
 
                 # ── pass isolation: compute declared reads and prepare ──
@@ -377,7 +393,8 @@ class Executor:
                             failed_count = sum(
                                 1 for r in scores if r.get("error_text") is not None
                             )
-                            if "item_scores" in node.produces:
+                            _is_key = self.ctx.fact_renames.get("item_scores", "item_scores")
+                            if _is_key in node.produces:
                                 self.ctx.set_fact("item_scores", scores)
                             if failed_count == len(items):
                                 error = f"{node.id}: all {len(items)} items failed"
@@ -448,6 +465,8 @@ class Executor:
                         # As authored, as the spine hands them to its ops (`graph.op_io`).
                         self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
                         self.ctx._produced = set()  # noqa: SLF001
+                        self.ctx.fact_renames = _node_fact_renames(node)
+                        self.ctx.write_renames = dict((node.renames or {}).get("files") or {})
                         # The nodes read the item without its grader-only fields.
                         from refactory_dsh.task import node_item
 
@@ -466,9 +485,11 @@ class Executor:
                             _alarm_armed = False
 
                         # Phase 2: walk the branch (no deadline active).
+                        _saved_data_renames = self.ctx.fact_renames
                         branch_error = self._walk_branch(
                             node.subgraph_entry, node.subgraph_exit, include_barrier=True, iterations={}
                         )
+                        self.ctx.fact_renames = _saved_data_renames
                         if branch_error is not None:
                             raise _BranchFailed(branch_error)
 
@@ -582,6 +603,11 @@ class Executor:
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
+                        from refactory_dsh.items import score_component_tasks
+                        for _cn, _cr in score_component_tasks(
+                            node, _pass_dir, item,
+                        ).items():
+                            _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:
                         # Disarm the per-item deadline and restore the
@@ -616,8 +642,13 @@ class Executor:
                     failed_count = sum(
                         1 for r in scores if r.get("error_text") is not None
                     )
-                    if "item_scores" in node.produces:
+                    _is_key = self.ctx.fact_renames.get("item_scores", "item_scores")
+                    if _is_key in node.produces:
                         self.ctx.set_fact("item_scores", scores)
+                    for _cn, _cs in _comp_scores.items():
+                        _ck = f"{_cn}__item_scores"
+                        if _ck in node.produces:
+                            self.ctx.set_fact(_ck, _cs)
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break
@@ -635,6 +666,8 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             step_started = time.time()
             verdict: str | None = None
             try:
@@ -817,6 +850,8 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             started = time.time()
             verdict: str | None = None
             try:
@@ -1079,6 +1114,9 @@ class Executor:
             "reads": op_io(node)[1],
             "produces": op_io(node)[2],
             "read_renames": dict((node.renames or {}).get("reads") or {}),
+            "write_renames": dict((node.renames or {}).get("files") or {}),
+            "fact_renames": _node_fact_renames(node),
+            "knob_renames": _node_knob_renames(node),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
             "attempt": self.ctx.attempt,
@@ -1405,7 +1443,7 @@ class Executor:
         client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
-        values = {**self.ctx.knobs, **self.ctx.facts}
+        values = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         values, refilled_keys = fill_feedback(
             self.ctx.workdir, node.id, values,
             feedback_keys=node.feedback_keys if node.feedback_keys else None,
@@ -1462,7 +1500,7 @@ class Executor:
         if _st_s >= 0 and _st_e >= _st_s:
             _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
         _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
-        _vals = {**self.ctx.knobs, **self.ctx.facts}
+        _vals = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
                        and k not in (refilled_keys or [])]
         if _unresolved:
