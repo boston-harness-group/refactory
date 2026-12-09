@@ -30,6 +30,7 @@ class Take:
     kind: str  # "file" or "fact"
     required: bool
     format: str  # from extension or Port media_type; "" when unknown
+    source: str = ""  # "item" when provided by the data node's item setup
 
 
 @dataclass(frozen=True)
@@ -137,7 +138,8 @@ class Contract:
         return {
             "mode": self.mode_id,
             "takes": [
-                {"name": t.name, "kind": t.kind, "required": t.required, "format": t.format}
+                {k: v for k, v in [("name", t.name), ("kind", t.kind), ("required", t.required),
+                                    ("format", t.format), ("from", t.source)] if v != ""}
                 for t in self.takes
             ],
             "gives": [
@@ -164,7 +166,8 @@ class Contract:
             for t in self.takes:
                 req = "required" if t.required else "optional"
                 fmt = f" ({t.format})" if t.format else ""
-                lines.append(f"  {t.name}: {t.kind}, {req}{fmt}")
+                src = f" [from {t.source}]" if t.source else ""
+                lines.append(f"  {t.name}: {t.kind}, {req}{fmt}{src}")
         else:
             lines.append("  (none)")
         lines.append("")
@@ -217,39 +220,59 @@ class Contract:
 
 # ── derivation helpers ───────────────────────────────────────────────────
 
+_BOOKKEEPING_FILES = frozenset({
+    "current_item.json",
+    ".item_record.json",
+    ".done",
+    ".done.json",
+})
+
+
 def _derive_takes(graph: Graph, mode: Mode) -> tuple[Take, ...]:
-    """Files and facts the mode needs from outside it."""
-    all_writes: set[str] = set()
+    """Files and facts the mode needs from outside it.
+
+    takes = (a) every file a data node writes for the item (excluding
+    framework bookkeeping), marked ``source="item"``, plus (b) any read
+    no node writes, plus (c) facts ops take as inputs that no node
+    produces.  Required = data-node writes and required_reads.
+    """
+    non_data_writes: set[str] = set()
+    data_writes: set[str] = set()
     all_produces: set[str] = set()
     all_reads: set[str] = set()
     all_inputs: set[str] = set()
     required_reads: set[str] = set()
 
     for node in graph.nodes.values():
-        all_writes.update(node.writes)
+        if node.kind == "data":
+            data_writes.update(node.writes)
+        else:
+            non_data_writes.update(node.writes)
         all_produces.update(node.produces)
         all_reads.update(node.reads)
         all_inputs.update(node.inputs)
         required_reads.update(node.required_reads)
 
-    # A take is a file any node reads that no node in the mode writes,
-    # or a fact a node takes as input that no node produces.
-    external_reads = sorted(all_reads - all_writes)
-    external_inputs = sorted(all_inputs - all_produces)
-
     port_map = {p.path: p for p in mode.port_declarations()}
 
     takes: list[Take] = []
+
+    # (a) Item files: data-node writes minus bookkeeping.
+    item_files = sorted(data_writes - _BOOKKEEPING_FILES)
+    for name in item_files:
+        fmt = _format_of(name, port_map[name].media_type if name in port_map else "")
+        takes.append(Take(name=name, kind="file", required=True, format=fmt, source="item"))
+
+    # (b) External reads: files any node reads that no non-data node writes
+    #     and that are not already listed as item files.
+    external_reads = sorted(all_reads - non_data_writes - data_writes)
     for name in external_reads:
-        # Agent nodes: all reads are required. Op/gate: required_reads subset.
-        is_required = name in required_reads or any(
-            name in n.reads and n.kind == "agent"
-            for n in graph.nodes.values()
-        )
-        fmt = _format_of(name, port_map.get(name, Port("", "", "")).media_type
-                         if name in port_map else "")
+        is_required = name in required_reads
+        fmt = _format_of(name, port_map[name].media_type if name in port_map else "")
         takes.append(Take(name=name, kind="file", required=is_required, format=fmt))
 
+    # (c) External inputs: facts ops take that no node produces.
+    external_inputs = sorted(all_inputs - all_produces)
     for name in external_inputs:
         takes.append(Take(name=name, kind="fact", required=True, format=""))
 
@@ -372,7 +395,8 @@ def _canonical(
     return {
         "mode": mode_id,
         "takes": [
-            {"name": t.name, "kind": t.kind, "required": t.required, "format": t.format}
+            {k: v for k, v in [("name", t.name), ("kind", t.kind), ("required", t.required),
+                                ("format", t.format), ("from", t.source)] if v != ""}
             for t in takes
         ],
         "gives": [
@@ -415,11 +439,14 @@ def classify(
         reasons.append(f"take removed: {name}")
         breaking = True
 
-    # Takes: optional -> required
+    # Takes: required/optional changes
     for name in sorted(set(old_takes) & set(new_takes)):
         if not old_takes[name].required and new_takes[name].required:
             reasons.append(f"take made required: {name}")
             breaking = True
+        elif old_takes[name].required and not new_takes[name].required:
+            reasons.append(f"take made optional: {name}")
+            compatible = True
         if old_takes[name].format and new_takes[name].format and old_takes[name].format != new_takes[name].format:
             reasons.append(f"take format changed: {name} ({old_takes[name].format} -> {new_takes[name].format})")
             breaking = True
@@ -459,6 +486,24 @@ def classify(
         reasons.append(f"need removed: {key}")
         compatible = True
 
+    # Need value changes
+    for key in sorted(set(old_needs) & set(new_needs)):
+        old_val, new_val = old_needs[key], new_needs[key]
+        if old_val == new_val:
+            continue
+        if isinstance(old_val, list) and isinstance(new_val, list):
+            added = sorted(set(new_val) - set(old_val))
+            removed = sorted(set(old_val) - set(new_val))
+            if added:
+                reasons.append(f"need value added in {key}: {added}")
+                breaking = True
+            if removed:
+                reasons.append(f"need value removed in {key}: {removed}")
+                compatible = True
+        else:
+            reasons.append(f"need value changed: {key} ({old_val!r} -> {new_val!r})")
+            breaking = True
+
     # Becoming scored
     if not old.scored and new.scored:
         reasons.append("became scored")
@@ -474,7 +519,3 @@ def classify(
     if reasons:
         return "compatible", reasons
     return "same", []
-
-
-# Avoid import of Port at module level to prevent circular imports
-from .declarations import Port

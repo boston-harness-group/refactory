@@ -138,7 +138,7 @@ class TestContractGeneration:
     def test_takes_required(self):
         c = Contract.from_mode(_UnscoredMode, "test_pkg")
         take = next(t for t in c.takes if t.name == "input.csv")
-        assert take.required is True
+        assert take.required is True  # in required_reads
         assert take.kind == "file"
         assert take.format == "csv"
 
@@ -231,6 +231,38 @@ class TestRealModeCards:
         from refactory_packages.loop_mode.mode import LoopAsMode
         c = Contract.from_mode(LoopAsMode, "loop_mode")
         assert c.scored is True
+
+    def test_spreadsheetbench_agent_has_item_takes(self):
+        """spreadsheetbench/agent data node writes item/input.xlsx for each item."""
+        from refactory_dsh import registry
+        from refactory_dsh.paths import project_root
+        project = project_root()
+        pkg = registry.load("spreadsheetbench", project)
+        cls = pkg.mode("agent")
+        c = Contract.from_mode(cls, "spreadsheetbench")
+        item_takes = [t for t in c.takes if t.source == "item"]
+        assert any(t.name == "item/input.xlsx" for t in item_takes), \
+            f"expected item/input.xlsx in takes, got {[t.name for t in item_takes]}"
+
+    def test_spreadsheetbench_v2_agent_has_item_takes(self):
+        from refactory_dsh import registry
+        from refactory_dsh.paths import project_root
+        project = project_root()
+        pkg = registry.load("spreadsheetbench_v2", project)
+        cls = pkg.mode("agent")
+        c = Contract.from_mode(cls, "spreadsheetbench_v2")
+        item_takes = [t for t in c.takes if t.source == "item"]
+        assert any(t.name == "item/input.xlsx" for t in item_takes)
+
+    def test_spreadsheetbench_v2_swe_has_item_takes(self):
+        from refactory_dsh import registry
+        from refactory_dsh.paths import project_root
+        project = project_root()
+        pkg = registry.load("spreadsheetbench_v2", project)
+        cls = pkg.mode("swe")
+        c = Contract.from_mode(cls, "spreadsheetbench_v2")
+        item_takes = [t for t in c.takes if t.source == "item"]
+        assert any(t.name == "item/input.xlsx" for t in item_takes)
 
 
 # ── classify tests ───────────────────────────────────────────────────────
@@ -414,7 +446,7 @@ class TestSalesV1Clean:
         assert "dirty_stores.json" in take_names
         for t in c.takes:
             if t.name in ("dirty_orders.json", "dirty_stores.json"):
-                assert t.required is True
+                assert t.required is False  # agent reads, not in required_reads
                 assert t.kind == "file"
 
     def test_gives_clean_files(self):
@@ -434,6 +466,151 @@ class TestSalesV1Clean:
         assert "question" in c.item["fields"]
         assert "answer" not in c.item["fields"]
 
+
+# ── is_scored tests ─────────────────────────────────────────────────────
+
+class TestIsScored:
+
+    def test_bare_mode_subclass_is_not_scored(self):
+        class _Bare(Mode):
+            name = "bare"
+            description = "bare mode"
+            unscored_reason = "testing"
+
+            def build(self):
+                g = Graph()
+                g.add(Node("step", "op", call="some:fn", writes=("out.txt",)))
+                return g
+
+        c = Contract.from_mode(_Bare, "test_pkg")
+        assert c.scored is False
+
+    def test_livemath_modes_are_scored(self):
+        from refactory_dsh import registry
+        from refactory_dsh.paths import project_root
+        project = project_root()
+        pkg = registry.load("livemath", project)
+        for m_info in registry.catalogue(project).get("livemath", []):
+            mode_name = m_info["name"]
+            cls = pkg.mode(mode_name)
+            c = Contract.from_mode(cls, "livemath")
+            assert c.scored is True, f"livemath/{mode_name} should be scored"
+
+    def test_spreadsheetbench_v2_modes_are_scored(self):
+        from refactory_dsh import registry
+        from refactory_dsh.paths import project_root
+        project = project_root()
+        pkg = registry.load("spreadsheetbench_v2", project)
+        for m_info in registry.catalogue(project).get("spreadsheetbench_v2", []):
+            mode_name = m_info["name"]
+            cls = pkg.mode(mode_name)
+            c = Contract.from_mode(cls, "spreadsheetbench_v2")
+            assert c.scored is True, f"spreadsheetbench_v2/{mode_name} should be scored"
+
+
+# ── Port eagerness test ─────────────────────────────────────────────────
+
+class TestPortEagerness:
+
+    def test_format_without_port_does_not_raise(self):
+        """Port("","","") would raise DeclarationError; contract must not build one."""
+        c = Contract.from_mode(_ScoredMode, "test_pkg")
+        take = next(t for t in c.takes if t.name == "input.json")
+        assert take.format == "json"
+
+
+# ── classify: required->optional and need value changes ─────────────────
+
+class TestClassifyExtended:
+
+    def _card(self, **overrides):
+        defaults = {
+            "mode_id": "pkg/m",
+            "takes": (),
+            "gives": (),
+            "item": {"fields": None},
+            "needs": {},
+            "scored": False,
+            "version": {"contract": 1, "sha256": "abc"},
+        }
+        defaults.update(overrides)
+        return Contract(**defaults)
+
+    def test_required_to_optional_is_compatible(self):
+        old = self._card(takes=(Take("a.json", "file", True, "json"),))
+        new = self._card(takes=(Take("a.json", "file", False, "json"),))
+        verdict, reasons = classify(old, new)
+        assert verdict == "compatible"
+        assert any("made optional" in r for r in reasons)
+
+    def test_need_value_added_is_breaking(self):
+        old = self._card(needs={"tools": ["bash"]})
+        new = self._card(needs={"tools": ["bash", "read"]})
+        verdict, reasons = classify(old, new)
+        assert verdict == "breaking"
+        assert any("value added" in r for r in reasons)
+
+    def test_need_value_removed_is_compatible(self):
+        old = self._card(needs={"tools": ["bash", "read"]})
+        new = self._card(needs={"tools": ["bash"]})
+        verdict, reasons = classify(old, new)
+        assert verdict == "compatible"
+        assert any("value removed" in r for r in reasons)
+
+    def test_need_scalar_changed_is_breaking(self):
+        old = self._card(needs={"writes_outside_workdir": "workdir"})
+        new = self._card(needs={"writes_outside_workdir": "repo"})
+        verdict, reasons = classify(old, new)
+        assert verdict == "breaking"
+        assert any("value changed" in r for r in reasons)
+
+
+# ── CLI path-based loading ──────────────────────────────────────────────
+
+class TestCLIPath:
+
+    def test_card_from_package_dir(self, tmp_path):
+        """refactory mode card <path-to-package-dir> loads an uninstalled package."""
+        import shutil
+        src = Path(__file__).resolve().parents[1] / "refactory_packages" / "game24"
+        dst = tmp_path / "game24"
+        shutil.copytree(src, dst)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 0
+        assert "Contract for game24/solve" in result.stdout
+
+    def test_card_from_package_dir_json(self, tmp_path):
+        import shutil
+        src = Path(__file__).resolve().parents[1] / "refactory_packages" / "game24"
+        dst = tmp_path / "game24"
+        shutil.copytree(src, dst)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst), "--json"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 0
+        data = json.loads(result.stdout)
+        assert isinstance(data, list)
+        assert data[0]["mode"] == "game24/solve"
+
+    def test_path_without_package_errors(self, tmp_path):
+        empty_dir = tmp_path / "not_a_package"
+        empty_dir.mkdir()
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(empty_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 2
+        assert "not a package" in result.stderr
+
+
+# ── format helpers ───────────────────────────────────────────────────────
 
 class TestFormatOf:
 
