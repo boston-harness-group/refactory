@@ -56,10 +56,13 @@ flattened render outright. Either way `.adopted.json` carries a `writeback` reco
 `{"minimal": true, "changes": [{description, tier}, ...], "in_place": n, "fallback": n}`, or
 `{"minimal": false, "reason": ...}`.
 
-The automatic system-prompt knob on an agent node is written only when the mode would make it
-exactly the same way by itself (same value, same description): a node added by an edit gets it
-from the mode; a copied node whose knob keeps the original's description is declared
-explicitly, with the binding on the node.
+The automatic system-prompt knob on an agent node (`<step>__system_prompt`) is left to the
+mode only when the mode would make it exactly the same way by itself (same value, same
+description). Otherwise -- the search changed the prompt, or a copied node's knob keeps the
+original's description -- the knob is declared in `declare()`, and since the mode then no
+longer adds it to the node, the node's `knobs` and its `system_prompt_template` binding are
+written too (on the node's own line where it is literal, else in its `with_fields(...)`).
+`test_writeback.py` runs every automatic prompt knob of every shipped mode through this.
 
 `refactory graph-op` runs its op through `Optimizer.attempt` on graph data with the mode's
 own guards, then writes the result into the mode's file the same way; a result that cannot be

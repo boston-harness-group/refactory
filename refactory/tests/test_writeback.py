@@ -430,3 +430,41 @@ class TestAutoKnobAgreement:
         }
 
         assert from_shared == from_mode
+
+
+class TestAutomaticPromptKnobs:
+    def test_every_shipped_automatic_prompt_knob_writes_back(self):
+        """A search changes an automatic ``<step>__system_prompt`` knob; the writer declares
+        it, and Mode then neither lists it on the step nor binds it, so the step's lists say
+        both. Every such knob of every shipped mode round-trips (41 failed with "graph
+        mismatch" before: banking77/route, game24, fix_pack, java_build_pack, default_pack)."""
+        import inspect
+        import os
+
+        from refactory_dsh import registry
+        from refactory_dsh.code_edits import load_mode_from_source
+
+        failures, checked = [], 0
+        for package_name in registry.discover_names():
+            for cls in registry.load(package_name).modes:
+                path = os.path.realpath(inspect.getsourcefile(cls) or "")
+                with open(path) as fh:
+                    source = fh.read()
+                module_package = cls.__module__.rsplit(".", 1)[0]
+                mode, seed = load_mode_from_source(
+                    source, cls.__name__, package=module_package, source_file=path)
+                declared = set(mode._declared_entries())
+                for name in sorted(seed["knobs"]):
+                    if not name.endswith("__system_prompt") or name in declared:
+                        continue
+                    checked += 1
+                    winner = _deep_copy(seed)
+                    winner["knobs"][name]["value"] = "A searched prompt.\nSecond line."
+                    written = write_back(source, cls.__name__, seed, winner,
+                                         package=module_package).source
+                    reason = verify_round_trip(written, cls.__name__, winner,
+                                               package=module_package)
+                    if reason:
+                        failures.append(f"{package_name}/{cls.name} {name}: {reason}")
+        assert checked >= 41
+        assert failures == []

@@ -226,6 +226,7 @@ def write_back(
         made = Knob(auto_knobs[name], "str", description=f"system prompt for {node_id}").spec()
         return entry.get("value") == auto_knobs[name] and (entry.get("spec") or {}) == made
 
+    mode_made = auto_knobs
     auto_knobs = {name: value for name, value in auto_knobs.items() if _made_by_mode(name)}
 
     source = original_source
@@ -253,7 +254,24 @@ def write_back(
         source = add_node(source, class_name, clean_state)
         changes.append(WritebackChange(f"add node {nid!r}", 2))
 
-    for nid, changed_fields in diff.nodes_changed:
+    # An automatic prompt knob the code now declares (a search changed its value, or it
+    # is a copy's) is no longer made by Mode, and Mode then neither lists it on the step
+    # nor binds it to the step's system prompt; the step's own lists say both. An added
+    # step is written with its lists whole.
+    nodes_changed = {nid: dict(fields) for nid, fields in diff.nodes_changed}
+    added_ids = {n["id"] for n in diff.nodes_added}
+    winner_nodes = winner_graph.get("nodes") or {}
+    for name in sorted(mode_made.keys() - auto_knobs.keys()):
+        nid = name.rsplit("__system_prompt", 1)[0]
+        if nid in added_ids or nid not in winner_nodes:
+            continue
+        fields = nodes_changed.setdefault(nid, {})
+        node = winner_nodes[nid]
+        fields.setdefault("knobs", tuple(node.get("knobs") or ()))
+        fields.setdefault("field_bindings",
+                          tuple(tuple(b) for b in node.get("field_bindings") or ()))
+
+    for nid, changed_fields in nodes_changed.items():
         # Each field on the node's own line where the author's code can say it. A field
         # that cannot be said there becomes a statement after the construction, and then
         # the node's whole change is one statement: its fields are checked against each

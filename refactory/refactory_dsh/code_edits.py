@@ -772,7 +772,10 @@ def _insert_kwarg_into_call(
         la_end_line = (last_arg.end_lineno or last_arg.lineno) - 1
         la_end_col = last_arg.end_col_offset or 0
         insert_abs = sum(len(all_lines[i]) for i in range(la_end_line)) + la_end_col
-        indent = " " * (call.col_offset + 4)
+        # Under the arguments when they each have a line; else four in from the call.
+        starts_line = (last_arg.lineno != call.lineno
+                       and not all_lines[last_arg.lineno - 1][:last_arg.col_offset].strip())
+        indent = " " * (last_arg.col_offset if starts_line else call.col_offset + 4)
         snippet = f",\n{indent}{field}={_render_value(value)}"
         return source[:insert_abs] + snippet + source[insert_abs:]
     snippet = f"{field}={_render_value(value)}"

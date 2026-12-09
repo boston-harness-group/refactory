@@ -142,7 +142,7 @@ class _ResumeMixin:
             previous = json.loads(snapshot_path.read_text())
             # Historical evidence is usable only with the same implementation,
             # input, route and contract. Runtime addressing is deliberately absent.
-            if previous.get("context_hash") != snapshot.get("context_hash"):
+            if not profiles.resumable(previous, snapshot):
                 old_settings = (previous.get("settings") or {})
                 # The parsimony key was removed within the same schema version;
                 # a version number can't express a single removed setting, and

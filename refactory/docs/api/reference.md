@@ -1370,6 +1370,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 | function | `refresh` | `(project: 'Path', mode_id: 'str', settings: 'dict[str, Any]', previous: 'dict[str, Any]', *, model_client: 'Any' = None, overrides: 'dict[str, Any] \| None' = None) -> 'dict[str, Any]'` |
 | function | `removed_flag_message` | `(flag: 'str', key: 'str', value: 'Any') -> 'str'` |
 | function | `resolve` | `(project: 'Path', mode_id: 'str', *, name: 'str' = '', version: 'int \| None' = None, overrides: 'dict[str, Any] \| None' = None, validate_settings: 'bool' = True, recipe: 'dict[str, Any] \| None' = None, model_client: 'Any' = None) -> 'dict[str, Any]'` |
+| function | `resumable` | `(previous: 'dict[str, Any]', snapshot: 'dict[str, Any]') -> 'bool'` |
 | function | `runtime_identity` | `(settings: 'dict[str, Any]', project: 'Path', *, uses_models: 'bool', model_client: 'Any' = None) -> 'dict[str, Any]'` |
 | function | `save` | `(project: 'Path', name: 'str', spec: 'dict[str, Any]') -> 'dict[str, Any]'` |
 
@@ -1381,6 +1382,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 - **`normalize`** — Validate and complete ``settings``. Strategy, optimizer and parent picker names
 - **`refresh`** — Recheck source/input identity without relying on a still-existing recipe.
 - **`removed_flag_message`** — What a command line that gives a setting only a profile takes is told: the
+- **`resumable`** — Whether a run whose launch snapshot is ``previous`` may resume under ``snapshot``:
 - **`runtime_identity`** — Read nonsecret effective configuration; this is not authentication evidence.
 - **`save`** — Save a new immutable version. Editing a recipe always creates a version.
 
