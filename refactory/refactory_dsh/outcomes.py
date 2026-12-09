@@ -712,12 +712,23 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
 
 
 def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
-    """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
-    when ``input-copies/`` was not created."""
+    """At claim time, snapshot the folder the check ran in, so the re-run has the files
+    the mode added there (its check script) even after that folder changes or goes.
+
+    That folder is a worktree, or any folder the mode made inside its run (a throwaway
+    copy of the input, as a brief that forbids touching real folders asks for). The
+    re-run uses the person's input copy plus the files only this snapshot has
+    (`claim_check._redirect_to_immutable`). The input copies themselves, and the run
+    folder as a whole, are not snapshotted."""
     import shutil
 
     cwd = str(invocation.get("cwd") or "")
-    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+    if not cwd or not Path(cwd).is_dir():
+        return
+    run, folder = Path(workdir).resolve(), Path(cwd).resolve()
+    made_in_run = (run in folder.parents
+                   and (run / "input-copies") not in (folder, *folder.parents))
+    if "/.refactory/worktrees/" not in cwd and not made_in_run:
         return
     baseline = workdir / "claim-baseline"
     if baseline.exists():

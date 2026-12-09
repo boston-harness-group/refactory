@@ -424,6 +424,43 @@ def test_snapshot_at_claim_time_creates_baseline(tmp_path):
     assert (baseline / "data.txt").read_text() == "original\n"
 
 
+def test_check_run_from_the_modes_own_copy_is_rerun_with_its_script(tmp_path):
+    """The mode ran its claim check from a throwaway copy it made inside its run (the D2
+    brief forbids touching real folders), with a relative script it wrote there. The
+    re-run must find that script, on the person's original files (wave-18 repro: the
+    re-run moved to input-copies/, lacked checks/check_defect.py, crashed with
+    CannotStart and sent the builder back). Mutation: snapshotting worktrees only."""
+    smoke = tmp_path / "smoke"
+    copy = smoke / "throwaway-copy"
+    (copy / "checks").mkdir(parents=True)
+    (copy / "checks" / "check_defect.py").write_text("print('defect present')\n")
+    (copy / "app.py").write_text("patched = True\n")
+    original = smoke / "input-copies" / "knob-defect_report"
+    original.mkdir(parents=True)
+    (original / "app.py").write_text("original = True\n")
+
+    invocation = {"kind": "script", "cmd": ["python", "checks/check_defect.py"],
+                  "cwd": str(copy), "holds_when_exit": "zero"}
+    outcomes.record_claim(smoke, outcomes.BEFORE, outcomes.ClaimRun(
+        holds=True, detail="ok", deterministic=True, invocation=invocation))
+    (copy / "checks" / "check_defect.py").unlink()  # the mode cleans up after itself
+
+    result = claim_check._redirect_to_immutable(invocation, smoke, "defect_report")
+    target = Path(result["cwd"])
+    assert (target / "checks" / "check_defect.py").is_file(), target
+    assert (target / "app.py").read_text() == "original = True\n", "the person's original"
+
+
+def test_the_input_copy_and_the_run_folder_are_not_snapshotted(tmp_path):
+    """A check run in the input copy, or the run folder itself, takes no snapshot."""
+    smoke = tmp_path / "smoke"
+    original = smoke / "input-copies" / "knob-k"
+    original.mkdir(parents=True)
+    for cwd in (original, smoke):
+        outcomes._snapshot_worktree_cwd(smoke, {"cwd": str(cwd)})
+        assert not (smoke / "claim-baseline").exists(), cwd
+
+
 def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     """When input-copies/knob-{knob} does not exist, the re-run uses claim-baseline.
 
