@@ -214,6 +214,7 @@
     "refactory_dsh.judges",
     "refactory_dsh.open_items",
     "refactory_dsh.package_check",
+    "refactory_dsh.package_contract",
     "refactory_dsh.package_delivery",
     "refactory_dsh.pitfalls",
     "refactory_dsh.plan_step",
