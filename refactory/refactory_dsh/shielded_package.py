@@ -21,9 +21,13 @@ another platform, not behind the shield already, not with the person's opt-out, 
 for a hand-written, shipped, hand-imported or trusted package: those load in process, as
 before.
 
-What does not cross: ``invariants()`` and ``insertable()`` (they hold code and nodes
-the outer loop uses; a stand-in has none), and a built package's own strategies,
-optimizers and rankers (the outer loop's, which load a package in process).
+A mode's hooks cross too: the ones that answer plain data (`HOOKS`), ``insertable()``
+(nodes, as their states) and ``invariants()``: an invariant's name and description
+cross as data, and its ``check`` asks a shielded child, which runs the real one on the
+graph and state it is handed and answers with the violation or nothing.
+
+What does not cross: a built package's own strategies, optimizers and rankers (the outer
+loop's, which load a package in process).
 """
 
 from __future__ import annotations
@@ -274,6 +278,27 @@ def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict
                      {"do": "upgrade_state", "mode": entry["mode"], "state": dict(state_)})
         return dict(answer["state"]), [str(note) for note in answer["notes"]]
 
+    def insertable(self: Any) -> tuple[Any, ...]:
+        from refactory_dsh.nn.graph import Node
+
+        return tuple(Node.from_state(dict(node)) for node in entry["insertable"])
+
+    def invariants(self: Any) -> tuple[Any, ...]:
+        from refactory_dsh.nn.validate import Invariant
+
+        def checking(name: str) -> Any:
+            def check(graph: Any, state_: Any) -> str | None:
+                answer = ask(package, project, package_dir,
+                             {"do": "invariant", "mode": entry["mode"], "invariant": name,
+                              "mode_state": self.state_dict(), "graph": graph.to_state(),
+                              "state": json.loads(json.dumps(dict(state_), default=str))})
+                return answer["violation"]
+            return check
+
+        return tuple(Invariant(name=found["name"], description=found["description"],
+                               check=checking(found["name"]))
+                     for found in entry["invariants"])
+
     body: dict[str, Any] = {
         "__module__": entry["module"], "__qualname__": entry["class"], "__doc__": entry.get("doc"),
         "name": entry["mode"], "description": entry["description"],
@@ -281,6 +306,10 @@ def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict
         ROOT_ATTRIBUTE: str(package_dir),
         "declare": classmethod(declare), "build": build, "ports": ports, "memory": memory,
     }
+    if entry["insertable"]:
+        body["insertable"] = insertable
+    if entry["invariants"]:
+        body["invariants"] = invariants
     if entry["scored"]:
         body["score"] = score
     if entry["upgrades"]:
@@ -347,6 +376,9 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
                 "unscored_reason": cls.unscored_reason, "output_scope": list(cls.output_scope),
                 "state": mode.state_dict(), "scored": mode.is_scored(),
                 "upgrades": cls.upgrade_state.__func__ is not Mode.upgrade_state.__func__,
+                "insertable": [node.to_state() for node in mode.insertable()],
+                "invariants": [{"name": found.name, "description": found.description}
+                               for found in mode.invariants()],
                 "hooks": hooks})
         return {"package": {"name": package.name, "description": package.description,
                             "version": package.version, "ops": list(package.ops),
@@ -355,6 +387,13 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
     cls = package.mode(request["mode"])
     if request["do"] == "score":
         return {"score": float(cls(state=request["state"]).score(request["result"]))}
+    if request["do"] == "invariant":
+        from refactory_dsh.nn import Graph
+
+        mode = cls(state=request["mode_state"])
+        found = next(one for one in mode.invariants() if one.name == request["invariant"])
+        violation = found.check(Graph.from_state(request["graph"]), request["state"])
+        return {"violation": None if violation is None else str(violation)}
     if request["do"] == "upgrade_state":
         state, notes = cls.upgrade_state(request["state"])
         return {"state": state, "notes": list(notes)}

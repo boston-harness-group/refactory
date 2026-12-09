@@ -32,6 +32,16 @@ from tests_support import git, git_repo
 #: (`conftest.default_confinement`).
 pytestmark = pytest.mark.usefixtures("default_confinement")
 
+
+@pytest.fixture(autouse=True)
+def _no_credential_cover(monkeypatch):
+    """These tests stand a runner in for the machine's (`workspace._sandbox_runner`) and a
+    script in for DSH, so nothing here runs a command through a real shield: the cover every
+    agent's commands get (`run_confine.agent_cover`) has its own tests in test_run_confine."""
+    from refactory_dsh import run_confine
+
+    monkeypatch.setattr(run_confine, "agent_cover", lambda route, runtime_root, root, **kw: None)
+
 ANSWER = "answer.txt"
 
 

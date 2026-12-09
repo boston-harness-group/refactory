@@ -22,8 +22,14 @@
 #
 # Arguments: refactory-shield, the runner (bwrap or landlock), the Landlock launcher (or
 # -), the caller's uid and gid, the paths to cover (colon-separated), the paths to make
-# read only (colon-separated), the network (none or outbound); then DSH's profile
+# read only (colon-separated), the network (none, outbound or asis); then DSH's profile
 # arguments, --, the command.
+#
+# ``asis`` is the cover alone, for an agent of a hand-written mode (create's builder,
+# design's, their reviewers: `run_confine.agent_cover`): the paths to cover read empty
+# and the variables that could carry a credential are dropped, and everything else is
+# as DSH's own policy leaves it -- the host's network, /tmp, /run/user and processes,
+# and the folders its profile lets it write.
 #
 # The same runner shields a package's own code (`run_confine.code_shield`), which names
 # what it reads from the shared /tmp and the folders besides its run it may write: in the
@@ -66,6 +72,28 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     # then drop back to the caller's uid.
     shift
     landlock="$1"; uid="$2"; gid="$3"; cover="$4"; keep="$5"; network="$6"; granted="$7"; root="$8"; shift 8
+    if [ "$network" = asis ]; then
+        # The cover alone: each covered path, then the command under Landlock with what
+        # the profile lets it write (REFACTORY_SHIELD_WRITES, set by the outer part).
+        IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+        unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+        IFS=: read -r -a covered <<< "$cover"
+        for c in "${covered[@]}"; do
+            [ -n "$c" ] && [ -e "$c" ] || continue
+            c="$(readlink -f -- "$c")"
+            if [ -d "$c" ]; then
+                mount -n -t tmpfs -o mode=0700,size=64k shield "$c" || fail "cannot cover $c"
+            else
+                mount -n --bind /dev/null "$c" || fail "cannot cover $c"
+            fi
+        done
+        also=()
+        for p in "${writes[@]}"; do [ -n "$p" ] && [ -e "$p" ] && also+=(--rw "$p"); done
+        for name in $(dropped "$granted"); do unset "$name"; done
+        exec unshare --user --map-user="$uid" --map-group="$gid" -- \
+            "$landlock" --ro / --rw /dev/null --rw /tmp "${also[@]}" --rw "$root" -- "$@"
+        fail "cannot start the command"
+    fi
     if [ "$network" = none ]; then
         ip link set lo up 2>/dev/null || true
     fi
@@ -137,9 +165,9 @@ profile=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do profile+=("$1"); shift; done
 [ "${1:-}" = -- ] || fail "no command"
 shift
-root=""
+root=""; binds=()
 for ((i = 0; i + 1 < ${#profile[@]}; i++)); do
-    [ "${profile[$i]}" = --bind ] && root="${profile[$((i + 1))]}"
+    [ "${profile[$i]}" = --bind ] && { root="${profile[$((i + 1))]}"; binds+=("$root"); }
 done
 [ -n "$root" ] || fail "no folder to write in the profile"
 # Outbound access for a package that declares NETWORK: its own network namespace through
@@ -148,14 +176,20 @@ outbound=()
 if [ "$network" = outbound ]; then
     command -v pasta >/dev/null 2>&1 || fail "no pasta for the network this package declares"
     outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none --)
-elif [ "$network" != none ]; then
+elif [ "$network" != none ] && [ "$network" != asis ]; then
     fail "unknown network $network"
+fi
+if [ "$network" = asis ]; then
+    # Every folder DSH's profile lets the command write stays writable under Landlock.
+    REFACTORY_SHIELD_WRITES="$(IFS=:; echo "${binds[*]}")"; export REFACTORY_SHIELD_WRITES
 fi
 case "$kind" in
     bwrap)
         extra=()
-        case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
-        [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
+        if [ "$network" != asis ]; then
+            case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
+            [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
+        fi
         [ "$network" = none ] && extra+=(--unshare-net)
         IFS=: read -r -a covered <<< "$cover"
         # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
@@ -183,7 +217,8 @@ case "$kind" in
         fail "cannot start bubblewrap" ;;
     landlock)
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        namespaces=(--user --map-root-user --mount --pid --fork --mount-proc)
+        namespaces=(--user --map-root-user --mount)
+        [ "$network" != asis ] && namespaces+=(--pid --fork --mount-proc)
         [ "$network" = none ] && namespaces+=(--net)
         exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
             bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$granted" "$root" "$@"
@@ -196,8 +231,9 @@ case "$kind" in
         # and cannot be blocked here; credential variables are still dropped.
         # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        for name in $(dropped "$granted"); do unset "$name"; done
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
+        [ "$network" = asis ] && ll_args+=(--rw /tmp)
+        for name in $(dropped "$granted"); do unset "$name"; done
         IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
         unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
         for w in "${writes[@]}"; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done
