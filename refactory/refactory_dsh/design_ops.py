@@ -4530,7 +4530,23 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core_set.add(probe_fail)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    return found
+    return found + _live_run_findings(ctx)
+
+
+def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each of QA's live runs that ran and failed (``ok`` false in `qa_cases.RECEIPT`), as a
+    core finding of the round (``L1``...): the judge accounts for it as for any other
+    (`_unaccounted`), so a failed live run never passes on a judge's silence."""
+    from refactory_dsh import qa_cases
+
+    receipt = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    rows = [row for row in (receipt.get("cases") or []) if isinstance(row, dict)
+            and row.get("status") in ("ran", "timed_out") and row.get("ok") is False]
+    return [{"id": f"L{number}", "source": "qa_director",
+             "text": (f"BLOCKING: {row.get('folder') or qa_cases.RUNS}: QA's live run "
+                      f"{row.get('id')} failed ({row.get('status')}): "
+                      f"{row.get('error') or 'no error given'}; expected: {row.get('expect')}")}
+            for number, row in enumerate(rows, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -4547,11 +4563,12 @@ def _findings_section(findings: list[dict[str, str]]) -> str:
 
 def _round_findings(ctx: Any) -> list[dict[str, str]]:
     """The findings `synthesize_qa` listed this round (`FINDINGS_FILE`)."""
-    if not ctx.exists(FINDINGS_FILE):
-        return []
-    found = ctx.read_json(FINDINGS_FILE, [])
-    return [item for item in found if isinstance(item, dict) and item.get("id")] \
+    found = ctx.read_json(FINDINGS_FILE, []) if ctx.exists(FINDINGS_FILE) else []
+    listed = [item for item in found if isinstance(item, dict) and item.get("id")] \
         if isinstance(found, list) else []
+    # QA's failed live runs, from the platform's receipt, whatever the synthesis listed.
+    ids = {item["id"] for item in listed}
+    return listed + [item for item in _live_run_findings(ctx) if item["id"] not in ids]
 
 
 def _unaccounted(ctx: Any, judgment: Any) -> list[dict[str, str]]:

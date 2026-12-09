@@ -3764,7 +3764,8 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                     output_root: Path | None = None,
                     receipt_name: str = "",
                     timeout_s: int | None = None,
-                    own_inputs: Path | None = None) -> dict[str, Any] | None:
+                    own_inputs: Path | None = None,
+                    copy_own: Any = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
@@ -3777,8 +3778,10 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
     a run writes into its copies; and ``timeout_s``, each run's limit instead of
     `adversarial.TIMEOUT_S`. ``own_inputs`` is a folder of the platform's whose files are
-    the cases' inputs, not the person's (QA's cases, `qa_cases.snapshot`): copied like a
-    fixture, and outside the person's input guard.
+    the cases' inputs, not the person's (QA's cases, `qa_cases.snapshot`): outside the
+    person's input guard, and copied into each run by ``copy_own(source, dest)`` (which
+    follows no link, `qa_cases.copy_own`) instead of `input_guard.copy`. A path is the
+    platform's by its own spelling, no link resolved.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -3833,8 +3836,14 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     described_by_mode = {identifier: described}
     package_root = root.resolve()
+    platform_owned = Path(os.path.abspath(own_inputs)) if own_inputs is not None else None
+
+    def owned(inp: Any) -> bool:
+        return platform_owned is not None and Path(os.path.abspath(inp.path)).is_relative_to(
+            platform_owned)
+
     # Each case's inputs; the person's are guarded in one window, the package's fixtures
-    # are only copied (and checked through their copies).
+    # and the platform's own inputs are only copied (and checked through their copies).
     planned: list[dict[str, Any]] = []
     for case in cases:
         mode = f"{name}/{case['mode']}" if case.get("mode") else identifier
@@ -3847,7 +3856,8 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         named = {inp.name for inp in inputs if inp.kind == "knob"}
         inputs += [input_guard.DeclaredInput("knob", knob, Path(value))
                    for knob, value in adversarial.knob_values(case, root).items()
-                   if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                   if (str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                       or owned(input_guard.DeclaredInput("knob", knob, Path(value))))
                    and knob not in named]
         planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
                         "root": str(root),
@@ -3856,12 +3866,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     # other input of a case that is not one of the package's fixtures.
     smoke_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
                                   described=described_by_mode[identifier])
-    platform_owned = Path(own_inputs).resolve() if own_inputs is not None else None
     persons = list({inp.path: inp for inp in [*smoke_inputs, *(
         inp for entry in planned for inp in entry["inputs"])]
-        if not Path(inp.path).resolve().is_relative_to(package_root)
-        and not (platform_owned is not None
-                 and Path(inp.path).resolve().is_relative_to(platform_owned))}.values())
+        if not owned(inp) and not Path(inp.path).resolve().is_relative_to(package_root)}.values())
     if guard is None:
         input_guard.baseline(ctx.workdir, persons)
     else:
@@ -3872,8 +3879,15 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
 
         workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
         try:
-            knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
-                                                                run_dir=workdir)
+            knob_overrides, source_overrides = input_guard.copy(
+                [inp for inp in entry["inputs"] if not owned(inp)], copies, run_dir=workdir)
+            for inp in entry["inputs"]:
+                if owned(inp):  # the platform's copy of QA's input: no link followed
+                    if inp.kind != "knob" or copy_own is None:
+                        raise ValueError(f"{inp.path} is the platform's own input, given as "
+                                         f"{inp.kind}; only a knob can be")
+                    knob_overrides[inp.name] = str(copy_own(Path(inp.path),
+                                                            copies / f"knob-{inp.name}"))
             for node_id, override in source_overrides.items():
                 write_source(workdir, node_id=node_id, **override)
             working_knobs = _smoke_working_copies(knob_overrides, workdir)

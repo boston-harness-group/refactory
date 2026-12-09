@@ -19,10 +19,11 @@ its ``input/``; a plain value (no ``/``) is given as it is. ``mode`` names anoth
 of the package when the case is not for the smoke's. At most `MAX_CASES` cases.
 
 **What runs is the platform's copy.** Once ``ready`` is there, the case folders are copied
-into a folder of the platform's, outside the run directory (`snapshot`), without following
-a link: a symbolic link, a hard-linked file or anything but a plain file or folder is
-refused, and so is more than `SNAPSHOT_MAX_BYTES`. The runs read only that copy, so a case
-QA changes after ``ready`` (a file swapped for a link to a key, say) changes nothing.
+into a folder of the platform's (0700, under refactory's own store, which no agent's
+workspace policy may write; `snapshot`), without following a link: a symbolic link, a hard-linked file or anything but a plain file or folder is
+refused, and so is more than `SNAPSHOT_MAX_BYTES`. Each run's own copy of it is made the
+same way (`copy_own`), so a case QA changes after ``ready``, or a change to the platform's
+copy (a file swapped for a link to a key, say), brings nothing in.
 
 **What the check writes.** `RECEIPT` in the run directory, its ``status`` one of
 ``waiting`` and ``running`` while it works, then ``ran`` (at least one case ran to its
@@ -107,14 +108,53 @@ def _inside(path: Path, folder: Path) -> bool:
     return path == folder or path.is_relative_to(folder)
 
 
+#: Opening a copied file: never through a link, and never waiting (a FIFO put in its place
+#: would block the open forever without ``O_NONBLOCK``).
+_OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _copy_file(dir_fd: int, name: str, dest: Path, path: str, budget: list[int]) -> None:
+    """Copy the plain file ``name`` of the folder ``dir_fd`` to ``dest``: opened without
+    following a link or waiting, and refused unless the opened file is a regular file with
+    one link that is the one listed; every byte counted against ``budget``."""
+    import stat
+
+    listed = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if stat.S_ISLNK(listed.st_mode):
+        raise CaseError(f"{path} is a link; copy the file itself into the case")
+    if not stat.S_ISREG(listed.st_mode):
+        raise CaseError(f"{path} is not a plain file")
+    if listed.st_nlink > 1:
+        raise CaseError(f"{path} is a hard link; copy the file itself into the case")
+    budget[1] -= 1
+    if budget[1] < 0:
+        raise CaseError(f"more than {SNAPSHOT_MAX_FILES} files in {FOLDER}/")
+    try:
+        ffd = os.open(name, _OPEN_FILE, dir_fd=dir_fd)
+    except OSError as exc:
+        raise CaseError(f"{path} could not be opened as a plain file ({exc.strerror})") from None
+    with os.fdopen(ffd, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink > 1
+                or (opened.st_dev, opened.st_ino) != (listed.st_dev, listed.st_ino)):
+            raise CaseError(f"{path} changed while it was copied")
+        with open(dest, "wb") as target:
+            while chunk := source.read(1 << 20):
+                budget[0] -= len(chunk)
+                if budget[0] < 0:
+                    raise CaseError(f"the cases in {FOLDER}/ hold more than "
+                                    f"{SNAPSHOT_MAX_BYTES >> 20} MB")
+                target.write(chunk)
+
+
 def _copy_dir(parent_fd: int, name: str, dest: Path, where: str, budget: list[int]) -> None:
     """Copy the folder ``name`` (opened through ``parent_fd``, never through a link) to
-    ``dest``: plain files and folders only, each file opened without following a link and
-    checked to be the file that was listed, every byte counted against ``budget``."""
+    ``dest``: plain files and folders only (`_copy_file`)."""
     import stat
 
     try:
-        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        fd = os.open(name, _OPEN_DIR, dir_fd=parent_fd)
     except OSError as exc:
         raise CaseError(f"{where} is not a plain folder ({exc.strerror})") from None
     try:
@@ -122,49 +162,80 @@ def _copy_dir(parent_fd: int, name: str, dest: Path, where: str, budget: list[in
         for entry in sorted(os.listdir(fd)):
             path = f"{where}/{entry}"
             listed = os.stat(entry, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISLNK(listed.st_mode):
-                raise CaseError(f"{path} is a link; copy the file itself into the case")
             if stat.S_ISDIR(listed.st_mode):
                 _copy_dir(fd, entry, dest / entry, path, budget)
-                continue
-            if not stat.S_ISREG(listed.st_mode):
-                raise CaseError(f"{path} is not a plain file")
-            if listed.st_nlink > 1:
-                raise CaseError(f"{path} is a hard link; copy the file itself into the case")
-            budget[1] -= 1
-            if budget[1] < 0:
-                raise CaseError(f"more than {SNAPSHOT_MAX_FILES} files in {FOLDER}/")
-            try:
-                ffd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
-            except OSError as exc:
-                raise CaseError(f"{path} could not be opened as a plain file ({exc.strerror})") from None
-            with os.fdopen(ffd, "rb") as source:
-                opened = os.fstat(source.fileno())
-                if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink > 1
-                        or (opened.st_dev, opened.st_ino) != (listed.st_dev, listed.st_ino)):
-                    raise CaseError(f"{path} changed while it was copied")
-                with open(dest / entry, "wb") as target:
-                    while chunk := source.read(1 << 20):
-                        budget[0] -= len(chunk)
-                        if budget[0] < 0:
-                            raise CaseError(f"the cases in {FOLDER}/ hold more than "
-                                            f"{SNAPSHOT_MAX_BYTES >> 20} MB")
-                        target.write(chunk)
+            else:
+                _copy_file(fd, entry, dest / entry, path, budget)
     finally:
         os.close(fd)
+
+
+def _open_parent(path: Path) -> tuple[int, str]:
+    """A descriptor of ``path``'s folder, reached from ``/`` one component at a time with
+    no link followed, and ``path``'s own name."""
+    parts = Path(os.path.abspath(path)).parts
+    fd = os.open("/", _OPEN_DIR)
+    try:
+        for part in parts[1:-1]:
+            next_fd = os.open(part, _OPEN_DIR, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+    except OSError:
+        os.close(fd)
+        raise
+    return fd, parts[-1]
+
+
+def copy_own(source: Path, dest: Path) -> Path:
+    """Copy one of QA's inputs from the platform's copy (`snapshot`) into a run's own
+    input copies, as `create_ops.run_adversarial` copies a case's input, but with no link
+    followed anywhere on the way and the same refusals as `snapshot`, so a change made to
+    the platform's copy after it was taken (it is the platform's alone, 0700) still cannot
+    bring a link's target in. Returns the copied path (``dest``, or the file in it)."""
+    import stat
+
+    budget = [SNAPSHOT_MAX_BYTES, SNAPSHOT_MAX_FILES]
+    try:
+        parent, name = _open_parent(Path(source))
+        try:
+            listed = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if stat.S_ISDIR(listed.st_mode):
+                _copy_dir(parent, name, Path(dest), str(source), budget)
+                return Path(dest)
+            Path(dest).mkdir(parents=True, exist_ok=True)
+            _copy_file(parent, name, Path(dest) / name, str(source), budget)
+            return Path(dest) / name
+        finally:
+            os.close(parent)
+    except OSError as exc:
+        raise CaseError(f"QA's input {source} changed while it was copied for its run "
+                        f"({type(exc).__name__}: {exc.strerror or exc})") from None
 
 
 def snapshot(run_dir: Path, into: Path, *, since: float = 0.0) -> Path:
     """The platform's own copy of this round's case folders (a ``case.json`` written at or
     after ``since``), in ``into``, which QA's shell never writes: no link followed, and a
     link, a hard link, a special file or more than `SNAPSHOT_MAX_BYTES` refused
-    (`CaseError`). Returns ``into``, which holds one folder per case."""
+    (`CaseError`, and so is a folder that changes under the copy). Returns ``into``,
+    which holds one folder per case."""
+    try:
+        return _snapshot(Path(run_dir), Path(into), since)
+    except OSError as exc:
+        # The folders changed under the copy (a file gone between listing and opening):
+        # QA's doing, never the builder's, so the cases are refused, not the check.
+        raise CaseError(f"{FOLDER}/ changed while it was copied ({type(exc).__name__}: "
+                        f"{exc.strerror or exc}); write the cases, then {READY}, and leave "
+                        "them") from None
+
+
+def _snapshot(run_dir: Path, into: Path, since: float) -> Path:
     import stat
 
-    into = Path(into)
-    into.mkdir(parents=True, exist_ok=True)
+    # Only the platform's: readable by its own user alone.
+    into.mkdir(parents=True, exist_ok=True, mode=0o700)
+    into.chmod(0o700)
     try:
-        top = os.open(Path(run_dir) / FOLDER, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        top = os.open(run_dir / FOLDER, _OPEN_DIR)
     except FileNotFoundError:
         return into
     except OSError as exc:
@@ -181,8 +252,7 @@ def snapshot(run_dir: Path, into: Path, *, since: float = 0.0) -> Path:
             if not stat.S_ISDIR(listed.st_mode):
                 continue  # a stray file
             try:
-                case_fd = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                                  dir_fd=top)
+                case_fd = os.open(entry, _OPEN_DIR, dir_fd=top)
             except OSError:
                 continue
             try:
@@ -303,7 +373,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     it does for the other stages, and so does a budget run out."""
     import uuid
 
-    from refactory_dsh import create_ops, platform_cases, sandbox, target_guard
+    from refactory_dsh import create_ops, sandbox, target_guard
 
     run_dir = Path(ctx.workdir)
     since = round_start(run_dir)
@@ -337,7 +407,18 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                                 "reason": f"no {FOLDER}/{READY} within {int(wait_s)} s"})
         sleep(POLL_S)
     # The platform's copy, outside the run directory: only it is run.
-    copied = platform_cases.cases_root(run_dir) / "qa" / uuid.uuid4().hex
+    # Under refactory's own store (`run_confine.inputs_store`): outside the run, outside the
+    # temporary area an agent's workspace policy lets it write (QA's shell may write /tmp),
+    # denied by the run fence and covered by the shield. 0700 as well.
+    import hashlib
+
+    from refactory_dsh import run_confine
+
+    area = (run_confine.inputs_store() / "qa-cases"
+            / hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16])
+    area.mkdir(parents=True, exist_ok=True, mode=0o700)
+    area.chmod(0o700)
+    copied = area / uuid.uuid4().hex
     try:
         try:
             cases = load(snapshot(run_dir, copied, since=since))
@@ -352,6 +433,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
             ctx, project=project, guard=guard / "qa", identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
             output_root=run_dir / RUNS, receipt_name=RECEIPT, own_inputs=copied,
+            copy_own=copy_own,
             timeout_s=int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S)))
     finally:
         shutil.rmtree(copied, ignore_errors=True)

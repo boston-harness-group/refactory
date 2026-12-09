@@ -167,6 +167,95 @@ def test_a_file_swapped_between_listing_and_copying_is_refused(tmp_path, monkeyp
         _loaded(tmp_path / "run")
 
 
+def test_a_file_swapped_for_a_fifo_at_opening_is_refused_without_hanging(tmp_path, monkeypatch):
+    """The reviewer's attack D2 (#970): a plain file at listing, a FIFO when opened. Opened
+    without O_NONBLOCK the copy blocked forever; now it is refused at once."""
+    import threading
+
+    folder = _case(tmp_path / "run", "fifo")
+    planted = folder / "input" / "plates" / "p1.csv"
+    real_stat = os.stat
+    fired: list[int] = []
+
+    def stat_then_swap(path, *args, **kwargs):
+        found = real_stat(path, *args, **kwargs)
+        if path == "p1.csv":
+            fired.append(1)
+            if len(fired) == 2:  # after the file's own listing, before it is opened
+                planted.unlink()
+                os.mkfifo(planted)
+        return found
+
+    monkeypatch.setattr(qa_cases.os, "stat", stat_then_swap)
+    said: dict = {}
+
+    def copy() -> None:
+        try:
+            _loaded(tmp_path / "run")
+            said["result"] = "copied"
+        except qa_cases.CaseError as exc:
+            said["result"] = str(exc)
+
+    worker = threading.Thread(target=copy, daemon=True)
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():  # free the blocked open before failing
+        os.close(os.open(planted, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail("the copy blocked on a FIFO")
+    assert "changed while it was copied" in said["result"], said
+
+
+def test_a_file_gone_while_copied_makes_the_cases_invalid_not_a_crash(tmp_path, monkeypatch):
+    """The reviewer's race (5 of 200): a raw OSError from the copy is QA's doing, so the
+    cases are refused (``invalid`` in the receipt), never the check's failure."""
+    _case(tmp_path / "run", "racing")
+    real_stat = os.stat
+
+    def gone(path, *args, **kwargs):
+        if path == "p1.csv":
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(qa_cases.os, "stat", gone)
+    with pytest.raises(qa_cases.CaseError, match="changed while it was copied"):
+        _loaded(tmp_path / "run")
+
+
+def test_the_second_copy_from_the_platforms_copy_follows_no_link(tmp_path):
+    """The reviewer's attack E (#970): a file of the platform's copy swapped for a link to
+    a key before a run copies it in. The run's copy (`qa_cases.copy_own`) refuses the
+    link, and the key's text reaches no copy."""
+    run = tmp_path / "run"
+    _case(run, "readme")
+    [case] = _loaded(run)
+    key = tmp_path / "outside" / "secret.key"
+    key.parent.mkdir()
+    key.write_text("SECRET-TOKEN")
+    copied_file = Path(case["knobs"]["input_dir"]) / "p1.csv"
+    copied_file.unlink()
+    copied_file.symlink_to(key)
+    with pytest.raises(qa_cases.CaseError, match="is a link"):
+        qa_cases.copy_own(Path(case["knobs"]["input_dir"]), tmp_path / "run-copy")
+    assert not any("SECRET" in f.read_text() for f in (tmp_path / "run-copy").rglob("*")
+                   if f.is_file())
+    # A folder on the way swapped for a link is not followed either.
+    plates = Path(case["knobs"]["input_dir"])
+    moved = plates.with_name("moved")
+    plates.rename(moved)
+    plates.symlink_to(key.parent)
+    with pytest.raises(qa_cases.CaseError, match="changed while it was copied"):
+        qa_cases.copy_own(plates / "secret.key", tmp_path / "run-copy-2")
+
+
+def test_the_platforms_copy_is_its_own_users_alone(tmp_path):
+    """0700, even when the folder was there already, open to others."""
+    (tmp_path / "platform-copy").mkdir(mode=0o755)
+    (tmp_path / "platform-copy").chmod(0o755)
+    copy = qa_cases.snapshot(tmp_path / "run", tmp_path / "platform-copy")
+    assert copy.stat().st_mode & 0o777 == 0o700
+
+
 def test_cases_over_the_size_cap_are_refused(tmp_path, monkeypatch):
     _case(tmp_path / "run", "big", files={"input/plates/p1.csv": "x" * 4096})
     monkeypatch.setattr(qa_cases, "SNAPSHOT_MAX_BYTES", 1024)
@@ -290,6 +379,11 @@ def test_ready_cases_run_through_run_adversarial_from_the_platforms_copy(tmp_pat
     # person's input guard, and gone once they are done.
     copy = Path(call["own_inputs"])
     assert not copy.resolve().is_relative_to(ctx.workdir.resolve()) and not copy.exists()
+    assert copy.parent.stat().st_mode & 0o777 == 0o700
+    # Under refactory's own store, outside the temporary area an agent's workspace policy
+    # may write (in a test, the store itself lies in pytest's temporary folder).
+    assert copy.is_relative_to(run_confine.inputs_store())
+    assert call["copy_own"] is qa_cases.copy_own
     assert Path(call["cases"][0]["knobs"]["input_dir"]).is_relative_to(copy)
     assert receipt["status"] == "ran"
     [row] = receipt["cases"]
@@ -386,6 +480,24 @@ def test_without_the_shield_nothing_runs_and_the_receipt_says_refused(tmp_path, 
     assert any("QA's live runs did not happen" in line for line in warned), warned
 
 
+def test_a_failed_live_run_with_a_passing_judge_goes_back(tmp_path):
+    """The reviewer's probe (#970): QA's live run crashed (ok false) and the judge said
+    pass. The failed row is a finding of the round the judge must account for, so its
+    silence sends the change back."""
+    from refactory_dsh import design_ops
+    from tests_support import overwatch_judgment
+
+    ctx = _judged(tmp_path, "# QA\nThe live run crashed: KeyError A1.\n",
+                  overwatch_judgment("pass"))
+    ctx.write_json(qa_cases.RECEIPT, {"status": "ran", "cases": [{
+        "id": "readme", "status": "ran", "ok": False, "error": "KeyError: 'A1' in report.py",
+        "folder": "/runs/r1", "expect": "a CSV row per plate"}]})
+    assert [f["id"] for f in design_ops.design_findings(ctx)] == ["L1"]
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop", verdict
+    assert "QA's live run readme failed (ran): KeyError: 'A1' in report.py" in verdict.reason
+
+
 def test_a_refused_live_run_is_on_the_pull_request(tmp_path):
     """C62 skipped is never silent: the judge passed, the run goes on, and the gate lists
     QA's live run that did not happen, from the platform's receipt."""
@@ -426,6 +538,36 @@ def test_beside_the_reviews_qas_case_runs_the_built_mode_behind_the_shield(
     assert (folder / run_confine.RECORD).is_file() and row["confined"] is True
     guard = Path(result.payload["view"]).parent / "a1.guard"
     assert (guard / "qa").is_dir()
+
+
+def test_a_link_planted_in_the_platforms_copy_never_reaches_a_real_run(
+        tmp_path, project, plates, monkeypatch):  # noqa: F811 - fixtures
+    """Attack E through the real call path: the platform's copy is changed after it is
+    loaded (a file swapped for a link to a key); `run_adversarial` copies it with
+    `qa_cases.copy_own`, which refuses the link, so the case does not run and the key's
+    text is in no run folder."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _qa_wrote(ctx, plates)
+    monkeypatch.setattr(run_confine, "shield_unavailable", lambda route, root=None: "")
+    key = tmp_path / "secret.key"
+    key.write_text("well,value\nSECRET-TOKEN,1\n")
+    real_load = qa_cases.load
+
+    def load_then_plant(cases):
+        found = real_load(cases)
+        for path in Path(found[0]["knobs"]["input_dir"]).iterdir():
+            path.unlink()
+            path.symlink_to(key)
+        return found
+
+    monkeypatch.setattr(qa_cases, "load", load_then_plant)
+    result = package_check.check(ctx, attempt="a1", beside_reviews=True)
+    assert result.ok, result.stdout
+    [row] = ctx.read_json(qa_cases.RECEIPT)["cases"]
+    assert row["status"] == "not_run" and "is a link" in row["error"], row
+    assert not any("SECRET-TOKEN" in f.read_text(errors="replace")
+                   for f in (ctx.workdir / qa_cases.RUNS).rglob("*")
+                   if f.is_file() and not f.is_symlink())
 
 
 @pytest.mark.parametrize(("attempt", "beside"), [("a1" + package_check.SELF_CHECK, True),
