@@ -655,9 +655,14 @@ def main(argv: list[str] | None = None) -> int:
     # not at all (`run_confine.code_runner`). Found before the credential variables are
     # dropped below: the files they name are covered too.
     shielded = None
+    # The names the run granted this step, as its environment has them now: the drop
+    # below takes the list itself away, and the step run again behind the shield needs it.
+    from refactory_dsh.secrets import GRANTED_ENV as _GRANTED_ENV
+
+    granted_names = os.environ.get(_GRANTED_ENV, "")
     if run_confine.is_package_code(target):
         try:
-            shielded = _shield_for_this_node()
+            shielded = _shield_for_this_node(target)
         except run_confine.ConfinementRefused as exc:
             print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
             print(FAILURE_MARKER, file=sys.stderr)
@@ -690,27 +695,29 @@ def main(argv: list[str] | None = None) -> int:
     activity.tee_output()
     try:
         if shielded is not None:
-            return _run_shielded(shielded, [target, *(["--node", node_id] if node_id else [])])
+            runner, extra = shielded
+            if granted_names:
+                extra = {**extra, _GRANTED_ENV: granted_names}
+            return _run_shielded((runner, extra), [target, *(["--node", node_id] if node_id else [])])
         return _run_and_report(argv[0], node_id)
     finally:
         activity.forget_process(record)
 
 
-def _shield_for_this_node() -> tuple[tuple[str, ...], dict[str, str]] | None:
+def _shield_for_this_node(target: str) -> tuple[tuple[str, ...], dict[str, str]] | None:
     """`run_confine.code_runner` for the run this node command runs in: the shield's
     command and environment, or None when it runs as it is."""
     from refactory_dsh import run_confine
     from refactory_dsh.paths import project_for_nodes
 
     directory = Path(os.environ.get(WORKDIR_ENV) or project_for_nodes())
-    if run_confine.find(directory) is None:
-        return None
+    install_workspace_packages()  # so the package the step belongs to can be found
     try:
         store = _memory_store(directory)
     except Exception:  # noqa: BLE001 - the node itself reports what is wrong with them
         store = None
     return run_confine.code_runner(directory, writes=tuple(store.outside_run()) if store else (),
-                                   reads=run_confine.named_paths(_knobs()))
+                                   reads=run_confine.named_paths(_knobs()), target=target)
 
 
 def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: list[str]) -> int:

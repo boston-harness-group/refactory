@@ -395,6 +395,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             # it is reported as one rather than as a registry error.
             raise LoopError(str(exc)) from exc
         self.package = package
+        # The loop edits the mode's source and runs each candidate's code in this process,
+        # so a stand-in for a built package's mode will not do (`shielded_package`).
+        from refactory_dsh import shielded_package
+
+        self.mode_class = shielded_package.in_process(self.mode_class)
         self.mode = self.mode_class()
         from refactory_dsh import secrets as _secrets
         _pkg_root = registry.where(package.name, self.project)

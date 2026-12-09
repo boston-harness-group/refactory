@@ -224,6 +224,7 @@ _ALLOWED_ENV = (
     # The person's choice to run built packages unconfined (`workspace.UNCONFINED_OPT_IN`),
     # and what the shield hands down to a process it holds (`run_confine`).
     "REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED", "REFACTORY_COVERED_PATHS",
+    "REFACTORY_ALSO_WRITES",
     # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
     # HOME is its folder, so it is told the parent's cache rather than looking under it.
     "REFACTORY_PACKAGE_ENVS",
@@ -1569,7 +1570,8 @@ def smoke(
     if found is not None:
         run_confine.require_shield(found)
     ledger = context.get("budget_ledger")
-    shielded = run_confine.code_runner(Path(workdir), reads=(project, *run_confine.named_paths(knobs)),
+    shielded = run_confine.code_runner(Path(workdir), reads=(project, *run_confine.named_paths(knobs),
+                                                             *([parts_manifest] if parts_manifest else [])),
                                        writes=(Path(ledger).parent,) if ledger else ())
     shield_env = {run_confine.COVERED_ENV: os.pathsep.join(
         str(path) for path in run_confine._named_by_environment() if ":" not in str(path))}

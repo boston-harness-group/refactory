@@ -616,6 +616,11 @@ def prepare_case(entry: dict[str, Any], copies: dict[str, str], markers: Markers
     if family == CRASH:
         markers.marker.parent.mkdir(parents=True, exist_ok=True)
         entry["marker"] = str(markers.marker)
+        # The broken module writes its marker as the mode's code runs it, behind the
+        # shield: this folder is one it may write there (`run_confine.also_write`).
+        from refactory_dsh import run_confine
+
+        run_confine.also_write(markers.marker.parent)
         entry["injected"] = [f"{knob}/{module}" for knob, folder in folders.items()
                              for module in inject_crash(folder, markers=markers)]
     if family in (NOISY, NOISY_HOLDS):

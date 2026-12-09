@@ -1284,24 +1284,37 @@ def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
     process too -- on the spine, though the op runs in a process group of its own:
     nothing the run started is left running without a parent."""
     result = _smoke(tmp_path, "silent", runtime)
-    pid = int((tmp_path / "run" / "op.pid").read_text())
+    run = (tmp_path / "run").resolve()
+
+    def working_there() -> list[int]:
+        """The processes of this user working in the run folder. The pid the op wrote is
+        its own namespace's when it ran behind the shield, so it names nothing here."""
+        found = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                where = Path(os.readlink(entry / "cwd"))
+            except OSError:
+                continue
+            if where == run or run in where.parents:
+                found.append(int(entry.name))
+        return found
+
+    assert (run / "op.pid").is_file(), "the op never started"
     try:
         assert result.timed_out and result.timeout_kind == "inactivity", result.stdout + result.stderr
         assert result.elapsed_s is not None and result.elapsed_s < _LIMITS[runtime] + 15
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
+        while time.monotonic() < deadline and working_there():
             time.sleep(0.1)
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+        assert working_there() == []
     finally:
-        try:  # only the op this test started, should the assertion above fail
-            os.kill(pid, 9)
-        except ProcessLookupError:
-            pass
+        for pid in working_there():  # only what this test's run left behind
+            try:
+                os.kill(pid, 9)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def test_a_look_at_a_run_costs_the_same_however_many_files_it_holds(tmp_path, monkeypatch):

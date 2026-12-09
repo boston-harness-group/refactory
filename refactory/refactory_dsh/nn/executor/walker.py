@@ -1113,7 +1113,8 @@ class Executor:
             if self.ctx.budget is not None:
                 writes.append(Path(self.ctx.budget.path).parent)
             shielded = run_confine.code_runner(self.ctx.workdir, writes=tuple(writes),
-                                               reads=run_confine.named_paths(self.ctx.knobs))
+                                               reads=run_confine.named_paths(self.ctx.knobs),
+                                               target=callable_target)
         if shielded is not None:
             from .op_child import start_shielded
 

@@ -300,6 +300,17 @@ def work(ctx):
 '''
 
 #: The migrator, writing into the person's own folder when its input is already migrated.
+def _shielded_here() -> bool:
+    """Whether a smoke's code runs behind the shield on this machine (`run_confine`)."""
+    import sys
+
+    from refactory_dsh import run_confine, workspace
+    from refactory_dsh.paths import dsh_root
+
+    return (sys.platform.startswith("linux") and not run_confine._opted_out()
+            and bool(workspace._sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))[0]))
+
+
 def writes_person_on_holds(person: Path) -> str:
     return MIGRATOR.replace('''    work_dir = ctx.workdir / "work"''', f'''    if "call_new(2)" in (repo / "app.py").read_text():
         (Path({str(person)!r}) / "touched.txt").write_text("x")
@@ -522,6 +533,11 @@ def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, mo
                person, declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(person)}})
     result = package_check.check(ctx, attempt="a1.self")
+    if _shielded_here():
+        # Behind the shield the mode's code cannot write the person's folder at all: the
+        # write is refused where it is made, so there is nothing for the guard to find.
+        assert not (person / "touched.txt").exists()
+        return
     assert not result.ok, result.stdout
     assert "touched.txt" in result.stdout
 

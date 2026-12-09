@@ -268,7 +268,7 @@ def test_the_code_shield_covers_keys_and_lets_the_run_be_written(tmp_path, monke
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
     memory = tmp_path / "memory"
-    runner, why = run_confine.code_shield(run_confine.find(run), writes=(memory,))
+    runner, why = run_confine.code_shield(run_confine.find(run), make=(memory,))
     assert runner is not None and why == ""
     script = runner.index(str(Path(run_confine.__file__).with_name("run_shield.sh")))
     kind, cover, keep, network = runner[script + 2], runner[script + 6], runner[script + 7], runner[script + 8]
@@ -493,6 +493,32 @@ def test_a_stand_in_keeps_the_modes_hooks_and_its_invariants_check_behind_the_sh
     assert invariant.check(instance.graph(), state) is None
     said = invariant.check(nn.Graph(), state)
     assert said.startswith("look is gone") and "shielded 1" in said and f"pid {os.getpid()}," not in said
+
+
+def test_a_built_modes_calls_are_resolved_behind_the_shield_and_the_outer_loop_gets_the_real_class(
+        project, stand_in_shield, capsys):
+    """Validation resolves a built mode's step targets behind the shield (V8), never by
+    importing its package here; the outer loop, which edits and loads a mode's source in
+    its own process, is handed the real class, and says so once.
+
+    Mutation: resolve the target here → the import guard refuses it and V8 reports it."""
+    from refactory_dsh import nn, shielded_package
+
+    name, mode = _built(project)
+    instance = mode()
+    found = nn.validate_state(instance.state_dict(), invariants=instance.invariants(), resolve_calls=True)
+    assert [issue for issue in found if issue.code == "V8"] == []
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    state = instance.state_dict()
+    state["graph"]["nodes"]["look"]["call"] = f"refactory_packages.{name}.mode:missing"
+    assert "V8" in [issue.code for issue in nn.validate_state(state, resolve_calls=True)]
+    real = shielded_package.in_process(mode)
+    assert real is not mode and real.__module__ == mode.__module__
+    assert f"refactory_packages.{name}.mode" in sys.modules
+    assert "outside the shield" in capsys.readouterr().err
+    again = registry.resolve(project, f"{name}/built")[1]
+    assert not hasattr(again, shielded_package.ROOT_ATTRIBUTE), "the registry handed out a stand-in again"
+    shielded_package._in_process.discard(name)
 
 
 def test_no_other_road_imports_a_built_package_here(project, stand_in_shield):

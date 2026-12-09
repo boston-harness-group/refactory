@@ -84,6 +84,9 @@ SHIELDED_ENV = "REFACTORY_SHIELDED"
 #: shared /tmp, and writable besides the run (colon-separated).
 SHIELD_READS_ENV = "REFACTORY_SHIELD_READS"
 SHIELD_WRITES_ENV = "REFACTORY_SHIELD_WRITES"
+#: Folders besides the run that shielded package code may write, handed down to the
+#: processes this one starts (`also_write`).
+ALSO_WRITES_ENV = "REFACTORY_ALSO_WRITES"
 #: The credential paths the environment of the process that started a smoke names
 #: (`_named_by_environment`), handed down because the smoke's own environment is scrubbed.
 COVERED_ENV = "REFACTORY_COVERED_PATHS"
@@ -997,7 +1000,8 @@ def _code_reads() -> list[Path]:
 
 def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
                 writes: tuple[Path | str, ...] = (),
-                granted: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+                granted: tuple[str, ...] = (),
+                make: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command prefix that runs a process of a confined run's package code behind the
     shield agents' commands get (`shield`, `run_shield.sh`): the person's credentials
     covered, credential variables dropped, a /tmp, /proc and network of its own, and
@@ -1046,12 +1050,15 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     # The Landlock launcher too, when it is the runner (the script's fifth argument).
     launcher = [Path(runner[4]).parent] if runner[4] != "-" else []
     named((*_code_reads(), *reads, *launcher), "--ro-bind")
-    for path in writes:
+    # ``make``: folders the step may write that need not exist yet (a declared memory's).
+    # Any other writable folder is bound only if it is there: making one would put an
+    # empty folder where a run is about to create its worktree.
+    for path in make:
         try:
             Path(path).mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-    named(writes, "--bind")
+    named((*make, *writes), "--bind")
     # The run folder last: `run_shield.sh` takes the last --bind as the folder to work in.
     profile += ["--bind", str(run), str(run)]
     # The same two lists for the Landlock arms, which take no profile (`run_shield.sh`).
@@ -1060,20 +1067,72 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     return (*env, *runner, *profile, "--"), why
 
 
+def also_write(path: Path | str) -> None:
+    """Let shielded package code of this process, and of the processes it starts, write
+    ``path`` too (`ALSO_WRITES_ENV`): a folder one of refactory's own checks reads back
+    (a platform case's marker)."""
+    known = [entry for entry in os.environ.get(ALSO_WRITES_ENV, "").split(os.pathsep) if entry]
+    if str(path) not in known:
+        os.environ[ALSO_WRITES_ENV] = os.pathsep.join([*known, str(path)])
+
+
+def _worktree_of(run: Path) -> tuple[list[Path], list[Path]]:
+    """``(reads, writes)`` for the worktree a run works in (its record,
+    `invocations.WORKTREE_RECORD`): a mode that changes a repository does it there, outside
+    its run folder, so its steps write the worktree and read the repository it belongs to
+    (git reads its objects there)."""
+    from refactory_dsh.invocations import WORKTREE_RECORD
+
+    found = _read(Path(run) / WORKTREE_RECORD)
+    path, target = found.get("path"), found.get("target")
+    reads = [Path(target)] if isinstance(target, str) and target else []
+    if not (isinstance(path, str) and path):
+        return reads, []
+    # Where its git data really is (a worktree's ``.git`` is a file that says).
+    try:
+        said = (Path(path) / ".git").read_text().strip()
+    except OSError:
+        said = ""
+    if said.startswith("gitdir:"):
+        gitdir = (Path(path) / said.partition(":")[2].strip()).resolve()
+        reads += [gitdir, *(parent for parent in gitdir.parents if parent.name == ".git")]
+    return reads, [Path(path)]
+
+
 def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
-                writes: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...], dict[str, str]] | None:
+                writes: tuple[Path | str, ...] = (),
+                target: str = "") -> tuple[tuple[str, ...], dict[str, str]] | None:
     """How a process of package code starts in the run ``workdir`` is (or lies in): the
     shield's command prefix (`code_shield`) and the environment to add; or None when it
     starts as it always did: the run is not a confined one, this is not Linux, the process
     is already behind the shield (`SHIELDED_ENV`), or the person opted out
-    (``workspace.UNCONFINED_OPT_IN``). Raises `ConfinementRefused` when the run is
-    confined and nothing here can shield it: package code never runs unconfined by default.
+    (``workspace.UNCONFINED_OPT_IN``). ``target`` (a step's ``module:function``) also
+    shields a step of a model-written package in a run nobody marked. Raises
+    `ConfinementRefused` when nothing here can shield it: package code never runs
+    unconfined by default. Besides the run it may write the run's worktree and what
+    `also_write` named.
     """
+    if not _linux() or os.environ.get(SHIELDED_ENV) == "1" or _opted_out():
+        return None
     confinement = find(workdir)
-    if (confinement is None or not _linux() or os.environ.get(SHIELDED_ENV) == "1"
-            or _opted_out()):
+    if confinement is None and target:
+        # A step of a package a model wrote is shielded wherever it runs, in a run that was
+        # never marked too (a graph executed directly, a node command started by itself).
+        from refactory_dsh import package_env, shielded_package
+
+        root = package_env.package_dir_for(target)
+        if shielded_package.wanted(root):
+            confinement = Confinement(run=Path(workdir).resolve(), package=Path(root).name,
+                                      by=ORIGIN, network=declares_network(root))
+    if confinement is None:
         return None
     from refactory_dsh.secrets import GRANTED_ENV
+
+    tree_reads, tree_writes = _worktree_of(confinement.run)
+    reads = (*reads, *tree_reads)
+    make = writes
+    writes = (*tree_writes,
+              *(entry for entry in os.environ.get(ALSO_WRITES_ENV, "").split(os.pathsep) if entry))
 
     granted = tuple(dict.fromkeys((*confinement.granted_secrets,
                                    *(n for n in os.environ.get(GRANTED_ENV, "").split(":") if n),
@@ -1085,7 +1144,7 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
     ledger = os.environ.get(ENV_LEDGER)
     if ledger:
         writes = (*writes, Path(ledger).parent)
-    runner, why = code_shield(confinement, reads=reads, writes=writes, granted=granted)
+    runner, why = code_shield(confinement, reads=reads, writes=writes, granted=granted, make=make)
     if runner is None:
         raise ConfinementRefused(refusal(confinement, why))
     env = {name: value for name, value in confinement.environment().items() if value is not None}

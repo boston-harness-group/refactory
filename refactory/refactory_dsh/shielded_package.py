@@ -71,6 +71,8 @@ def wanted(package_dir: Path | None) -> bool:
         return False
     if os.environ.get(run_confine.SHIELDED_ENV) == "1" or run_confine._opted_out():
         return False
+    if Path(package_dir).name in _in_process:
+        return False
     return run_confine.is_built(Path(package_dir)) or _under_construction(Path(package_dir))
 
 
@@ -89,6 +91,56 @@ def _under_construction(package_dir: Path) -> bool:
     if any(parts[i:i + 2] == (".refactory", "workspaces") for i in range(len(parts) - 1)):
         return False
     return run_confine.in_a_run(here)
+
+
+#: The packages this process loads itself after all (`in_process`).
+_in_process: set[str] = set()
+
+
+def in_process(mode_class: type) -> type:
+    """The real class behind a stand-in, imported in this process, for the outer loop: it
+    edits a mode's source and runs each candidate's code where it runs itself, so it
+    cannot work from a stand-in. Said in one line, once per package; the package's steps
+    are shielded all the same (`run_confine.code_runner`). Any other class comes back as
+    it is."""
+    import importlib
+
+    root = getattr(mode_class, ROOT_ATTRIBUTE, None)
+    if not root:
+        return mode_class
+    name = Path(root).name
+    if name not in _in_process:
+        from refactory_dsh import target_guard
+
+        _in_process.add(name)
+        target_guard.warn(f"the outer loop edits and loads {name}'s own code in its process, "
+                          "outside the shield its steps run behind")
+    module = importlib.import_module(mode_class.__module__)
+    return getattr(module, mode_class.__qualname__)
+
+
+def resolves(target: str, package_dir: Path) -> str | None:
+    """Why a step's ``module:function`` in a package that loads behind the shield does not
+    resolve, asked there; None when it does (`nn.validate`'s V8, which must not import the
+    package here)."""
+    key = (str(Path(package_dir).resolve()), _fingerprint(package_dir), target)
+    with _lock:
+        if key in _resolved:
+            return _resolved[key]
+    from refactory_dsh.paths import project_for_nodes
+
+    project = None
+    try:
+        project = Path(os.environ.get("REFACTORY_PROJECT") or project_for_nodes())
+    except (OSError, ValueError, RuntimeError):
+        pass
+    answer = ask(Path(package_dir).name, project, Path(package_dir), {"do": "resolve", "target": target})
+    with _lock:
+        _resolved[key] = answer["problem"]
+    return answer["problem"]
+
+
+_resolved: dict[tuple[Any, ...], str | None] = {}
 
 
 # ── nothing imports it here by another road ───────────────────────────────────
@@ -362,6 +414,14 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
         importlib.invalidate_caches()
     project = Path(request["project"]) if request["project"] else None
     package = registry.load(request["name"], project)
+    if request["do"] == "resolve":
+        from refactory_dsh.nn.resolve import ResolutionError, resolve
+
+        try:
+            resolve(request["target"])
+        except ResolutionError as exc:
+            return {"problem": str(exc)}
+        return {"problem": None}
     if request["do"] == "describe":
         modes = []
         for cls in package.modes:

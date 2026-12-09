@@ -199,44 +199,70 @@ def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[
     """
     import subprocess
     import tempfile
+    from multiprocessing.connection import Connection
 
-    parent_conn, child_conn = multiprocessing.Pipe()
     stderr = tempfile.TemporaryFile()
-    fd = child_conn.fileno()
     here = str(Path(__file__).resolve().parents[3])
     code = (f"import sys; sys.path.insert(0, {here!r}); "
-            f"from refactory_dsh.nn.executor.op_child import shielded_main; shielded_main({fd})")
-    try:
-        proc = subprocess.Popen([*runner, sys.executable, "-c", code], pass_fds=(fd,),
-                                stdin=subprocess.DEVNULL, stderr=stderr,
-                                env=dict(args_dict.get("env_snapshot") or os.environ),
-                                start_new_session=True)
-    except BaseException:
-        parent_conn.close()
-        child_conn.close()
-        stderr.close()
-        raise
-    child_conn.close()
+            "from refactory_dsh.nn.executor.op_child import shielded_main; shielded_main()")
+    # Its standard input and output carry the conversation: every program the shield puts
+    # in front of the op hands those on (pasta, which gives a package its declared network,
+    # closes any other descriptor).
+    proc = subprocess.Popen([*runner, sys.executable, "-c", code],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                            env=dict(args_dict.get("env_snapshot") or os.environ),
+                            start_new_session=True)
     child = _ShieldedChild(proc, stderr)
+    conn = _Duplex(Connection(os.dup(proc.stdout.fileno()), writable=False),
+                   Connection(os.dup(proc.stdin.fileno()), readable=False))
+    proc.stdin.close()
+    proc.stdout.close()
     try:
         # The path first, on its own: what follows is unpickled with it in place.
-        parent_conn.send(list(sys.path))
-        parent_conn.send(args_dict)
+        conn.send(list(sys.path))
+        conn.send(args_dict)
     except (BrokenPipeError, ConnectionResetError, OSError):
         pass  # it died before reading: the walker finds no report and says so
     except BaseException:
-        parent_conn.close()
+        conn.close()
         _kill_op_child(child)
         raise
-    return child, parent_conn
+    return child, conn
 
 
-def shielded_main(fd: int) -> None:
+class _Duplex:
+    """Two one-way connections as the one the walker talks to an op's child through."""
+
+    def __init__(self, reader: Any, writer: Any) -> None:
+        self._reader, self._writer = reader, writer
+
+    def send(self, value: Any) -> None:
+        self._writer.send(value)
+
+    def recv(self) -> Any:
+        return self._reader.recv()
+
+    def poll(self, timeout: float | None = 0.0) -> bool:
+        return self._reader.poll(timeout)
+
+    def close(self) -> None:
+        for end in (self._reader, self._writer):
+            try:
+                end.close()
+            except OSError:
+                pass
+
+
+def shielded_main() -> None:
     """The process `start_shielded` starts: take the parent's path and the op's arguments
-    from the connection it inherited, run the op, report on it."""
+    from its standard input, run the op, report on its standard output. Whatever the op's
+    own programs print to standard output goes to standard error instead: the report's
+    channel is the report's alone."""
     from multiprocessing.connection import Connection
 
-    conn = Connection(fd)
+    conn = _Duplex(Connection(os.dup(0), writable=False), Connection(os.dup(1), readable=False))
+    os.dup2(2, 1)
+    os.close(0)
     sys.path[:] = conn.recv()
     _op_child_target(conn, conn.recv(), own_session=False)
 
