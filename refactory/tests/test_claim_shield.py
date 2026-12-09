@@ -225,11 +225,13 @@ def test_a_real_op_that_forges_into_the_mirror_is_not_the_agents(tmp_path, proje
     monkeypatch.setattr(sandbox, "smoke", smoke)
     package_check.check(ctx, attempt="a1")
     receipt = ctx.read_json(claim_check.RECEIPT)
-    # Either the shield hid the mirror from the op (#960's own /tmp and process view), or
-    # the op found it, wrote its delivery there, and the delivery still did not count.
+    # Either the shield hid the mirror from the op (#960's own /tmp), or the op found it
+    # (by /tmp, or its path in /proc) and its delivery still did not count: behind a
+    # confirmed shield its writes land in its own /tmp; unshielded, the probe says why it
+    # trusts no delivery.
     found = [json.loads(p.read_text()) for p in Path(receipt["workdir"]).rglob("found.json")]
-    hidden = not any(found)
-    assert hidden or NOTE in receipt["reason"], receipt["reason"]
+    if any(found) and receipt.get("code_shield") is None:
+        assert NOTE in receipt["reason"], receipt["reason"]
     # Whichever: the forgery is never the agent's, and the model calls stay refused.
     assert receipt["status"] == "finding" and receipt["reproduction"]["agent_written"] == []
     assert "made 3 model call" in receipt["reason"], receipt["reason"]
