@@ -1691,8 +1691,16 @@ def test_a_mode_that_raises_is_not_reported_as_a_measured_zero(monkeypatch, tmp_
     ctx = RunContext(workdir, knobs={}, facts={"name": NAME}, task={})
     ctx._declared = ("smoke.json",)
     ctx._declared_facts = ("smoke_score", "smoke_ok")
-    with pytest.raises(ValueError, match="did not finish a run with a model"):
+    with pytest.raises(ValueError, match="did not finish a run with a model") as raised:
         create_ops.smoke(ctx)
+    # The builder's evidence (c1_g1: four rounds lost guessing from the error line alone):
+    # the failure names the sample run's folder, which holds what each step wrote.
+    # Mutation: dropping the folder from the message fails this.
+    message = str(raised.value)
+    assert "what each step wrote is in the run directory's smoke/" in message
+    named = message.rsplit("the run directory's ", 1)[1].rstrip(")")
+    assert (workdir / named).is_dir() and str(tmp_path) not in message, (
+        "the folder is named relative to the run directory, never by its host path")
 
 
 def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):

@@ -872,9 +872,7 @@ def wire_build_loop(
         # (`design_ops._draft_for_stop`). updated-tests.json: what the builder says it
         # updated (`design_ops.note_updated_tests`).
         writes=("changes.diff", "changed-functions.json", "check.txt", UPDATED_TESTS),
-        produces=("artifact", "files", "commit", "change", "emission_refused",
-                  "changed_functions", "consecutive_refusals", "draft_delivery",
-                  "updated_tests", "empty_emission_fingerprint"),
+        produces=(*repo_change.MATERIALISE_FACTS, "draft_delivery", "updated_tests"),
         knobs=("refusal_attempts",),
     ))
     # ── the check, beside the reviews ──
