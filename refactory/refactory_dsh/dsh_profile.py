@@ -201,7 +201,13 @@ def model_home(home: str | Path | None = None) -> Path:
 
     An explicit path wins over nonblank REFACTORY_MODEL_DSH_HOME, then the
     installation/session home. Provisioning continues to use dsh_home().
+
+    Side effect: when ``REFACTORY_TOOL_DSH_HOME_SOURCE`` is set (a workspace
+    worker's tool shell), copies profiles into ``DSH_HOME`` on first call
+    (`workspace.ensure_tool_profiles`).
     """
+    from refactory_dsh.workspace import ensure_tool_profiles
+    ensure_tool_profiles()
     override = str(home).strip() if home is not None else ""
     return dsh_home(override or (os.environ.get("REFACTORY_MODEL_DSH_HOME") or "").strip())
 

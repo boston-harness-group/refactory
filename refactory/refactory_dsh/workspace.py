@@ -730,6 +730,35 @@ def tool_dsh_home(cwd: Path) -> Path:
     return Path(cwd) / OWN / "dsh-home"
 
 
+def ensure_tool_profiles() -> None:
+    """Fill the tool shell's DSH home with profiles on first use.
+
+    Triggered only when ``REFACTORY_TOOL_DSH_HOME`` and
+    ``REFACTORY_TOOL_DSH_HOME_SOURCE`` are set — explicit markers the dispatch
+    path sets only for workspace workers (`model.DshModelClient._complete`).
+    Fills only when ``DSH_HOME`` resolves to the marked tool home, so a command
+    that redirects ``DSH_HOME`` elsewhere does not get an unexpected write.
+    """
+    marked_home = os.environ.get("REFACTORY_TOOL_DSH_HOME", "").strip()
+    source = os.environ.get("REFACTORY_TOOL_DSH_HOME_SOURCE", "").strip()
+    if not marked_home or not source:
+        return
+    dsh = os.environ.get("DSH_HOME", "").strip()
+    if not dsh:
+        return
+    dsh_path = Path(dsh).resolve()
+    if dsh_path != Path(marked_home).resolve():
+        return
+    source_path = Path(source).resolve()
+    if dsh_path == source_path:
+        return
+    if (dsh_path / "profiles").is_dir():
+        return
+    from refactory_dsh.run_confine import _copy_dsh_profiles
+    dsh_path.mkdir(parents=True, exist_ok=True)
+    _copy_dsh_profiles(source_path, dsh_path)
+
+
 def cache_environment(home: Path) -> dict[str, str | None]:
     """Tool caches inside ``home``, which the agent may write, and none outside it.
 
