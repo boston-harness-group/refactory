@@ -1332,34 +1332,64 @@ def test_both_emit_paths_tell_agents_a_block_runs_to_the_next_header():
     assert "followed by its full contents. \" + EMIT_BLOCKS_ONLY" in directory_path
 
 
-@pytest.mark.parametrize("name, body", [
+@pytest.mark.parametrize("name, body, line", [
     ("tests/test_repro.py",
      "import pytest\n\n\ndef test_bug():\n    assert 1 + 1 == 3\n\n"
-     "This test pins down the overlap bug. It fails now and passes once fixed."),
-    ("result.json", '{"verdict": "resolved", "score": 1}\n\nThe tool resolved the defect.'),
+     "This test pins down the overlap bug. It fails now and passes once fixed.", 7),
+    ("calc.py", "def add(a, b):\n    return a + b\n\n\ndef multiply(a, b\n    return a * b\n", 5),
+    ("shapes.py", "class A:\n    x = 1\n\n\nclass B:\n    def baz(self)\n        return 2\n", 6),
+    ("result.json", '{"verdict": "resolved", "score": 1}\n\nThe tool resolved the defect.', 3),
 ])
-def test_text_after_a_file_block_is_refused_at_emit_time(name, body):
-    """Prose written after a ===FILE: block of a Python or JSON file is refused when it is
-    emitted, with the line and what to do, not found by a test rounds later (c1_g1).
-    Mutation: not calling `refuse_trailing_text` in `_emitted` fails this test."""
-    with pytest.raises(repo_change.AttemptRefused) as refused:
-        repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
-    message = str(refused.value)
-    assert f"text after the ===FILE: block became part of {name}" in message
-    assert "put explanations in your reply, not emit.txt" in message
+def test_a_file_that_stops_parsing_near_its_end_gets_a_neutral_note(name, body, line):
+    """Text after a ===FILE: block and a typo near a file's end look alike to a parser, so
+    the emission goes through with a note naming the file and line and saying what either
+    cause would mean (c1_g1's prose; review of #962: a refusal misnamed real typos).
+    Mutation: a note that blames trailing text alone, or a refusal, fails this test."""
+    files, _edits, _deletes = repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
+    assert [str(path) for path in files] == [name], "the emission is never refused for this"
+    note = repo_change.trailing_text_warning(files)
+    assert f"{name} doesn't parse at line {line} " in note
+    assert "If that's an explanation" in note and "Otherwise fix the syntax" in note
+    assert "broken on purpose" in note
 
 
 @pytest.mark.parametrize("name, body", [
     ("tool.py", "def ok():\n    return 1\n"),
     ("data.json", '{"a": 1}\n'),
     ("notes.md", "# Notes\n\nAny prose at all.\nMore prose."),
-    # A genuine syntax error early in a long file is left to the checks, not called prose.
+    # A genuine syntax error early in a long file is left to the checks.
     ("broken.py", "def f(:\n    pass\n\n\ndef g():\n    return 1\n\n\ndef h():\n    return 2\n"),
-    # A package may keep a broken file on purpose as a fixture for its cases.
-    ("fixtures/crashing/tool.py", "import os\n\nthis is not python on purpose\n"),
 ])
-def test_files_that_parse_or_cannot_be_judged_are_not_refused(name, body):
-    """Only the structural case is refused: everything before the tail parses and the tail
-    does not. Mutation: refusing every Python file that fails to parse fails this test."""
+def test_a_file_that_parses_or_breaks_early_gets_no_note(name, body):
+    """Mutation: noting every file that fails to parse (dropping the tail condition) fails this."""
+    files, _edits, _deletes = repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
+    assert repo_change.trailing_text_warning(files) == ""
+
+
+@pytest.mark.parametrize("name", ["tests/data/bad_input.py", "fixtures/crashing/tool.py"])
+def test_a_file_broken_on_purpose_goes_through_in_any_folder(name):
+    """A package may keep a broken file as an input for its cases: never refused, wherever it is."""
+    body = "import os\n\n\ndef run():\n    return os.getcwd()\n\nthis line is broken on purpose\n"
     files, _edits, _deletes = repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
     assert [str(path) for path in files] == [name]
+
+
+def test_the_builders_fix_prompt_carries_the_emission_note():
+    """materialise produces ``emission_warning`` every attempt and the fix prompt shows it.
+    Mutation: dropping the fact from materialise's outputs or the prompt fails this."""
+    from refactory_dsh import fix_tier
+
+    assert "emission_warning" in repo_change.materialise_node().produces
+    assert "{% if emission_warning %}" in fix_tier.FIX_PROMPT and "{{emission_warning}}" in fix_tier.FIX_PROMPT
+
+
+def test_materialise_sets_the_note_each_attempt_and_clears_it(tmp_path):
+    """The note belongs to one emission: set when emit.txt's file stops parsing near its
+    end, empty on the next clean one. Mutation: not clearing it fails this test."""
+    ctx = nn.RunContext(tmp_path, facts={}, knobs={})
+    ctx.enforce_writes = False
+    (tmp_path / repo_change.EMIT_FILE).write_text(
+        "===FILE: tool.py===\ndef ok():\n    return 1\n\nThat is the fix.\n")
+    assert "tool.py doesn't parse at line 4" in repo_change._emission_warning(ctx)["emission_warning"]
+    (tmp_path / repo_change.EMIT_FILE).write_text("===FILE: tool.py===\ndef ok():\n    return 1\n")
+    assert repo_change._emission_warning(ctx) == {"emission_warning": ""}

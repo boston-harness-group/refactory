@@ -200,14 +200,19 @@ def produces() -> tuple[str, ...]:
             "design_probe_instruction")
 
 
+#: The facts `materialise` sets, for every node that runs it (`materialise_node` and the
+#: build loop's own, which adds its draft facts): one list, so a new one reaches both.
+MATERIALISE_FACTS = ("artifact", "files", "commit", "change", "emission_refused",
+                     "changed_functions", "consecutive_refusals", "empty_emission_fingerprint",
+                     "emission_warning")
+
+
 def materialise_node(**fields: Any) -> Node:
     """The op that applies ``emit.txt`` as the run's next attempt (`materialise`)."""
     return Node(**{
         "id": "materialise", "kind": "op", "call": f"{OPS}:materialise",
         "reads": (EMIT_FILE,), "writes": ("changes.diff", "changed-functions.json"),
-        "produces": ("artifact", "files", "commit", "change", "emission_refused",
-                     "changed_functions", "consecutive_refusals",
-                     "empty_emission_fingerprint"),
+        "produces": MATERIALISE_FACTS,
         "notes": "commit the emitted files on the run's branch, or write the artifact directory",
         **fields,
     })
@@ -707,7 +712,6 @@ def _emitted(answer: str, *, edits: bool) -> tuple[dict[Path, str], Edits, tuple
                                  "whole files; write every file with ===FILE:")
         if kind == "FILE":
             refuse_truncated(path, body)
-            refuse_trailing_text(path, body)
             files[path] = body + "\n"
         elif kind == "EDIT":
             changed.setdefault(path, []).extend(_pairs(path, body))
@@ -839,65 +843,48 @@ def _line_starts(text: str, lines: str) -> list[int]:
     return found
 
 
-def refuse_trailing_text(path: Path, body: str) -> None:
-    """Refuse a ===FILE: block whose last lines are text written after it, not file content.
+def trailing_text_warning(files: dict[Path, str]) -> str:
+    """A note on emitted whole files that stop parsing near their end, or "".
 
     A block has no end marker (`EMIT_BLOCKS_ONLY`), so an explanation written after a file
-    lands in it (c1_g1: four rounds of a test file ending in prose). Decided only where it
-    can be decided without guessing: a Python or JSON file that does not parse, whose first
-    error is in its last `TRAILING_LINES` non-empty lines, while everything before that line
-    parses. A broken file whose error sits earlier is left to the checks, and so is anything
-    under a ``fixtures`` folder, where a package may keep a broken file on purpose.
+    lands in it (c1_g1: four rounds of a test file ending in prose). A typo near the end
+    looks the same to a parser, and a package may keep a broken file on purpose, so this
+    never refuses: it names the file and line and says what each cause would mean. Judged
+    only for Python and JSON, and only when the first error is in the file's last
+    `TRAILING_LINES` non-empty lines.
     """
     import json
 
-    if "fixtures" in Path(path).parts:
-        return
-    lines = body.split("\n")
-    filled = [index for index, line in enumerate(lines) if line.strip()]
-    if not filled:
-        return
-    tail_from = filled[max(0, len(filled) - TRAILING_LINES)]
-    suffix = Path(path).suffix.lower()
-    if suffix == ".py":
-        try:
-            compile(body, str(path), "exec")
-            return
-        except SyntaxError as error:
-            at = (error.lineno or 0) - 1
-        except ValueError:
-            return
-        if at < tail_from:
-            return
-        try:
-            compile("\n".join(lines[:at]), str(path), "exec")
-        except (SyntaxError, ValueError):
-            return
-    elif suffix == ".json":
-        text = body.strip()
-        try:
-            json.loads(text)
-            return
-        except ValueError:
-            pass
-        start = body.find(text)
-        try:
-            _value, end = json.JSONDecoder().raw_decode(text)
-        except ValueError:
-            return
-        rest = text[end:]
-        if not rest.strip():
-            return
-        extra = start + end + (len(rest) - len(rest.lstrip()))
-        at = body[:extra].count("\n")
-        if at < tail_from:
-            return
-    else:
-        return
-    raise AttemptRefused(
-        f"text after the ===FILE: block became part of {path} (line {at + 1}: "
-        f"{lines[at].strip()[:80]!r}), and the file no longer parses; a block has no end marker, "
-        "so emit.txt holds blocks only: put explanations in your reply, not emit.txt")
+    notes = []
+    for path, body in files.items():
+        lines = body.split("\n")
+        filled = [index for index, line in enumerate(lines) if line.strip()]
+        if not filled:
+            continue
+        tail_from = filled[max(0, len(filled) - TRAILING_LINES)]
+        suffix = Path(path).suffix.lower()
+        at = None
+        if suffix == ".py":
+            try:
+                compile(body, str(path), "exec")
+            except SyntaxError as error:
+                at = (error.lineno or 1) - 1
+            except ValueError:
+                pass
+        elif suffix == ".json":
+            text = body.strip()
+            try:
+                json.loads(text)
+            except ValueError as error:
+                at = body[: body.find(text) + getattr(error, "pos", 0)].count("\n")
+        if at is None or at < tail_from or at >= len(lines):
+            continue
+        notes.append(
+            f"{path} doesn't parse at line {at + 1} ({lines[at].strip()[:80]!r}), near the end of "
+            "the file. If that's an explanation, it became file content (a block has no end "
+            "marker; explanations go in your reply). Otherwise fix the syntax, or ignore this if "
+            "the file is broken on purpose.")
+    return "\n".join(notes)
 
 
 def refuse_truncated(path: Path, text: str) -> None:
@@ -975,11 +962,27 @@ def materialise(ctx: Any, *, source: Path | None = None, files: tuple[str, ...] 
         if found is None:
             change = (f"The artifact directory is a copy of {source} with this run's files applied."
                       if source is not None else "The artifact directory holds only the files this run wrote.")
-            return {**_materialise_directory(ctx, source, files), "commit": NO_WORKTREE, **cleared,
-                    **reset_refusals, "change": change}
-        return {**_commit_emission(ctx), **cleared, **reset_refusals}
+            applied = {**_materialise_directory(ctx, source, files), "commit": NO_WORKTREE, **cleared,
+                       **reset_refusals, "change": change}
+        else:
+            applied = {**_commit_emission(ctx), **cleared, **reset_refusals}
+        return {**applied, **_emission_warning(ctx)}
     except AttemptRefused as refused:
         return _count_refusal(ctx, refused)
+
+
+def _emission_warning(ctx: Any) -> dict[str, str]:
+    """``emission_warning`` for the builder's next prompt (`fix_tier.FIX_PROMPT`) and the
+    person: a whole file the emission wrote that stops parsing near its end. Set every
+    attempt (empty when there is none) so an old note never outlives its emission."""
+    try:
+        whole, _edits, _deletes = _emitted(ctx.read_text(EMIT_FILE), edits=True)
+    except (AttemptRefused, OSError, ValueError):
+        return {"emission_warning": ""}
+    note = trailing_text_warning(whole)
+    if note:
+        target_guard.warn(note)
+    return {"emission_warning": note}
 
 
 def apply_emission(answer: str, found: worktree.Worktree, workdir: Path, *,
