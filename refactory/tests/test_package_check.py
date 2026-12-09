@@ -779,8 +779,8 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
                           timeout=300, check=False)
     assert done.returncode == 1 and "declares no adversarial cases" in done.stdout
-    # Its view lives in the clone's own folder, which never reaches the change.
-    assert (clone / ".refactory" / "package-check" / "view").is_dir()
+    # The view is built in a temp dir, not inside the clone.
+    assert not (clone / ".refactory" / "package-check" / "view").exists()
 
 
 def test_a_package_workspace_s_python_imports_refactory_dsh(tmp_path, project):
