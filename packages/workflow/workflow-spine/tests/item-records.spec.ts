@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Spine } from '../src/spine.ts'
 import * as spinePlugin from '../src/index.ts'
@@ -169,11 +170,12 @@ describe('item_records.json on disk', () => {
       steerCommand: '',
       steerArgs: [],
       workdir,
-      ceoDeny: [],
+      ceoDeny: [], subagentAllow: [],
     }
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     root.provide('shell', loaderShell(items))
     await root.plugin(spinePlugin, config)
 
@@ -281,11 +283,12 @@ async function runToEnd(shell: object): Promise<string> {
     steerCommand: '',
     steerArgs: [],
     workdir,
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
   }
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   root.provide('shell', shell)
   await root.plugin(spinePlugin, config)
   const def = root.tools.get('wf_next')

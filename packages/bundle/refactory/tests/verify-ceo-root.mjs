@@ -87,41 +87,32 @@ function run(command, args, options = {}) {
 }
 
 /**
- * Extract `DEFAULT_CEO_DENY` from the spine source — the single source of truth
- * for the deny list.  Both shipped profiles omit `ceoDeny` and rely on this
- * code default, so a stale composition can no longer silently widen the CEO's
- * tool surface.
+ * Extract one string-list default (`DEFAULT_CEO_DENY`, `DEFAULT_SUBAGENT_ALLOW`)
+ * from the spine source — the single source of truth for both lists. Both
+ * shipped profiles omit `ceoDeny` and `subagentAllow` and rely on these code
+ * defaults, so a stale composition can no longer silently widen the CEO's or a
+ * subagent's tool surface.
  */
-function codeDefaultCeoDeny() {
+function codeDefaultList(name) {
   const src = readFileSync(join(REPO, 'packages', 'workflow', 'workflow-spine', 'src', 'index.ts'), 'utf8')
-  const match = src.match(/const DEFAULT_CEO_DENY = \[\s*([\s\S]*?)\s*\]/u)
-  if (!match) throw new Error('cannot find DEFAULT_CEO_DENY in spine index.ts')
+  const match = src.match(new RegExp(`const ${name} = \\[\\s*([\\s\\S]*?)\\s*\\]`, 'u'))
+  if (!match) throw new Error(`cannot find ${name} in spine index.ts`)
   const names = [...match[1].matchAll(/'([^']+)'/gu)].map(m => m[1])
-  if (names.length === 0) throw new Error('DEFAULT_CEO_DENY in spine index.ts is empty')
+  if (names.length === 0) throw new Error(`${name} in spine index.ts is empty`)
   return names
 }
 
 /** Both profiles use the code default. */
-const DENIED = codeDefaultCeoDeny()
+const DENIED = codeDefaultList('DEFAULT_CEO_DENY')
 const GRAPH_DENIED = DENIED
 
 /**
- * The `toolFilter` allow-list the delegation rows declare, read from both shipped
- * compositions for the reason `DENIED` is. Every row names the same list, so rows
- * that disagree throw rather than leave one of them unchecked. A row with no list
- * at all is not caught here: its subagent gets the whole surface, `bash` with it,
- * and the live checks report that.
+ * The tools a subagent of the CEO keeps: the spine's `subagentAllow`, which it
+ * applies to every child of the CEO, spawned or forked, on both shipped profiles.
  */
-const ALLOWED = (() => {
-  const lists = [join(BUNDLE, 'presets', 'ceo.patch.yml'), join(REPO, 'packages', 'bundle', 'graph', 'cordis.patch.yml')]
-    .flatMap(file => [...readFileSync(file, 'utf8').matchAll(/^\s+allow: \[(.*)\]$/gmu)])
-    .map(match => match[1].split(',').map(name => name.trim()))
-  if (lists.length === 0) throw new Error('no delegation row declares a `toolFilter` allow-list to check against')
-  if (new Set(lists.map(list => list.join())).size > 1) {
-    throw new Error(`the delegation rows declare different allow-lists: ${lists.map(list => list.join(' ')).join(' | ')}`)
-  }
-  return lists[0]
-})()
+const ALLOWED = codeDefaultList('DEFAULT_SUBAGENT_ALLOW')
+/** Allowed tools a catalog lists only when their provider has a credential. */
+const CREDENTIALED = ['web_search']
 
 /** The bundle list a profile's manifest declares, or [] when it is absent. */
 function bundlesOf(home, name) {
@@ -480,8 +471,8 @@ try {
   check(tools !== undefined, 'the composed agent answers a tool-catalog question', String(tools ?? ''))
   if (tools !== undefined) checkCeo(PROFILE, [tools], DENIED)
 
-  // 4. A subagent the CEO spawns gets the delegation rows' allow-list. `ceoDeny`
-  //    narrows the CEO's own scope only, so without the filter a child inherits
+  // 4. A subagent the CEO starts gets the spine's `subagentAllow`. `ceoDeny`
+  //    narrows the CEO's own scope only, so without that guard a child inherits
   //    the whole surface, `bash` included. The scripted CEO calls each delegation
   //    tool once it reads the cue, and each child's record is its own catalog.
   const prompted = await rpc(base, cookie, 'session/prompt', {
@@ -493,9 +484,8 @@ try {
     },
   })
   check(prompted?.result?.ok === true, 'the CEO accepts the delegation prompt', JSON.stringify(prompted))
-  // The preset's `subagent` row has `modelSelectionSettings`, which registers that
-  // tool (and `list_subagent_models`, when the setting is on) on each agent's own
-  // scope, and a filter never narrows a scope's own tools.
+  // Tools a child registers on its own scope are its own and pass the guard; the
+  // two delegation names stay tolerated in case a provider registers them there.
   checkSubagents(PROFILE, await subagentRecords(webSubagents), ['subagent', 'list_subagent_models'])
 
   // 5. The same on the CLI's `graph` profile, through its own delegation rows, and
@@ -647,7 +637,10 @@ function checkSubagents(profile, records, ownScope, output = '') {
       child.tools.join(', '))
     check(['read', 'write', 'edit'].every(name => tools.has(name)),
       `${profile}: the ${tool} child keeps read, write and edit`, child.tools.join(', '))
-    const missing = ALLOWED.filter(name => !tools.has(name))
+    // Since dsh 0.2.2 `web_search` is in a catalog only when a search credential
+    // exists (the DeepSeek search provider reports itself not ready without one), and
+    // this run has none; it is still checked as never extra.
+    const missing = ALLOWED.filter(name => !tools.has(name) && !CREDENTIALED.includes(name))
     const extra = child.tools.filter(name => !ALLOWED.includes(name) && !ownScope.includes(name))
     check(missing.length === 0 && extra.length === 0, `${profile}: the ${tool} child gets exactly the allow-list`,
       `missing: ${missing.join(', ') || 'none'}; extra: ${extra.join(', ') || 'none'}`)

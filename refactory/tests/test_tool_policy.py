@@ -589,7 +589,7 @@ def test_output_cardinality_validated_before_model():
 
 def test_claude_code_patch_has_tool_policy():
     """The Claude Code patch references REFACTORY_TOOL_POLICY."""
-    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.0-rc.2.patch"
+    patch_path = Path(__file__).resolve().parent.parent.parent / "patches" / "@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch"
     content = patch_path.read_text()
     assert "REFACTORY_TOOL_POLICY" in content
     assert 'options.tools = []' in content or "tools: []" in content or "tools = []" in content
@@ -657,7 +657,7 @@ def test_claude_code_sdk_invocation_with_tool_policy_none(tmp_path):
         try {
             await provider.start({ signal: new AbortController().signal,
                 prompt: [{ type: 'text', text: 'Hello' }],
-                parent: { session: { id: 'p', header: { cwd: process.argv[3] } } } });
+                cwd: process.argv[3], parent: { session: { id: 'p', header: { cwd: process.argv[3] } } } });
         } catch {}
 
         // Test 2: without tool_policy (default behavior)
@@ -675,7 +675,7 @@ def test_claude_code_sdk_invocation_with_tool_policy_none(tmp_path):
         try {
             await provider2.start({ signal: new AbortController().signal,
                 prompt: [{ type: 'text', text: 'Hello' }],
-                parent: { session: { id: 'p2', header: { cwd: process.cwd() } } } });
+                cwd: process.cwd(), parent: { session: { id: 'p2', header: { cwd: process.cwd() } } } });
         } catch {}
 
         console.log(JSON.stringify(globalThis.sdkCalls));

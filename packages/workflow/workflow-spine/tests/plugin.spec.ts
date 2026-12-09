@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import * as workflowSpine from '../src/index.ts'
@@ -44,6 +45,7 @@ async function setup(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(UserQuestionService)
   ctx.on('user-questions/request', request => Promise.resolve({
     answers: request.questions.map(question => ({ id: question.id, selected: ['proceed'] })),
@@ -82,6 +84,7 @@ async function gateRun(
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(UserQuestionService)
   ctx.on('user-questions/request', request => {
     asked.push(...request.questions)
@@ -130,6 +133,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(workflowSpine, { graph, toolPrefix: 'wf', maxIterations: 3 })
     await run(ctx, 'wf_done', { node: 'a' })
     await expect(run(ctx, 'wf_verdict', { gate: 'gate' }))
@@ -140,6 +144,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(UserQuestionService)
     await ctx.plugin(workflowSpine, { graph, toolPrefix: 'wf', maxIterations: 3 })
     await run(ctx, 'wf_done', { node: 'a' })
@@ -246,6 +251,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(UserQuestionService)
     ctx.on('user-questions/request', request => Promise.resolve({
       answers: request.questions.map(question => ({ id: question.id, selected: ['proceed'] })),
@@ -274,6 +280,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(UserQuestionService)
     ctx.on('user-questions/request', request => Promise.resolve({
       answers: request.questions.map(question => ({ id: question.id, selected: ['proceed'] })),
@@ -294,6 +301,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(UserQuestionService)
     ctx.on('user-questions/request', request => Promise.resolve({
       answers: request.questions.map(question => ({ id: question.id, selected: ['proceed'] })),
@@ -315,6 +323,7 @@ describe('workflow-spine real composition', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     const skipGraph: WorkflowGraph = {
       name: 't',
       start_node: 'a',
@@ -392,6 +401,7 @@ describe('deterministic nodes run without the driver', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     ctx.provide('shell', realShell() as never)
     await ctx.plugin(workflowSpine, {
       graph: {
@@ -412,6 +422,7 @@ describe('deterministic nodes run without the driver', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     ctx.provide('shell', realShell() as never)
     await ctx.plugin(workflowSpine, {
       graph: commandGraph, toolPrefix: 'wf', maxIterations: 3, ...options,
@@ -450,6 +461,7 @@ describe('deterministic nodes run without the driver', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     ctx.provide('shell', realShell() as never)
     await ctx.plugin(workflowSpine, {
       graph: {
@@ -497,6 +509,7 @@ describe('recovery checkpoint ownership', () => {
       const ctx = new Context()
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(ToolRuntime)
+      await ctx.plugin(NativeToolExecutor)
       let calls = 0
       ctx.provide('shell', { ...realShell(), execute: () => { calls++; throw new Error('must not dispatch') } } as never)
       await ctx.plugin(workflowSpine, { graph: commandGraph, executeCommands: true, workdir: root })

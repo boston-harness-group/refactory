@@ -14,3 +14,16 @@
     toolName: subagent
     backgroundMode: one-shot
     enableRunInBackground: false
+
+# Keys come from the managed credential store. DSH 0.2.2's shipped headless profile
+# disables the store (and its authorization and DeepSeek-account consumers) and reads
+# keys only from the launch environment and `.env` files, but refactory scrubs exported
+# keys from every nested worker, so without the store a node would have no key at all.
+# These are the rows dsh-headless's README documents for restoring stored authentication.
+# `model_readiness.mjs` composes this file too, so doctor checks what a node uses.
+- id: credentials
+  disabled: false
+- id: authorization
+  disabled: false
+- id: deepseek-account
+  disabled: false

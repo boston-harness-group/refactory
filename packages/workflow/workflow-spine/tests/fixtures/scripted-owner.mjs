@@ -74,7 +74,7 @@ ctx.provide('shell', {
 await ctx.plugin(spinePlugin, {
   graph: script.graph, workdir, toolPrefix: 'wf', maxIterations: 3, interactiveOpen: false,
   openCommand: '', openArgs: [], executeCommands: true, commandEnv: {}, commandTimeoutMs: 60_000,
-  commandSandboxMode: 'danger-full-access', dataCommand: '', steerCommand: '', steerArgs: [], ceoDeny: [],
+  commandSandboxMode: 'danger-full-access', dataCommand: '', steerCommand: '', steerArgs: [], ceoDeny: [], subagentAllow: [],
 })
 
 async function call(name, args = {}) {
