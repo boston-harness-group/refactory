@@ -1621,6 +1621,51 @@ def smoke(
     )
 
 
+def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
+                       reads: tuple[Any, ...] = ()) -> Any:
+    """``kwargs`` for a `run_sandboxed` that inspects the package ``name`` by importing it
+    (its structure, its manifest), and a folder to remove afterwards: when the package is
+    one a model wrote (`shielded_package.wanted`), the whole inspection runs behind the
+    shield (`run_confine.code_shield`), where it may import the package for real. Refused
+    (`run_confine.ConfinementRefused`) where nothing can shield it."""
+    import tempfile
+
+    from refactory_dsh import run_confine, shielded_package
+
+    if not shielded_package.wanted(registry.where(name, project)):
+        return kwargs, None
+    scratch = Path(tempfile.mkdtemp(prefix="refactory-inspect-")).resolve()
+    confinement = run_confine.Confinement(run=scratch, package=name, by=run_confine.SMOKE)
+    runner, why = run_confine.code_shield(
+        confinement, reads=(project, *(path for path in reads if path)))
+    if runner is None:
+        import shutil
+
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+    forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
+    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+        forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
+    else:
+        forwarded.update({key: str(confinement.tmp()) for key in ("TMPDIR", "TMP", "TEMP")})
+        confinement.tmp().mkdir(parents=True, exist_ok=True)
+    return {**kwargs, "runner": runner, "forwarded": forwarded}, scratch
+
+
+def _inspect(name: str, project: Path, code: str, kwargs: dict[str, Any],
+             reads: tuple[Any, ...] = ()) -> SandboxResult:
+    """`run_sandboxed` for a snippet that imports the package ``name`` to look at it,
+    behind the shield when a model wrote it (`_behind_the_shield`)."""
+    import shutil
+
+    kwargs, scratch = _behind_the_shield(name, project, kwargs, reads)
+    try:
+        return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
 def verify_sandboxed(
     name: str,
     *,
@@ -1856,7 +1901,7 @@ def verify_sandboxed(
         "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
         " 'knob_use': knob_use}))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs, (shared_project, env_site_packages))
 
 
 def describe_package(
@@ -1888,7 +1933,7 @@ def describe_package(
         "    }\n"
         "print(json.dumps(payload))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs)
 
 
 def promote(project: Path, name: str, *, note: str = "") -> dict[str, Any]:

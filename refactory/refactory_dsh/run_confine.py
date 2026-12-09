@@ -387,6 +387,12 @@ def package_root(mode: Any) -> tuple[str, Path | None]:
     parts = str(getattr(cls, "__module__", "")).split(".")
     if len(parts) < 2 or parts[0] != "refactory_packages":
         return "", None
+    # A stand-in for a mode that is only ever imported behind the shield says where its
+    # package is (`shielded_package`): the import system here never saw it.
+    from refactory_dsh.shielded_package import ROOT_ATTRIBUTE
+
+    if getattr(cls, ROOT_ATTRIBUTE, None):
+        return parts[1], Path(getattr(cls, ROOT_ATTRIBUTE))
     # From the file the class was loaded from, never by importing: a package the registry
     # evicted must not be loaded again from here.
     try:

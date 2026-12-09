@@ -36,7 +36,9 @@ from .mode import Built
 
 PACKAGE = nn.Package(name="{name}", description="a built mode", modes=(Built,))
 '''
-#: The op reads nothing's contents into the run: it records whether a first byte came back.
+#: The package records, at each place its own code runs (the module's top level, build(),
+#: score(), its op), the process it ran in and whether a first byte of each probed file
+#: came back. It reads nothing's contents into the run.
 _MODE = '''\
 import json
 import os
@@ -45,7 +47,7 @@ from pathlib import Path
 from refactory_dsh import nn
 
 
-def look(ctx):
+def _where():
     seen = {{}}
     for path in json.loads(os.environ.get("SBD_PROBE", "[]")):
         try:
@@ -53,6 +55,13 @@ def look(ctx):
                 seen[path] = bool(handle.read(1))
         except OSError:
             seen[path] = False
+    return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen}}
+
+
+TOP = _where()
+
+
+def look(ctx):
     outside = None
     target = os.environ.get("SBD_WRITE")
     if target:
@@ -62,8 +71,7 @@ def look(ctx):
         except OSError:
             outside = False
     Path(ctx.workdir, "seen.json").write_text(json.dumps({{
-        "seen": seen, "shielded": os.environ.get("REFACTORY_SHIELDED"), "pid": os.getpid(),
-        "wrote_outside": outside,
+        **_where(), "wrote_outside": outside,
         "secret_names": sorted(n for n in os.environ if "TOKEN" in n or "CREDENTIAL" in n)}}))
     return {{"looked": "yes"}}
 
@@ -72,15 +80,46 @@ class Built(nn.Mode):
     name = "built"
     description = "one op"
 
+    @classmethod
+    def declare(cls):
+        return {{"top": nn.Knob(json.dumps(TOP), "str", description="where the module was imported")}}
+
     def build(self):
         graph = nn.Graph()
         graph.add(nn.Node("look", "op", call="refactory_packages.{name}.mode:look",
-                          writes=("seen.json",), produces=("looked",)))
+                          writes=("seen.json",), produces=("looked",),
+                          prompt_template=json.dumps(_where())))
         return graph
 
     def score(self, run):
-        return 1.0
+        Path(run.workdir, "scored.json").write_text(json.dumps(_where()))
+        return 0.75
 '''
+
+
+def _places(mode: Any, run: Path) -> dict[str, dict[str, Any]]:
+    """Where each piece of the package's own code ran: the module's top level and
+    build() (as the mode's state carries them), score() and the op (as the run does)."""
+    state = mode.state_dict()
+    return {"top": json.loads(state["knobs"]["top"]["spec"]["default"]),
+            "build": json.loads(state["graph"]["nodes"]["look"]["prompt_template"]),
+            "score": json.loads((run / "scored.json").read_text()),
+            "op": json.loads((run / "seen.json").read_text())}
+
+
+#: A stand-in for the shield: a command prefix that runs the command as it is, shaped
+#: like the real one (the runner's kind follows ``refactory-shield``).
+STAND_IN = ("/bin/sh", "-c", 'shift; exec "$@"', "refactory-shield", "stand-in")
+
+
+@pytest.fixture
+def stand_in_shield(monkeypatch) -> None:
+    """Linux with a shield that changes nothing: the path a built package takes is the
+    real one (a child process per load, score and op), on any machine."""
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
 
 
 @pytest.fixture
@@ -92,14 +131,20 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-def _built(project: Path) -> tuple[str, type]:
-    """A package create built (its ``.origin.json`` says ``confined``), and its mode."""
+def _written(project: Path) -> str:
+    """A package create built (its ``.origin.json`` says ``confined``), not yet loaded."""
     name = f"sbd_{uuid.uuid4().hex[:8]}"
     root = registry.workspace_root(project) / name
     root.mkdir(parents=True)
     (root / "__init__.py").write_text(_INIT.format(name=name))
     (root / "mode.py").write_text(_MODE.format(name=name))
     (root / registry.ORIGIN).write_text(json.dumps({"run_id": "r1", "confined": True}))
+    return name
+
+
+def _built(project: Path) -> tuple[str, type]:
+    """`_written`, and its mode as the registry hands it out here."""
+    name = _written(project)
     return name, registry.resolve(project, f"{name}/built")[1]
 
 
@@ -117,13 +162,17 @@ def _seen(run: Path) -> dict[str, Any]:
     return json.loads((run / "seen.json").read_text())
 
 
-@pytest.fixture
-def no_shield(monkeypatch) -> None:
-    """A Linux machine with neither bubblewrap nor a Landlock launcher, and no opt-out."""
+def _no_shield(monkeypatch) -> None:
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "_linux", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
+
+
+@pytest.fixture
+def no_shield(monkeypatch) -> None:
+    """A Linux machine with neither bubblewrap nor a Landlock launcher, and no opt-out."""
+    _no_shield(monkeypatch)
 
 
 needs_shield = pytest.mark.usefixtures("_real_shield")
@@ -284,28 +333,33 @@ def test_the_refusal_says_what_why_what_to_install_and_how_to_opt_out(tmp_path, 
         assert part in text, part
 
 
-# ── both runtimes: refused, opted out, off Linux ──────────────────────────────
+# ── refused, opted out, off Linux ─────────────────────────────────────────────
 
-def test_the_walker_refuses_a_built_package_nothing_can_shield(project, tmp_path, no_shield):
-    """Mutation: drop require=True at the walker's run start → the op runs unshielded."""
-    _, mode = _built(project)
-    run = tmp_path / "run"
+def test_a_built_package_is_refused_before_any_of_its_code_runs(project, tmp_path, no_shield):
+    """With no shield the package is refused when it is first loaded: its module is never
+    imported here, so not even its top level has run.
+
+    Mutation: drop the shielded_package gate from registry._load → the module is imported."""
+    name = _written(project)
     with pytest.raises(run_confine.ConfinementRefused, match="no runner here"):
-        mode().evaluate(run)
-    assert not (run / "seen.json").exists()
+        registry.resolve(project, f"{name}/built")
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
 
 
-def test_the_walker_refuses_one_op_nothing_can_shield(project, tmp_path, no_shield):
+def test_the_walker_refuses_one_op_nothing_can_shield(project, tmp_path, monkeypatch):
     """A run that was already marked confined (a resumed one, a smoke's): the op itself is
     refused, never started.
 
     Mutation: drop the code_runner call in _run_op_timed → the op runs in a forkserver child."""
     from refactory_dsh.nn.executor import execute
 
+    monkeypatch.setenv(*OPT_OUT)
     _, mode = _built(project)
+    graph = mode().graph()
+    _no_shield(monkeypatch)
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
-    result = execute(mode().graph(), run, max_steps=10)
+    result = execute(graph, run, max_steps=10)
     assert not result.exit_ok and "ConfinementRefused" in str(result.error)
     assert not (run / "seen.json").exists()
 
@@ -319,7 +373,7 @@ def test_the_spines_node_runner_refuses_an_op_nothing_can_shield(project, tmp_pa
     Mutation: drop the code_runner call in run.main → the op runs unshielded."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the refusal is Linux's")
-    name, _ = _built(project)
+    name = _written(project)
     run = _declared(tmp_path / "run")
     run_confine.mark(run, package=name, by=run_confine.ORIGIN)
     env = {**os.environ, run_module.WORKDIR_ENV: str(run), "REFACTORY_PROJECT": str(project)}
@@ -338,65 +392,140 @@ def test_the_spines_node_runner_refuses_an_op_nothing_can_shield(project, tmp_pa
         assert run_module.FAILURE_MARKER in done.stderr and "=".join(OPT_OUT) in done.stderr
 
 
-def test_the_opt_out_runs_it_unshielded_and_says_so(project, tmp_path, no_shield, monkeypatch, capsys):
+def test_the_opt_out_runs_it_in_process_and_says_so(project, tmp_path, no_shield, monkeypatch, capsys):
     """Mutation: drop the warning in require_shield → nothing is said."""
-    _, mode = _built(project)
     monkeypatch.setenv(*OPT_OUT)
+    _, mode = _built(project)
     run = tmp_path / "run"
-    result = mode().evaluate(run)
+    instance = mode()
+    result = instance.evaluate(run)
     assert result.exit_ok, result.error
-    assert _seen(run)["shielded"] is None
+    places = _places(instance, run)
+    assert {place["shielded"] for place in places.values()} == {None}
+    assert {places[place]["pid"] for place in ("top", "build", "score")} == {os.getpid()}
     said = capsys.readouterr().err
     assert "=".join(OPT_OUT) in said and "can read your keys" in said
 
 
 def test_off_linux_a_built_package_runs_as_before(project, tmp_path, monkeypatch, capsys):
-    """macOS (any platform but Linux): no shield for package code, no refusal, no new
-    warning; its ops run in a forkserver child with credential variables dropped.
+    """macOS (any platform but Linux): the package is imported, built and scored in the
+    driver's process, its steps start as they always did, nothing is refused and nothing
+    new is said. (Its op is not run here: the op's own process would be this Linux
+    machine's; the opt-out test above runs that path.)
 
-    Mutation: drop the platform test in require_shield → this run is refused."""
+    Mutation: drop the platform test in shielded_package.wanted or require_shield → the
+    load or the run start is refused."""
+    from refactory_dsh.nn.mode import RunResult
+
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(run_confine, "_linux", lambda: False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
-    monkeypatch.setenv("SBD_FAKE_TOKEN", "x")
-    _, mode = _built(project)
+    name, mode = _built(project)
+    assert f"refactory_packages.{name}.mode" in sys.modules
     run = tmp_path / "run"
-    result = mode().evaluate(run)
-    assert result.exit_ok, result.error
-    seen = _seen(run)
-    assert seen["shielded"] is None and seen["secret_names"] == []
+    instance = mode()
+    assert run_confine.mark_run(run, instance, require=True) is True
+    assert run_confine.code_runner(run) is None
+    assert instance.score(RunResult(facts={}, exit_ok=True, workdir=run)) == 0.75
+    state = instance.state_dict()
+    places = {"top": json.loads(state["knobs"]["top"]["spec"]["default"]),
+              "build": json.loads(state["graph"]["nodes"]["look"]["prompt_template"]),
+              "score": json.loads((run / "scored.json").read_text())}
+    assert {place["shielded"] for place in places.values()} == {None}
+    assert {place["pid"] for place in places.values()} == {os.getpid()}
     assert "full access" not in capsys.readouterr().err
 
 
-# ── the shielded child, with a stand-in for the shield ────────────────────────
+# ── the path a built package takes, with a stand-in for the shield ────────────
 
-def test_the_walker_runs_a_shielded_op_in_a_process_of_its_own(project, tmp_path, monkeypatch):
-    """With a shield (a stand-in command prefix here), the walker starts the op as a
-    process of its own behind it, hands it the op's arguments, and takes back its facts.
+def test_nothing_of_a_built_package_runs_in_the_drivers_process(project, tmp_path, stand_in_shield):
+    """The module's top level, build(), score() and the op each run in a process behind
+    the shield, never in the driver's: the driver holds a stand-in built from the state
+    the real mode built there, and only that state and the score come back.
 
-    Mutation: make the walker ignore code_runner's answer → the op is not marked shielded."""
-    monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "require_shield", lambda confinement: None)
-    asked = []
-    monkeypatch.setattr(run_confine, "code_runner", lambda workdir, **kw: asked.append(kw) or (
-        ("/usr/bin/env", "SBD_STAND_IN=1"), {run_confine.SHIELDED_ENV: "1"}))
-    _, mode = _built(project)
+    Mutation: build the stand-in's graph by importing the module here, or score in
+    process → that place reports the driver's pid and no shield."""
+    name, mode = _built(project)
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    assert mode.__module__ == f"refactory_packages.{name}.mode" and mode.name == "built"
+    root = registry.workspace_root(project) / name
+    assert run_confine.package_root(mode) == (name, root)
     run = tmp_path / "run"
-    result = mode().evaluate(run)
+    instance = mode()
+    assert instance.is_scored() and instance.knob_names() == ["top"]
+    result = instance.evaluate(run)
     assert result.exit_ok, result.error
-    assert result.facts.get("looked") == "yes"
-    seen = _seen(run)
-    assert seen["shielded"] == "1" and seen["pid"] != os.getpid()
-    assert asked and "writes" in asked[0]
+    assert result.score == 0.75 and result.facts.get("looked") == "yes"
+    assert run_confine.find(run) is not None
+    places = _places(instance, run)
+    for place, where in places.items():
+        assert where["shielded"] == "1" and where["pid"] != os.getpid(), (place, where)
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
 
 
-def test_a_shield_that_cannot_start_the_op_is_said(project, tmp_path, monkeypatch):
+def test_no_other_road_imports_a_built_package_here(project, stand_in_shield):
+    """A module of a package that loads behind the shield cannot be imported in the
+    driver's process by any other road: a direct import, a callable's target, a Task
+    reference. Each is refused with the reason.
+
+    Mutation: drop install_guard from registry._load and nn.resolve → the module is
+    imported here and its top level runs."""
+    import importlib
+
+    from refactory_dsh.nn.resolve import ResolutionError, resolve
+    from refactory_dsh.task import TaskError, load_task
+
+    name, _ = _built(project)
+    with pytest.raises(ImportError, match="only behind the shield"):
+        importlib.import_module(f"refactory_packages.{name}.mode")
+    with pytest.raises((ResolutionError, ImportError), match="only behind the shield"):
+        resolve(f"refactory_packages.{name}.mode:look")
+    with pytest.raises(TaskError, match="only behind the shield"):
+        load_task(f"refactory_packages.{name}.mode:Built")
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+
+
+def test_a_package_still_being_built_loads_behind_the_shield_too(tmp_path, monkeypatch, stand_in_shield):
+    """Create's view of the package it is building lies in create's run folder and has no
+    ``.origin.json`` yet: it is model-written all the same, and loads as a built one does.
+
+    Mutation: drop in_a_run from shielded_package.wanted → it is imported in process."""
+    run = tmp_path / "create-run"
+    (run / ".refactory").mkdir(parents=True)
+    (run / ".refactory" / "run-config.json").write_text("{}")
+    view = run / "accept" / "a1"
+    view.mkdir(parents=True)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(view))
+    name = _written(view)
+    (registry.workspace_root(view) / name / registry.ORIGIN).unlink()
+    mode = registry.resolve(view, f"{name}/built")[1]
+    top = json.loads(mode().state_dict()["knobs"]["top"]["spec"]["default"])
+    assert top["shielded"] == "1" and top["pid"] != os.getpid()
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+
+
+def test_a_built_packages_own_failure_is_said_not_run_here(project, stand_in_shield):
+    """A package that fails to import behind the shield is a package that cannot be
+    loaded, with its own words; and a score() that raises is a failed run.
+
+    Mutation: swallow the child's error → the load 'succeeds' with nothing."""
+    from refactory_dsh.nn.package import PackageError
+
+    name = _written(project)
+    source = registry.workspace_root(project) / name / "mode.py"
+    source.write_text(source.read_text() + "\nraise ValueError('boom at the top level')\n")
+    with pytest.raises(PackageError, match="boom at the top level"):
+        registry.resolve(project, f"{name}/built")
+
+
+def test_a_shield_that_cannot_start_the_op_is_said(project, tmp_path, stand_in_shield, monkeypatch):
     """Mutation: drop stderr_tail from the walker's message → the shield's reason is lost."""
+    _, mode = _built(project)
+    instance = mode()
     monkeypatch.setattr(run_confine, "require_shield", lambda confinement: None)
     monkeypatch.setattr(run_confine, "code_runner", lambda workdir, **kw: (
         ("/bin/sh", "-c", "echo 'refactory-shield: cannot cover /x' >&2; exit 97", "--"), {}))
-    _, mode = _built(project)
-    result = mode().evaluate(tmp_path / "run")
+    result = instance.evaluate(tmp_path / "run")
     assert not result.exit_ok
     assert "refactory-shield: cannot cover /x" in str(result.error)
 
@@ -407,7 +536,7 @@ def test_the_spines_node_runner_runs_the_op_again_behind_the_shield(project, tmp
     marker the spine keeps.
 
     Mutation: drop SHIELDED_ENV from the child's environment → it would shield itself again."""
-    name, _ = _built(project)
+    name = _written(project)
     run = _declared(tmp_path / "run")
     monkeypatch.setenv(run_module.WORKDIR_ENV, str(run))
     monkeypatch.chdir(run)
@@ -448,29 +577,35 @@ def keys(tmp_path, monkeypatch, request) -> dict[str, Any]:
     return {"secret": [str(p) for p in (*secret, account)], "plain": str(plain), "outside": outside}
 
 
-def _assert_walled_off(seen: dict[str, Any], keys: dict[str, Any]) -> None:
+def _assert_walled_off(seen: dict[str, Any], keys: dict[str, Any], *, op: bool = True) -> None:
     assert seen["shielded"] == "1"
     assert {path: seen["seen"][path] for path in keys["secret"]} == dict.fromkeys(keys["secret"], False)
     assert seen["seen"][keys["plain"]] is True, "an ordinary file stays readable"
-    assert seen["wrote_outside"] is False and not keys["outside"].exists()
-    assert seen["secret_names"] == []
+    if op:
+        assert seen["wrote_outside"] is False and not keys["outside"].exists()
+        assert seen["secret_names"] == []
 
 
 @needs_shield
-def test_shielded_on_the_walker_an_op_cannot_read_the_keys(project, tmp_path, keys):
-    """Mutation: drop the code_runner call in _run_op_timed → every key file is read."""
+def test_shielded_on_the_walker_no_code_of_the_package_can_read_the_keys(project, tmp_path, keys):
+    """The module's top level, build(), score() and the op: none reads a key file.
+
+    Mutation: drop the shielded_package gate from registry._load → the top level, build
+    and score read every key; drop the code_runner call in _run_op_timed → the op does."""
     _, mode = _built(project)
     run = tmp_path / "run"
-    result = mode().evaluate(run)
+    instance = mode()
+    result = instance.evaluate(run)
     assert result.exit_ok, result.error
-    assert result.facts.get("looked") == "yes"
-    _assert_walled_off(_seen(run), keys)
+    assert result.score == 0.75 and result.facts.get("looked") == "yes"
+    for place, seen in _places(instance, run).items():
+        _assert_walled_off(seen, keys, op=place == "op")
 
 
 @needs_shield
 def test_shielded_on_the_spines_node_runner_an_op_cannot_read_the_keys(project, tmp_path, keys):
     """Mutation: drop the code_runner call in run.main → every key file is read."""
-    name, _ = _built(project)
+    name = _written(project)
     run = _declared(tmp_path / "run")
     run_confine.mark(run, package=name, by=run_confine.ORIGIN)
     env = {**os.environ, run_module.WORKDIR_ENV: str(run), "REFACTORY_PROJECT": str(project)}
@@ -488,9 +623,11 @@ def test_shielded_in_creates_smoke_the_package_cannot_read_the_keys(project, tmp
     mode and its ops.
 
     Mutation: drop the runner from smoke's run_sandboxed call → every key file is read."""
-    name, _ = _built(project)
+    name = _written(project)
     run = tmp_path / "smoke"
     result = sandbox.smoke(f"{name}/built", run, project=project,
                            env={PROBE: os.environ[PROBE], "SBD_WRITE": os.environ["SBD_WRITE"]})
     assert result.ok and result.payload.get("exit_ok"), (result.stdout, result.stderr)
+    assert result.payload.get("score") == 0.75
     _assert_walled_off(_seen(run), keys)
+    _assert_walled_off(json.loads((run / "scored.json").read_text()), keys, op=False)
