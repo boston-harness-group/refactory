@@ -997,13 +997,11 @@ def main(argv: list[str] | None = None) -> int:
         print("`refactory ceo` is now `refactory run`", file=sys.stderr)
         argv[0] = "run"
 
-    # In an agent's shell, while its agent works, the run's own process runs the command
-    # with the run's DSH home and model route (`agent_commands`).
-    if argv and argv[0] == "run" and not ({"-h", "--help"} & set(argv)):
-        from refactory_dsh.agent_commands import delegate
-        delegated = delegate(argv)
-        if delegated is not None:
-            return delegated
+    # The builder's full package check, as the run's process runs it for the builder's
+    # shell (`self_check_command`, `agent_commands`). Not a verb people use.
+    if argv and argv[0] == "self-check":
+        from refactory_dsh.self_check_command import main as self_check_main
+        return self_check_main(argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(argv)
