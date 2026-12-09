@@ -531,7 +531,7 @@
         "panel": "benchmark-only mode; not user-facing"
       },
       "purpose": "four-step chained sales pipeline (clean, summarize, find_effect, report) with a user gate between summarize and find_effect. Bar V2 for cross-runtime chain validation.",
-      "reviewed_schema": "3c61d7e25b0235f35618774359e6ca9ce6c826265f1fa4e3fb56e54ab891a86b"
+      "reviewed_schema": "5274e0c0be637c76fd533525b7393507e4de7d2f158a7353b9505306a01ee614"
     },
     "sales_v1/summarize": {
       "doc": "refactory/docs/tasks.md",
