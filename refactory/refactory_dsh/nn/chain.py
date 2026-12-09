@@ -96,8 +96,9 @@ class Chain:
     pre-built mode instances (for testing without registered packages).
     """
 
-    def __init__(self, owner: Mode) -> None:
+    def __init__(self, owner: Mode, *, task: str | None = None) -> None:
         self._owner = owner
+        self._task = task
         self._components: list[Component] = []
         self._component_names: set[str] = set()
         self._bare_nodes: list[Node] = []
@@ -178,7 +179,8 @@ class Chain:
             all_ids.add(node.id)
             graph.add(node)
 
-        _fuse_data_nodes(graph, self._components, component_graphs)
+        _fuse_data_nodes(graph, self._components, component_graphs,
+                         chain_task_ref=self._task)
         _wire_sequential(graph, self._components, component_graphs)
         _apply_wires(graph, self._components, self._component_names,
                      component_graphs)
@@ -426,7 +428,7 @@ def _add_intra_component_reads(graph: Graph) -> None:
     """
     by_component: dict[str, list[str]] = {}
     for nid, node in graph.nodes.items():
-        if node.provenance:
+        if node.provenance and "component" in node.provenance:
             comp = node.provenance["component"].split(".")[0]
             by_component.setdefault(comp, []).append(nid)
 
@@ -735,16 +737,87 @@ def _validate_no_duplicate_writers(graph: Graph) -> None:
 FUSED_DATA_ID = "_data"
 
 
+def _check_chain_task(
+    chain_task_ref: str,
+    comp_refs: dict[str, str],
+    components: list[Component],
+    comp_data: dict[str, str],
+) -> None:
+    """Validate that a chain-level task is compatible with every component task.
+
+    Checks:
+    1. Item IDs of each component task match the chain task's IDs.
+    2. Every dataset input a component declares is either provided by the chain
+       task's dataset or covered by a wire on that component.
+    """
+    from refactory_dsh.task import load_task
+
+    try:
+        chain_task = load_task(chain_task_ref)
+    except Exception as exc:
+        raise ChainError(
+            f"cannot load chain task {chain_task_ref!r}: {exc}"
+        ) from exc
+
+    chain_ids = {inst.id for inst in chain_task.instances()}
+
+    chain_inputs: set[str] = set()
+    if hasattr(chain_task, "_dataset") and hasattr(chain_task._dataset, "inputs"):
+        chain_inputs = set(chain_task._dataset.inputs)
+
+    comp_by_name = {c.name: c for c in components}
+
+    for name, ref in comp_refs.items():
+        if ref == chain_task_ref:
+            continue
+        try:
+            comp_task = load_task(ref)
+        except Exception as exc:
+            raise ChainError(
+                f"cannot load component {name!r} task {ref!r}: {exc}"
+            ) from exc
+
+        comp_ids = {inst.id for inst in comp_task.instances()}
+        if comp_ids != chain_ids:
+            raise ChainError(
+                f"component {name!r} task {ref!r} has item ids "
+                f"{sorted(comp_ids)} that differ from chain task "
+                f"{chain_task_ref!r} ids {sorted(chain_ids)}"
+            )
+
+        if (
+            hasattr(comp_task, "_dataset")
+            and hasattr(comp_task._dataset, "inputs")
+            and chain_inputs
+        ):
+            comp_inputs = set(comp_task._dataset.inputs)
+            wired = set(comp_by_name[name].wire.keys())
+            missing = sorted(comp_inputs - chain_inputs - wired)
+            if missing:
+                raise ChainError(
+                    f"component {name!r} reads item fields {missing} that "
+                    f"chain task {chain_task_ref!r} does not provide and no "
+                    f"wire covers"
+                )
+
+
 def _fuse_data_nodes(
     graph: Graph,
     components: list[Component],
     component_graphs: dict[str, Graph],
+    *,
+    chain_task_ref: str | None = None,
 ) -> None:
     """When every component has a data node over the same task, fuse them into
     one chain-level data pass.  Per item the component bodies run in chain
     order; ``current_item.json`` is mapped through renames so each component's
     ops read it unchanged.  A mix of data and non-data components, or
-    different task_refs, is refused."""
+    different task_refs, is refused.
+
+    When ``chain_task_ref`` is provided, the fused node uses it regardless of
+    the component task_refs.  The chain task's item ids must match every
+    component task's ids, and every component dataset input must be provided by
+    the chain task or covered by a wire on the component."""
     comp_data: dict[str, str] = {}
     for comp in components:
         cg = component_graphs[comp.name]
@@ -772,13 +845,20 @@ def _fuse_data_nodes(
     if len(comp_data) < 2:
         return
 
-    refs = {name: graph.nodes[did].task_ref for name, did in comp_data.items()}
-    unique = set(refs.values())
-    if len(unique) > 1:
-        raise ChainError(
-            f"cannot fuse data nodes: components iterate different tasks — {refs}"
-        )
-    task_ref = next(iter(unique))
+    comp_refs = {name: graph.nodes[did].task_ref for name, did in comp_data.items()}
+
+    if chain_task_ref is not None:
+        task_ref = chain_task_ref
+        _check_chain_task(chain_task_ref, comp_refs, components, comp_data)
+    else:
+        unique = set(comp_refs.values())
+        if len(unique) > 1:
+            raise ChainError(
+                f"cannot fuse data nodes: components iterate different tasks "
+                f"— {comp_refs}; consider declaring task= on the Chain to "
+                f"provide a chain-level task"
+            )
+        task_ref = next(iter(unique))
 
     data_comps = [c for c in components if c.name in comp_data]
     first_data_comp = data_comps[0]
@@ -834,6 +914,10 @@ def _fuse_data_nodes(
             entry_node, reads=new_reads, required_reads=new_rr, renames=renames,
         )
 
+    prov = None
+    if chain_task_ref is not None and len(set(comp_refs.values())) > 1:
+        prov = {"component_task_refs": comp_refs}
+
     fused = Node(
         id=FUSED_DATA_ID,
         kind="data",
@@ -846,6 +930,7 @@ def _fuse_data_nodes(
         parallelism_knob=first_dnode.parallelism_knob,
         knobs=first_dnode.knobs,
         limit=first_dnode.limit,
+        provenance=prov,
     )
     graph.add(fused)
     if all_post_loop:
