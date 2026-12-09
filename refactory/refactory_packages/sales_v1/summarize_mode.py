@@ -63,6 +63,7 @@ class Summarize(nn.Mode):
         graph.add(nn.Node(
             "aggregate", "op", call=f"{OPS}:summarize_aggregate",
             reads=("clean_orders.json", "clean_stores.json", "promotions.json"),
+            writes=("summary.json",),
             produces=("summary_json", "n_groups"),
         ))
         graph.add(nn.Node(

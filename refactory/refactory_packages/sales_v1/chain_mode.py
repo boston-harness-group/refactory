@@ -104,10 +104,12 @@ class SalesChain(nn.Mode):
             "find_effect", "sales_v1/find_effect",
             knobs={"propose_instruction": "propose_instruction",
                    "select_instruction": "select_instruction"},
+            wire={"summary.json": "summarize.summary.json"},
         ))
         chain.add(Component(
             "report", "sales_v1/report",
             knobs={"report_instruction": "report_instruction"},
+            wire={"effect.json": "find_effect.effect.json"},
         ))
 
         chain.add(nn.Node(

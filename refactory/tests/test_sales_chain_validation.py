@@ -428,6 +428,70 @@ class TestV1Structure:
                 f"missing {comp}__item_scores in data node produces"
             )
 
+    def test_downstream_prepares_read_upstream_files(self):
+        g = _chain_graph()
+        fe = g.nodes["find_effect__prepare"]
+        assert "summarize/summary.json" in fe.reads, (
+            f"find_effect__prepare should read summarize/summary.json, "
+            f"got reads={fe.reads}"
+        )
+        rp = g.nodes["report__prepare"]
+        assert "find_effect/effect.json" in rp.reads, (
+            f"report__prepare should read find_effect/effect.json, "
+            f"got reads={rp.reads}"
+        )
+
+
+class TestV1NoAnswerLeak:
+
+    def test_chain_ops_do_not_leak_ground_truth(self):
+        """Downstream ops must not call compute_true_summary or compute_true_effect
+        unconditionally. In the chain, file wires provide upstream output; only the
+        standalone fallback (guarded by `if ... is None`) may call them.
+
+        Static analysis via AST: resolve every downstream op's callable, parse its
+        source, and verify any call to compute_true_* is inside an `if` guard (the
+        standalone fallback), never at function-body top level.
+        """
+        import ast
+        import inspect
+        from refactory_dsh.nn.resolve import resolve
+
+        GROUND_TRUTH_CALLS = {"compute_true_summary", "compute_true_effect"}
+        g = _chain_graph()
+        leaks: list[str] = []
+
+        for nid, node in g.nodes.items():
+            if not hasattr(node, "call") or not node.call:
+                continue
+            comp = nid.split(SEP)[0]
+            if comp == "clean":
+                continue
+            fn = resolve(node.call)
+            source = inspect.getsource(fn)
+            tree = ast.parse(source)
+            func_def = tree.body[0]
+            assert isinstance(func_def, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for stmt in func_def.body:
+                if isinstance(stmt, ast.If):
+                    continue
+                for child in ast.walk(stmt):
+                    if isinstance(child, ast.Call):
+                        callee = child.func
+                        name = None
+                        if isinstance(callee, ast.Attribute):
+                            name = callee.attr
+                        elif isinstance(callee, ast.Name):
+                            name = callee.id
+                        if name in GROUND_TRUTH_CALLS:
+                            leaks.append(
+                                f"{nid} ({node.call}): top-level call to {name}"
+                            )
+        assert not leaks, (
+            f"answer leak — downstream ops call ground-truth generators "
+            f"outside an if-guard:\n" + "\n".join(f"  {l}" for l in leaks)
+        )
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # V2: runtime execution with stubbed model

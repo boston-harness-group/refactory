@@ -45,7 +45,8 @@ class Report(nn.Mode):
         ))
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:report_prepare",
-            reads=("current_item.json",),
+            reads=("current_item.json", "effect.json"),
+            writes=("effect.json",),
             produces=("effect_json", "question"),
         ))
         graph.add(nn.Node(

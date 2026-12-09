@@ -482,6 +482,7 @@ def summarize_aggregate(ctx: Any) -> dict[str, Any]:
             row[name] = val
         rows.append(row)
 
+    ctx.write_json("summary.json", rows)
     return {"summary_json": json.dumps(rows), "n_groups": len(rows)}
 
 
@@ -507,8 +508,11 @@ def summarize_write(ctx: Any) -> dict[str, Any]:
 
 def find_effect_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
-    ds = _generate_item(ctx)
-    summary = generate.compute_true_summary(ds)
+    summary = ctx.read_json("summary.json", None)
+    if summary is None:
+        ds = _generate_item(ctx)
+        summary = generate.compute_true_summary(ds)
+        ctx.write_json("summary.json", summary)
     return {
         "summary_json": json.dumps(summary),
         "question": item.get("question", ""),
@@ -598,8 +602,11 @@ def find_effect_write(ctx: Any) -> dict[str, Any]:
 
 def report_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
-    ds = _generate_item(ctx)
-    effect = generate.compute_true_effect(ds)
+    effect = ctx.read_json("effect.json", None)
+    if effect is None:
+        ds = _generate_item(ctx)
+        effect = generate.compute_true_effect(ds)
+        ctx.write_json("effect.json", effect)
     return {
         "effect_json": json.dumps(effect),
         "question": item.get("question", ""),
