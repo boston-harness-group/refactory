@@ -86,6 +86,7 @@
         steerCommand: !!js (ctx.graphStartup.steerCommand === undefined && !ctx._steerWarnedOnce && (ctx._steerWarnedOnce = true, console.warn('steerCommand not published by graph-startup; run pnpm run build')), ctx.graphStartup.steerCommand || '')
         steerArgs: !!js ctx.graphStartup.steerArgs || []
         commandTimeoutMs: 3600000
+        maxConcurrentNodes: 6
 
     # The user-questions channel: allows the answerer and the spine to put a user
     # gate to the person at the terminal.

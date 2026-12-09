@@ -745,4 +745,20 @@ describe('data-parallel: slot-directory gating', () => {
     }
   }, 30_000)
 
+  it('data parallelism exceeds maxConcurrentNodes: fork cap does not limit items', async () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: `d${i}`, delay: 0.05 }))
+    const parallelism = 8
+    const { workdir, taskDir } = loaderRun(items, parallelism)
+    const ran: Ran[] = []
+    const ctx = await mountLoader(processShell(ran), {
+      graph: loaderGraph(parallelism, gatedWork(startedTogether(parallelism), 10)),
+      workdir,
+      commandEnv: { REFACTORY_WORKDIR: workdir, PYTHONPATH: taskDir },
+      maxConcurrentNodes: 6,
+    })
+    expect(await drive(ctx)).toMatchObject({ status: 'done' })
+    const peak = peakOverlap(workdir)
+    expect(peak).toBe(parallelism)
+  }, 60_000)
+
 })
