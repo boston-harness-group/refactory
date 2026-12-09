@@ -2563,3 +2563,43 @@ def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypa
     assert main_smoke, "create_ops.smoke should have been called at least once"
     assert (main_smoke[0] / "brief.json").is_file(), (
         f"brief.json must be copied to smoke workdir {main_smoke[0]}")
+
+
+def test_every_finding_smoke_failure_repairs_is_never_a_platform_error():
+    """`_is_platform_error` lists the finding types by name; `create_ops.smoke_failure`
+    sends each typed finding back to the builder. A finding type added to one list but not
+    the other would turn a fixable defect into a run stop. This test reads every exception
+    type `smoke_failure` handles by `isinstance` and asserts none is a platform error.
+    Mutation: dropping a type (say `hygiene.Finding`) from `_is_platform_error`'s list
+    fails it."""
+    import ast
+    import importlib
+    import inspect
+
+    from refactory_dsh import create_ops, package_check
+
+    tree = ast.parse(inspect.getsource(create_ops.smoke_failure).lstrip())
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "isinstance"
+                and len(node.args) == 2):
+            kinds = node.args[1]
+            for kind in (kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]):
+                names.add(ast.unparse(kind))
+    assert {"empty_input.Finding", "adversarial.Finding", "success_author.ExpectedAnswerFinding"} <= names
+
+    def resolve(name: str):
+        if "." in name:
+            module, attr = name.rsplit(".", 1)
+            return getattr(importlib.import_module(f"refactory_dsh.{module}"), attr)
+        return getattr(create_ops, name)
+
+    import builtins
+
+    kinds = {name: resolve(name) for name in names if not hasattr(builtins, name)}
+    for name, kind in sorted(kinds.items()):
+        if not (isinstance(kind, type) and issubclass(kind, BaseException)):
+            continue
+        assert not package_check._is_platform_error(kind.__new__(kind)), (
+            f"{name} is a finding smoke_failure handles, but _is_platform_error would stop "
+            "the run on it")

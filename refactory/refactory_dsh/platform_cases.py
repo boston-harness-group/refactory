@@ -107,39 +107,33 @@ _DIFF = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.M)
 
 
 def force_remove(path: Path) -> None:
-    """Remove ``path`` (file or tree) even when it contains read-only entries.
+    """Remove ``path`` (file, link or tree) even when it holds read-only folders.
 
-    Makes every entry writable first, then removes the whole tree. Raises
-    `OSError` with a clear message when something still cannot be removed.
+    Only real folders inside the tree are made writable (removing an entry needs a
+    writable folder); a symlink is removed as a link and never followed, so nothing it
+    points at is changed (a case's copied input can link to folders outside the scratch
+    folder). Raises `OSError` with a clear message when something still cannot be removed.
     """
+    import stat
+
     path = Path(path)
-    if not path.exists() and not path.is_symlink():
-        return
-    if path.is_file() or path.is_symlink():
-        path.chmod(0o644)
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
         path.unlink()
         return
-    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
-        dp = Path(dirpath)
-        for name in filenames:
-            entry = dp / name
+    if not path.exists():
+        return
+    for dirpath, dirnames, _filenames in os.walk(path):
+        for folder in [dirpath, *(os.path.join(dirpath, name) for name in dirnames)]:
+            if os.path.islink(folder):
+                continue
             try:
-                entry.chmod(0o644)
+                mode = os.lstat(folder).st_mode
+                os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU)
             except OSError:
                 pass
-        for name in dirnames:
-            entry = dp / name
-            try:
-                entry.chmod(0o755)
-            except OSError:
-                pass
-        try:
-            dp.chmod(0o755)
-        except OSError:
-            pass
     shutil.rmtree(path)
-    if path.exists():
-        raise OSError(f"could not remove {path} after making it writable")
+    if path.exists() or path.is_symlink():
+        raise OSError(f"could not remove {path} after making its folders writable")
 
 
 #: Where a package says why a family does not fit its tool: ``{"<family>": "<why>"}``.
