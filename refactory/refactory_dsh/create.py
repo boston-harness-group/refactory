@@ -510,19 +510,6 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: ``refactory-self-check`` runs the import probe and the structural
-#: check before the builder stops; the focused check
-#: (`fast_ops.focused_check`, the whole `package_check.check`) then runs all samples, the
-#: empty input and the adversarial cases at once, before its focused QA.
-PACKAGE_SELF_CHECK_FAST = (
-    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, the focused check runs the mode on all samples "
-    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the stop completes: a mode that fails there, "
-    "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run stays in this session until fixed. " + _SAMPLES_AS_GIVEN
-    + "Never run the mode on the person's input itself.\n"
-)
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
 GRAPH_OP_GUIDANCE = (

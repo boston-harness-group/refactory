@@ -792,3 +792,72 @@ def test_the_cases_root_is_never_inside_the_run(tmp_path, monkeypatch):
     import tempfile
     monkeypatch.setattr(tempfile, "tempdir", None)
     assert platform_cases.cases_root(run).is_relative_to(tmp_path / "tmp" / "refactory-cases")
+
+
+# ── force_remove ────────────────────────────────────────────────────────────────────────
+
+
+def test_force_remove_handles_read_only_trees(tmp_path):
+    """force_remove removes a tree even when files and directories are read-only."""
+    tree = tmp_path / "ro-tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "file.txt").write_text("hello")
+    (tree / "sub" / "file.txt").chmod(0o444)
+    (tree / "sub").chmod(0o555)
+    tree.chmod(0o555)
+    # Plain rmtree would fail here.
+    platform_cases.force_remove(tree)
+    assert not tree.exists()
+
+
+def test_force_remove_is_a_noop_on_missing_path(tmp_path):
+    platform_cases.force_remove(tmp_path / "does-not-exist")
+
+
+def test_force_remove_handles_single_read_only_file(tmp_path):
+    f = tmp_path / "ro-file.txt"
+    f.write_text("hello")
+    f.chmod(0o444)
+    platform_cases.force_remove(f)
+    assert not f.exists()
+
+
+def test_force_remove_removes_a_dangling_link_alone_and_inside_a_read_only_tree(tmp_path):
+    """A link to nothing is removed as a link (review of #956: chmod followed it and
+    raised FileNotFoundError). Mutation: chmod before unlink fails this test."""
+    lone = tmp_path / "lone"
+    lone.symlink_to(tmp_path / "gone")
+    platform_cases.force_remove(lone)
+    assert not lone.is_symlink()
+
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "dangling").symlink_to(tmp_path / "also-gone")
+    (tree / "sub").chmod(0o555)
+    tree.chmod(0o555)
+    platform_cases.force_remove(tree)
+    assert not tree.exists()
+
+
+def test_force_remove_leaves_what_a_link_points_at_untouched(tmp_path):
+    """A case's copied input can link to folders outside the scratch folder; removing the
+    scratch folder must not widen their permissions or remove them (review of #956).
+    Mutation: making link entries writable (following them) fails this test."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("kept")
+    (outside / "keep.txt").chmod(0o444)
+    outside.chmod(0o555)
+    tree = tmp_path / "scratch"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "dir-link").symlink_to(outside, target_is_directory=True)
+    (tree / "sub" / "file-link").symlink_to(outside / "keep.txt")
+    (tree / "sub").chmod(0o555)
+    try:
+        platform_cases.force_remove(tree)
+        assert not tree.exists()
+        assert (outside.stat().st_mode & 0o777) == 0o555
+        assert ((outside / "keep.txt").stat().st_mode & 0o777) == 0o444
+        assert (outside / "keep.txt").read_text() == "kept"
+    finally:
+        outside.chmod(0o755)
