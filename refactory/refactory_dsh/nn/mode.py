@@ -22,7 +22,10 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Mapping
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping
+
+if TYPE_CHECKING:
+    from .chain import Chain
 
 from .declarations import Memory, Port
 from .graph import Graph, GraphError, Node
