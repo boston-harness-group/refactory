@@ -12,10 +12,13 @@ Ambiguous cases are planted for the model to decide:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import random
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 REGIONS = ["North East", "South East", "Mid West", "West", "South"]
@@ -353,7 +356,83 @@ class GeneratedDataset:
     answer_key: dict[str, Any]
 
 
+# -- Disk cache --------------------------------------------------------------
+
+_CACHE_VERSION: str | None = None
+
+
+def _cache_version() -> str:
+    global _CACHE_VERSION
+    if _CACHE_VERSION is None:
+        src = Path(__file__).read_bytes()
+        _CACHE_VERSION = hashlib.sha256(src).hexdigest()[:16]
+    return _CACHE_VERSION
+
+
+def _cache_dir() -> Path:
+    base = Path(os.environ.get(
+        "XDG_CACHE_HOME", str(Path.home() / ".cache"),
+    ))
+    d = base / "sales_v1_gen" / _cache_version()
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _ds_to_dict(ds: GeneratedDataset) -> dict[str, Any]:
+    spec_d: dict[str, Any] = {}
+    for f in DatasetSpec.__dataclass_fields__:
+        v = getattr(ds.spec, f)
+        spec_d[f] = list(v) if isinstance(v, tuple) else v
+    return {
+        "dataset_id": ds.dataset_id, "seed": ds.seed, "spec": spec_d,
+        "dirty_orders": ds.dirty_orders, "dirty_stores": ds.dirty_stores,
+        "promotions": ds.promotions, "clean_orders": ds.clean_orders,
+        "clean_stores": ds.clean_stores, "true_effect": ds.true_effect,
+        "decoy": ds.decoy, "errors": ds.errors,
+        "answer_key": ds.answer_key,
+    }
+
+
+def _ds_from_dict(d: dict[str, Any]) -> GeneratedDataset:
+    sd = dict(d["spec"])
+    sd["premium_price_range"] = tuple(sd["premium_price_range"])
+    return GeneratedDataset(
+        dataset_id=d["dataset_id"], seed=d["seed"],
+        spec=DatasetSpec(**sd),
+        dirty_orders=d["dirty_orders"], dirty_stores=d["dirty_stores"],
+        promotions=d["promotions"], clean_orders=d["clean_orders"],
+        clean_stores=d["clean_stores"], true_effect=d["true_effect"],
+        decoy=d["decoy"], errors=d["errors"],
+        answer_key=d["answer_key"],
+    )
+
+
+def _load_cached(seed: int) -> GeneratedDataset | None:
+    try:
+        p = _cache_dir() / f"{seed}.json"
+        if p.exists():
+            return _ds_from_dict(json.loads(p.read_text()))
+    except Exception:
+        pass
+    return None
+
+
+def _save_cached(ds: GeneratedDataset) -> None:
+    try:
+        p = _cache_dir() / f"{ds.seed}.json"
+        p.write_text(json.dumps(_ds_to_dict(ds)))
+    except Exception:
+        pass
+
+
 def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
+    if seed in _DATASET_CACHE:
+        return _DATASET_CACHE[seed]
+    cached = _load_cached(seed)
+    if cached is not None:
+        _DATASET_CACHE[seed] = cached
+        return cached
+
     spec = _make_spec(seed)
     rng = random.Random(seed)
     stores = _generate_stores(rng)
@@ -406,7 +485,7 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
         "month": spec.decoy_month,
         "is_decoy": True,
     }
-    return GeneratedDataset(
+    ds = GeneratedDataset(
         dataset_id=dataset_id, seed=seed, spec=spec,
         dirty_orders=dirty_orders, dirty_stores=dirty_stores,
         promotions=promotions,
@@ -414,6 +493,9 @@ def generate_one(seed: int, dataset_id: str) -> GeneratedDataset:
         true_effect=true_effect, decoy=decoy,
         errors=errors, answer_key=answer_key,
     )
+    _save_cached(ds)
+    _DATASET_CACHE[seed] = ds
+    return ds
 
 
 TRAIN_SEEDS = list(range(1000, 1024))
@@ -426,12 +508,7 @@ _DATASET_CACHE: dict[int, GeneratedDataset] = {}
 def _split_datasets(
     seeds: list[int], prefix: str,
 ) -> list[GeneratedDataset]:
-    result: list[GeneratedDataset] = []
-    for i, s in enumerate(seeds):
-        if s not in _DATASET_CACHE:
-            _DATASET_CACHE[s] = generate_one(s, f"{prefix}_{i:03d}")
-        result.append(_DATASET_CACHE[s])
-    return result
+    return [generate_one(s, f"{prefix}_{i:03d}") for i, s in enumerate(seeds)]
 
 
 def train_datasets() -> list[GeneratedDataset]:
@@ -448,6 +525,30 @@ def test_datasets() -> list[GeneratedDataset]:
 
 def all_datasets() -> list[GeneratedDataset]:
     return train_datasets() + val_datasets() + test_datasets()
+
+
+def all_seed_ids() -> list[tuple[int, str]]:
+    """Return (seed, dataset_id) for all 48 datasets without generating them."""
+    result: list[tuple[int, str]] = []
+    for seeds, prefix in [
+        (TRAIN_SEEDS, "train"),
+        (VAL_SEEDS, "val"),
+        (TEST_SEEDS, "test"),
+    ]:
+        for i, seed in enumerate(seeds):
+            result.append((seed, f"{prefix}_{i:03d}"))
+    return result
+
+
+_ID_TO_SEED: dict[str, int] | None = None
+
+
+def get_by_id(dataset_id: str) -> GeneratedDataset:
+    """Look up a dataset by its id, generating only that one."""
+    global _ID_TO_SEED
+    if _ID_TO_SEED is None:
+        _ID_TO_SEED = {did: seed for seed, did in all_seed_ids()}
+    return generate_one(_ID_TO_SEED[dataset_id], dataset_id)
 
 
 def _csv_val(v: Any) -> str:

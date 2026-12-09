@@ -71,15 +71,29 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
 
 def _get_dataset(dataset_id: str) -> generate.GeneratedDataset:
     if dataset_id not in _GROUND_TRUTH_CACHE:
-        for ds in generate.all_datasets():
-            _GROUND_TRUTH_CACHE[ds.dataset_id] = ds
+        _GROUND_TRUTH_CACHE[dataset_id] = generate.get_by_id(dataset_id)
     return _GROUND_TRUTH_CACHE[dataset_id]
 
 
-def _all_items() -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for ds in generate.all_datasets():
-        items.append({
+# -- Clean task --------------------------------------------------------------
+
+class CleanDataset(Dataset):
+    inputs = (
+        "dirty_orders_json", "dirty_stores_json", "question",
+    )
+    answer = "answer"
+    split = {"val": 0.25, "test": 0.25, "seed": 42}
+
+    def __init__(self) -> None:
+        self._seed_ids = generate.all_seed_ids()
+
+    def __len__(self) -> int:
+        return len(self._seed_ids)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        seed, dataset_id = self._seed_ids[index]
+        ds = generate.generate_one(seed, dataset_id)
+        return {
             "id": ds.dataset_id,
             "dirty_orders_json": json.dumps(ds.dirty_orders),
             "dirty_stores_json": json.dumps(ds.dirty_stores),
@@ -95,27 +109,7 @@ def _all_items() -> list[dict[str, Any]]:
                 "effect_month": ds.true_effect["month"],
                 "effect_pct": ds.true_effect["effect_pct"],
             }),
-        })
-    return items
-
-
-# -- Clean task --------------------------------------------------------------
-
-class CleanDataset(Dataset):
-    inputs = (
-        "dirty_orders_json", "dirty_stores_json", "question",
-    )
-    answer = "answer"
-    split = {"val": 0.25, "test": 0.25, "seed": 42}
-
-    def __init__(self) -> None:
-        self._items = _all_items()
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._items[index]
+        }
 
     def reference_output(
         self, item: dict[str, Any],
@@ -260,29 +254,28 @@ class SummarizeDataset(Dataset):
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
     def __init__(self) -> None:
-        items: list[dict[str, Any]] = []
-        for ds in generate.all_datasets():
-            items.append({
-                "id": ds.dataset_id,
-                "clean_orders_json": json.dumps(ds.clean_orders),
-                "clean_stores_json": json.dumps(ds.clean_stores),
-                "promotions_json": json.dumps(ds.promotions),
-                "question": (
-                    "Aggregate the clean sales data by region, "
-                    "month, and promotion status."
-                ),
-                "answer": json.dumps({
-                    "effect_region": ds.true_effect["region"],
-                    "effect_month": ds.true_effect["month"],
-                }),
-            })
-        self._items = items
+        self._seed_ids = generate.all_seed_ids()
 
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._seed_ids)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._items[index]
+        seed, dataset_id = self._seed_ids[index]
+        ds = generate.generate_one(seed, dataset_id)
+        return {
+            "id": ds.dataset_id,
+            "clean_orders_json": json.dumps(ds.clean_orders),
+            "clean_stores_json": json.dumps(ds.clean_stores),
+            "promotions_json": json.dumps(ds.promotions),
+            "question": (
+                "Aggregate the clean sales data by region, "
+                "month, and promotion status."
+            ),
+            "answer": json.dumps({
+                "effect_region": ds.true_effect["region"],
+                "effect_month": ds.true_effect["month"],
+            }),
+        }
 
     def reference_output(
         self, item: dict[str, Any],
@@ -417,33 +410,32 @@ class FindEffectDataset(Dataset):
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
     def __init__(self) -> None:
-        items: list[dict[str, Any]] = []
-        for ds in generate.all_datasets():
-            true_summary = generate.compute_true_summary(ds)
-            items.append({
-                "id": ds.dataset_id,
-                "summary_json": json.dumps(true_summary),
-                "question": (
-                    "From the summary data, identify which region "
-                    "and month had a genuine promotional effect on "
-                    "revenue. Report the effect size. Ignore "
-                    "patterns caused by data errors."
-                ),
-                "answer": json.dumps({
-                    "region": ds.true_effect["region"],
-                    "month": ds.true_effect["month"],
-                    "effect_pct": ds.true_effect["effect_pct"],
-                    "decoy_region": ds.decoy["region"],
-                    "decoy_month": ds.decoy["month"],
-                }),
-            })
-        self._items = items
+        self._seed_ids = generate.all_seed_ids()
 
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._seed_ids)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._items[index]
+        seed, dataset_id = self._seed_ids[index]
+        ds = generate.generate_one(seed, dataset_id)
+        true_summary = generate.compute_true_summary(ds)
+        return {
+            "id": ds.dataset_id,
+            "summary_json": json.dumps(true_summary),
+            "question": (
+                "From the summary data, identify which region "
+                "and month had a genuine promotional effect on "
+                "revenue. Report the effect size. Ignore "
+                "patterns caused by data errors."
+            ),
+            "answer": json.dumps({
+                "region": ds.true_effect["region"],
+                "month": ds.true_effect["month"],
+                "effect_pct": ds.true_effect["effect_pct"],
+                "decoy_region": ds.decoy["region"],
+                "decoy_month": ds.decoy["month"],
+            }),
+        }
 
     def reference_output(
         self, item: dict[str, Any],
@@ -547,27 +539,26 @@ class ReportDataset(Dataset):
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
     def __init__(self) -> None:
-        items: list[dict[str, Any]] = []
-        for ds in generate.all_datasets():
-            effect_info = generate.compute_true_effect(ds)
-            items.append({
-                "id": ds.dataset_id,
-                "effect_json": json.dumps(effect_info),
-                "question": (
-                    "Write a brief report describing the findings "
-                    "from the sales analysis. Include a table of "
-                    "the key numbers and reference the effect.json "
-                    "data."
-                ),
-                "answer": json.dumps(effect_info),
-            })
-        self._items = items
+        self._seed_ids = generate.all_seed_ids()
 
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._seed_ids)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._items[index]
+        seed, dataset_id = self._seed_ids[index]
+        ds = generate.generate_one(seed, dataset_id)
+        effect_info = generate.compute_true_effect(ds)
+        return {
+            "id": ds.dataset_id,
+            "effect_json": json.dumps(effect_info),
+            "question": (
+                "Write a brief report describing the findings "
+                "from the sales analysis. Include a table of "
+                "the key numbers and reference the effect.json "
+                "data."
+            ),
+            "answer": json.dumps(effect_info),
+        }
 
     def reference_output(
         self, item: dict[str, Any],
@@ -669,13 +660,31 @@ class PipelineFlatDataset(Dataset):
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
     def __init__(self) -> None:
-        self._items = _all_items()
+        self._seed_ids = generate.all_seed_ids()
 
     def __len__(self) -> int:
-        return len(self._items)
+        return len(self._seed_ids)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
-        return self._items[index]
+        seed, dataset_id = self._seed_ids[index]
+        ds = generate.generate_one(seed, dataset_id)
+        return {
+            "id": ds.dataset_id,
+            "dirty_orders_json": json.dumps(ds.dirty_orders),
+            "dirty_stores_json": json.dumps(ds.dirty_stores),
+            "promotions_json": json.dumps(ds.promotions),
+            "question": (
+                "Analyze sales data to find any promotional effects "
+                "on revenue. Clean the data, aggregate by "
+                "region/month/promo, identify true effects, "
+                "and produce a report."
+            ),
+            "answer": json.dumps({
+                "effect_region": ds.true_effect["region"],
+                "effect_month": ds.true_effect["month"],
+                "effect_pct": ds.true_effect["effect_pct"],
+            }),
+        }
 
     def reference_output(
         self, item: dict[str, Any],
