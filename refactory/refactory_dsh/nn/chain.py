@@ -1,8 +1,9 @@
 """Chain: a mode built from other modes (its components).
 
 A chain declares its components, wires them together, and compiles to one flat
-graph that both runtimes run unchanged.  The outer loop optimises it on both
-edit routes; the provenance on each node says which component it came from.
+graph that both runtimes run unchanged.  The provenance on each node says which
+component it came from.  In v1 the outer loop does not optimise chains: it refuses
+one (`refuse_chain`) and says to optimise a stage's own mode instead.
 
     from refactory_dsh import nn
     from refactory_dsh.nn.chain import Chain, Component
