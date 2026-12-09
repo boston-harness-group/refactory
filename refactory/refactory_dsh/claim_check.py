@@ -420,19 +420,18 @@ def input_forms(copies: Path) -> dict[str, Any]:
     return {"forms": forms, "named": sorted(named)}
 
 
-def delivered_texts(workdir: Path, agent_nodes: list[str] | None) -> list[str]:
-    """What the mode's agents delivered in a run, as `agent_delivery` kept it: each
-    delivered artifact still as its receipt fingerprinted it, and each final response,
-    whitespace collapsed (and a patch's ``+`` lines unmarked)."""
+def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
+    """What the mode's agents delivered in the probe, as their workers kept it OUTSIDE the
+    run (``mirror``, `agent_delivery.MIRROR_ENV`): each delivered file as it was delivered,
+    and each final response, whitespace collapsed (and a patch's ``+`` lines unmarked).
+    Nothing in the run folder counts: a mode's own code can write there."""
     import json
     import re
 
-    from refactory_dsh import agent_delivery
-
     nodes = set(agent_nodes or ())
     texts: list[str] = []
-    if not nodes:
-        return texts                                # no agent, nothing an agent delivered
+    if not nodes or mirror is None or not Path(mirror).is_dir():
+        return texts
 
     def add(text: str) -> None:
         texts.append(re.sub(r"\s+", " ", text))
@@ -440,38 +439,22 @@ def delivered_texts(workdir: Path, agent_nodes: list[str] | None) -> list[str]:
                              for line in text.splitlines())
         texts.append(re.sub(r"\s+", " ", unmarked))
 
-    for receipt in sorted(Path(workdir).rglob("agent-delivery/*/receipt.json")):
-        root = receipt.parent.parent.parent.parent       # <run>/.refactory/agent-delivery/<id>
-        if "input-copies" in receipt.relative_to(workdir).parts:
-            continue
+    for receipt in sorted(Path(mirror).glob("*/receipt.json")):
         try:
             record = json.loads(receipt.read_text())
         except (OSError, ValueError):
             continue
-        if not isinstance(record, dict) or record.get("node") not in nodes:
+        if (not isinstance(record, dict) or record.get("node") not in nodes
+                or record.get("status") != "delivered"):
             continue
-        final = receipt.parent / "final-response.txt"
-        try:
-            if final.is_file():
-                add(final.read_text(errors="replace"))
-        except OSError:
-            pass
-        for name, kept in (record.get("artifacts") or {}).items():
-            files = ([(name, kept)] if isinstance(kept, dict) and kept.get("kind") == "file"
-                     else [(f"{name}/{rel}", sub) for rel, sub in
-                           ((kept or {}).get("files") or {}).items()]
-                     if isinstance(kept, dict) else [])
-            for rel, fingerprint in files:
-                try:
-                    now = (agent_delivery._fingerprint(root, rel)
-                           if isinstance(fingerprint, dict) else None)
-                except (OSError, ValueError):
-                    now = None
-                if now and now.get("sha256") == fingerprint.get("sha256"):
-                    try:
-                        add((root / rel).read_text(errors="replace"))
-                    except OSError:
-                        pass
+        kept = [receipt.parent / "final-response.txt",
+                *(receipt.parent / str(rel) for rel in (record.get("files") or {}).values())]
+        for path in kept:
+            try:
+                if path.is_file() and path.resolve().is_relative_to(receipt.parent.resolve()):
+                    add(path.read_text(errors="replace"))
+            except OSError:
+                continue
     return texts
 
 
@@ -784,6 +767,13 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     workdir = ctx.workdir / "smoke-claim" / uuid.uuid4().hex
     copies = workdir / "input-copies"
     key = new_key()
+    # What the mode's agents deliver is kept by their workers outside the run, where its
+    # own code is not told to look (`agent_delivery.MIRROR_ENV`).
+    import shutil
+    import tempfile
+
+    from refactory_dsh import agent_delivery
+    mirror = Path(tempfile.mkdtemp(prefix="refactory-claim-")) if model else None
     overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
     before = input_guard.snapshot_copies(copies)
     forms = input_forms(copies)
@@ -791,7 +781,9 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
                            knobs={**samples, **overrides}, model_context=context,
                            timeout_s=timeout_s, smoke_items=1,
                            env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
-                                outcomes.KEY_ENV: key}, **split)
+                                outcomes.KEY_ENV: key,
+                                **({agent_delivery.MIRROR_ENV: str(mirror)} if mirror else {})},
+                           **split)
     written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
     # Confinement (`run_confine`) re-copies inputs into the run; a write there is the same
     # offence (`run_inputs.copy_changes` checks those copies against the same baseline).
@@ -810,7 +802,9 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     given, own = given_reproduction(
         [run.invocation for run in runs if run.deterministic and run.invocation],
         values=values, copies=copies, snapshot=before, project=view or person,
-        run_dir=workdir, inputs=forms, delivered=delivered_texts(workdir, agents))
+        run_dir=workdir, inputs=forms, delivered=delivered_texts(mirror, agents))
+    if mirror is not None:
+        shutil.rmtree(mirror, ignore_errors=True)
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)

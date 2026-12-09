@@ -64,17 +64,18 @@ def _run_and_stop(workdir: Path, cwd: Path, cmd: list[str]) -> None:
 
 
 def _agent_delivers(workdir: Path, files: dict[str, str], *, node: str = "emit") -> None:
-    """The mode's agent ``node`` delivers ``files`` in its `emit.txt`, as the platform's
-    agent bridge keeps it (`agent_delivery`: a receipt fingerprinting the artifact)."""
+    """The mode's agent ``node`` delivers ``files`` in its `emit.txt`, and its worker keeps
+    the delivery in the probe's mirror outside the run (`agent_delivery.mirror_delivery`,
+    the folder `agent_delivery.MIRROR_ENV` names to a dispatched agent only)."""
+    import os
+
     from refactory_dsh import agent_delivery
 
     text = "".join(f"===FILE: {rel}===\n{body}" for rel, body in files.items())
     (workdir / "emit.txt").write_text(text)
-    folder = workdir / agent_delivery.ROOT / f"d-{node}-{len(text)}"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "receipt.json").write_text(json.dumps({
-        "node": node, "status": "delivered",
-        "artifacts": {"emit.txt": agent_delivery._fingerprint(workdir, "emit.txt")}}))
+    agent_delivery.mirror_delivery(os.environ[agent_delivery.MIRROR_ENV],
+                                   f"d-{node}-{len(text)}", node, "delivered",
+                                   {"emit.txt": text.encode()}, None)
 
 
 def _agent_writes_its_check(workdir: Path, knobs: dict[str, str]) -> None:
