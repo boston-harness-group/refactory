@@ -106,6 +106,42 @@ _SCAN_FILES = 4000
 _DIFF = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.M)
 
 
+def force_remove(path: Path) -> None:
+    """Remove ``path`` (file or tree) even when it contains read-only entries.
+
+    Makes every entry writable first, then removes the whole tree. Raises
+    `OSError` with a clear message when something still cannot be removed.
+    """
+    path = Path(path)
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_file() or path.is_symlink():
+        path.chmod(0o644)
+        path.unlink()
+        return
+    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
+        dp = Path(dirpath)
+        for name in filenames:
+            entry = dp / name
+            try:
+                entry.chmod(0o644)
+            except OSError:
+                pass
+        for name in dirnames:
+            entry = dp / name
+            try:
+                entry.chmod(0o755)
+            except OSError:
+                pass
+        try:
+            dp.chmod(0o755)
+        except OSError:
+            pass
+    shutil.rmtree(path)
+    if path.exists():
+        raise OSError(f"could not remove {path} after making it writable")
+
+
 #: Where a package says why a family does not fit its tool: ``{"<family>": "<why>"}``.
 DECLARATION = "platform_cases_not_applicable.json"
 
@@ -766,7 +802,10 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
         receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
                                       for case in findings)
     ctx.write_json(RECEIPT, receipt)
-    shutil.rmtree(ran.get("root") or "", ignore_errors=True)
+    try:
+        force_remove(Path(ran.get("root") or ""))
+    except OSError:
+        pass
     return receipt
 
 

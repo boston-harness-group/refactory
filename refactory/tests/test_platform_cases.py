@@ -792,3 +792,31 @@ def test_the_cases_root_is_never_inside_the_run(tmp_path, monkeypatch):
     import tempfile
     monkeypatch.setattr(tempfile, "tempdir", None)
     assert platform_cases.cases_root(run).is_relative_to(tmp_path / "tmp" / "refactory-cases")
+
+
+# ── force_remove ────────────────────────────────────────────────────────────────────────
+
+
+def test_force_remove_handles_read_only_trees(tmp_path):
+    """force_remove removes a tree even when files and directories are read-only."""
+    tree = tmp_path / "ro-tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "file.txt").write_text("hello")
+    (tree / "sub" / "file.txt").chmod(0o444)
+    (tree / "sub").chmod(0o555)
+    tree.chmod(0o555)
+    # Plain rmtree would fail here.
+    platform_cases.force_remove(tree)
+    assert not tree.exists()
+
+
+def test_force_remove_is_a_noop_on_missing_path(tmp_path):
+    platform_cases.force_remove(tmp_path / "does-not-exist")
+
+
+def test_force_remove_handles_single_read_only_file(tmp_path):
+    f = tmp_path / "ro-file.txt"
+    f.write_text("hello")
+    f.chmod(0o444)
+    platform_cases.force_remove(f)
+    assert not f.exists()

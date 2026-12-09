@@ -566,6 +566,10 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
+        if _is_platform_error(exc):
+            raise BuildLoopStop(
+                f"platform error in {stage}: {type(exc).__name__}: {exc}"
+            ) from exc
         action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
@@ -822,6 +826,30 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
                           "their words would: " + "; ".join(hits[:5]))
     return hits
 
+
+
+def _is_platform_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is an unexpected crash in refactory's own check code, not a
+    finding the mode's run produced. Known finding types (expected-answer mismatches,
+    adversarial cases, input-guard violations, etc.) are legitimate send-backs; anything
+    else (PermissionError, OSError, unexpected crashes) is a platform error that must
+    stop the run, never reach the builder."""
+    from refactory_dsh import adversarial, claim_check, empty_input, hygiene
+    from refactory_dsh import input_guard, input_probe, reach_scan, success_author
+
+    return not isinstance(exc, (
+        success_author.ExpectedAnswerFinding,
+        empty_input.Finding,
+        adversarial.Finding,
+        claim_check.Finding,
+        hygiene.Finding,
+        input_guard.InputCopyChanged,
+        input_guard.InputChanged,
+        input_guard.InputCopyFailed,
+        reach_scan.ReachedOutside,
+        input_probe.ProbeFinding,
+        ValueError,
+    ))
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:
