@@ -459,6 +459,7 @@ def build_op_context(
     ctx.read_renames = dict(declared.get("read_renames") or {})
     ctx.write_renames = dict(declared.get("write_renames") or {})
     ctx.fact_renames = dict(declared.get("fact_renames") or {})
+    ctx.knob_renames = dict(declared.get("knob_renames") or {})
     # A code or verdict node's declaration (`refactory_dsh.snippet`), as the walker hands it.
     ctx.snippet = declared.get("snippet")
     return ctx
