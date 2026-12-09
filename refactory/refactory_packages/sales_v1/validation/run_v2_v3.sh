@@ -215,7 +215,7 @@ mode = ModeClass()
 
 # Stub model: return valid JSON answers for each agent node
 STUB_RESPONSES = {
-    'decide': '[]',
+    'decide': json.dumps([{'order_ids': [0], 'action': 'keep'}]),
     'choose': json.dumps({'breakdowns': ['region_month_promo']}),
     'propose': json.dumps([{'region': 'North East', 'month': 6}]),
     'select': json.dumps({'region': 'North East', 'month': 6, 'effect_pct': 0.15, 'decoy_reported': False}),
@@ -277,7 +277,7 @@ graph_path, _ = lowering.write_mode_graph(state, graph_dir, name='chain-spine')
 
 # Stub responses: valid JSON for each agent node
 _STUB = {
-    'decide': '[]',
+    'decide': json.dumps([{'order_ids': [0], 'action': 'keep'}]),
     'choose': json.dumps({'breakdowns': ['region_month_promo']}),
     'propose': json.dumps([{'region': 'North East', 'month': 6}]),
     'select': json.dumps({'region': 'North East', 'month': 6, 'effect_pct': 0.15, 'decoy_reported': False}),

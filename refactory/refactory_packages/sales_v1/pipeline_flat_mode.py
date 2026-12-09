@@ -22,10 +22,14 @@ class PipelineFlat(nn.Mode):
             "fix_instruction": nn.Knob(
                 "You are given detected data-quality issues in a sales dataset.\n\n"
                 "Reply with ONLY a JSON array. Each element must be one of:\n"
-                '- {"order_id": <int>, "action": "remove"}  to remove a duplicate\n'
-                '- {"order_id": <int>, "action": "divide_by_100"}  to fix a cents-for-dollars price\n'
-                '- {"order_id": <int>, "action": "keep"}  to keep an order unchanged\n'
-                '- {"store_row": <int>, "correct_region": "<name>"}  to fix a store region\n\n'
+                '- {"order_ids": [<int>, ...], "action": "remove"}  '
+                "to remove duplicate rows\n"
+                '- {"order_ids": [<int>, ...], "action": "divide_by_100"}  '
+                "to fix cents-for-dollars prices\n"
+                '- {"order_ids": [<int>, ...], "action": "keep"}  '
+                "to keep orders unchanged\n"
+                '- {"store_id": <int>, "correct_region": "<name>"}  '
+                "to fix a store region\n\n"
                 "Standard regions: North East, South East, Mid West, West, South.\n"
                 "Include every exact-duplicate order_id with action \"remove\".\n"
                 "For high prices, decide if the price is a cents-for-dollars error "
@@ -124,7 +128,7 @@ class PipelineFlat(nn.Mode):
         ))
         graph.add(nn.Node(
             "clean_apply", "op", call=f"{OPS}:clean_apply",
-            reads=("dirty_orders.json", "dirty_stores.json"),
+            reads=("dirty_orders.json", "dirty_stores.json", "issues.json"),
             writes=("clean.csv", "clean_orders.json", "clean_stores.json"),
             produces=("clean_rows",),
         ))

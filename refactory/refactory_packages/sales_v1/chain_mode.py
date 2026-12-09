@@ -23,54 +23,6 @@ class SalesChain(nn.Mode):
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
         return {
-            "fix_instruction": nn.Knob(
-                "You are given a list of data issues found in a sales dataset. "
-                "For each ambiguous issue, decide whether to fix it and how. "
-                "Reply with a JSON array of fix decisions. For typos, map to the "
-                "closest standard region name. For duplicates, keep the first. "
-                "For price outliers (cents), divide by 100. For missing values, "
-                "use the column median or 'Unknown'.",
-                "str",
-                description="instruction for the model to decide ambiguous fixes",
-            ),
-            "breakdown_instruction": nn.Knob(
-                "You are given clean sales data with orders, stores, and promotions. "
-                "Choose which breakdowns best answer the analysis question. "
-                "Reply with a JSON object: {\"breakdowns\": [...]}. "
-                "Available dimensions: region, month, promo. "
-                "The code will aggregate by your chosen dimensions.",
-                "str",
-                description="instruction for the model to choose breakdowns",
-            ),
-            "propose_instruction": nn.Knob(
-                "You are given a summary of sales by region, month, and promotion. "
-                "Propose which region/month combinations might have a genuine "
-                "promotional effect on revenue. Reply with a JSON array of objects, "
-                "each with 'region' and 'month' keys. Focus on combinations where "
-                "revenue deviates notably from that region's baseline.",
-                "str",
-                description="instruction for the model to propose candidate effects",
-            ),
-            "select_instruction": nn.Knob(
-                "You are given statistical test results for candidate effects. "
-                "Select the one that is a genuine effect (significant positive CI "
-                "that is not caused by a data error). Reply with a JSON object: "
-                "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., "
-                "\"decoy_reported\": true/false}. Set decoy_reported to whether "
-                "you believe any candidate is a data-error artefact rather than real.",
-                "str",
-                description="instruction for the model to select the true effect",
-            ),
-            "report_instruction": nn.Knob(
-                "You are given the results of a sales analysis identifying a "
-                "promotional effect. Write a brief report in markdown with:\n"
-                "1. A summary of the finding (region, month, effect size)\n"
-                "2. A table of key numbers\n"
-                "3. A conclusion\n"
-                "Every number must match the effect.json data exactly.",
-                "str",
-                description="instruction for the model to write the report",
-            ),
             "data_parallelism": nn.Knob(
                 4, "int", lo=1, hi=32, frozen=True,
                 description="concurrent items",
@@ -90,11 +42,9 @@ class SalesChain(nn.Mode):
         chain = Chain(self, task=TASK)
 
         chain.add(Component("clean", "sales_v1/clean",
-                            knobs={"fix_instruction": "fix_instruction",
-                                   "data_parallelism": "data_parallelism"}))
+                            knobs={"data_parallelism": "data_parallelism"}))
         chain.add(Component(
             "summarize", "sales_v1/summarize",
-            knobs={"breakdown_instruction": "breakdown_instruction"},
             wire={
                 "clean_orders.json": "clean.clean_orders.json",
                 "clean_stores.json": "clean.clean_stores.json",
@@ -102,13 +52,10 @@ class SalesChain(nn.Mode):
         ))
         chain.add(Component(
             "find_effect", "sales_v1/find_effect",
-            knobs={"propose_instruction": "propose_instruction",
-                   "select_instruction": "select_instruction"},
             wire={"summary.json": "summarize.summary.json"},
         ))
         chain.add(Component(
             "report", "sales_v1/report",
-            knobs={"report_instruction": "report_instruction"},
             wire={"effect.json": "find_effect.effect.json"},
         ))
 

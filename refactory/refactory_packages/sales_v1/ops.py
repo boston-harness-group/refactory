@@ -337,51 +337,69 @@ def clean_detect(ctx: Any) -> dict[str, Any]:
 
 
 def clean_apply(ctx: Any) -> dict[str, Any]:
-    """Apply fixes based on model decisions."""
+    """Apply fixes based on model decisions.
+
+    Accepts grouped decisions (order_ids list) and single-order decisions.
+    """
     orders = ctx.read_json("dirty_orders.json", [])
     stores = ctx.read_json("dirty_stores.json", [])
+    issues = ctx.read_json("issues.json", [])
     decisions_text = ctx.facts.get("fix_decisions", "[]")
 
     decisions = _extract_json_array(decisions_text)
 
-    # Index decisions by order_id and store_row
-    order_decisions: dict[int, dict[str, Any]] = {}
-    store_decisions: dict[int, dict[str, Any]] = {}
+    remove_ids: set[int] = set()
+    price_fixes: dict[int, str] = {}
+    store_fixes: dict[int, str] = {}
+    n_applied = 0
+
     for d in decisions:
         if not isinstance(d, dict):
             continue
+        action = d.get("action", "")
+        oids = d.get("order_ids")
         oid = d.get("order_id")
-        if oid is not None:
-            order_decisions[int(oid)] = d
-        srow = d.get("store_row")
-        if srow is not None:
-            store_decisions[int(srow)] = d
+        sid = d.get("store_id")
+        region = d.get("correct_region", "")
 
-    # Apply store region fixes from model
-    for i, s in enumerate(stores):
-        if i in store_decisions:
-            dec = store_decisions[i]
-            new_region = dec.get("correct_region", "")
-            if new_region in KNOWN_REGIONS:
-                s["region"] = new_region
+        if oids and isinstance(oids, list):
+            for raw_id in oids:
+                int_id = int(raw_id)
+                if action == "remove":
+                    remove_ids.add(int_id)
+                    n_applied += 1
+                elif action == "divide_by_100":
+                    price_fixes[int_id] = "divide"
+                    n_applied += 1
+                elif action == "keep":
+                    n_applied += 1
+        elif oid is not None:
+            int_id = int(oid)
+            if action == "remove":
+                remove_ids.add(int_id)
+                n_applied += 1
+            elif action == "divide_by_100":
+                price_fixes[int_id] = "divide"
+                n_applied += 1
+            elif action == "keep":
+                n_applied += 1
 
-    # Build remove set from model decisions
-    remove_ids: set[int] = set()
-    for oid, dec in order_decisions.items():
-        action = dec.get("action", "")
-        if action == "remove":
-            remove_ids.add(oid)
+        if sid is not None and region and region in KNOWN_REGIONS:
+            store_fixes[int(sid)] = region
+            n_applied += 1
 
-    # Build price-fix map from model decisions
-    price_fixes: dict[int, str] = {}
-    for oid, dec in order_decisions.items():
-        action = dec.get("action", "")
-        if action == "divide_by_100":
-            price_fixes[oid] = "divide"
-        elif action == "keep_price":
-            price_fixes[oid] = "keep"
+    if n_applied == 0 and issues:
+        raise RuntimeError(
+            f"model returned {len(decisions)} decision(s) but none matched the "
+            f"expected schema — zero applicable actions while {len(issues)} "
+            f"issues exist"
+        )
 
-    # Apply
+    for s in stores:
+        fixed = store_fixes.get(s.get("store_id"))
+        if fixed:
+            s["region"] = fixed
+
     cleaned: list[dict[str, Any]] = []
     for o in orders:
         oid = o.get("order_id", 0)
@@ -391,7 +409,6 @@ def clean_apply(ctx: Any) -> dict[str, Any]:
         if oid in price_fixes:
             if price_fixes[oid] == "divide":
                 row["price"] = round(row["price"] / 100, 2)
-        # Fill missing
         if row.get("quantity") is None:
             row["quantity"] = 1
         cat = row.get("category")
