@@ -76,7 +76,11 @@
       "reads": [
         "current_item.json"
       ],
-      "writes": [],
+      "writes": [
+        "clean_orders.json",
+        "clean_stores.json",
+        "promotions.json"
+      ],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_prepare",
       "callable_name": "refactory_packages.sales_v1.ops:summarize_prepare",
@@ -123,13 +127,13 @@
   "start_node": "data",
   "terminal": true,
   "knob_values": {
-    "breakdown_instruction": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+    "breakdown_instruction": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question.\n\nReply with ONLY a JSON object: {\"breakdowns\": [...]}.\nAvailable dimensions: region, month, promo.",
     "data_parallelism": 4.0,
     "choose__system_prompt": ""
   },
   "knob_specs": {
     "breakdown_instruction": {
-      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question.\n\nReply with ONLY a JSON object: {\"breakdowns\": [...]}.\nAvailable dimensions: region, month, promo.",
       "kind": "str",
       "lo": null,
       "hi": null,

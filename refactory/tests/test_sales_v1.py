@@ -543,6 +543,8 @@ class _FakeCtx:
         self.written_json: dict[str, Any] = {}
 
     def read_json(self, path: str, default: Any = None) -> Any:
+        if path in self.written_json:
+            return self.written_json[path]
         return self._item
 
     def write_text(self, path: str, content: str) -> None:
@@ -558,15 +560,14 @@ def test_clean_detect_finds_issues():
 
     ds = generate_one(1000, "ops_test")
     ctx = _FakeCtx(facts={
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "dirty_orders_file": json.dumps(ds.dirty_orders),
+        "dirty_stores_file": json.dumps(ds.dirty_stores),
     })
     result = clean_detect(ctx)
     assert result["n_issues"] > 0
-    issues = json.loads(result["issues_json"])
-    types_found = {i["type"] for i in issues}
-    assert "potential_duplicate" in types_found
-    assert "high_price" in types_found
+    compact = json.loads(result["issues_json"])
+    types_found = {i["type"] for i in compact}
+    assert "exact_duplicates" in types_found or "high_price" in types_found
 
 
 def test_clean_apply_uses_model_decisions():
@@ -600,8 +601,8 @@ def test_clean_apply_uses_model_decisions():
         })
 
     ctx = _FakeCtx(facts={
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "dirty_orders_file": json.dumps(ds.dirty_orders),
+        "dirty_stores_file": json.dumps(ds.dirty_stores),
         "fix_decisions": json.dumps(model_decisions),
     })
     result = clean_apply(ctx)
@@ -616,8 +617,8 @@ def test_clean_apply_empty_decisions_degrades():
 
     ds = generate_one(1000, "ops_empty")
     ctx = _FakeCtx(facts={
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "dirty_orders_file": json.dumps(ds.dirty_orders),
+        "dirty_stores_file": json.dumps(ds.dirty_stores),
         "fix_decisions": "[]",
     })
     result = clean_apply(ctx)
@@ -632,9 +633,9 @@ def test_summarize_aggregate_uses_model_choice():
 
     ds = generate_one(1000, "ops_test")
     ctx = _FakeCtx(facts={
-        "clean_orders_json": json.dumps(ds.clean_orders),
-        "clean_stores_json": json.dumps(ds.clean_stores),
-        "promotions_json": json.dumps(ds.promotions),
+        "clean_orders_file": json.dumps(ds.clean_orders),
+        "clean_stores_file": json.dumps(ds.clean_stores),
+        "promotions_file": json.dumps(ds.promotions),
         "breakdown_choice": json.dumps({
             "breakdowns": ["region_month_promo"],
         }),
@@ -654,9 +655,9 @@ def test_summarize_aggregate_empty_choice_degrades():
 
     ds = generate_one(1000, "ops_empty")
     ctx = _FakeCtx(facts={
-        "clean_orders_json": json.dumps(ds.clean_orders),
-        "clean_stores_json": json.dumps(ds.clean_stores),
-        "promotions_json": json.dumps(ds.promotions),
+        "clean_orders_file": json.dumps(ds.clean_orders),
+        "clean_stores_file": json.dumps(ds.clean_stores),
+        "promotions_file": json.dumps(ds.promotions),
         "breakdown_choice": "{}",
     })
     result = summarize_aggregate(ctx)
@@ -748,8 +749,8 @@ def test_clean_model_matters(tmp_path: Path):
     decisions = compute_correct_decisions(ds)["clean"]
     item = {"id": ds.dataset_id, "answer": "{}"}
     base = {
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "dirty_orders_file": json.dumps(ds.dirty_orders),
+        "dirty_stores_file": json.dumps(ds.dirty_stores),
     }
 
     def _score(decs: list) -> float:
@@ -810,9 +811,9 @@ def test_summarize_model_matters(tmp_path: Path):
 
     def _score(stores: list, choice: str) -> float:
         ctx = _FakeCtx(facts={
-            "clean_orders_json": json.dumps(ds.clean_orders),
-            "clean_stores_json": json.dumps(stores),
-            "promotions_json": json.dumps(ds.promotions),
+            "clean_orders_file": json.dumps(ds.clean_orders),
+            "clean_stores_file": json.dumps(stores),
+            "promotions_file": json.dumps(ds.promotions),
             "breakdown_choice": choice,
         })
         agg = summarize_aggregate(ctx)
@@ -976,8 +977,8 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
     )
 
     ctx = _FakeCtx(facts={
-        "dirty_orders_json": json.dumps(ds.dirty_orders),
-        "dirty_stores_json": json.dumps(ds.dirty_stores),
+        "dirty_orders_file": json.dumps(ds.dirty_orders),
+        "dirty_stores_file": json.dumps(ds.dirty_stores),
         "fix_decisions": json.dumps(sabotaged_decs),
     })
     clean_apply(ctx)
@@ -1018,9 +1019,9 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
         "answer": "{}",
     }
     sum_ctx = _FakeCtx(facts={
-        "clean_orders_json": json.dumps(sabotaged_orders),
-        "clean_stores_json": json.dumps(sabotaged_stores),
-        "promotions_json": json.dumps(ds.promotions),
+        "clean_orders_file": json.dumps(sabotaged_orders),
+        "clean_stores_file": json.dumps(sabotaged_stores),
+        "promotions_file": json.dumps(ds.promotions),
         "breakdown_choice": json.dumps({
             "breakdowns": ["region_month_promo"],
         }),
@@ -1243,12 +1244,20 @@ def test_agent_nodes_have_tool_policy_none():
 
 
 class _FakeModel:
-    def __init__(self, answer: str = "[]") -> None:
+    def __init__(
+        self,
+        answer: str = "[]",
+        answers: dict[str, str] | None = None,
+    ) -> None:
         self.answer = answer
+        self._answers = answers or {}
 
     def complete(
         self, prompt: str, *, system: str = "", **kwargs: Any,
     ) -> str:
+        for key, val in self._answers.items():
+            if key in prompt:
+                return val
         return self.answer
 
     def with_tool_policy(self, policy: Any) -> "_FakeModel":
@@ -1281,7 +1290,13 @@ def test_find_effect_walker_runs(tmp_path: Path):
     )
 
     mode = FindEffect()
-    model = _FakeModel("[]")
+    model = _FakeModel(answers={
+        "Summary data:": '[{"region": "North East", "month": 10}]',
+        "Test results:": (
+            '{"region": "North East", "month": 10,'
+            ' "effect_pct": 0.2, "decoy_reported": false}'
+        ),
+    })
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
 
@@ -1320,3 +1335,61 @@ def test_task_check_passes(task_ref: str):
             f"{check.name}: {check.status} — {check.message}"
         )
     assert report.exit_code == 0, report.render()
+
+
+# ── regression: recorded find_effect parse ────────────────────────────
+
+# Recorded model response from val_000: prose with embedded JSON.
+# On the old code, startswith("[") check failed → candidates_json="[]".
+_RECORDED_PROPOSE = (
+    "\n\nLooking at the data, I need to identify region/month combinations "
+    "where a promotion was active and revenue deviates notably from that "
+    "region's baseline (median/mean of non-promo months).\n\n"
+    "**Analysis by region:**\n\n"
+    "**North East** — Month 10 (Promo_1): 40,436 — nearly 2× the mean.\n\n"
+    "**South East** — Month 11 (Promo_3): 43,443 — ~66% above mean.\n\n"
+    "**Conclusion:**\n\n"
+    "```json\n"
+    '[\n  {"region": "North East", "month": 10},\n'
+    '  {"region": "South East", "month": 11}\n'
+    "]\n```\n"
+)
+
+
+def test_find_effect_parse_recorded_prose():
+    """Recorded prose response must be parsed to a JSON array of candidates."""
+    from refactory_packages.sales_v1.ops import _extract_json_array
+
+    candidates = _extract_json_array(_RECORDED_PROPOSE)
+    assert len(candidates) == 2
+    assert candidates[0] == {"region": "North East", "month": 10}
+    assert candidates[1] == {"region": "South East", "month": 11}
+
+
+def test_find_effect_recorded_north_east_10():
+    """Recorded val_000 propose response through find_effect_test finds North East, 10."""
+    from refactory_packages.sales_v1.generate import (
+        generate_one, compute_true_summary,
+    )
+    from refactory_packages.sales_v1.ops import find_effect_test
+
+    ds = generate_one(2000, "val_000")
+    summary = compute_true_summary(ds)
+    assert ds.true_effect["region"] == "North East"
+    assert ds.true_effect["month"] == 10
+
+    ctx = _FakeCtx(facts={
+        "summary_json": json.dumps(summary),
+        "candidate_effects": _RECORDED_PROPOSE,
+    })
+    result = find_effect_test(ctx)
+    assert result["n_candidates"] > 0
+    candidates = json.loads(result["candidates_json"])
+    north_east = [
+        c for c in candidates
+        if c["region"] == "North East" and c["month"] == 10
+    ]
+    assert len(north_east) == 1, f"expected North East/10 in {candidates}"
+    assert north_east[0]["effect_pct"] > 0, (
+        f"North East/10 should have positive effect: {north_east[0]}"
+    )

@@ -18,19 +18,24 @@ class FindEffect(nn.Mode):
             "propose_instruction": nn.Knob(
                 "You are given a summary of sales by region, month, and promotion. "
                 "Propose which region/month combinations might have a genuine "
-                "promotional effect on revenue. Reply with a JSON array of objects, "
-                "each with 'region' and 'month' keys. Focus on combinations where "
-                "revenue deviates notably from that region's baseline.",
+                "promotional effect on revenue.\n\n"
+                "Reply with ONLY a JSON array of objects, each with "
+                '"region" (string) and "month" (integer) keys. '
+                "Focus on combinations where revenue deviates notably from "
+                "that region's baseline.\n\n"
+                'Example: [{"region": "Mid West", "month": 3}]',
                 "str",
                 description="instruction for the model to propose candidate effects",
             ),
             "select_instruction": nn.Knob(
                 "You are given statistical test results for candidate effects. "
-                "Select the one that is a genuine effect (significant positive CI "
-                "that is not caused by a data error). Reply with a JSON object: "
-                "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., "
-                "\"decoy_reported\": true/false}. Set decoy_reported to whether "
-                "you believe any candidate is a data-error artefact rather than real.",
+                "Select the one genuine effect (significant positive CI, "
+                "not caused by a data error).\n\n"
+                "Reply with ONLY a JSON object:\n"
+                '{"region": "...", "month": N, "effect_pct": 0.XX, '
+                '"decoy_reported": true/false}\n\n'
+                "Set decoy_reported to whether any candidate is a "
+                "data-error artefact rather than a real effect.",
                 "str",
                 description="instruction for the model to select the true effect",
             ),
