@@ -355,6 +355,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
     name = "design"
     description = "design, emit and check a software artifact from a brief"
     unscored_reason = "it is judged by whether the artifact passes the check its brief declared"
+    writes_outside_workdir: str = "repo"
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:

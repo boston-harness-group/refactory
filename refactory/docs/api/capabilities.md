@@ -7416,6 +7416,55 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:mode
+
+Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "mode utilities: inspect a mode's contract card",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card for a mode in plain words: refactory mode card game24/solve"
+    },
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card as JSON for machine consumption: refactory mode card game24/solve --json"
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory mode card <package/name> [--json]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "mode_action": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "card"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.",
+  "reviewed_schema": "4ebfd9eee8b7baee4214482b04402bfe070ba0314c737c20d30cbb0fbb4384a2"
+}
+```
+
 ## cli:model
 
 The one model choice every run uses (the refactory profile's agent-default-model, shared with Settings → Models). A run with no choice and no flag is refused, or on a first run uses the only provider with a key. set stores it; show reads it.
