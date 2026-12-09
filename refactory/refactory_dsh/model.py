@@ -1399,6 +1399,14 @@ class DshModelClient:
                   "REFACTORY_RUNTIME_ROOT": str(self._runtime_root)}
         # Clear inherited values because this client owns the current call.
         result.pop("REFACTORY_SYSTEM_PROMPT", None)
+        _tool_home = getattr(self, "_tool_dsh_home", None)
+        _tool_source = getattr(self, "_tool_dsh_source", None)
+        if _tool_home is not None and _tool_source is not None:
+            result["REFACTORY_TOOL_DSH_HOME"] = _tool_home
+            result["REFACTORY_TOOL_DSH_HOME_SOURCE"] = _tool_source
+        else:
+            result.pop("REFACTORY_TOOL_DSH_HOME", None)
+            result.pop("REFACTORY_TOOL_DSH_HOME_SOURCE", None)
         # Which node's worker this is, so a command the agent runs can say so (the code
         # graph's query log, `code_graph.usage`); cleared when no node is bound.
         if getattr(self, "_node_id", ""):
@@ -1654,19 +1662,28 @@ class DshModelClient:
             "--patch",
             str(NODE_PATCH),
         ]
-        # The headless profile takes these for one invocation only: nothing is
-        # written back to settings, so one optimized run against another model cannot
-        # change what the next one uses.
+        # The route's model is selected by a patch layer (`workers.model_selection_rows`),
+        # for this invocation only: nothing is written back to settings, so one optimized
+        # run against another model cannot change what the next one uses. A worker's own
+        # patch carries it; a call with no worker patch gets a patch of just that row.
         if self._worker_receipt is not None:
             from refactory_dsh.workers import write_patch
             patch = self._worker_receipt.with_suffix(".patch.yml")
             cwd = getattr(self, "_cwd", None)
             from refactory_dsh.workspace import tool_dsh_home
             from refactory_dsh.workers import session_store
+            tool_home = (tool_dsh_home(cwd) if cwd is not None
+                         and not getattr(self, "_in_run", False) else None)
+            if tool_home is not None:
+                env_dsh = ((getattr(self, "_env_overrides", None) or {}).get("DSH_HOME") or "").strip()
+                self._tool_dsh_home = str(tool_home)
+                self._tool_dsh_source = env_dsh or str(self._dsh_home)
+            else:
+                self._tool_dsh_home = None
+                self._tool_dsh_source = None
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
-                        tool_home=(tool_dsh_home(cwd) if cwd is not None
-                                   and not getattr(self, "_in_run", False) else None),
+                        tool_home=tool_home,
                         system_prompt=system,
                         tool_policy=getattr(self, '_tool_policy', ''),
                         seal=getattr(self, "_seal", None),
@@ -1676,14 +1693,16 @@ class DshModelClient:
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None))
             cmd += ["--patch", str(patch)]
-        if self._worker_backend == "dsh":
-            if self._provider:
-                cmd += ["--provider", self._provider]
-            if self._model:
-                cmd += ["--model", self._model]
-            if getattr(self, "_resume_session", ""):
-                # Continue the builder's own session (`with_resume`, `_adopt_session`).
-                cmd += ["--session-id", self._resume_session]
+        else:
+            from refactory_dsh.workers import write_model_patch
+            model_patch = write_model_patch(
+                Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
+                self.route())
+            if model_patch is not None:
+                cmd += ["--patch", str(model_patch)]
+        if self._worker_backend == "dsh" and getattr(self, "_resume_session", ""):
+            # Continue the builder's own session (`with_resume`, `_adopt_session`).
+            cmd += ["--session-id", self._resume_session]
         cmd.append("-")
 
         scratch = Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model"
@@ -1743,8 +1762,12 @@ class DshModelClient:
                 attempt_stop = now + cap_s if stop_at is None else min(stop_at, now + cap_s)
                 budget_s = max(1, int(round(attempt_stop - now)))
                 try:
-                    proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
-                                                target_workdir=target_workdir)
+                    # The agent's shell has its own empty DSH home; a `refactory run` there
+                    # is run by this process instead (`agent_commands`).
+                    from refactory_dsh.agent_commands import serve as _serve_agent_commands
+                    with _serve_agent_commands(getattr(self, "_tool_dsh_home", None)):
+                        proc = self._run_completion(cmd, run_dir, attempt_stop, budget_s, task=task,
+                                                    target_workdir=target_workdir)
                 except subprocess.TimeoutExpired as exc:
                     # The deadline passed first, so this is a timeout even when the runtime
                     # then failed to shut down: that failure is the timeout's detail and a

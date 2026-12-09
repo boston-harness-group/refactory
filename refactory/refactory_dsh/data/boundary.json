@@ -8,6 +8,7 @@
     "refactory_dsh.activity",
     "refactory_dsh.adaptive_gate",
     "refactory_dsh.adopt",
+    "refactory_dsh.agent_commands",
     "refactory_dsh.agent_delivery",
     "refactory_dsh.agent_json",
     "refactory_dsh.attempt_processes",
@@ -173,7 +174,8 @@
     "refactory_dsh.worker_node",
     "refactory_dsh.workers",
     "refactory_dsh.workspace",
-    "refactory_dsh.trust"
+    "refactory_dsh.trust",
+    "refactory_dsh.writeback"
   ],
   "product": [
     "refactory_dsh.adversarial",

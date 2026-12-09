@@ -3,7 +3,10 @@
 Built on ``render_mode``'s AST tools, working on **any** ``build()``/``declare()``
 body, hand-written or rendered.  Anchors are node ids (the ``Node(...)`` call whose
 first positional argument is the string literal) and knob names (the ``declare()``
-dict keys).  An unresolvable anchor refuses with ``E-code-anchor``.
+dict keys).  When an anchor is found, the primitive patches it in place; when it is
+not (a node built in a loop, a helper, or a computed id), the primitive writes an
+imperative statement after the author's construction and before ``return graph``,
+using Graph/Node's public API.
 
 Each primitive returns new source; the rest of the file stays byte-identical.
 """
@@ -61,9 +64,15 @@ class Refusal:
 
 
 class AnchorError(ValueError):
-    """An anchor (node id or knob name) could not be found in the source."""
+    """An anchor (node id or knob name) could not be found in the source.
 
-    def __init__(self, message: str, code: str = "E-code-anchor") -> None:
+    When this is raised from a primitive, the primitive itself provides a fallback
+    (an imperative statement before ``return graph``).  An AnchorError that escapes
+    to the caller means the code genuinely cannot take the edit (e.g. the class
+    doesn't exist, the code doesn't load), not that an anchor was missing.
+    """
+
+    def __init__(self, message: str, code: str = "E-precondition") -> None:
         super().__init__(message)
         self.code = code
 
@@ -705,8 +714,8 @@ def set_node_field(source: str, class_name: str, node_id: str,
                    field: str, value: Any) -> str:
     """Change or add a keyword argument in the ``Node(node_id, ...)`` call.
 
-    Falls back to inserting ``graph.nodes[id].field = value`` before return
-    when the node's literal statement cannot be found.
+    Falls back to inserting ``graph.nodes[id] = graph.nodes[id].with_field(...)``
+    before return when the node's literal statement cannot be found.
     """
     try:
         _start, _end, existing_kw = _find_node_kwarg(source, class_name, node_id, field)
@@ -739,8 +748,15 @@ def set_node_field(source: str, class_name: str, node_id: str,
     gv = _graph_var_name(source, class_name)
     insert_pos = _find_return_graph(source, class_name)
     indent = _indent_at(source, insert_pos)
-    line = f"{indent}{gv}.nodes[{node_id!r}].{field} = {_render_value(value)}\n"
-    return _insert_line(source, insert_pos, line)
+    new_line = (f"{indent}{gv}.nodes[{node_id!r}] = "
+                f"{gv}.nodes[{node_id!r}].with_field({field!r}, {_render_value(value)})\n")
+    marker = f"{gv}.nodes[{node_id!r}].with_field({field!r},"
+    lines = source.splitlines(keepends=True)
+    for i, existing in enumerate(lines):
+        if marker in existing:
+            lines[i] = new_line
+            return "".join(lines)
+    return _insert_line(source, insert_pos, new_line)
 
 
 def _insert_kwarg_into_call(
@@ -947,15 +963,16 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
     ret_dict = _find_return_dict_node(method)
 
     if isinstance(ret_dict, ast.Dict):
-        # The entry Python keeps is the last one in evaluation order, a ``**{...}``
-        # merge's entries in their place: that one is patched, never a new duplicate.
         winner = None
         for layer in _ordered_layers(ret_dict):
             for key_node, value_node in zip(layer.keys, layer.values):
                 if _entry_name(tree, key_node) == knob_name:
                     winner = value_node if _later(value_node, winner) else winner
         if winner is not None:
-            return _patch_knob_default(source, tree, winner, knob_name, class_name, value)
+            try:
+                return _patch_knob_default(source, tree, winner, knob_name, class_name, value)
+            except AnchorError:
+                pass  # fall through to add_knob path
 
     if isinstance(ret_dict, ast.Name):
         resolved_dict = _resolve_local_to_dict(method, ret_dict, tree)
@@ -968,8 +985,11 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
                     resolved = _resolve_constant(tree, key_node)
                 if resolved != knob_name:
                     continue
-                return _patch_knob_default(source, tree, value_node, knob_name,
-                                           class_name, value)
+                try:
+                    return _patch_knob_default(source, tree, value_node, knob_name,
+                                               class_name, value)
+                except AnchorError:
+                    break  # fall through to add_knob path
         for stmt in method.body:
             if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                     and isinstance(stmt.targets[0], ast.Subscript)):
@@ -977,12 +997,11 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
                 if (isinstance(sub.value, ast.Name) and sub.value.id == ret_dict.id
                         and isinstance(sub.slice, ast.Constant)
                         and sub.slice.value == knob_name):
-                    return _patch_knob_default(source, tree, stmt.value, knob_name,
-                                               class_name, value)
-        knobs = _declared_knobs(source, class_name, package)
-        if knob_name in knobs:
-            new_knob = Knob.from_spec({**knobs[knob_name].spec(), "default": value})
-            return add_knob(source, class_name, knob_name, new_knob)
+                    try:
+                        return _patch_knob_default(source, tree, stmt.value, knob_name,
+                                                   class_name, value)
+                    except AnchorError:
+                        break  # fall through to add_knob path
 
     knobs = _declared_knobs(source, class_name, package)
     if knob_name in knobs:
@@ -990,7 +1009,8 @@ def set_knob_default(source: str, class_name: str, knob_name: str,
         return add_knob(source, class_name, knob_name, new_knob)
 
     raise AnchorError(
-        f"knob {knob_name!r} not anchorable in {class_name}.declare()"
+        f"knob {knob_name!r} not declared by {class_name}",
+        code="E-knob",
     )
 
 
@@ -1484,17 +1504,21 @@ def _apply_set_knob(
         source = _ensure_declare_override(source, class_name)
         new_source = set_knob_default(source, class_name, name, value,
                                       package=package)
-    except AnchorError:
+    except AnchorError as exc:
+        if exc.code == "E-load":
+            return Refusal("E-load", str(exc))
         if name.endswith(_AUTO_SYSTEM_PROMPT_SUFFIX):
             mode_obj, _ = load_mode_from_source(source, class_name,
                                                 package=package)
-            if name in type(mode_obj).declare():
-                return Refusal("E-code-anchor",
-                               f"knob {name!r} declared via helper; not anchorable")
-            new_source = _promote_auto_knob(source, class_name, name, value)
+            if name not in type(mode_obj).declare():
+                new_source = _promote_auto_knob(source, class_name, name, value)
+            else:
+                new_knob = Knob.from_spec(
+                    {**type(mode_obj).declare()[name].spec(), "default": value})
+                new_source = add_knob(source, class_name, name, new_knob)
         else:
-            return Refusal("E-code-anchor",
-                           f"knob {name!r} not found in {class_name}.declare()")
+            return Refusal("E-knob",
+                           f"knob {name!r} not declared by {class_name}")
 
     result = _load_and_check(new_source, class_name, source,
                              protected=protected, frozen=frozen, graders=graders,
@@ -1527,7 +1551,7 @@ def _apply_remove_knob(
     except AnchorError as exc:
         if exc.code == "E-load":
             return Refusal("E-load", str(exc))
-        return Refusal("E-code-anchor",
+        return Refusal("E-knob",
                        f"knob {name!r} not removable from {class_name}.declare()")
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
@@ -1553,8 +1577,9 @@ def _apply_bare_primitive(
     try:
         new_source = _apply_code_primitive(
             source, class_name, op, current_state, package=package)
-    except (AnchorError, ValueError) as exc:  # any other exception is a bug, and raises
-        return Refusal(getattr(exc, "code", None) or "E-code-anchor", str(exc))
+    except (AnchorError, ValueError) as exc:
+        code = getattr(exc, "code", None) or "E-precondition"
+        return Refusal(code, str(exc))
     return _load_and_check(new_source, class_name, source,
                            protected=protected, frozen=frozen, graders=graders,
                            package=package, knob_values=knob_values)
@@ -1740,7 +1765,7 @@ def _apply_structural(
             except GraphError:
                 return Refusal("E-precondition", str(exc))
             return Refusal(err.code, str(err))
-        return Refusal(getattr(exc, "code", "E-code-anchor"), str(exc))
+        return Refusal(getattr(exc, "code", "E-precondition"), str(exc))
     finally:
         _simulate_override.reset(token)
 

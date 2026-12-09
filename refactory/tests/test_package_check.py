@@ -779,8 +779,8 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
                           timeout=300, check=False)
     assert done.returncode == 1 and "declares no adversarial cases" in done.stdout
-    # Its view lives in the clone's own folder, which never reaches the change.
-    assert (clone / ".refactory" / "package-check" / "view").is_dir()
+    # The view is built in a temp dir, not inside the clone.
+    assert not (clone / ".refactory" / "package-check" / "view").exists()
 
 
 def test_a_package_workspace_s_python_imports_refactory_dsh(tmp_path, project):
@@ -1117,6 +1117,100 @@ def test_inline_no_progress_ignores_free_text(tmp_path, monkeypatch):
     assert v2 == "reloop", "same stage, different text → still no progress"
 
 
+def test_inline_no_progress_distinguishes_different_findings_when_failing_ids_empty(
+    tmp_path, monkeypatch,
+):
+    """W16: two failures with the same stage and empty failing_ids but genuinely
+    different finding text are separate findings, not no-progress.
+
+    Mutation guard: removing the ``text`` key from the no-progress key when
+    failing_ids is empty makes the second round return ``reloop``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter([
+        "text outside SEARCH/REPLACE pairs",
+        "wrote verdict.json",
+    ])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding: inline fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "different finding text: also an inline fixup, not no-progress"
+
+
+def test_inline_no_progress_allows_count_change(tmp_path, monkeypatch):
+    """A finding whose error count changed (e.g. '3 errors' → '2 errors') is NOT
+    collapsed as no-progress: the fix-up made real progress.
+
+    Mutation guard: stripping standalone numbers from the normalize regex makes
+    these two findings share the same key, and the second round returns ``reloop``."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter(["3 errors in module foo", "2 errors in module foo"])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding: inline fixup"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "fixup", "count changed: still a fixup, not no-progress"
+
+
+def test_inline_no_progress_collapses_same_finding_different_duration(tmp_path, monkeypatch):
+    """The same finding text with only a duration change IS collapsed as no-progress."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+    findings = iter(["timeout (150s) in check", "timeout (200s) in check"])
+    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: next(findings))
+    call = iter([
+        (False, "err1", "smoke"),
+        (False, "err2", "smoke"),
+    ])
+
+    def check(ctx, *, attempt=""):
+        ok, detail, stage = next(call)
+        return SandboxResult(ok=ok, returncode=0 if ok else 1, stdout=detail,
+                             payload={"stage": stage})
+
+    monkeypatch.setattr(package_check, "check", check)
+    v1 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v1 == "fixup", "first finding"
+    v2 = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a2")
+    assert v2 == "reloop", "same text modulo duration: no progress"
+
+
 def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
     """A → B → A falls through on the second A because A was already seen.
 
@@ -1210,6 +1304,291 @@ def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatc
     assert len(entries) == 1
     assert entries[0]["outcome"] == "pass"
     assert ctx.facts.get("_inline_sc_seen", "") == "", "inline tracker cleared on pass"
+
+
+def test_normalize_finding_strips_volatile_fragments():
+    """Unit test for _normalize_finding: volatile paths, hex ids, durations are stripped;
+    counts (standalone numbers) are preserved so error-count changes are not collapsed."""
+    from refactory_dsh.design_ops import _normalize_finding
+
+    base = "text outside SEARCH/REPLACE pairs"
+    assert _normalize_finding(base) == base, "stable text unchanged"
+    assert _normalize_finding(
+        "failed in /.refactory/worktrees/abc123def456"
+    ) == "failed in _"
+    assert _normalize_finding(
+        "error (150s) in /tmp/run-1234"
+    ) == "error _ in _"
+    a = _normalize_finding("ValueError: /tmp/run-1234/x is not a git repo")
+    b = _normalize_finding("ValueError: /tmp/run-5678/x is not a git repo")
+    assert a == b, "differing tmp paths normalise the same"
+    assert _normalize_finding("3 errors") == "3 errors", "counts are preserved"
+    assert _normalize_finding("3 errors") != _normalize_finding("2 errors"), \
+        "different counts produce different keys"
+
+
+def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
+    """On-demand fill: when REFACTORY_TOOL_DSH_HOME and _SOURCE are set and
+    DSH_HOME equals the marked home with no profiles, ensure_tool_profiles
+    copies them (credential-filtered).
+
+    Mutation guards: removing the _copy_dsh_profiles call, or the marker check,
+    fails this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    source = tmp_path / "source-home"
+    profiles = source / "profiles" / "refactory"
+    profiles.mkdir(parents=True)
+    (profiles / "cordis.patch.yml").write_text("- id: agent-default-model\n")
+    (profiles / "credential-token.json").write_text("{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "evil.txt").write_text("should not appear")
+    (profiles / "dangling-link").symlink_to(outside / "evil.txt")
+
+    tool_home = tmp_path / "tool-home"
+    assert not tool_home.exists()
+
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
+    ensure_tool_profiles()
+
+    assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").exists(), \
+        "profiles are copied on demand"
+    assert not (tool_home / "profiles" / "refactory" / "credential-token.json").exists(), \
+        "credential files are excluded by _copy_dsh_profiles"
+    assert not (tool_home / "profiles" / "refactory" / "dangling-link").exists(), \
+        "symlinks outside allowed roots are not followed"
+
+
+def test_ensure_tool_profiles_noop_without_marker(tmp_path, monkeypatch):
+    """A process with DSH_HOME != REFACTORY_MODEL_DSH_HOME but no marker writes
+    nothing.  Separate provisioning and model homes are a supported setup
+    (run_confine.prepare_dsh_home); the fill must not fire there.
+
+    Mutation guard: reverting the marker check to DSH_HOME != REFACTORY_MODEL_DSH_HOME
+    equality (the round-16 logic) would copy profiles and fail this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    provisioning = tmp_path / "provisioning-home"
+    model = tmp_path / "model-home"
+    for d in (provisioning, model):
+        (d / "profiles" / "graph").mkdir(parents=True)
+        (d / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    monkeypatch.setenv("DSH_HOME", str(provisioning))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(model))
+    monkeypatch.delenv("REFACTORY_TOOL_DSH_HOME_SOURCE", raising=False)
+    ensure_tool_profiles()
+    children = list(provisioning.iterdir())
+    assert children == [provisioning / "profiles"], \
+        "no extra files written when marker is absent"
+
+
+def test_ensure_tool_profiles_noop_when_same_home(tmp_path, monkeypatch):
+    """When DSH_HOME equals REFACTORY_TOOL_DSH_HOME_SOURCE (shouldn't happen in
+    practice), no profiles are copied."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(home))
+    ensure_tool_profiles()
+    assert not (home / "profiles").exists(), "no copy when homes match"
+
+
+def test_ensure_tool_profiles_idempotent(tmp_path, monkeypatch):
+    """Once profiles exist in DSH_HOME, ensure_tool_profiles is a no-op even if
+    the source has changed."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    source = tmp_path / "source"
+    (source / "profiles" / "refactory").mkdir(parents=True)
+    (source / "profiles" / "refactory" / "cordis.patch.yml").write_text("original\n")
+
+    tool_home = tmp_path / "tool"
+    (tool_home / "profiles" / "refactory").mkdir(parents=True)
+    (tool_home / "profiles" / "refactory" / "cordis.patch.yml").write_text("already-there\n")
+
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
+    ensure_tool_profiles()
+    assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").read_text() == "already-there\n"
+
+
+def test_confined_worker_marker_points_at_sanitized_copy(tmp_path, monkeypatch):
+    """A confined worker's marker source is the sanitized DSH_HOME override from
+    run_confine, not the worker's real home.  Confinement may forbid reading the
+    real home; the sanitized copy is what the tool shell should copy from.
+
+    Mutation guard: using self._dsh_home unconditionally (ignoring _env_overrides)
+    makes the marker point at the real home and fails this test."""
+    import subprocess
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.workspace import tool_dsh_home
+
+    real_home = tmp_path / "real-dsh-home"
+    (real_home / "profiles" / "graph").mkdir(parents=True)
+
+    sanitized = tmp_path / "sanitized-dsh-home"
+    (sanitized / "profiles" / "graph").mkdir(parents=True)
+    (sanitized / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    seen_env = {}
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        seen_env.update(self._environment())
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+    client = DshModelClient(provider="p", model="m", dsh_home=real_home)
+    client._worker_receipt = receipt
+    client._cwd = cwd.resolve()
+    client._env_overrides = {"DSH_HOME": str(sanitized)}
+    client._in_run = False
+    client._confine = True
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
+
+    assert seen_env.get("REFACTORY_TOOL_DSH_HOME_SOURCE") == str(sanitized), \
+        "confined worker's marker source is the sanitized copy, not the real home"
+    assert seen_env.get("REFACTORY_TOOL_DSH_HOME") == str(tool_dsh_home(cwd)), \
+        "marker home is the tool_dsh_home path"
+
+
+def test_ensure_tool_profiles_noop_when_dsh_home_redirected(tmp_path, monkeypatch):
+    """When DSH_HOME does not equal the marked tool home (a command in the shell
+    redirected it), ensure_tool_profiles writes nothing.
+
+    Mutation guard: removing the REFACTORY_TOOL_DSH_HOME equality check would
+    write profiles into the redirected location and fail this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    source = tmp_path / "source"
+    (source / "profiles" / "graph").mkdir(parents=True)
+    (source / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    tool_home = tmp_path / "tool-home"
+    elsewhere = tmp_path / "elsewhere"
+
+    monkeypatch.setenv("DSH_HOME", str(elsewhere))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
+    ensure_tool_profiles()
+    assert not elsewhere.exists(), \
+        "no write when DSH_HOME differs from the marked tool home"
+
+
+def test_solver_folder_has_no_refactory(tmp_path, monkeypatch):
+    """A scratch solver's folder stays empty: dispatch does not create .refactory/,
+    and ensure_tool_profiles does not trigger because DSH_HOME == REFACTORY_MODEL_DSH_HOME
+    in a solver context (the dispatching process's env, before shell-env overrides)."""
+    import subprocess
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.workspace import tool_dsh_home
+
+    home = tmp_path / "real-dsh-home"
+    (home / "profiles" / "refactory").mkdir(parents=True)
+    (home / "profiles" / "refactory" / "cordis.patch.yml").write_text("- id: agent-default-model\n")
+
+    cwd = tmp_path / "scratch-solver"
+    cwd.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+    client = DshModelClient(provider="p", model="m", dsh_home=home)
+    client._worker_receipt = receipt
+    client._cwd = cwd.resolve()
+    client._env_overrides = {}
+    client._in_run = False
+    client._confine = True
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
+
+    tool_home = tool_dsh_home(cwd)
+    assert not (tool_home / "profiles").is_dir(), \
+        "dispatch alone does not fill tool_home; solver folders stay clean"
+
+
+def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
+    """model_home() triggers ensure_tool_profiles: a builder-like tool shell
+    with the marker env vars set gets profiles filled the first time
+    model_home is called.
+
+    Mutation guard: removing the ensure_tool_profiles call from model_home
+    leaves tool_home empty and fails this test."""
+    from refactory_dsh.dsh_profile import model_home
+
+    source = tmp_path / "source-home"
+    (source / "profiles" / "refactory").mkdir(parents=True)
+    (source / "profiles" / "refactory" / "cordis.patch.yml").write_text(
+        "- id: agent-default-model\n  config:\n    provider: test\n    model: test-m\n")
+
+    tool_home = tmp_path / "tool-home"
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
+    model_home()
+
+    assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").exists(), \
+        "model_home triggers on-demand fill in tool shell context"
+
+
+def test_non_confined_dispatch_keeps_original_dsh_home(tmp_path, monkeypatch):
+    """A dispatch outside any confinement keeps the caller's DSH_HOME unchanged.
+
+    Mutation guard: adding a ``prepare_dsh_home`` call in the non-confined branch
+    of ``dispatched`` would swap DSH_HOME to a sanitized copy, breaking
+    ``test_dsh_session_store.py:59`` which asserts the person's home is kept."""
+    from refactory_dsh.model import DshModelClient
+
+    home = tmp_path / "home"
+    (home / "profiles" / "graph").mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    seen = {}
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        seen["env"] = self._environment()
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+    client = DshModelClient(provider="p", model="m", dsh_home=home)
+    client.complete("task", workdir=run_dir)
+    assert seen["env"]["DSH_HOME"] == str(home.resolve()), \
+        "non-confined dispatch keeps the caller's DSH_HOME"
 
 
 def test_a_package_run_is_prepared_without_a_check_command_or_its_probe(tmp_path, monkeypatch):

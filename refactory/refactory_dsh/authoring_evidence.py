@@ -299,10 +299,11 @@ def _committed_source(root: Path) -> dict[str, str]:
 
 def source_files(root: Path) -> dict[str, str]:
     from refactory_dsh import worktree
+    from refactory_dsh.workspace import OWN
 
     if worktree.is_run_worktree(root):
         return _committed_source(Path(root))
-    ignored = {".git", ".factory", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".origin.json"}
+    ignored = {".git", ".factory", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".origin.json", OWN}
     files = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)

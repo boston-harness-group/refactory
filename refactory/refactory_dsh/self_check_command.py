@@ -135,8 +135,17 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     The context carries what `main` needs: the acceptance kind, the workspace
     root (where the other commands' context files live), the checkout path,
     the base commit (for the import probe), the run directory (for the full
-    package check on one sample), and the smoke settings the run was given.
+    package check on one sample), the smoke settings the run was given, and the
+    run's model home.
+
+    The model home is resolved here, in the run's own process, because the
+    builder's shell cannot resolve it: its ``DSH_HOME`` is the workspace's own
+    empty tool home (`workspace.tool_dsh_home`) and its ``tool-env.sh`` unsets
+    every ``REFACTORY_*`` variable. The full package check's smoke then starts
+    DSH with the same profiles and model choice the post-stop check uses.
     """
+    from refactory_dsh.dsh_profile import model_home
+
     root = Path(root)
     context: dict[str, Any] = {
         "acceptance": str(facts.get("acceptance") or "tests"),
@@ -147,6 +156,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "name": str(facts.get("name") or ""),
         "smoke_timeout_s": int(facts.get("smoke_timeout_s")
                                or facts.get("self_check_timeout_s") or 300),
+        "model_dsh_home": str(model_home()),
     }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
@@ -177,8 +187,8 @@ def _run_sample(context: dict[str, Any]) -> int:
     """
     import os
     import shutil
+    import tempfile
     import traceback
-    import uuid
 
     name = str(context.get("name") or "")
     clone = Path(context["path"])
@@ -204,13 +214,19 @@ def _run_sample(context: dict[str, Any]) -> int:
     print(f"{COMMAND}: running the full package check "
           f"(timeout {timeout_s}s)...", flush=True)
 
+    _tmp = tempfile.mkdtemp(prefix="refactory-self-check-")
     try:
         from refactory_dsh import package_check
         from refactory_dsh.nn.executor.context import RunContext
 
         os.environ["REFACTORY_PROJECT"] = project_str
-        check_dir = clone / ".refactory" / "self-check-run" / uuid.uuid4().hex
-        check_dir.mkdir(parents=True, exist_ok=True)
+        # The run's model home (`install`), so the smoke's DSH launch and model
+        # choice resolve as in the post-stop check instead of from this shell's
+        # empty tool home (`dsh_profile.model_home`).
+        model_dsh_home = str(context.get("model_dsh_home") or "").strip()
+        if model_dsh_home:
+            os.environ["REFACTORY_MODEL_DSH_HOME"] = model_dsh_home
+        check_dir = Path(_tmp)
         brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
         if brief_src and brief_src.is_file():
             shutil.copy2(brief_src, check_dir / "brief.json")
@@ -220,8 +236,7 @@ def _run_sample(context: dict[str, Any]) -> int:
             knobs={"smoke_timeout_s": timeout_s},
             enforce_writes=False,
         )
-        attempt = uuid.uuid4().hex
-        result = package_check.check(ctx, attempt=attempt)
+        result = package_check.check(ctx)
 
         elapsed = round(time.monotonic() - started, 1)
         stage = str((result.payload or {}).get("stage") or "")
@@ -247,6 +262,33 @@ def _run_sample(context: dict[str, Any]) -> int:
         print(f"\n{COMMAND}: CRASHED ({elapsed}s):")
         traceback.print_exc()
         return 1
+    finally:
+        shutil.rmtree(_tmp, ignore_errors=True)
+
+
+# ── the full check runs in the run's own process, not the builder's shell ──
+#
+# The full check's smoke starts DSH with a model, which needs the run's profiles, model
+# choice and provider credentials. The builder's shell must need none of them: it runs
+# the agent's commands, so whatever it can reach the agent can read (wave 18: builders
+# chasing a missing profile read the credential store into their transcripts). The shell
+# asks the run's process, which already holds the model route, to run
+# `refactory self-check <context> --full-check-here` (`agent_commands`).
+
+
+def _request_full_check(ws_root: Path) -> int:
+    """From the builder's shell: have the run's process run the full check."""
+    from refactory_dsh.agent_commands import delegate
+
+    print(f"{COMMAND}: running the full package check in the build's own process...",
+          flush=True)
+    code = delegate(["self-check", str(Path(ws_root) / CONTEXT), "--full-check-here"])
+    if code is None:
+        print(f"{COMMAND}: the full package check runs in the build's own process, which is "
+              "not available to this shell. The structural check above passed; the build runs "
+              "the full check itself after you finish.")
+        return 2
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -266,12 +308,19 @@ def main(argv: list[str] | None = None) -> int:
         "and the full package check (package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
+    # The run's own process (`serve`) runs only the full check, in its environment.
+    parser.add_argument("--full-check-here", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
     # The workspace root is where clones.prepare writes each command's context
     # file; the clone (context["path"]) is one level below it.
     ws_root = Path(context.get("workspace_root") or Path(args.context).parent)
+    if args.full_check_here:
+        from refactory_dsh import package_check
+        pc_file = ws_root / package_check.CONTEXT
+        pc_context = json.loads(pc_file.read_text()) if pc_file.exists() else {}
+        return _run_sample({**context, "project": pc_context.get("project", "")})
     root = Path(context["path"])
     acceptance = str(context.get("acceptance") or "tests")
     base = str(context.get("base") or "")
@@ -309,10 +358,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
             return code
 
-        # Stage 3: run the mode on one sample in a sandbox.
-        pc_context = json.loads(ctx_file.read_text()) if ctx_file.exists() else {}
-        merged = {**context, "project": pc_context.get("project", "")}
-        return _run_sample(merged)
+        # Stage 3: the full package check, run by the build's own process (`serve`).
+        return _request_full_check(ws_root)
 
     from refactory_dsh import targeted_tests
 

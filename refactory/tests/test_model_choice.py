@@ -75,8 +75,24 @@ def option(name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-record = {"argv": argv, "profile": option("--profile"), "provider": option("--provider"),
-          "model": option("--model"),
+def selected(key):
+    """The graph runner's flag, else the headless selection a JSON patch layer makes."""
+    value = option("--" + key)
+    for index, arg in enumerate(argv[:-1]):
+        if arg != "--patch":
+            continue
+        try:
+            rows = json.loads(Path(argv[index + 1]).read_text())
+        except ValueError:  # a YAML layer (the node overlay) selects no model
+            continue
+        for row in rows:
+            if isinstance(row, dict) and row.get("id") == "agent-default-model":
+                value = row["config"][key]
+    return value
+
+
+record = {"argv": argv, "profile": option("--profile"), "provider": selected("provider"),
+          "model": selected("model"),
           "env": {key: value for key, value in os.environ.items()
                   if key.startswith(("REFACTORY_MODEL", "DSH_HOME"))}}
 with open(os.environ["FAKE_DSH_LOG"], "a") as log:
