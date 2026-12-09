@@ -1596,10 +1596,31 @@ class DshModelClient:
                                      api_key_env=profile_key_env)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
+        elif (seal is None and run_confine.covers_agents(self.route())
+              and not tool_policies.no_effect(getattr(self, "_tool_policy", ""))):
+            # Any other agent with tools on the dsh backend (a hand-written mode's:
+            # create's builder and reviewers, design's): the person's credentials read
+            # empty to its shell, and nothing else changes (`run_confine.agent_cover`).
+            # Refused on Linux where nothing can cover them.
+            if not (confine and cwd is not None):
+                # A direct call with no workspace (the replayed verifier, the outer loop's
+                # proposers, readers and judges) ran with full access, and DSH puts no runner
+                # in front of a full-access command. It works in its own folder under DSH's
+                # workspace-write policy instead: the same tools and prompt, a shell that
+                # writes there (and /tmp) only, and the cover.
+                cwd = cwd if cwd is not None else run_dir
+                confine = in_run = True
+            shield = run_confine.agent_cover(self.route(), self._runtime_root, Path(cwd),
+                                             dsh_home=self._dsh_home)
         else:
             shield = None
         client = copy.copy(self)
         client._run_fence = fence
+        # Its file tools run in DSH's own process, where no shield reaches: the person's
+        # credentials are refused to them, in every mode (a confined run's fence does it).
+        client._tools_cover = (run_confine.tools_cover(self.route(), Path(cwd) if cwd is not None else run_dir,
+                                                       dsh_home=self._dsh_home)
+                               if confined is None and seal is None else None)
         client._in_run = in_run
         client._run_shield = shield
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
@@ -1727,13 +1748,14 @@ class DshModelClient:
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
                         run_fence=getattr(self, "_run_fence", None),
-                        run_shield=getattr(self, "_run_shield", None))
+                        run_shield=getattr(self, "_run_shield", None),
+                        tools_cover=getattr(self, "_tools_cover", None))
             cmd += ["--patch", str(patch)]
         else:
             from refactory_dsh.workers import write_model_patch
             model_patch = write_model_patch(
                 Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
-                self.route())
+                self.route(), getattr(self, "_tools_cover", None))
             if model_patch is not None:
                 cmd += ["--patch", str(model_patch)]
         if self._worker_backend == "dsh":
