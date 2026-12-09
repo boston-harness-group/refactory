@@ -677,23 +677,28 @@ def _apply_between_placements(
         before_cg = component_graphs[before_comp.name]
         after_cg = component_graphs[after_comp.name]
 
-        before_terminals = before_cg.terminals()
-        if not before_terminals:
-            raise ChainError(
-                f"between: component {before_name!r} has no terminal node"
-            )
-        source = _prefixed_id(before_comp.name, before_terminals[0])
-        if source not in graph.nodes:
-            for nid, n in before_cg.nodes.items():
-                if n.kind == "data" and n.subgraph_exit:
-                    source = _prefixed_id(before_comp.name, n.subgraph_exit)
-                    break
-        target = _prefixed_id(after_comp.name, after_cg.start)
-        if target not in graph.nodes:
-            for nid, n in after_cg.nodes.items():
-                if n.kind == "data" and n.subgraph_entry:
-                    target = _prefixed_id(after_comp.name, n.subgraph_entry)
-                    break
+        source = None
+        for nid, n in before_cg.nodes.items():
+            if n.kind == "data" and n.subgraph_exit:
+                source = _prefixed_id(before_comp.name, n.subgraph_exit)
+                break
+        if source is None or source not in graph.nodes:
+            before_terminals = before_cg.terminals()
+            if not before_terminals:
+                raise ChainError(
+                    f"between: component {before_name!r} has no terminal node"
+                )
+            source = _prefixed_id(before_comp.name, before_terminals[0])
+
+        target = None
+        for nid, n in after_cg.nodes.items():
+            if n.kind == "data" and n.subgraph_entry:
+                target = _prefixed_id(after_comp.name, n.subgraph_entry)
+                break
+        if target is None or target not in graph.nodes:
+            target = _prefixed_id(after_comp.name, after_cg.start)
+            if target not in graph.nodes:
+                target = None
 
         graph.edges = [
             e for e in graph.edges
@@ -753,11 +758,18 @@ def _fuse_data_nodes(
             )
         comp_data[comp.name] = _prefixed_id(comp.name, data_ids[0])
 
-    if len(comp_data) < 2:
+    if not comp_data:
         return
 
     without = [c.name for c in components if c.name not in comp_data]
     if without:
+        raise ChainError(
+            f"cannot compile chain: components {sorted(comp_data)} have data "
+            f"nodes but {without} do not; every component in a chain must "
+            f"iterate the same task or none may have a data node"
+        )
+
+    if len(comp_data) < 2:
         return
 
     refs = {name: graph.nodes[did].task_ref for name, did in comp_data.items()}
@@ -784,10 +796,11 @@ def _fuse_data_nodes(
         entries.append(dnode.subgraph_entry)
         exits_.append(dnode.subgraph_exit)
 
-    last_out = [
-        (e.target, e.condition)
-        for e in graph.out_edges(comp_data[last_data_comp.name])
-    ]
+    all_post_loop: list[tuple[str, str | None]] = []
+    for comp in data_comps:
+        did = comp_data[comp.name]
+        for e in graph.out_edges(did):
+            all_post_loop.append((e.target, e.condition))
 
     for comp in data_comps:
         did = comp_data[comp.name]
@@ -835,9 +848,13 @@ def _fuse_data_nodes(
         limit=first_dnode.limit,
     )
     graph.add(fused)
-    for target, condition in last_out:
-        if target in graph.nodes:
-            graph.connect(FUSED_DATA_ID, target, condition)
+    if all_post_loop:
+        first_target, first_cond = all_post_loop[0]
+        graph.connect(FUSED_DATA_ID, first_target, first_cond)
+        for i in range(len(all_post_loop) - 1):
+            prev_target = all_post_loop[i][0]
+            next_target = all_post_loop[i + 1][0]
+            graph.connect(prev_target, next_target)
     graph.start = FUSED_DATA_ID
 
     orphans = set(graph.nodes) - graph.reachable()

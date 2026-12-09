@@ -1025,8 +1025,8 @@ class _DataReaderMode(nn.Mode):
 
 
 class _DataChainMode(nn.Mode):
-    """Two data-node components chained, followed by a reader that wires
-    alpha's item_scores."""
+    """Two data-node components chained over the same task.  Fusion merges
+    them into one ``_data`` pass."""
     name = "data_chain"
 
     def build(self):
@@ -1034,11 +1034,24 @@ class _DataChainMode(nn.Mode):
         chain = Chain(self)
         chain.add(Component("alpha", "pkg/data_comp"))
         chain.add(Component("beta", "pkg/data_comp"))
+        return chain.compile(component_modes={
+            "alpha": _DataComponentMode(),
+            "beta": _DataComponentMode(),
+        })
+
+
+class _MixedDataChainMode(nn.Mode):
+    """Mixed chain: data + non-data components — must be refused."""
+    name = "mixed_data_chain"
+
+    def build(self):
+        _register_data_task()
+        chain = Chain(self)
+        chain.add(Component("alpha", "pkg/data_comp"))
         chain.add(Component("reader", "pkg/data_reader",
                             wire={"item_scores": "alpha.item_scores"}))
         return chain.compile(component_modes={
             "alpha": _DataComponentMode(),
-            "beta": _DataComponentMode(),
             "reader": _DataReaderMode(),
         })
 
@@ -1241,21 +1254,16 @@ class TestFactIsolation:
 class TestDataNodeChain:
 
     def test_data_node_chain_walker(self, tmp_path):
-        """Two data-node components chained, each produces its own namespaced
-        item_scores on the walker. A reader wires alpha's scores."""
+        """Two data-node components fused into one pass on the walker."""
         mode = _DataChainMode()
         result = mode.run(tmp_path / "walker")
         assert result.exit_ok, f"run failed: {result.error}"
-        assert "alpha__item_scores" in result.facts
-        assert "beta__item_scores" in result.facts
-        assert len(result.facts["alpha__item_scores"]) == 2
-        assert len(result.facts["beta__item_scores"]) == 2
-        assert "item_scores" not in result.facts
-        assert result.facts["reader__verified"] == result.facts["alpha__item_scores"]
+        assert "item_scores" in result.facts
+        assert len(result.facts["item_scores"]) == 2
 
     @needs_spine
     def test_data_node_chain_spine(self, tmp_path):
-        """Same data-node chain on the TS spine."""
+        """Same fused data-node chain on the TS spine."""
         mode = _DataChainMode()
         state = mode.state_dict()
         graph = mode.build()
@@ -1263,12 +1271,13 @@ class TestDataNodeChain:
         rc = _spine(graph, workdir, tmp_path, mode_state=state)
         assert rc == 0, "spine exited non-zero"
         facts = json.loads((workdir / "facts.json").read_text())
-        assert "alpha__item_scores" in facts
-        assert "beta__item_scores" in facts
-        assert len(facts["alpha__item_scores"]) == 2
-        assert len(facts["beta__item_scores"]) == 2
-        assert "item_scores" not in facts
-        assert facts["reader__verified"] == facts["alpha__item_scores"]
+        assert "item_scores" in facts
+        assert len(facts["item_scores"]) == 2
+
+    def test_mixed_data_chain_refused(self):
+        """A chain mixing data-node and non-data components is refused."""
+        with pytest.raises(ChainError, match="do not"):
+            _MixedDataChainMode().build()
 
 
 # ── 16. Adversarial isolation ─────────────────────────────────────────────
@@ -1407,6 +1416,14 @@ def _real_report_op(ctx):
     return "done"
 
 
+def _done_op(ctx):
+    """Post-loop finish: writes done.json."""
+    import json as _json
+    ctx.write_text("done.json", _json.dumps({"status": "done"}))
+    ctx.set_fact("done", True)
+    return "done"
+
+
 class _RealCleanMode(nn.Mode):
     """A realistic mode with a data node and an agent node with a template."""
     name = "real_clean"
@@ -1434,6 +1451,9 @@ class _RealCleanMode(nn.Mode):
                        produces=("clean_result",),
                        tool_policy="none", role="solver"))
         g.connect("prepare", "process")
+        g.add(nn.Node("finish", "op", call="test_chain:_done_op",
+                       writes=("done.json",), produces=("done",)))
+        g.connect("data", "finish")
         g.start = "data"
         return g
 
@@ -1465,6 +1485,9 @@ class _RealSummarizeMode(nn.Mode):
                        produces=("summary_text",),
                        inputs=("question", "raw_data")))
         g.connect("agg", "write")
+        g.add(nn.Node("finish", "op", call="test_chain:_done_op",
+                       writes=("done.json",), produces=("done",)))
+        g.connect("data", "finish")
         g.start = "data"
         return g
 
@@ -1490,6 +1513,9 @@ class _RealReportMode(nn.Mode):
                        produces=("report_text",),
                        inputs=("summary_text",),
                        knobs={"report_instruction": "report_instruction"}))
+        g.add(nn.Node("finish", "op", call="test_chain:_done_op",
+                       writes=("done.json",), produces=("done",)))
+        g.connect("data", "finish")
         g.start = "data"
         return g
 
@@ -1596,8 +1622,23 @@ class TestRealModesChain:
         agg = graph.nodes["summarize__agg"]
         assert "question" in (agg.renames or {}).get("fact_reads", {})
 
+    def test_post_loop_finish_nodes(self):
+        """After fusion, each component's finish node is chained in order
+        after the fused data pass: _data → clean__finish → summarize__finish
+        → report__finish."""
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _RealChainMode()
+        graph = mode.graph()
+        data_out = [e.target for e in graph.out_edges(FUSED_DATA_ID)]
+        assert "clean__finish" in data_out
+        clean_out = [e.target for e in graph.out_edges("clean__finish")]
+        assert "summarize__finish" in clean_out
+        sum_out = [e.target for e in graph.out_edges("summarize__finish")]
+        assert "report__finish" in sum_out
+
     def test_walker_run(self, tmp_path):
-        """Full run on the walker with 2 items."""
+        """Full run on the walker with 2 items, including post-loop
+        finish nodes."""
         from tests_support import FakeModel
         mode = _RealChainMode()
         model = FakeModel(["cleaned"] * 4)
@@ -1605,10 +1646,14 @@ class TestRealModesChain:
         assert result.exit_ok, f"run failed: {result.error}"
         assert "item_scores" in result.facts
         assert len(result.facts["item_scores"]) == 2
+        assert result.facts.get("clean__done") is True
+        assert result.facts.get("summarize__done") is True
+        assert result.facts.get("report__done") is True
 
     @needs_spine
     def test_spine_run(self, tmp_path):
-        """Full run on the spine with 2 items."""
+        """Full run on the spine with 2 items, including post-loop
+        finish nodes."""
         mode = _RealChainMode()
         state = mode.state_dict()
         graph = mode.build()
@@ -1618,6 +1663,9 @@ class TestRealModesChain:
         facts = json.loads((workdir / "facts.json").read_text())
         assert "item_scores" in facts
         assert len(facts["item_scores"]) == 2
+        assert facts.get("clean__done") is True
+        assert facts.get("summarize__done") is True
+        assert facts.get("report__done") is True
 
 
 class TestRealModesReverts:
@@ -1670,3 +1718,23 @@ class TestRealModesReverts:
         conditions = {e.condition for e in gate_edges}
         assert "proceed" in conditions and "reloop" in conditions, \
             "Without between=, the gate would not be wired correctly"
+
+    def test_revert_post_loop_chaining(self):
+        """Without post-loop chaining, finish nodes from earlier components
+        would be orphaned after fusion — only the last would survive."""
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _RealChainMode()
+        graph = mode.graph()
+        assert "clean__finish" in graph.nodes, \
+            "Without post-loop chaining, clean's finish is orphaned"
+        assert "summarize__finish" in graph.nodes, \
+            "Without post-loop chaining, summarize's finish is orphaned"
+        data_out = {e.target for e in graph.out_edges(FUSED_DATA_ID)}
+        assert "clean__finish" in data_out, \
+            "clean__finish must be reachable from _data"
+
+    def test_revert_mixed_chain_refusal(self):
+        """Without the refusal, a mixed data/non-data chain compiles
+        silently — the non-data component runs unfused."""
+        with pytest.raises(ChainError, match="do not"):
+            _MixedDataChainMode().build()
