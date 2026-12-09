@@ -91,6 +91,18 @@ STRAY_END = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+#: The format rule every agent writing emit.txt reads, on both emit paths (a worktree's and
+#: an artifact directory's): a block has no end marker, so text after it lands in the file
+#: (c1_g1: a built mode's "two sentences" after its test became lines of the test, 4 rounds).
+EMIT_BLOCKS_ONLY = ("There is no end marker: a block runs to the next header or to the end of "
+                    "emit.txt, so emit.txt holds blocks only; put any other text (an explanation, a "
+                    "summary) in your reply, never in emit.txt.\n")
+
+#: How many of a file's last non-empty lines `refuse_trailing_text` treats as the block's
+#: tail: text written after a ===FILE: block is short (a sentence or two).
+TRAILING_LINES = 3
+
+
 #: The lines that frame one edit in an `===EDIT:` block: text copied from the file, and
 #: what replaces it.
 SEARCH, DIVIDER, REPLACE = "<<<<<<< SEARCH", "=======", ">>>>>>> REPLACE"
@@ -188,14 +200,19 @@ def produces() -> tuple[str, ...]:
             "design_probe_instruction")
 
 
+#: The facts `materialise` sets, for every node that runs it (`materialise_node` and the
+#: build loop's own, which adds its draft facts): one list, so a new one reaches both.
+MATERIALISE_FACTS = ("artifact", "files", "commit", "change", "emission_refused",
+                     "changed_functions", "consecutive_refusals", "empty_emission_fingerprint",
+                     "emission_warning")
+
+
 def materialise_node(**fields: Any) -> Node:
     """The op that applies ``emit.txt`` as the run's next attempt (`materialise`)."""
     return Node(**{
         "id": "materialise", "kind": "op", "call": f"{OPS}:materialise",
         "reads": (EMIT_FILE,), "writes": ("changes.diff", "changed-functions.json"),
-        "produces": ("artifact", "files", "commit", "change", "emission_refused",
-                     "changed_functions", "consecutive_refusals",
-                     "empty_emission_fingerprint"),
+        "produces": MATERIALISE_FACTS,
         "notes": "commit the emitted files on the run's branch, or write the artifact directory",
         **fields,
     })
@@ -492,7 +509,8 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                 f"<the text that replaces it>\n{REPLACE}\nwhere the copied text appears in the file "
                 "exactly once;\n"
                 "===DELETE: <relative path>=== on its own, to remove a file.\n"
-                "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
+                + EMIT_BLOCKS_ONLY
+                + "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
                 "did not mean to. Never copy the read tool's line numbers, or a note such as "
                 "'(line truncated to 2000 chars)', into a block.\n"
                 "Scripts are run as `python <path>` from the repo root, so "
@@ -558,10 +576,10 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
                               "whether emit writes to it directly")
         located = {"target": str(project), "worktree": NO_WORKTREE, "branch": NO_WORKTREE,
                    "base": NO_WORKTREE, "source": str(project), "check_root": "the artifact's own directory",
-                   "emit_scope": "Paths are relative to the artifact's own directory, which holds "
-                                 "only the files you write here. Write each file as a block "
-                                 "introduced by a line of exactly ===FILE: <relative path>=== "
-                                 "followed by its full contents."}
+                   "emit_scope": ("Paths are relative to the artifact's own directory, which holds "
+                                  "only the files you write here. Write each file as a block "
+                                  "introduced by a line of exactly ===FILE: <relative path>=== "
+                                  "followed by its full contents. " + EMIT_BLOCKS_ONLY)}
     # Resolved once, as create resolves its own inputs: the check reads the fact.
     setup = str(task.get("setup") or ctx.knob("setup", "") or "").strip()
     generate = str(task.get("generate") or ctx.knob("generate", "") or "").strip()
@@ -825,6 +843,50 @@ def _line_starts(text: str, lines: str) -> list[int]:
     return found
 
 
+def trailing_text_warning(files: dict[Path, str]) -> str:
+    """A note on emitted whole files that stop parsing near their end, or "".
+
+    A block has no end marker (`EMIT_BLOCKS_ONLY`), so an explanation written after a file
+    lands in it (c1_g1: four rounds of a test file ending in prose). A typo near the end
+    looks the same to a parser, and a package may keep a broken file on purpose, so this
+    never refuses: it names the file and line and says what each cause would mean. Judged
+    only for Python and JSON, and only when the first error is in the file's last
+    `TRAILING_LINES` non-empty lines.
+    """
+    import json
+
+    notes = []
+    for path, body in files.items():
+        lines = body.split("\n")
+        filled = [index for index, line in enumerate(lines) if line.strip()]
+        if not filled:
+            continue
+        tail_from = filled[max(0, len(filled) - TRAILING_LINES)]
+        suffix = Path(path).suffix.lower()
+        at = None
+        if suffix == ".py":
+            try:
+                compile(body, str(path), "exec")
+            except SyntaxError as error:
+                at = (error.lineno or 1) - 1
+            except ValueError:
+                pass
+        elif suffix == ".json":
+            text = body.strip()
+            try:
+                json.loads(text)
+            except ValueError as error:
+                at = body[: body.find(text) + getattr(error, "pos", 0)].count("\n")
+        if at is None or at < tail_from or at >= len(lines):
+            continue
+        notes.append(
+            f"{path} doesn't parse at line {at + 1} ({lines[at].strip()[:80]!r}), near the end of "
+            "the file. If that's an explanation, it became file content (a block has no end "
+            "marker; explanations go in your reply). Otherwise fix the syntax, or ignore this if "
+            "the file is broken on purpose.")
+    return "\n".join(notes)
+
+
 def refuse_truncated(path: Path, text: str) -> None:
     """Refuse text copied from a read that the read tool cut short, before it is written anywhere."""
     match = TRUNCATED.search(text)
@@ -900,11 +962,27 @@ def materialise(ctx: Any, *, source: Path | None = None, files: tuple[str, ...] 
         if found is None:
             change = (f"The artifact directory is a copy of {source} with this run's files applied."
                       if source is not None else "The artifact directory holds only the files this run wrote.")
-            return {**_materialise_directory(ctx, source, files), "commit": NO_WORKTREE, **cleared,
-                    **reset_refusals, "change": change}
-        return {**_commit_emission(ctx), **cleared, **reset_refusals}
+            applied = {**_materialise_directory(ctx, source, files), "commit": NO_WORKTREE, **cleared,
+                       **reset_refusals, "change": change}
+        else:
+            applied = {**_commit_emission(ctx), **cleared, **reset_refusals}
+        return {**applied, **_emission_warning(ctx)}
     except AttemptRefused as refused:
         return _count_refusal(ctx, refused)
+
+
+def _emission_warning(ctx: Any) -> dict[str, str]:
+    """``emission_warning`` for the builder's next prompt (`fix_tier.FIX_PROMPT`) and the
+    person: a whole file the emission wrote that stops parsing near its end. Set every
+    attempt (empty when there is none) so an old note never outlives its emission."""
+    try:
+        whole, _edits, _deletes = _emitted(ctx.read_text(EMIT_FILE), edits=True)
+    except (AttemptRefused, OSError, ValueError):
+        return {"emission_warning": ""}
+    note = trailing_text_warning(whole)
+    if note:
+        target_guard.warn(note)
+    return {"emission_warning": note}
 
 
 def apply_emission(answer: str, found: worktree.Worktree, workdir: Path, *,
