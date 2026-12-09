@@ -84,23 +84,35 @@ def persist_reads(workdir: Path, node_id: str,
     (target / f"{node_id}.json").write_text(json.dumps(data))
 
 
-def load_tracker(workdir: Path) -> ReadTracker:
-    """Load all persisted reads from a run directory."""
+def load_tracker(workdir: Path, graph: "Graph | None" = None,
+                 knobs: Mapping[str, Any] | None = None) -> ReadTracker:
+    """Load all persisted reads from a run directory.
+
+    When *graph* is given, agent-node reads are derived statically (from
+    template refs and declared reads) rather than from disk, since the
+    walker does not persist them (the spine doesn't either).  This keeps
+    both runtimes' analysis in agreement.
+    """
     tracker = ReadTracker()
     reads_dir = Path(workdir) / READS_DIR
-    if not reads_dir.is_dir():
-        return tracker
-    for entry in reads_dir.iterdir():
-        if entry.suffix != ".json":
-            continue
-        node_id = entry.stem
-        try:
-            data = json.loads(entry.read_text())
-        except (OSError, ValueError):
-            continue
-        tracker.record_node(node_id, set(data.get("facts", [])),
-                            set(data.get("files", [])),
-                            fact_misses=set(data.get("misses", [])))
+    if reads_dir.is_dir():
+        for entry in reads_dir.iterdir():
+            if entry.suffix != ".json":
+                continue
+            node_id = entry.stem
+            try:
+                data = json.loads(entry.read_text())
+            except (OSError, ValueError):
+                continue
+            tracker.record_node(node_id, set(data.get("facts", [])),
+                                set(data.get("files", [])),
+                                fact_misses=set(data.get("misses", [])))
+    if graph is not None:
+        _knobs = knobs or {}
+        for node in graph.nodes.values():
+            if node.kind == "agent" and node.id not in tracker._fact_reads:
+                fr, fi = agent_reads(node, _knobs)
+                tracker.record_node(node.id, fr, fi)
     return tracker
 
 

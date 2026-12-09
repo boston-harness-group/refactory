@@ -936,7 +936,8 @@ class Executor:
             file_r = runtime_file_r | set(node.reads)
             misses = runtime_misses
         self.read_tracker.record_node(node.id, fact_r, file_r, fact_misses=misses)
-        if not failed:
+        is_spine_run = node.kind == "op" or (node.kind == "gate" and node.evaluator)
+        if is_spine_run and not failed:
             from ..unread_outputs import persist_reads
             persist_reads(self._run_workdir or self.ctx.workdir, node.id, fact_r, file_r,
                           fact_misses=misses)

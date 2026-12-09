@@ -522,8 +522,8 @@ def test_walker_persists_reads(tmp_path):
     g.connect("decide", "apply")
     model = _FakeModel(["some decisions"])
     result = execute(g, tmp_path / "run", model=model, enforce_writes=False)
-    # The reads are persisted on disk.
-    tracker = load_tracker(tmp_path / "run")
+    # The reads are persisted on disk; pass graph so agent reads are derived.
+    tracker = load_tracker(tmp_path / "run", graph=g)
     # Spine-side analysis gives the same findings (without score reads filtering).
     findings = find_unread_agent_outputs(g, tracker)
     unread_only = [f for f in result.unread_outputs
@@ -572,7 +572,7 @@ def test_task_graded_file_not_flagged(tmp_path):
 
 
 def test_agent_reads_persisted(tmp_path):
-    """Agent reads are persisted so spine-side analysis sees agent→agent chains."""
+    """Spine-side analysis derives agent reads statically, seeing agent→agent chains."""
     g = Graph()
     g.add(Node("agent1", "agent", prompt_template="Plan",
                produces=("plan",)))
@@ -584,8 +584,8 @@ def test_agent_reads_persisted(tmp_path):
     plan_findings = [f for f in result.unread_outputs
                      if f["output"] == "plan" and is_sendback(f)]
     assert not plan_findings, f"agent1→agent2 chain falsely flagged: {result.unread_outputs}"
-    # Spine parity: load from disk, re-derive agent reads, same result.
-    tracker = load_tracker(tmp_path / "run")
+    # Spine parity: load from disk with graph so agent reads are derived.
+    tracker = load_tracker(tmp_path / "run", graph=g)
     findings = find_unread_agent_outputs(g, tracker)
     plan_spine = [f for f in findings if f["output"] == "plan" and is_sendback(f)]
     assert not plan_spine, f"spine-side falsely flags plan: {findings}"
