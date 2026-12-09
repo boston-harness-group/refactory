@@ -45,7 +45,7 @@ class Summarize(nn.Mode):
             "prepare", "op", call=f"{OPS}:summarize_prepare",
             reads=("current_item.json",),
             writes=("clean_orders.json", "clean_stores.json", "promotions.json"),
-            produces=("clean_orders_file", "clean_stores_file", "promotions_file", "question"),
+            produces=("question",),
         ))
         graph.add(nn.Node(
             "choose", "agent",
@@ -62,6 +62,7 @@ class Summarize(nn.Mode):
         ))
         graph.add(nn.Node(
             "aggregate", "op", call=f"{OPS}:summarize_aggregate",
+            reads=("clean_orders.json", "clean_stores.json", "promotions.json"),
             produces=("summary_json", "n_groups"),
         ))
         graph.add(nn.Node(

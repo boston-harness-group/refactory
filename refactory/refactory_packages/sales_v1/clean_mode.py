@@ -52,7 +52,7 @@ class Clean(nn.Mode):
             "prepare", "op", call=f"{OPS}:clean_prepare",
             reads=("current_item.json",),
             writes=("dirty_orders.json", "dirty_stores.json"),
-            produces=("dirty_orders_file", "dirty_stores_file", "n_orders", "n_stores", "question"),
+            produces=("n_orders", "n_stores", "question"),
         ))
         graph.add(nn.Node(
             "detect", "op", call=f"{OPS}:clean_detect",
@@ -76,7 +76,7 @@ class Clean(nn.Mode):
             "apply", "op", call=f"{OPS}:clean_apply",
             reads=("dirty_orders.json", "dirty_stores.json"),
             writes=("clean.csv", "clean_orders.json", "clean_stores.json"),
-            produces=("clean_rows", "clean_orders_file", "clean_stores_file"),
+            produces=("clean_rows",),
         ))
         graph.add(nn.Node(
             "finish", "op", call=f"{OPS}:done",

@@ -3,7 +3,11 @@
   "nodes": {
     "aggregate": {
       "id": "aggregate",
-      "reads": [],
+      "reads": [
+        "clean_orders.json",
+        "clean_stores.json",
+        "promotions.json"
+      ],
       "writes": [],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:summarize_aggregate",
