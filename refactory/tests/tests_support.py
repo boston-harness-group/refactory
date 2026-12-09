@@ -855,6 +855,30 @@ def prompts_of(prompts: list[str], graph: Any, node_id: str) -> list[str]:
     return [prompt for prompt in prompts if marker in prompt]
 
 
+#: The contract draft a scripted planner writes when its script gives none
+#: (`write_contract_draft`): nothing taken or given, which every fixture package holds to.
+SCRIPTED_CONTRACT_DRAFT = {"modes": [{"mode": "counter", "takes": [], "gives": []}]}
+
+
+def write_contract_draft(prompt: str, root: object) -> None:
+    """As a planner (create's design step, the merged plan) or ``apply_corrections`` does
+    when its prompt asks for the contract draft (`package_contract`): write it beside the
+    design, the one already there rewritten, else `SCRIPTED_CONTRACT_DRAFT`. Every output
+    a step declares must be written afresh, and a script for the step's text alone has
+    no file for it."""
+    from pathlib import Path
+
+    from refactory_dsh import package_contract
+
+    if root is None or not (package_contract.DRAFT_TASK_HEADING in prompt
+                            or package_contract.CORRECTIONS_TASK in prompt):
+        return
+    path = Path(root) / package_contract.DRAFT
+    text = path.read_text() if path.is_file() else json.dumps(SCRIPTED_CONTRACT_DRAFT)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
 class FakeModel:
     """Answers with the given texts, in order.
 
@@ -902,6 +926,7 @@ class FakeModel:
         self.cwds.append(cwd)
         self.envs.append(env)
         answer = self._answer(prompt, workdir)
+        write_contract_draft(prompt, workdir)
         # A builder that works in a workspace makes its scripted emission's changes there;
         # the runtime derives emit.txt from them (`apply_in_workspace`).
         if cwd is not None and _is_emission(answer):

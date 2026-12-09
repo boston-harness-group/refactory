@@ -1,0 +1,212 @@
+"""A created package's contract (`refactory_dsh.package_contract`): the planner's draft on
+the approval card, the build's check of the built package's cards against it, and the
+card delivered with the installed package.
+
+The packages here are real and their cards are generated as the check generates them: by
+``refactory mode card`` in a subprocess, never in this process.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from refactory_dsh import create_ops, package_contract, package_delivery, registry
+from test_create import _stage, _valid_package
+
+NAME = "contract_pkg"
+
+#: The fixture mode (`_valid_package`'s counter) declaring `best.json` as its output.
+PORTS = (
+    "    def ports(self):\n"
+    "        return (nn.Port('best', 'best.json', media_type='application/json'),)\n"
+)
+
+#: What the person approved: the counter takes its target and gives best.json.
+DRAFT = {"modes": [{
+    "mode": "counter",
+    "takes": [{"name": "target", "what": "the number to count to", "format": "integer"}],
+    "gives": [{"name": "best.json", "what": "the best count", "format": "json"}],
+}]}
+
+
+def _package(*, ports: str = PORTS) -> dict[str, str]:
+    files = _valid_package(NAME)
+    files["mode.py"] = files["mode.py"].replace("    def score(self, run):",
+                                                ports + "    def score(self, run):")
+    return files
+
+
+def _check(tmp_path: Path, monkeypatch, files: dict[str, str], draft: dict | None) -> list[str]:
+    _stage(tmp_path, NAME, files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    return create_ops.check_package(NAME, contract_draft=draft)
+
+
+def _contract(problems: list[str]) -> list[str]:
+    return [problem for problem in problems if "approved contract" in problem]
+
+
+# ── the approval card ───────────────────────────────────────────────────────────────
+
+
+def test_the_card_renders_the_draft_in_plain_words(tmp_path):
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    ctx.write_json(package_contract.DRAFT, {"modes": [{
+        "mode": "fix",
+        "takes": [{"name": "target", "what": "a Python repo", "format": "folder"},
+                  {"name": "defect_report", "what": "a defect report", "format": "text"}],
+        "gives": [{"name": "changes.patch", "what": "a patch", "format": "patch"},
+                  {"name": "explanation.md", "what": "an explanation", "format": ""}]}]})
+    lines = package_contract.card_lines(ctx.workdir)
+    assert lines == [
+        "Takes and gives:",
+        "- takes: a Python repo (`target`, folder) and a defect report (`defect_report`, text)",
+        "- gives: a patch (`changes.patch`, patch) and an explanation (`explanation.md`)",
+        "- gives `explanation.md` with no format named; the build checks it has one",
+    ]
+
+
+def test_the_design_gate_appends_takes_and_gives_to_the_card(tmp_path):
+    """At the existing gate, after the design's own card and its success check, once."""
+    from refactory_dsh.nn import RunContext
+    from tests_support import DESIGN_ANSWER
+
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "count"})
+    ctx.write_text("design.md", DESIGN_ANSWER)
+    ctx.write_json(package_contract.DRAFT, DRAFT)
+    create_ops.gate_package_design_review(ctx)
+    card = ctx.facts["design_card"]
+    assert card.startswith("What it will build: ")
+    assert card.index("Success check") < card.index("Takes and gives:")
+    assert ("Takes and gives:\n- takes: the number to count to (`target`, integer)\n"
+            "- gives: the best count (`best.json`, json)") in card, card
+    create_ops.gate_package_design_review(ctx)
+    assert ctx.facts["design_card"].count("Takes and gives:") == 1
+
+
+def test_a_missing_draft_is_said_on_the_card(tmp_path):
+    lines = package_contract.card_lines(tmp_path)
+    assert lines == [f"Takes and gives: none to approve: the plan wrote no "
+                     f"{package_contract.DRAFT}, so the build is not held to one"]
+
+
+# ── the build's check ───────────────────────────────────────────────────────────────
+
+
+def test_a_matching_contract_passes(tmp_path, monkeypatch):
+    assert _check(tmp_path, monkeypatch, _package(), DRAFT) == []
+
+
+def test_an_undeclared_give_fails_the_check(tmp_path, monkeypatch):
+    """The draft gives a file the mode writes but never declares as an output."""
+    problems = _check(tmp_path, monkeypatch, _package(ports=""), DRAFT)
+    assert _contract(problems) == [
+        f"{NAME}/counter writes `best.json` (the best count) but does not declare it as an "
+        "output, which the approved contract says it gives: add `nn.Port('best', "
+        "'best.json', media_type='application/json')` to the mode's `ports()`"], problems
+
+
+def test_a_give_the_mode_never_writes_fails_the_check(tmp_path, monkeypatch):
+    draft = json.loads(json.dumps(DRAFT))
+    draft["modes"][0]["gives"].append(
+        {"name": "explanation.md", "what": "why it counted so", "format": "markdown"})
+    problems = _check(tmp_path, monkeypatch, _package(), draft)
+    assert _contract(problems) == [
+        f"{NAME}/counter never writes `explanation.md` (why it counted so), which the "
+        "approved contract says it gives: write it from the step that makes it (name it in "
+        "that step's `writes`) and declare it in the mode's `ports()` as `nn.Port("
+        "'explanation', 'explanation.md', media_type='text/markdown')`"], problems
+
+
+def test_a_give_without_a_format_fails_the_check(tmp_path, monkeypatch):
+    """A declared output whose card shows no format: no known extension or media type."""
+    files = _package(ports=PORTS.replace("'best', 'best.json', media_type='application/json'",
+                                         "'best', 'best.out', media_type='x-unknown/x'"))
+    files["mode.py"] = files["mode.py"].replace("'best.json'", "'best.out'")
+    files["ops.py"] = files["ops.py"].replace("'best.json'", "'best.out'")
+    draft = json.loads(json.dumps(DRAFT))
+    draft["modes"][0]["gives"] = [{"name": "best.out", "what": "the best count", "format": ""}]
+    problems = _check(tmp_path, monkeypatch, files, draft)
+    assert [problem for problem in problems if "no format" in problem] == [
+        f"{NAME}/counter gives `best.out` with no format: give it an extension the card "
+        "knows (.json, .md, .txt, .patch, .csv, ...) or declare it as `nn.Port('best', "
+        "'best.out', media_type=<its media type>)`"], problems
+
+
+def test_a_take_the_mode_has_no_input_for_fails_the_check(tmp_path, monkeypatch):
+    draft = json.loads(json.dumps(DRAFT))
+    draft["modes"][0]["takes"].append({"name": "start", "what": "where to start"})
+    problems = _check(tmp_path, monkeypatch, _package(), draft)
+    assert len(_contract(problems)) == 1, problems
+    assert _contract(problems)[0].startswith(
+        f"{NAME}/counter has no input `start` (where to start), which the approved contract "
+        "says it takes: declare it as a knob"), problems
+
+
+def test_an_output_the_draft_does_not_list_fails_the_check(tmp_path, monkeypatch):
+    draft = json.loads(json.dumps(DRAFT))
+    draft["modes"][0]["gives"] = []
+    problems = _check(tmp_path, monkeypatch, _package(), draft)
+    assert _contract(problems) == [
+        f"{NAME}/counter declares `best.json` as an output in `ports()`, which the approved "
+        "contract does not list: remove that port (the contract is what the person "
+        "approved)"], problems
+
+
+def test_without_a_draft_the_contract_is_not_checked(tmp_path, monkeypatch):
+    assert _check(tmp_path, monkeypatch, _package(ports=""), None) == []
+
+
+def test_the_builders_self_check_carries_the_approved_draft(tmp_path, monkeypatch):
+    """`package_check.install` puts the run's draft in the self-check's inputs, so the
+    builder's quick check holds the package to it as the run's structure stage does."""
+    from refactory_dsh import package_check
+
+    run, root = tmp_path / "run", tmp_path / "ws"
+    run.mkdir()
+    root.mkdir()
+    (run / "brief.json").write_text(json.dumps({"name": NAME}))
+    (run / package_contract.DRAFT).write_text(json.dumps(DRAFT))
+    monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: tmp_path)
+    package_check.install(run, root, {"path": str(tmp_path / "clone")}, {"name": NAME})
+    context = json.loads((root / package_check.CONTEXT).read_text())
+    assert context["contract_draft"] == DRAFT
+
+
+# ── the delivered card ──────────────────────────────────────────────────────────────
+
+
+def test_the_delivered_card_is_written(tmp_path, monkeypatch):
+    """The installed package carries its card, and delivery.md says what it takes and
+    gives, as `refactory mode card` prints it."""
+    from test_staging_isolation import _attempt, _make_project, _mock_describe, _run
+
+    project = _make_project(tmp_path)
+    monkeypatch.setattr("refactory_dsh.paths.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.create_ops.project_for_nodes", lambda: project)
+    monkeypatch.setattr("refactory_dsh.sandbox.describe_package", _mock_describe)
+    monkeypatch.setattr("refactory_dsh.create_ops.prepare", lambda ctx: {
+        "name": NAME, "brief": "count"})
+    ctx = _run(tmp_path, "run")
+    _attempt(ctx, _package())
+    assert package_delivery.install_package(ctx)["install_result"] == "installed"
+    installed = registry.workspace_root(project) / NAME / package_contract.CARD_FILE
+    card = installed.read_text()
+    assert card.startswith(f"Contract for {NAME}/counter\n"), card
+    assert "Gives:\n  best.json (json) [published]\n" in card, card
+    delivery = (ctx.workdir / "delivery.md").read_text()
+    assert "## What it takes and gives" in delivery
+    assert card in delivery
+
+
+def test_the_card_is_generated_from_a_relative_package_path(tmp_path, monkeypatch):
+    """The card's subprocess runs in a scratch folder: a relative path still finds it."""
+    _stage(tmp_path, NAME, _package())
+    monkeypatch.chdir(registry.workspace_root(tmp_path))
+    cards, errors = package_contract.cards(Path(NAME), NAME)
+    assert errors == {} and list(cards) == [f"{NAME}/counter"], errors
