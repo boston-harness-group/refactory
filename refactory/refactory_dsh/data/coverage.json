@@ -903,6 +903,30 @@
       "purpose": "List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.",
       "reviewed_schema": "63eeb3d2acd8663ae55a5aa065bb4cb6537794e5f076d4e38721388f8c494833"
     },
+    "cli:mode": {
+      "doc": "refactory/docs/cli.md",
+      "examples": [
+        {
+          "arguments": {
+            "mode_action": "card"
+          },
+          "explanation": "Print the contract card for a mode in plain words: refactory mode card game24/solve"
+        },
+        {
+          "arguments": {
+            "mode_action": "card"
+          },
+          "explanation": "Print the contract card as JSON for machine consumption: refactory mode card game24/solve --json"
+        }
+      ],
+      "interfaces": {
+        "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+        "cli": "refactory mode card <package/name> [--json]",
+        "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+      },
+      "purpose": "Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.",
+      "reviewed_schema": "4ebfd9eee8b7baee4214482b04402bfe070ba0314c737c20d30cbb0fbb4384a2"
+    },
     "cli:model": {
       "doc": "refactory/docs/models.md",
       "examples": [

@@ -665,6 +665,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
     name = "create"
     description = "design, emit and validate a whole package from a brief"
     unscored_reason = "it is judged by whether the package it produced imports, validates and smoke-scores"
+    writes_outside_workdir: str = "repo"
     intent = "Make a new package of modes."
 
     @classmethod

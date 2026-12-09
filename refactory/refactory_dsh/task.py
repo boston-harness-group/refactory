@@ -117,6 +117,9 @@ class Task:
     #: runtime (`node_item`). A node an optimizer adds can read that file, so a Task
     #: whose items hold their own answer has to say so here. Default: none.
     grader_fields: tuple[str, ...] = ()
+    #: The input fields that describe one item, excluding grader-only fields.
+    #: The contract card shows "undeclared" when a Task declares none.
+    item_fields: tuple[str, ...] = ()
     #: Facts or files ``verify`` (or a scorer the Task runs) leaves where the graph's
     #: nodes could find them: grader-derived, so no node outside the grader side may
     #: consume them (V17). Default: none.
