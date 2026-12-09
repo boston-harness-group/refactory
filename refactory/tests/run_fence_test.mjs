@@ -97,7 +97,7 @@ if (mode === 'provider') {
   const handle = await harness.create('run-fence-test', { provider: 'scripted', model: 'scripted-model' },
     { cwd: request.cwd })
   try {
-    handle.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }] }))
+    handle.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }))
     await handle.whenIdle()
     console.log(JSON.stringify({ executed, requests, policy: policy?.config ?? null,
       approval: approval?.config ?? null }))

@@ -38,9 +38,10 @@ for (const backend of ['codex', 'claude_code']) {
     agentDefaultModel: { currentSelection: () => { throw new Error('the bridge read the profile default model') } },
     agents: { create: async request => { created.push(request.agentOptions); return { agent: parent, dispose: async () => {} } } },
     headlessStartup: { task: 'write answer.txt with 42' },
-    subagents: { start: async (name, request) => {
-      dispatches.push(name)
-      return providers.get(name).start(request)
+    subagents: { startActivation: async spec => {
+      dispatches.push(spec.provider)
+      // As DSH 0.2.2's registry does: resolve the child's cwd before the provider sees it.
+      return providers.get(spec.provider).start({ ...spec, cwd: spec.cwd ?? spec.parent.session.header.cwd })
     } },
     appExit: code => settled.resolve(code),
   }

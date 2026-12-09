@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as workflowSpine from '../src/index.ts'
 import { presentCall, presentResult, presentationMeta } from '../src/present.ts'
@@ -83,6 +84,7 @@ describe('spine tool presentation', () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(workflowSpine, { graph, toolPrefix: 'wf', maxIterations: 3 })
     for (const name of ['wf_next', 'wf_done', 'wf_verdict', 'wf_edit', 'wf_redo', 'wf_expand', 'wf_state']) {
       const definition = ctx.tools.get(name)

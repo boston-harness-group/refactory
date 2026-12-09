@@ -27,7 +27,7 @@ import { appendFileSync, closeSync, constants as fsConstants, existsSync, linkSy
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 import z from '@deepseek-ai/schemastery'
-import { scopeChainOf, scopeOf } from '@deepseek-ai/dsh-scope'
+import { scopeChainOf, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions'
@@ -175,12 +175,38 @@ export interface Config {
    * CEO's own scope at `agent/created`: every top-level agent of the mount's
    * composition, or of the whole host when the plugin is mounted at host level.
    * Subagents (which join the full composition as siblings) are out of its
-   * reach; their delegation row's `toolFilter` decides what they keep. Names
-   * absent from the CEO's inherited surface are skipped, so the list can name
-   * platform-gated tools (e.g. `pwsh`) that are not present.
+   * reach; `subagentAllow` decides what they keep. Names absent from the CEO's
+   * inherited surface are skipped, so the list can name platform-gated tools
+   * (e.g. `pwsh`) that are not present.
    */
   ceoDeny: string[]
+  /**
+   * Global tools a subagent of the CEO keeps, whether it was spawned fresh or
+   * forked, at any depth. At `agent/created` the guard restricts the child's own
+   * scope to these (the restriction 0.2.0's delegation-row `toolFilter`
+   * applied), and a `tools/pre-execute` check refuses any other global tool a
+   * child of the CEO calls, so a child whose creation was not observed is held
+   * to the same list. Tools registered on the child's own scope (an Agent
+   * Preset's plugins, the structured-result capture) are not global and stay.
+   * Names absent from the child's inherited surface are skipped.
+   */
+  subagentAllow: string[]
 }
+
+/** File, web and coordination tools a subagent of the CEO keeps, by default: no shell. */
+const DEFAULT_SUBAGENT_ALLOW = [
+  'read',
+  'write',
+  'edit',
+  'glob',
+  'grep',
+  'read_image',
+  'web_search',
+  'web_fetch',
+  'skill',
+  'todo_write',
+  'send_message',
+]
 
 /** Coding/external tools the CEO is not allowed to call, by default. */
 const DEFAULT_CEO_DENY = [
@@ -230,6 +256,7 @@ export const Config = z.object({
   maxConcurrentNodes: z.natural().default(0),
   commandSandboxMode: z.string().default('danger-full-access'),
   ceoDeny: z.array(z.string()).default(DEFAULT_CEO_DENY),
+  subagentAllow: z.array(z.string()).default(DEFAULT_SUBAGENT_ALLOW),
 })
 
 /** How much of a failed node's stderr the status file keeps. */
@@ -727,7 +754,7 @@ export function apply(ctx: Context, config: Config): void {
     )
   }
 
-  const { toolPrefix, maxIterations, ceoDeny, interactiveOpen } = config
+  const { toolPrefix, maxIterations, ceoDeny, subagentAllow, interactiveOpen } = config
   const effectivePersonAttached = interactiveOpen || config.personAttached
   // This is initialized before an explicit checkpoint restore at mount time.
   const materialised = new WeakMap<Spine, Materialised>()
@@ -3464,21 +3491,74 @@ export function apply(ctx: Context, config: Config): void {
   // restriction does not reach them.
   const compositionScope = scopeOf(ctx)
   const restrictions = new WeakMap<Agent, () => void>()
+  // Sessions of the CEOs this guard has seen, so a subagent can be traced to one.
+  const ceoSessions = new Set<string>()
   ctx.on('agent/created', ({ agent }) => {
-    if (agent.session.header.origin === 'subagent') return
+    if (agent.session.header.origin === 'subagent') {
+      restrictSubagent(agent)
+      return
+    }
     const agentScope = scopeOf(agent.ctx)
     if (agentScope === undefined) return
     if (compositionScope !== undefined && !scopeChainOf(agentScope).includes(compositionScope)) return
+    ceoSessions.add(String(agent.session.id))
     const visible = new Set(ctx.tools.schemas(agentScope).map(schema => schema.name))
     const deny = ceoDeny.filter(name => visible.has(name))
     if (deny.length === 0) return
     restrictions.set(agent, agent.ctx.tools.restrict({ deny }))
   })
   ctx.on('agent/disposed', ({ agent }) => {
+    ceoSessions.delete(String(agent.session.id))
     const dispose = restrictions.get(agent)
     if (dispose === undefined) return
     dispose()
     restrictions.delete(agent)
+  })
+
+  // Subagents of the CEO: since 0.2.2 a delegation row can no longer carry a
+  // `toolFilter`, and a fork cannot take an Agent Preset, so the spine holds
+  // every child of the CEO, spawned or forked, to `subagentAllow`. A subagent is
+  // the CEO's when its parent chain (its own `parentSession`, then
+  // `childToParent`) reaches a session the guard above recorded.
+  function descendsFromCeo(session: Agent['session']): boolean {
+    let current: string | undefined = session.header.parentSession !== undefined
+      ? String(session.header.parentSession)
+      : undefined
+    for (let steps = 0; steps < 20 && current !== undefined; steps += 1) {
+      if (ceoSessions.has(current)) return true
+      current = childToParent.get(current)
+    }
+    return false
+  }
+
+  /** Restrict a subagent of the CEO to `subagentAllow` on its own scope, once. */
+  function restrictSubagent(agent: Agent): void {
+    if (restrictions.has(agent) || !descendsFromCeo(agent.session)) return
+    const agentScope = agent.ctx !== undefined ? scopeOf(agent.ctx) : undefined
+    if (agentScope === undefined) return
+    // Only inherited names can be restricted, so read what the parent hands down.
+    const inherited = new Set(ctx.tools.schemas(scopeParentOf(agentScope)).map(schema => schema.name))
+    const allow = subagentAllow.filter(name => inherited.has(name))
+    restrictions.set(agent, agent.ctx.tools.restrict({ allow }))
+  }
+
+  // The call-time check. A subagent of the CEO may call a global tool only when
+  // `subagentAllow` names it; a tool on the child's own scope (registered there,
+  // not inherited) is its own. The restriction above normally keeps such tools
+  // out of the child's catalog; this refuses them when it was never applied.
+  ctx.on('tools/pre-execute', (exec, next) => {
+    const agent = exec.agent
+    if (agent === undefined || agent.session.header.origin !== 'subagent') return next()
+    if (subagentAllow.includes(exec.name) || !descendsFromCeo(agent.session)) return next()
+    // Own: the child's view resolves a definition its parent scope does not
+    // hand down (an inherited tool reads the same from both).
+    const agentScope = agent.ctx !== undefined ? scopeOf(agent.ctx) : undefined
+    const mine = agentScope !== undefined ? ctx.tools.get(exec.name, agentScope) : undefined
+    if (mine !== undefined && mine !== ctx.tools.get(exec.name, scopeParentOf(agentScope!))) return next()
+    return Promise.resolve({
+      kind: 'deny' as const,
+      reason: `a subagent of the CEO may not call \`${exec.name}\`; it keeps only ${subagentAllow.join(', ')}`,
+    })
   })
 }
 

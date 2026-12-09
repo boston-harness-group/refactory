@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
 import type { Config } from '../src/index.ts'
@@ -63,7 +64,7 @@ function config(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -73,6 +74,7 @@ async function mount(overrides: Partial<Config> = {}): Promise<Context> {
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   await root.plugin(spinePlugin, config(overrides))
   return root
 }

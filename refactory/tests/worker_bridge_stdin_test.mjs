@@ -1,7 +1,7 @@
 /** Run the real worker bridge with fake services; record the prompt it hands the worker.
  *
  * argv: <bridge.mjs> <startup.json> <out.json>. startup.json is the headlessStartup
- * service (its `task` may be absent). The prompt text passed to subagents.start is
+ * service (its `task` may be absent). The prompt text passed to subagents.startActivation is
  * written to out.json, with the exit code the bridge asked for.
  */
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -15,8 +15,8 @@ const services = {
   headlessStartup: JSON.parse(readFileSync(startupPath, 'utf8')),
   agents: { create: async () => ({ agent: { session: { id: 'parent' } }, dispose: async () => {} }) },
   subagents: {
-    start: async (name, request) => {
-      prompts.push(request.prompt.map(block => block.text).join(''))
+    startActivation: async spec => {
+      prompts.push(spec.prompt.map(block => block.text).join(''))
       return {
         result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }),
         dispose: async () => {},

@@ -39,7 +39,13 @@ export function apply(ctx) {
       agentOptions: provider && model ? { provider, model } : {},
     })
     try {
-      owned = await ctx.get('subagents').start('refactory-worker', {
+      // DSH 0.2.2 replaced `start(name, request)` with `startActivation(spec)`: the
+      // backend is named in the spec, and `delivery: 'caller'` returns the result
+      // here instead of notifying the parent agent, which never calls a model.
+      owned = await ctx.get('subagents').startActivation({
+        provider: 'refactory-worker',
+        label: 'refactory worker',
+        delivery: 'caller',
         parent: handle.agent,
         prompt: [{ type: 'text', text: task }],
         signal: controller.signal,

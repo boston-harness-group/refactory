@@ -214,6 +214,30 @@ function flushMessages(
   return agent.session.seq
 }
 
+/** The part of the subagent runtime the runner waits on. */
+interface TreeWork {
+  waitForTreeWork(agent: Agent): Promise<boolean>
+}
+
+/**
+ * Wait until the CEO is idle with no subagent work of its tree outstanding. Since
+ * 0.2.2 a delegation tool returns the child's name at once, and the child's
+ * completion notice wakes the CEO again, so idle alone is not quiescence: a CEO
+ * that delegates a node and ends its turn has not finished it. This is the loop
+ * dsh-headless runs before it reports a turn, less its `status` check: the
+ * session not moving since idle already says nothing woke the CEO.
+ */
+async function whenSettled(ctx: Context, agent: Agent): Promise<void> {
+  const subagents = ctx.get('subagents') as TreeWork | undefined
+  for (;;) {
+    await agent.whenIdle()
+    const idleSeq = agent.session.seq
+    // Settled when no child work was outstanding and nothing woke the CEO since it
+    // went idle (a completion notice would have appended to its session).
+    if (!await subagents?.waitForTreeWork(agent) && agent.session.seq === idleSeq) return
+  }
+}
+
 /**
  * Print step transitions and new CEO messages during a turn, by polling the
  * spine-status file and the session log on a short interval. Returns when the
@@ -224,6 +248,7 @@ function flushMessages(
  * after `agent.whenIdle()` would leave the terminal silent the whole time.
  */
 async function whenIdleWithProgress(
+  ctx: Context,
   agent: Agent,
   startup: GraphStartupValues,
   io: Io,
@@ -242,7 +267,7 @@ async function whenIdleWithProgress(
     lastSeq = flushMessages(agent, lastSeq, io)
   }, 500)
   try {
-    await agent.whenIdle()
+    await whenSettled(ctx, agent)
   } finally {
     clearInterval(poll)
   }
@@ -353,7 +378,7 @@ function readLine(stdin: Io['stdin'], out: Io['stdout']): Promise<string | undef
  * handing the turn back, so a `user` gate's own prompt owns stdin while the answerer
  * asks — the two never read at the same time.
  */
-async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq: SessionLogOffset): Promise<void> {
+async function chat(ctx: Context, agent: Agent, startup: GraphStartupValues, io: Io, firstSeq: SessionLogOffset): Promise<void> {
   let seqBefore = firstSeq
   for (;;) {
     // Messages were already printed incrementally by whenIdleWithProgress.
@@ -375,7 +400,7 @@ async function chat(agent: Agent, startup: GraphStartupValues, io: Io, firstSeq:
       content: [{ type: 'text', text: read === undefined ? typed : `${typed}\n\n[Already read and acted on by the run: ${read} Do not pass these words on again.]` }],
       source: { kind: 'user' },
     }))
-    await whenIdleWithProgress(agent, startup, io, seqBefore)
+    await whenIdleWithProgress(ctx, agent, startup, io, seqBefore)
   }
 }
 
@@ -447,10 +472,10 @@ async function run(ctx: Context, io: Io): Promise<void> {
     meta: { cwd: startup.workdir },
     agentOptions: { provider, model },
     setup: (agentCtx) => {
-      // The selection the middleware rewrites each request from has to be the
-      // effective one: installing the settings default here pinned every run to it
-      // and discarded `--provider`/`--model` without saying so.
-      installModelSelection(agentCtx, { current: { provider, model }, assembled: undefined })
+      // The Agent's own selection falls back to `agentOptions` until one is
+      // recorded, so `--provider`/`--model` stay effective; this only adds the
+      // model-switch notice.
+      installModelSelection(agentCtx)
     },
   })
   await agent.whenIdle()
@@ -468,10 +493,10 @@ async function run(ctx: Context, io: Io): Promise<void> {
       source: { kind: 'user' },
     }))
     if (startup.chat) {
-      await whenIdleWithProgress(agent, startup, io, firstSeq)
-      await chat(agent, startup, io, firstSeq)
+      await whenIdleWithProgress(ctx, agent, startup, io, firstSeq)
+      await chat(ctx, agent, startup, io, firstSeq)
     } else {
-      await agent.whenIdle()
+      await whenSettled(ctx, agent)
     }
   } catch (error: unknown) {
     caughtError = error instanceof Error ? error.message : String(error)

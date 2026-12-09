@@ -26,8 +26,8 @@ function request(value: unknown): RefactorySingleRunRequest {
  * factory that commit introduced, so the same descriptor mounts under either.
  *
  * Exit condition: drop the `schema` face only once no supported harness is
- * older than `0.1.6-alpha.2`. #276 moved the pin to `0.2.0-rc.2`, which declares
- * only `create`; the face remains for a serving harness on `PATH` that is still
+ * older than `0.1.6-alpha.2`. #276 moved the pin to `0.2.0-rc.2`, and the pin is
+ * now `0.2.2-rc.5`; both declare only `create`; the face remains for a serving harness on `PATH` that is still
  * the published `0.1.6-alpha.1`.
  * @param typeSymbol - generated type symbol used for diagnostics.
  * @param parse - boundary validator for the wire value.

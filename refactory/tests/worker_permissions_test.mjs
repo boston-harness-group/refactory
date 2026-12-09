@@ -13,7 +13,8 @@ const installed = createRequire(project.resolve('@deepseek-ai/dsh/package.json')
 const boot = await import(pathToFileURL(installed.resolve('@deepseek-ai/dsh-app-boot')).href)
 const base = join(dirname(installed.resolve('@deepseek-ai/dsh-base/package.json')), 'cordis.patch.yml')
 const headless = join(dirname(installed.resolve('@deepseek-ai/dsh-headless/package.json')), 'cordis.patch.yml')
-const request = () => ({ parent: { session: { id: 'permission-test', header: { cwd: directory } } },
+// DSH 0.2.2's registry resolves the child's cwd before a provider sees the request.
+const request = () => ({ cwd: directory, parent: { session: { id: 'permission-test', header: { cwd: directory } } },
   prompt: [{ type: 'text', text: 'This prompt must never reach a product or model.' }], signal: new AbortController().signal })
 
 function providerFor(backend, permission) {

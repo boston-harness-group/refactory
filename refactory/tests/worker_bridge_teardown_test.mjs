@@ -23,7 +23,7 @@ const services = {
   headlessStartup: { provider: 'p', model: 'm', task: 'Solve.' },
   agents: { create: async () => ({ agent: { session: { id: 'parent' } }, dispose: dispose('parent') }) },
   subagents: {
-    start: async () => ({
+    startActivation: async () => ({
       result: Promise.resolve({ output: [{ type: 'text', text: 'the answer' }], stopReason, diagnostic: 'stopped' }),
       dispose: dispose('worker'),
     }),

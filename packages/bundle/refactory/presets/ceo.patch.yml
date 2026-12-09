@@ -48,11 +48,12 @@
           # ── identity ────────────────────────────────────────────────────────────────
 
           # The preset's own persona, shadowing the deployment default for this agent.
-          # `{{model}}` and `{{cwd}}` resolve from the agent's own route and workspace.
+          # `{{model}}` resolves from the agent's own route. There is no suffix: 0.2.2
+          # dropped the `{{cwd}}` variable, and `dsh-working-directory` already states
+          # the session's working directory in its own prompt section.
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              suffix: Your working directory is {{cwd}}.
               prefix: >-
                 You are the CEO of an interactive workflow session, powered by the {{model}} model.
 
@@ -200,52 +201,46 @@
             isolate:
               workflowEngine: true
             config:
+              # Registers `list_agents` and the subagent controls (0.2.2 folded the
+              # separate `/list-agents` entry into this plugin).
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
 
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
-
-              # A subagent the CEO spawns gets the content tools and no shell, so code work
-              # stays in refactory's own nodes (#347): the file tools (`write` and `edit`
-              # included, since an agent node the CEO dispatches itself writes its output
-              # with them; a `tools/pre-execute` listener in the workflow spine confines
-              # these to the run directory, so a subagent cannot write outside it), web
-              # research, `skill`, `todo_write`, and the `send_message` a
-              # continuable child reaches its parent with. It gets nothing that starts a run
-              # or an unfiltered child (`workflow`, `ralph`, `refactory`) and none of the
-              # CEO's own controls. A name the child cannot inherit fails every subagent
-              # call, so the list names only tools both shipped profiles mount on every
-              # platform, and a profile that drops one must drop it here too; a deny-list
-              # would have to name `bash` here and `pwsh` on Windows. The child still sees
-              # this row's `subagent`, which `modelSelectionSettings` registers on each
-              # agent's own scope where no filter reaches; the host depth limit (1 by
-              # default) refuses it, and a deeper limit hands on this filter. The fork row
-              # and the graph profile's delegation rows carry the same list. Nodes lowered to
-              # workers run in their own headless runtime instead.
+              # A subagent the CEO starts, spawned or forked, gets the content tools and no
+              # shell, so code work stays in refactory's own nodes (#347): the file tools
+              # (`write` and `edit` included, since an agent node the CEO dispatches itself
+              # writes its output with them; the workflow spine confines these to the run
+              # directory, so a subagent cannot write outside it), web research, `skill`,
+              # `todo_write`, and the `send_message` a continuable child reaches its parent
+              # with. It gets nothing that starts a run or a child of its own (`workflow`,
+              # `ralph`, `refactory`, these two rows) and none of the CEO's own controls.
+              # The workflow spine applies that list (its `subagentAllow`) to every child
+              # of the CEO when the child is created, and refuses any other inherited tool
+              # a child calls; these rows cannot, since 0.2.2 rejects a delegation row's
+              # `toolFilter` and a fork takes no Agent Preset. The graph profile's
+              # delegation rows rely on the same guard. Nodes lowered to workers run in
+              # their own headless runtime instead.
+              #
+              # `modelSelection` lets the CEO pick a spawned child's provider and model.
+              # Every delegation is continuable since 0.2.2: the call returns the child's
+              # name, and its completion notice reaches the CEO when it finishes.
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelectionSettings: true
-                  backgroundMode: continuable
-                  toolFilter:
-                    allow: [read, write, edit, glob, grep, read_image, web_search, web_fetch, skill, todo_write, send_message]
+                  modelSelection: true
 
               # Fork omits model selection so provider/model stay equal to the parent. Its
-              # tool list does not: `ceoDeny` narrows the CEO and the filter narrows the
-              # child, so the request prefix is not shared for KV Cache reuse. This preset
-              # keeps fork continuable; parent and child inherit the same messaging tool,
-              # while the parent id and return guidance follow the inherited history.
+              # tool list does not: the spine narrows the CEO and the child differently, so
+              # the request prefix is not shared for KV Cache reuse. Parent and child
+              # inherit the same messaging tool, while the parent id and return guidance
+              # follow the inherited history.
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  backgroundMode: continuable
-                  toolFilter:
-                    allow: [read, write, edit, glob, grep, read_image, web_search, web_fetch, skill, todo_write, send_message]
 
               # Production dsh does not install these optional providers. Install the
               # matching Bundle in this Profile and restart the Host, then copy this

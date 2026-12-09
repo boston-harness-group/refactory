@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
@@ -56,7 +57,7 @@ function configuredConfig(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -75,7 +76,7 @@ function interactiveConfig(overrides: Partial<Config> = {}): Config {
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -121,6 +122,7 @@ async function mountConfigured(overrides: Partial<Config> = {}): Promise<Context
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   registerStubs(root)
   await root.plugin(spinePlugin, configuredConfig(overrides))
   return root
@@ -133,6 +135,7 @@ async function mountInteractive(overrides: Partial<Config> = {}): Promise<Contex
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   registerStubs(root)
   await root.plugin(spinePlugin, interactiveConfig(overrides))
   return root
@@ -175,14 +178,12 @@ async function executeTool(
   agent?: Agent,
 ): Promise<{ isError: boolean; content: Array<{ type: string; text: string }> }> {
   const controller = new AbortController()
-  const result = await ctx.tools.execute({
-    callId: `call-${Date.now()}-${Math.random()}` as never,
-    name: toolName,
-    arguments: args,
+  const batch = await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: `call-${Date.now()}-${Math.random()}` as never, name: toolName, arguments: JSON.stringify(args) }],
     signal: controller.signal,
     ...(agent !== undefined ? { agent } : {}),
   })
-  return result as { isError: boolean; content: Array<{ type: string; text: string }> }
+  return batch.results[0]!.result as unknown as { isError: boolean; content: Array<{ type: string; text: string }> }
 }
 
 /** An executable stub, so `spawnSync` runs it exactly as it would the console. */
@@ -532,6 +533,7 @@ describe('subagent write confinement', () => {
       const root = new Context()
       await root.plugin(SystemPrompt)
       await root.plugin(ToolRuntime)
+      await root.plugin(NativeToolExecutor)
       registerStubs(root)
       root.provide('sandboxPolicy', {
         resolve(_opts: { session?: unknown }) {
@@ -564,6 +566,7 @@ describe('subagent write confinement', () => {
       const root = new Context()
       await root.plugin(SystemPrompt)
       await root.plugin(ToolRuntime)
+      await root.plugin(NativeToolExecutor)
       registerStubs(root)
       root.provide('sandboxPolicy', {
         resolve(_opts: { session?: unknown }) {
@@ -634,6 +637,7 @@ describe('subagent write confinement', () => {
       const root = new Context()
       await root.plugin(SystemPrompt)
       await root.plugin(ToolRuntime)
+      await root.plugin(NativeToolExecutor)
       registerStubs(root)
       await root.plugin(spinePlugin, configuredConfig({ workdir }))
 
@@ -668,6 +672,7 @@ describe('subagent write confinement', () => {
       const root = new Context()
       await root.plugin(SystemPrompt)
       await root.plugin(ToolRuntime)
+      await root.plugin(NativeToolExecutor)
       registerStubs(root)
       await root.plugin(spinePlugin, configuredConfig({ workdir }))
 
