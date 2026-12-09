@@ -1,6 +1,6 @@
 {
   "name": "refactory-dsh",
-  "version": "0.2.0-rc.2",
+  "version": "0.2.2-rc.5",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.7.0",
@@ -8,7 +8,7 @@
     "node": "^22.19.0 || >=24.0.0"
   },
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.0-rc.2"
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
   },
   "scripts": {
     "docs:generate": "PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -m refactory_dsh.tools.gen_api_reference && PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -m refactory_dsh.tools.gen_discovery && PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -m refactory_dsh.tools.gen_tutorial && PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -m refactory_dsh.tools.export_design_graph && PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -m refactory_dsh.tools.gen_spine_types && PYTHONPATH=refactory:$PYTHONPATH .venv/bin/python -c \"from tests.test_lowering_smoke import regenerate_snapshots; regenerate_snapshots()\"",
@@ -23,7 +23,7 @@
     "lint": "oxlint packages"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-typert-generator": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-typert-generator": "0.2.2-rc.5",
     "@shikijs/langs": "^4.3.1",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.2",
@@ -59,7 +59,7 @@
     "zustand": "~4.4.7"
   },
   "optionalDependencies": {
-    "@deepseek-ai/dsh-subagent-codex": "0.2.0-rc.2",
-    "@deepseek-ai/dsh-subagent-claude-code": "0.2.0-rc.2"
+    "@deepseek-ai/dsh-subagent-codex": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent-claude-code": "0.2.2-rc.5"
   }
 }

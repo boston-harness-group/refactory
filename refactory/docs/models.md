@@ -21,7 +21,7 @@ uv run refactory model show
 
 `model set` changes only that entry and leaves every other byte of the file as it was. Refactory passes the choice to every DSH process it starts: to the `graph` profile as `--provider`/`--model`, and to a `headless` worker as an `agent-default-model` row in the worker's own `--patch` layer, which holds for that process only and is never written back. It never reads the `graph` or `headless` profile's own default, and a run with no choice is refused before any model call (see [First run](#first-run)).
 
-The pinned harness (0.2.0-rc.2) keeps settings in each profile's own patch, not in a global `settings.yaml`: a `$DSH_HOME/settings.yaml` is imported once, into whichever profile boots first, and renamed `settings.yaml.imported` ([why](rc2-home-isolation.md)). Provider routes for nested workers and the credential check live in the `headless` profile, by hand:
+The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps settings in each profile's own patch, not in a global `settings.yaml`: a `$DSH_HOME/settings.yaml` is imported once, into whichever profile boots first, and renamed `settings.yaml.imported` ([why](rc2-home-isolation.md)). Provider routes for nested workers and the credential check live in the `headless` profile, by hand:
 
 ```yaml
 # $DSH_HOME/profiles/headless/cordis.patch.yml (and the same rows in graph)

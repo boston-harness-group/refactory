@@ -487,8 +487,8 @@ PLAN_PROMPT = (
 #: What every package builder runs before it stops (`package_check.COMMAND`).
 _PACKAGE_STRUCTURE_CHECK = (
     "Before you stop, run `refactory-self-check` and fix what it reports: it checks "
-    "the package's files, README, graph and contracts, then runs the mode on one sample "
-    "in a sandbox (the same code path as the post-stop check). "
+    "the package's files, README, graph and contracts and that its scripts import. It "
+    "does not run the mode; test what you changed with the package's own tests. "
 )
 _SAMPLES_AS_GIVEN = (
     "So write it to take the brief's samples as they are, in the form the brief gives "
@@ -496,12 +496,10 @@ _SAMPLES_AS_GIVEN = (
 )
 
 #: How create's builder checks its package before it stops, and what the run checks next:
-#: ``refactory-self-check`` runs the static check, import probe, then the mode on ONE
-#: sample in a sandbox, the same code path as the post-stop check
-#: (`package_check.check` / `sandbox.smoke`), so a crash, a missing attribute or a
-#: confinement violation shows up before the builder stops. The post-stop check still runs
-#: all samples, the empty input, the adversarial cases and the probes
-#: (`design_ops._package_self_check`).
+#: ``refactory-self-check`` runs the import probe and the structural check only; it never
+#: runs the mode, which needs a model, a sandbox and case folders the builder's shell does
+#: not have. The run's own check, after the builder stops, runs all samples, the empty
+#: input, the adversarial cases and the probes (`design_ops._package_self_check`).
 PACKAGE_SELF_CHECK = (
     TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
     + "When you stop, the run runs the mode on all samples (on "
@@ -512,8 +510,8 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: ``refactory-self-check`` runs the static check, import probe, then
-#: one sample in a sandbox before the builder stops; the focused check
+#: The fast builder's: ``refactory-self-check`` runs the import probe and the structural
+#: check before the builder stops; the focused check
 #: (`fast_ops.focused_check`, the whole `package_check.check`) then runs all samples, the
 #: empty input and the adversarial cases at once, before its focused QA.
 PACKAGE_SELF_CHECK_FAST = (

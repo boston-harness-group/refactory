@@ -44,9 +44,8 @@ a contributor reads rather than a gate that fails.
 ## The web surface and the pins it needs
 
 `refactory ui` boots the re:factory-owned `refactory` profile, which is initialized
-from the pinned harness's `web` template. The web surface is a refactory-owned bundle, and
-one pnpm patch in `patches/` supplies a model-route change, declared under
-`patchedDependencies` in `pnpm-workspace.yaml`:
+from the pinned harness's `web` template. The web surface is a refactory-owned bundle; no
+pnpm patch touches it:
 
 - `@deepseek-ai/dsh-refactory-web` is the browser surface layer. It mounts the
   `refactory-console` Host service, the `ui-refactory` right-sidebar picker and the
@@ -57,11 +56,11 @@ one pnpm patch in `patches/` supplies a model-route change, declared under
   editing the upstream `@deepseek-ai/dsh-web-app` manifest. Its manifest declares
   our occupant packages — and `@deepseek-ai/dsh-workflow-spine`, which the `ceo`
   preset mounts — so the loader resolves them the way the deleted pnpm patch did.
-- `@deepseek-ai/dsh-headless` says on stderr why a turn that did not complete ended
-  (`max-tokens`, or the recorded reason), where upstream exits 1 silently. It no longer
-  adds `--provider`/`--model`: `refactory_dsh/model.py` selects a worker's model with an
-  `agent-default-model` row in the worker's `--patch` layer
-  (`workers.model_selection_rows`), which upstream headless honours as is.
+- `@deepseek-ai/dsh-headless` is used as published. `refactory_dsh/model.py` runs a
+  `dsh` worker with `--json` and reads the closing `final` event, which names why a
+  turn that did not complete ended (`max-tokens`, or the recorded reason), and selects
+  a worker's model with an `agent-default-model` row in the worker's `--patch` layer
+  (`workers.model_selection_rows`).
 
 One dependency is vendored rather than patched: `vendor/node-addon-system` replaces
 `@deepseek-ai/node-addon-system` through an override, because its `flock` generated a
@@ -174,7 +173,7 @@ and brand rows with a `repoRoot` resolved to the checkout (`refactoryConsole/pro
 a live mode catalogue (`refactoryConsole/modes`). A scripted model route then makes the CEO
 spawn a subagent through `subagent` and through `subagent_fork`, on `refactory` and on a
 fresh profile carrying the `graph` layer, and checks each child's own tool catalog: the
-delegation rows' allow-list, with no shell and nothing that starts a run. The `graph`
+spine's `subagentAllow` list, with no shell and nothing that starts a run. The `graph`
 CEO's own catalog is checked the same way as the GUI CEO's: the `wf_*` tools, nothing its
 `ceoDeny` names, and no shell, `write`, `edit`, `workflow` or `ralph`.
 

@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { describe, expect, it, afterEach } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
 import type { Config } from '../src/index.ts'
@@ -227,11 +228,12 @@ async function mountLoader(shell: object, overrides: Partial<Config>): Promise<C
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   root.provide('shell', shell)
   await root.plugin(spinePlugin, {
     toolPrefix: 'wf', maxIterations: 3, interactiveOpen: false, openCommand: '', openArgs: [],
     executeCommands: true, commandEnv: {}, commandTimeoutMs: 60_000, commandSandboxMode: 'danger-full-access',
-    dataCommand: `${PYTHON} -m refactory_dsh.items`, steerCommand: '', steerArgs: [], ceoDeny: [],
+    dataCommand: `${PYTHON} -m refactory_dsh.items`, steerCommand: '', steerArgs: [], ceoDeny: [], subagentAllow: [],
     ...overrides,
   } as Config)
   return root
@@ -744,5 +746,21 @@ describe('data-parallel: slot-directory gating', () => {
       else process.env.REFACTORY_ITEM_SLOTS = origSlots
     }
   }, 30_000)
+
+  it('data parallelism exceeds maxConcurrentNodes: fork cap does not limit items', async () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: `d${i}`, delay: 0.05 }))
+    const parallelism = 8
+    const { workdir, taskDir } = loaderRun(items, parallelism)
+    const ran: Ran[] = []
+    const ctx = await mountLoader(processShell(ran), {
+      graph: loaderGraph(parallelism, gatedWork(startedTogether(parallelism), 10)),
+      workdir,
+      commandEnv: { REFACTORY_WORKDIR: workdir, PYTHONPATH: taskDir },
+      maxConcurrentNodes: 6,
+    })
+    expect(await drive(ctx)).toMatchObject({ status: 'done' })
+    const peak = peakOverlap(workdir)
+    expect(peak).toBe(parallelism)
+  }, 60_000)
 
 })

@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-refactory-web",
   "description": "The refactory web bundle: the console, the picker and the re:factory brand occupants over the dsh-web-app layer",
-  "version": "0.2.0-rc.2",
+  "version": "0.2.2-rc.5",
   "publishConfig": {
     "access": "public"
   },
@@ -39,11 +39,11 @@
     "@deepseek-ai/dsh-workflow-spine": "workspace:*"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.0.4",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.5"
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.1.0"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.4",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.5"
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.1.0"
   }
 }

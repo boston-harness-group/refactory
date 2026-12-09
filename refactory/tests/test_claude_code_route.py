@@ -492,7 +492,12 @@ def test_a_long_thinking_turn_is_activity_through_the_adapter(tmp_path, fake_sdk
     (``refactory/worker-activity``), and the worker observer touches the session's
     activity file (`model.activity_path`). With either link gone the session reads as
     silent and is stopped on inactivity. The node has no tools, so the Claude Code
-    process beneath it is no sign of life (`DshModelClient._last_activity`)."""
+    process beneath it is no sign of life (`DshModelClient._last_activity`).
+
+    The clock starts at launch, and a cold start (a fresh runner loading DSH and the SDK
+    child, a new DSH home) can pass 3 s before the first message, so one plain
+    completion with the default limit runs first; the limit under test is the think's."""
+    _client(tmp_path).complete("Say a fruit", workdir=tmp_path / "warm")
     monkeypatch.setenv("FAKE_SDK_THINK", "8")
     workdir = tmp_path / "run"
     client = _client(tmp_path, inactivity_s=3).with_tool_policy("none")

@@ -174,7 +174,8 @@
     "refactory_dsh.worker_node",
     "refactory_dsh.workers",
     "refactory_dsh.workspace",
-    "refactory_dsh.trust"
+    "refactory_dsh.trust",
+    "refactory_dsh.writeback"
   ],
   "product": [
     "refactory_dsh.adversarial",

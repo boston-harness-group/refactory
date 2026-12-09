@@ -159,6 +159,7 @@ A mode: a Python class whose code is the definition of its architecture.
 | class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `RunResult` | `(facts: 'dict[str, Any]' = <factory>, iterations: 'int' = 0, duration_s: 'float' = 0.0, exit_ok: 'bool' = True, error: 'str \| None' = None, workdir: 'Path \| None' = None, score: 'float' = 0.0, model_calls: 'int' = 0, gate_stop: 'str \| None' = None, halted: 'bool' = False, gate_verdicts: 'dict[str, str]' = <factory>, gate_exhausted: 'list[str]' = <factory>, item_records: 'list[dict[str, Any]]' = <factory>, timeout_kind: 'str \| None' = None, verified: 'bool \| None' = None) -> None` |
 | class | `StateError` | `` |
+| function | `auto_system_prompt_knobs` | `(graph_state: 'dict[str, Any]', declared_knobs: 'set[str]') -> 'dict[str, str]'` |
 | function | `graph_identity` | `(state: 'dict') -> 'dict'` |
 | function | `record_state_upgrades` | `(workdir: 'Path', notes: 'Any') -> 'None'` |
 | function | `replace_in_knob_descriptions` | `(state: 'Mapping[str, Any]', old: 'str', new: 'str') -> 'tuple[dict[str, Any], list[str]]'` |
@@ -166,6 +167,7 @@ A mode: a Python class whose code is the definition of its architecture.
 - **`Mode`** — Base class for a mode. Subclasses declare knobs, build, score.
 - **`RunResult`** — What one inner run produced: the facts, the score, and how the run went.
 - **`StateError`** — A state dict is not a valid state for this mode.
+- **`auto_system_prompt_knobs`** — Which system-prompt knobs ``Mode`` would auto-generate for *graph_state*.
 - **`graph_identity`** — Strip the steering block from all ``prompt_template`` values for comparison.
 - **`record_state_upgrades`** — Record in ``workdir`` what a saved state's upgrade changed (`Mode.upgrade_state`),
 - **`replace_in_knob_descriptions`** — ``state`` with ``old`` replaced by ``new`` in each knob's description, one note per

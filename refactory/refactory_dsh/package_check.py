@@ -52,10 +52,9 @@ builder. What no repair can fix is raised, as the smoke gate raises it: `BuildLo
 for an input that cannot be copied, a repeated write into it or a smoke that did not
 finish, and the unrepairable stop's `ValueError` for a model that cannot be reached.
 
-The builder runs ``refactory-self-check`` before it stops: the full package check on one
-sample (structure, smoke, empty input, adversarial cases) in a sandbox, the same code path
-as the post-stop check. ``refactory-package-check`` (`COMMAND`) is also on its clone's PATH
-(`install`, called by `clones.prepare`) for the structural part alone. The run then runs
+The builder runs ``refactory-self-check`` before it stops: the import probe and the
+structural check (``refactory-package-check``, `COMMAND`, on its clone's PATH by `install`,
+called by `clones.prepare`). Neither runs the mode or calls a model. The run then runs
 the whole check on each attempt as its self-check, before any review
 (`design_ops._package_self_check`), so a mode that fails on the brief's samples or on one
 of its adversarial cases goes back to the builder as a fix-up.
@@ -71,6 +70,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -1186,16 +1186,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # `check_package` links the person's project in behind the view (`project_for_nodes`).
     os.environ["REFACTORY_PROJECT"] = str(context["project"])
-    view = build_view(clone / OWN / "package-check" / "view", name,
-                      project=Path(context["project"]), source=clone)
-    problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
-        name, project_override=view,
-        requires_data_node=bool(context.get("requires_data_node")),
-        requires_task_refs=tuple(context.get("requires_task_refs") or ()),
-        requires_input=tuple(context.get("requires_input") or ()),
-        is_new=bool(context.get("is_new", True)),
-        requires_adversarial=bool(context.get("is_new", True)),
-        requires_success=context.get("requires_success") or None)
+    with tempfile.TemporaryDirectory(prefix="refactory-pkg-view-") as _view_tmp:
+        view = build_view(Path(_view_tmp) / "view", name,
+                          project=Path(context["project"]), source=clone)
+        problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
+            name, project_override=view,
+            requires_data_node=bool(context.get("requires_data_node")),
+            requires_task_refs=tuple(context.get("requires_task_refs") or ()),
+            requires_input=tuple(context.get("requires_input") or ()),
+            is_new=bool(context.get("is_new", True)),
+            requires_adversarial=bool(context.get("is_new", True)),
+            requires_success=context.get("requires_success") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")

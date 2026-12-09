@@ -82,7 +82,7 @@ commit is archived into a project view under the run (`accept/<attempt>/`, the p
 project linked in around it, so siblings, Tasks and relative inputs resolve as once
 installed), and `check_package`, the smoke, the empty-input run and the package's
 adversarial cases are run against it. There is no targeted pass, test guardedness or base comparison. The builder has the structural
-`refactory-self-check` on its clone's PATH (the full check: structure, smoke, empty input, cases); the run's self-check, in
+`refactory-self-check` on its clone's PATH (the import probe and the structure only; it never runs the mode); the run's self-check, in
 `prepare_check` before the reviews start, is the whole package check under its own attempt
 label (`<attempt>.self`, `design_ops._package_self_check`): the structure, then the smoke,
 the empty-input run and the adversarial cases at once (`package_check._run_stages`), each

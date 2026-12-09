@@ -11,9 +11,10 @@
 # the `graphStartup` service, so `--mode/--task/--budget` select the run.
 # (The service keeps its name: it is an internal id, not a runtime.)
 
+# No persona suffix: 0.2.2 dropped the `{{cwd}}` variable, and dsh-base's
+# `working-directory` row already states the session's working directory.
 - id: system-prompt
   config:
-    personaSuffix: Your working directory is {{cwd}}.
     personaPrefix: >-
       You are the CEO of an interactive scientific-research workflow, powered by the {{model}} model.
 
@@ -27,37 +28,18 @@
   config:
     mode: !!js process.env.DSH_TOOLS_MODE
 
-# A node's work happens in a subagent the CEO waits for. The base profile defaults
-# subagents to background-and-continuable, which is right for an agent that wants to
-# fan out and collect later — and wrong here: a CEO that backgrounds a node and
-# finishes its turn abandons the graph, and the run ends with a cursor still due.
-# Foreground-only is the enforcement; the spine's prompt asks, and this is what makes
-# asking unnecessary.
+# A node's work can happen in a subagent the CEO starts. Since 0.2.2 a delegation
+# tool returns the child's name at once and has no foreground mode, so this profile
+# keeps dsh-base's `subagent` and `subagent_fork` rows as they are: the headless
+# runner waits for the CEO's children (`waitForTreeWork`) and lets their completion
+# notices reach the CEO before it ends the turn, so a CEO that delegates a node
+# still collects its answer before the run stops.
 #
-# Both delegation rows carry the `ceo` preset's allow-list, so a subagent here also
-# gets the content tools and no shell; the refactory bundle's `presets/ceo.patch.yml`
-# says what is kept and why. A `tools/pre-execute` listener in the spine confines
-# subagent `write` and `edit` to the run directory (config.workdir). The fork row
-# comes from dsh-base, and a patch replaces a row's whole `config`, so it restates
-# the base row's provider, name and mode as they were; like the base row it still
-# offers `run_in_background`. Its child's tool list now differs from the CEO's, so a
-# fork no longer reuses the CEO's cached request prefix.
-- id: tool-subagent
-  config:
-    provider: spawn
-    toolName: subagent
-    backgroundMode: one-shot
-    enableRunInBackground: false
-    toolFilter:
-      allow: [read, write, edit, glob, grep, read_image, web_search, web_fetch, skill, todo_write, send_message]
-
-- id: tool-subagent-fork
-  config:
-    provider: fork
-    toolName: subagent_fork
-    backgroundMode: one-shot
-    toolFilter:
-      allow: [read, write, edit, glob, grep, read_image, web_search, web_fetch, skill, todo_write, send_message]
+# A subagent here gets the content tools and no shell: the host-level spine row
+# below holds every child of the CEO to its `subagentAllow` list (the refactory
+# bundle's `presets/ceo.patch.yml` says what is kept and why), and confines subagent
+# `write` and `edit` to the run directory (config.workdir). A fork's tool list
+# differs from the CEO's, so it does not reuse the CEO's cached request prefix.
 
 - insert:
     - id: graph-startup
@@ -65,8 +47,8 @@
 
     # A host row, unlike the GUI's preset row: its `wf_*` tools, its prompt and its
     # `ceoDeny` guard reach every top-level agent on this host, which here is the one
-    # CEO the runner boots. Subagents are out of the guard's reach; the delegation
-    # rows above filter them.
+    # CEO the runner boots. Its children, spawned or forked, are held to the
+    # spine's `subagentAllow` list instead.
     - id: workflow-spine
       name: '@deepseek-ai/dsh-workflow-spine'
       inject: [graphStartup]
@@ -86,6 +68,7 @@
         steerCommand: !!js (ctx.graphStartup.steerCommand === undefined && !ctx._steerWarnedOnce && (ctx._steerWarnedOnce = true, console.warn('steerCommand not published by graph-startup; run pnpm run build')), ctx.graphStartup.steerCommand || '')
         steerArgs: !!js ctx.graphStartup.steerArgs || []
         commandTimeoutMs: 3600000
+        maxConcurrentNodes: 6
 
     # The user-questions channel: allows the answerer and the spine to put a user
     # gate to the person at the terminal.

@@ -409,6 +409,17 @@ RENDERED_NOTE = ("the run's journal carries no code for the winner (a run from b
                  "state")
 
 
+def _seed_candidate(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The seed candidate (the first one journaled) with its state and source."""
+    for entry in entries:
+        if entry.get("event") != "candidate":
+            continue
+        state = entry.get("state")
+        if isinstance(state, dict):
+            return entry
+    return None
+
+
 def _winner_mode_source(winner: dict[str, Any], package: str, mode_name: str,
                         run_root: Path) -> str:
     """The adopted ``mode.py`` from the winner's own code (module docstring).
@@ -719,26 +730,34 @@ def adopt(
         )
         # The searched mode must exist either way: it names the adopted mode.
         _resolve_mode_class(package, mode_name, project)
+        writeback_report: dict[str, Any] | None = None
         if winner.get("source"):
-            (destination / MODE_FILE).write_text(
-                _winner_mode_source(winner, package, mode_name, run_root))
+            wb_result = _try_writeback(
+                run_root, winner, package, mode_name, project)
+            if wb_result is not None:
+                mode_source, writeback_report = wb_result
+                (destination / MODE_FILE).write_text(mode_source)
+            else:
+                (destination / MODE_FILE).write_text(
+                    _winner_mode_source(winner, package, mode_name, run_root))
+                writeback_report = {"minimal": False, "reason": "write-back unavailable or failed round-trip"}
         else:
             (destination / MODE_FILE).write_text(
                 _mode_source(package, mode_name, winner["state"], project))
-        (destination / ADOPTED).write_text(
-            json.dumps(
-                {
-                    "adopted_from": mode,
-                    "run": str(run_root),
-                    "candidate": winner["candidate"],
-                    "score": winner["score"],
-                    "edits": winner["edits"],
-                    "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
-                    "holdout": json.loads((run_root / "holdout.json").read_text()),
-                },
-                indent=2,
-            )
-        )
+        adopted_data: dict[str, Any] = {
+            "adopted_from": mode,
+            "run": str(run_root),
+            "candidate": winner["candidate"],
+            "score": winner["score"],
+            "edits": winner["edits"],
+            "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
+            "holdout": json.loads((run_root / "holdout.json").read_text()),
+        }
+        if writeback_report is not None:
+            adopted_data["writeback"] = writeback_report
+        elif winner.get("source"):
+            adopted_data["writeback"] = {"minimal": False, "reason": "no seed source in journal"}
+        (destination / ADOPTED).write_text(json.dumps(adopted_data, indent=2))
     except Exception:
         import shutil
 
@@ -761,6 +780,143 @@ def adopt(
     }
     if not winner.get("source"):
         result["note"] = RENDERED_NOTE
+    if writeback_report is not None:
+        result["writeback"] = writeback_report
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
+
+
+def _try_writeback(
+    run_root: Path,
+    winner: dict[str, Any],
+    package: str,
+    mode_name: str,
+    project: Path,
+) -> tuple[str, dict[str, Any]] | None:
+    """Try the minimal write-back path for a graph-route winner.
+
+    Returns ``(mode_source, writeback_report)`` on success, or ``None`` if the
+    write-back cannot produce a round-tripping result (the caller falls back to
+    ``_winner_mode_source``).
+    """
+    from refactory_dsh.writeback import diff_states, verify_round_trip, write_back
+
+    entries = _journal_entries(run_root)
+    seed = _seed_candidate(entries)
+    if seed is None or not seed.get("source"):
+        return None
+
+    seed_state = seed["state"]
+    seed_source = str(seed["source"])
+    seed_class = str(seed.get("class_name") or "")
+    seed_package = str(seed.get("package") or "")
+
+    winner_state = winner["state"]
+    run_inputs = dict(winner.get("run_inputs") or {})
+
+    diff = diff_states(seed_state, winner_state)
+    if diff.empty:
+        return None
+
+    # Knob value changes from run_inputs are handled by the Adopted subclass's
+    # declare(), not by patching the source.  Exclude them from the diff so the
+    # write-back does not duplicate the Adopted class's work.
+    if run_inputs:
+        for name in list(diff.knobs_changed):
+            if name in run_inputs:
+                seed_entry = (seed_state.get("knobs") or {}).get(name, {})
+                winner_entry = diff.knobs_changed[name]
+                seed_spec = {k: v for k, v in (seed_entry.get("spec") or {}).items()
+                             if k != "default"}
+                winner_spec = {k: v for k, v in (winner_entry.get("spec") or {}).items()
+                               if k != "default"}
+                if seed_spec == winner_spec:
+                    del diff.knobs_changed[name]
+
+    if diff.empty:
+        return None
+
+    try:
+        wb = write_back(
+            seed_source, seed_class, seed_state, winner_state,
+            package=seed_package,
+            exclude_knob_values=set(run_inputs),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+    patched_source = _absolute_imports(wb.source, seed_package)
+    class_name = seed_class
+
+    full_source = _append_adopted_class(
+        patched_source, class_name, package, mode_name,
+        winner, run_root,
+    )
+
+    err = verify_round_trip(full_source, "Adopted", winner_state, package="")
+    if err is not None:
+        return None
+
+    report: dict[str, Any] = {
+        "minimal": True,
+        "changes": [
+            {"description": c.description, "tier": c.tier}
+            for c in wb.changes
+        ],
+        "in_place": sum(1 for c in wb.changes if c.tier == 1),
+        "fallback": sum(1 for c in wb.changes if c.tier == 2),
+    }
+    return full_source, report
+
+
+def _append_adopted_class(
+    source: str,
+    class_name: str,
+    package: str,
+    mode_name: str,
+    winner: dict[str, Any],
+    run_root: Path,
+) -> str:
+    """Append the ``Adopted`` subclass to the patched source, same as
+    ``_winner_mode_source`` does."""
+    import ast
+
+    tree = ast.parse(source)
+    if not any(isinstance(node, ast.ClassDef) and node.name == class_name
+               for node in tree.body):
+        raise AdoptionError(
+            f"the patched code defines no class {class_name!r}")
+
+    inputs = dict(winner.get("run_inputs") or {})
+    lines = [
+        "",
+        "",
+        f"class Adopted({class_name}):",
+        f'    """The winner of a run of `{package}/{mode_name}`, as a mode of its own.',
+        "",
+        f"    Candidate {winner['candidate']} of the run at {run_root}. Adopted by",
+        "    minimal write-back: the author's code with the winner's changes patched",
+        "    in. Written by `refactory_dsh.adopt`; edit it like any other mode.",
+        '    """',
+        "",
+        f"    name = {mode_name!r}",
+        "    adopted = True",
+    ]
+    if inputs:
+        lines += [
+            "",
+            "    #: The values the run was launched with (``--knob``): the adopted defaults.",
+            f"    LAUNCH_VALUES = {inputs!r}",
+            "",
+            "    @classmethod",
+            "    def declare(cls):",
+            "        import dataclasses",
+            "",
+            "        knobs = super().declare()",
+            "        for name, value in cls.LAUNCH_VALUES.items():",
+            "            knobs[name] = dataclasses.replace(knobs[name],",
+            "                                              default=knobs[name].coerce(value))",
+            "        return knobs",
+        ]
+    return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n"

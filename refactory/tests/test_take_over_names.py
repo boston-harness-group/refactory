@@ -427,6 +427,7 @@ def _takes_over(edits: list[dict]) -> bool:
     return any(e.get("takes_over") for e in edits)
 
 
+@pytest.mark.slow
 def test_taking_over_mixed_with_every_shape_is_reached_often():
     """Over a third of the walks accept a take over (the tests below check each one)."""
     taken = sum(_takes_over(_walk(walk)[1]) for walk in range(WALKS))
@@ -525,6 +526,7 @@ def test_taking_over_with_a_fallback_or_a_loop_back_keeps_every_invariant(name):
         assert found == [], (edits, [str(v) for v in found])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("share", range(RUN_SHARES))
 @pytest.mark.parametrize("direction", ["shape first", "take over first"])
 @pytest.mark.parametrize("name", [S4, "fuzz_data_pass"])

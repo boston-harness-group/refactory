@@ -10,12 +10,13 @@ export async function ensureAdditiveProfile(anchor) {
   const installAnchor = root.resolve('@deepseek-ai/dsh/package.json');
   const harness = createRequire(installAnchor);
   const boot = await import(pathToFileURL(harness.resolve('@deepseek-ai/dsh-app-boot')).href);
+  const { PROFILE_TEMPLATES } = await import(pathToFileURL(harness.resolve('@deepseek-ai/dsh-official-bundles')).href);
   const { resolveDshHome } = await import(pathToFileURL(harness.resolve('@deepseek-ai/dsh-home-paths')).href);
   const { parseDocument } = harness('yaml');
   const directory = boot.resolveProfileDir('refactory-web', resolveDshHome());
   const atomic = await loadAtomicWrite(anchor);
   const manifestPath = join(directory, 'package.json');
-  boot.initProfile(directory, boot.PROFILE_TEMPLATES.web.bundles);
+  boot.initProfile(directory, PROFILE_TEMPLATES.web.bundles);
   await atomic.withFileLock(manifestPath, async () => {
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     if (manifest.dsh?.profile?.refactoryAdditive === true) return;

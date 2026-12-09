@@ -5,9 +5,10 @@
  *
  * It is one plugin row the acceptance run adds with `--patch`, registering the
  * `scripted` provider route, so the rest of the profile is the one that ships: the
- * subagent is created by the real delegation row, joins the real preset and gets the
- * real `toolFilter`. The tools a model request carries are the catalog the agent
- * itself was given, which is the fact under test, so the record is that list.
+ * subagent is created by the real delegation row, joins the real preset and is held
+ * by the workflow spine's real `subagentAllow` guard. The tools a model request
+ * carries are the catalog the agent itself was given, which is the fact under test,
+ * so the record is that list.
  *
  * Config: `log` is the JSON-lines file that gets a `{ ceo }` record of the tools on
  * each turn's request the CEO makes, a `{ via, tools }` record per subagent, a

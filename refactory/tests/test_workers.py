@@ -8,7 +8,7 @@ import pytest
 
 from refactory_dsh import workers
 from refactory_dsh.budgets import BudgetExhausted, ResourceLimits, RunBudget
-from refactory_dsh.model import NODE_PATCH, DshModelClient
+from refactory_dsh.model import MAX_TOKENS_LINE, NODE_PATCH, CompletionFailed, DshModelClient, from_json_events
 
 
 def test_route_precedence_is_per_node_and_does_not_mutate_parent():
@@ -1635,3 +1635,66 @@ def test_a_completion_with_no_worker_receipt_still_names_its_model(tmp_path, mon
     model_patches = [p for p in patches if p.name.startswith('model-')]
     assert len(model_patches) == 1 and model_patches[0].parent == tmp_path / 'scratch' / 'refactory-model' / 'patches'
     assert _selection(model_patches[0]) == [{'provider': 'gateway', 'model': 'glm-5'}]
+
+
+# ── headless turn-end reason from the --json event stream ───────────────────
+
+def _events(*events: dict) -> str:
+    return ''.join(json.dumps(event) + '\n' for event in events)
+
+
+_SESSION = {'type': 'session', 'sessionId': 's-1', 'cwd': '/w'}
+
+
+@pytest.mark.parametrize(('kind', 'added'), [
+    ('completed', ''),
+    ('error', ''),  # dsh names an error on stderr itself
+    ('max-tokens', MAX_TOKENS_LINE + '\n'),
+    ('aborted', 'dsh: the model turn ended without completing (aborted)\n'),
+    (None, 'dsh: the model turn ended without completing (no outcome recorded)\n'),
+])
+def test_the_final_event_gives_the_answer_and_names_an_incomplete_turn(kind, added):
+    final = {'type': 'final', 'sessionId': 's-1', 'reason': None if kind is None else {'kind': kind},
+             'text': 'the answer'}
+    stdout, stderr = from_json_events(_events(_SESSION, final), 'dsh: reasoning:\nthinking')
+    assert stdout == 'the answer\n'
+    assert stderr == 'dsh: reasoning:\nthinking' + ('\n' + added if added else '')
+
+
+def test_output_with_no_final_event_is_left_as_it_was():
+    """A run that failed before answering (dsh says why on stderr), or a plain answer."""
+    failed = _events(_SESSION, {'type': 'error', 'message': 'boom'})
+    assert from_json_events(failed, 'dsh: boom\n') == (failed, 'dsh: boom\n')
+    assert from_json_events('plain answer\n', '') == ('plain answer\n', '')
+
+
+def _json_dsh(tmp_path: Path, final: dict, code: int) -> tuple[Path, Path]:
+    argv_file = tmp_path / 'argv.json'
+    script = tmp_path / 'dsh'
+    script.write_text('#!/usr/bin/env python3\nimport json, sys\nsys.stdin.read()\n'
+                      f'open({str(argv_file)!r}, "w").write(json.dumps(sys.argv[1:]))\n'
+                      f'sys.stdout.write({_events(_SESSION, final)!r})\nsys.exit({code})\n')
+    script.chmod(0o755)
+    return script, argv_file
+
+
+def test_a_headless_completion_reads_its_answer_from_the_final_event(tmp_path, monkeypatch):
+    monkeypatch.setenv('REFACTORY_MODEL_SCRATCH', str(tmp_path / 'scratch'))
+    script, argv_file = _json_dsh(tmp_path, {'type': 'final', 'sessionId': 's-1',
+                                             'reason': {'kind': 'completed'}, 'text': 'forty-two'}, 0)
+    client = DshModelClient(worker_backend='dsh', provider='gateway', model='glm-5',
+                            dsh_cli=str(script), attempts=1)
+    assert client.complete('hi').strip() == 'forty-two'
+    assert '--json' in json.loads(argv_file.read_text())
+
+
+def test_a_headless_completion_stopped_at_its_output_limit_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv('REFACTORY_MODEL_SCRATCH', str(tmp_path / 'scratch'))
+    script, _ = _json_dsh(tmp_path, {'type': 'final', 'sessionId': 's-1',
+                                     'reason': {'kind': 'max-tokens'}, 'text': 'half an ans'}, 1)
+    client = DshModelClient(worker_backend='dsh', provider='gateway', model='glm-5',
+                            dsh_cli=str(script), attempts=1)
+    with pytest.raises(CompletionFailed) as failed:
+        client.complete('hi')
+    assert failed.value.kind == 'output_limit'
+    assert 'dsh: max-tokens:' in str(failed.value)
