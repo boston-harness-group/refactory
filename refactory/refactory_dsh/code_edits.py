@@ -1982,22 +1982,44 @@ def _code_add_node(
     return source
 
 
-def _chain_edge_ref(source: str, class_name: str, node_id: str) -> str:
+def _chain_edge_ref(
+    source: str, class_name: str, node_id: str,
+    running_state: dict[str, Any],
+    *,
+    as_source: bool = False,
+) -> str:
     """Resolve a prefixed node id to the reference used in chain.connect().
 
-    Chain source uses component names (``"alpha"``) for components'
-    terminal/start nodes. If ``node_id`` looks like ``comp__inner`` and
-    there is a Component named ``comp`` in the source, return ``comp``.
-    Chain-level nodes keep their id as-is.
+    Collapses ``comp__inner`` to the component name only when ``inner``
+    is the role's boundary node: the terminal (exit) for a source, the
+    start (entry) for a target.  Other internal nodes pass through as
+    flat ids, which ``_resolve_ref`` handles directly.
     """
     from refactory_dsh.nn.chain import SEP
-    if SEP in node_id:
-        comp_name = node_id.split(SEP, 1)[0]
-        try:
-            _find_component_stmt(source, class_name, comp_name)
-            return comp_name
-        except AnchorError:
-            pass
+    if SEP not in node_id:
+        return node_id
+    comp_name, inner = node_id.split(SEP, 1)
+    try:
+        _find_component_stmt(source, class_name, comp_name)
+    except AnchorError:
+        return node_id
+    graph_state = running_state.get("graph") or {}
+    graph = Graph.from_state(graph_state)
+    comp_nids = [nid for nid in graph.nodes
+                 if nid.startswith(comp_name + SEP)]
+    sub = Graph()
+    for nid in sorted(comp_nids):
+        sub.add(graph.nodes[nid])
+    for e in graph.edges:
+        if e.source in sub.nodes and e.target in sub.nodes:
+            sub.connect(e.source, e.target, e.condition)
+    if as_source:
+        terminals = sub.terminals()
+        boundary = terminals[0] if terminals else sub.start
+    else:
+        boundary = sub.start
+    if node_id == boundary:
+        return comp_name
     return node_id
 
 
@@ -2017,13 +2039,17 @@ def _apply_chain_code_primitive(
     if op == "remove_node":
         return chain_remove_node(source, class_name, prim["id"])
     if op == "add_edge":
-        src = _chain_edge_ref(source, class_name, prim["source"])
-        dst = _chain_edge_ref(source, class_name, prim["target"])
+        src = _chain_edge_ref(source, class_name, prim["source"],
+                              running_state, as_source=True)
+        dst = _chain_edge_ref(source, class_name, prim["target"],
+                              running_state, as_source=False)
         return chain_connect(source, class_name, src, dst,
                              prim.get("condition"))
     if op == "remove_edge":
-        src = _chain_edge_ref(source, class_name, prim["source"])
-        dst = _chain_edge_ref(source, class_name, prim["target"])
+        src = _chain_edge_ref(source, class_name, prim["source"],
+                              running_state, as_source=True)
+        dst = _chain_edge_ref(source, class_name, prim["target"],
+                              running_state, as_source=False)
         return chain_disconnect(source, class_name, src, dst,
                                 prim.get("condition"))
     if op == "set_knob":

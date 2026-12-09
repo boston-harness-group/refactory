@@ -2,7 +2,7 @@
 
 Covers:
  - Code-route chain-level AST anchors (chain.add(Node), chain.connect)
- - E-chain-component-internal refusal on both routes
+ - Chain dispatch: apply_code_op on chain source routes to chain primitives
  - Chain-aware adopt: winner written as chain with Component references
  - Parity table: code route and graph route produce identical flat states
 """
@@ -89,6 +89,48 @@ class StepB(nn.Mode):
         return float(run.facts.get("score", 0.0))
 
 
+class MultiStepA(nn.Mode):
+    name = "multi_step_a"
+
+    @classmethod
+    def declare(cls):
+        return {"threshold": nn.Knob(0.5, "float", lo=0.0, hi=1.0)}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("prep", "op", call="json:dumps",
+                          writes=("prepped.json",)))
+        graph.add(nn.Node("run", "op", call="json:dumps",
+                          reads=("prepped.json",), writes=("output.json",),
+                          produces=("accuracy",), knobs=("threshold",)))
+        graph.connect("prep", "run")
+        return graph
+
+    def score(self, run):
+        return float(run.facts.get("accuracy", 0.0))
+
+
+class MultiStepB(nn.Mode):
+    name = "multi_step_b"
+
+    @classmethod
+    def declare(cls):
+        return {"rounds": nn.Knob(3, "int", lo=1, hi=8)}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("ingest", "op", call="json:dumps",
+                          writes=("ingested.json",), inputs=("accuracy",)))
+        graph.add(nn.Node("process", "op", call="json:dumps",
+                          reads=("ingested.json",), writes=("result.json",),
+                          produces=("score",), knobs=("rounds",)))
+        graph.connect("ingest", "process")
+        return graph
+
+    def score(self, run):
+        return float(run.facts.get("score", 0.0))
+
+
 class Pipeline(nn.Mode):
     name = "pipeline_test"
 
@@ -164,6 +206,67 @@ CHAIN_SOURCE_WITH_GATE = textwrap.dedent("""\
             return chain.compile(component_modes={
                 "alpha": __import__("test_chain_edits_adopt").StepA(),
                 "beta": __import__("test_chain_edits_adopt").StepB(),
+            })
+
+        def score(self, run):
+            return run.facts.get("beta__score", 0.0)
+""")
+
+
+MULTI_CHAIN_SOURCE = textwrap.dedent("""\
+    from refactory_dsh import nn
+    from refactory_dsh.nn.graph import Graph, Node
+    from refactory_dsh.nn.knob import Knob
+    from refactory_dsh.nn.chain import Chain, Component
+
+
+    class Pipeline(nn.Mode):
+        name = "pipeline_test"
+
+        @classmethod
+        def declare(cls):
+            return {"qc_threshold": Knob(0.8, "float", lo=0.0, hi=1.0)}
+
+        def build(self):
+            chain = Chain(self)
+            chain.add(Component("alpha", "test_pkg/multi_step_a",
+                                knobs={"threshold": "qc_threshold"}))
+            chain.add(Component("beta", "test_pkg/multi_step_b"))
+            return chain.compile(component_modes={
+                "alpha": __import__("test_chain_edits_adopt").MultiStepA(),
+                "beta": __import__("test_chain_edits_adopt").MultiStepB(),
+            })
+
+        def score(self, run):
+            return run.facts.get("beta__score", 0.0)
+""")
+
+MULTI_CHAIN_WITH_GATE = textwrap.dedent("""\
+    from refactory_dsh import nn
+    from refactory_dsh.nn.graph import Graph, Node
+    from refactory_dsh.nn.knob import Knob
+    from refactory_dsh.nn.chain import Chain, Component
+
+
+    class Pipeline(nn.Mode):
+        name = "pipeline_test"
+
+        @classmethod
+        def declare(cls):
+            return {"qc_threshold": Knob(0.8, "float", lo=0.0, hi=1.0)}
+
+        def build(self):
+            chain = Chain(self)
+            chain.add(Component("alpha", "test_pkg/multi_step_a",
+                                knobs={"threshold": "qc_threshold"}))
+            chain.add(Node("check_quality", "gate", evaluator="json:dumps",
+                           max_iterations=2))
+            chain.add(Component("beta", "test_pkg/multi_step_b"))
+            chain.connect("alpha", "check_quality")
+            chain.connect("check_quality", "beta", condition="proceed")
+            return chain.compile(component_modes={
+                "alpha": __import__("test_chain_edits_adopt").MultiStepA(),
+                "beta": __import__("test_chain_edits_adopt").MultiStepB(),
             })
 
         def score(self, run):
@@ -709,13 +812,16 @@ class TestRenderChainBuild:
 
 
 class TestParityTable:
-    """Every stage-1 chain edit produces identical flat states on both routes."""
+    """Every stage-1 chain edit produces identical flat states on both routes.
+
+    Uses MULTI-NODE components (prep→run, ingest→process) so start != terminal.
+    """
 
     @pytest.fixture
-    def chain_state_and_source(self):
-        """Return (source, state) for the chain with gate."""
-        _mode, state = _load_chain(CHAIN_SOURCE_WITH_GATE)
-        return CHAIN_SOURCE_WITH_GATE, state
+    def multi(self):
+        """Return (source, state) for the multi-node chain with gate."""
+        _mode, state = _load_chain(MULTI_CHAIN_WITH_GATE)
+        return MULTI_CHAIN_WITH_GATE, state
 
     def _code_route(self, source, edit):
         result = apply_code_op(source, "Pipeline", edit)
@@ -726,51 +832,51 @@ class TestParityTable:
         from refactory_dsh.nn import edits as nn_edits
         return nn_edits.apply(edit, state)
 
-    def test_parity_remove_chain_node(self, chain_state_and_source):
-        source, state = chain_state_and_source
+    def test_parity_remove_chain_node(self, multi):
+        source, state = multi
         edit = {"op": "remove_node", "id": "check_quality"}
         code_state = self._code_route(source, edit)
         graph_state = self._graph_route(state, edit)
         assert code_state["graph"] == graph_state["graph"]
 
-    def test_parity_add_chain_edge(self, chain_state_and_source):
-        source, state = chain_state_and_source
+    def test_parity_add_chain_edge(self, multi):
+        """Edge from gate back to component entry — target is alpha__prep."""
+        source, state = multi
         edit = {"op": "add_edge", "source": "check_quality",
-                "target": "alpha__run", "condition": "retry"}
+                "target": "alpha__prep", "condition": "retry"}
         code_state = self._code_route(source, edit)
         graph_state = self._graph_route(state, edit)
         assert code_state["graph"] == graph_state["graph"]
 
-    def test_parity_remove_chain_edge(self, chain_state_and_source):
-        source, state = chain_state_and_source
+    def test_parity_remove_chain_edge(self, multi):
+        """Remove edge from alpha's terminal (alpha__run) to gate."""
+        source, state = multi
         edit = {"op": "remove_edge", "source": "alpha__run",
                 "target": "check_quality"}
         code_state = self._code_route(source, edit)
         graph_state = self._graph_route(state, edit)
         assert code_state["graph"] == graph_state["graph"]
 
-    def test_parity_set_knob(self, chain_state_and_source):
-        source, state = chain_state_and_source
+    def test_parity_set_knob(self, multi):
+        source, state = multi
         edit = {"op": "set_knob", "name": "qc_threshold", "value": 0.3}
         code_state = self._code_route(source, edit)
         graph_state = self._graph_route(state, edit)
         assert code_state["knobs"]["qc_threshold"]["value"] == \
             graph_state["knobs"]["qc_threshold"]["value"]
 
-    def test_parity_multi_generation(self, chain_state_and_source):
+    def test_parity_multi_generation(self, multi):
         """Two edits in sequence produce the same state on both routes."""
-        source, state = chain_state_and_source
+        source, state = multi
         edit1 = {"op": "remove_edge", "source": "alpha__run",
                  "target": "check_quality"}
         edit2 = {"op": "add_edge", "source": "alpha__run",
-                 "target": "beta__process", "condition": "fast"}
-        # Code route: apply both edits
+                 "target": "beta__ingest", "condition": "fast"}
         r1 = apply_code_op(source, "Pipeline", edit1)
         assert not isinstance(r1, Refusal)
         r2 = apply_code_op(r1.source, "Pipeline", edit2)
         assert not isinstance(r2, Refusal)
         code_state = r2.state
-        # Graph route: apply both edits
         from refactory_dsh.nn import edits as nn_edits
         g1 = nn_edits.apply(edit1, state)
         g2 = nn_edits.apply(edit2, g1)

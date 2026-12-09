@@ -538,9 +538,9 @@ def _apply_explicit_connections(
 ) -> None:
     for source, target, condition in connections:
         src_id = _resolve_ref(source, graph, components, component_names,
-                              component_graphs)
+                              component_graphs, as_source=True)
         tgt_id = _resolve_ref(target, graph, components, component_names,
-                              component_graphs)
+                              component_graphs, as_source=False)
         graph.connect(src_id, tgt_id, condition)
 
 
@@ -550,6 +550,8 @@ def _resolve_ref(
     components: list[Component],
     component_names: set[str],
     component_graphs: dict[str, Graph],
+    *,
+    as_source: bool = False,
 ) -> str:
     if ref in graph.nodes:
         return ref
@@ -560,7 +562,13 @@ def _resolve_ref(
     if ref in component_names:
         for comp in components:
             if comp.name == ref:
-                return _prefixed_id(comp.name, component_graphs[comp.name].start)
+                cg = component_graphs[comp.name]
+                if as_source:
+                    terminals = cg.terminals()
+                    inner = terminals[0] if terminals else cg.start
+                else:
+                    inner = cg.start
+                return _prefixed_id(comp.name, inner)
     raise ChainError(f"connect references unknown node {ref!r}")
 
 
