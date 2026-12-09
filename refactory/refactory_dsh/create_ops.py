@@ -3763,7 +3763,8 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                     prepare: Any = None,
                     output_root: Path | None = None,
                     receipt_name: str = "",
-                    timeout_s: int | None = None) -> dict[str, Any] | None:
+                    timeout_s: int | None = None,
+                    own_inputs: Path | None = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
@@ -3775,7 +3776,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     runs go instead of the run directory's ``smoke-adversarial`` (a folder the builder is
     never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
     a run writes into its copies; and ``timeout_s``, each run's limit instead of
-    `adversarial.TIMEOUT_S`.
+    `adversarial.TIMEOUT_S`. ``own_inputs`` is a folder of the platform's whose files are
+    the cases' inputs, not the person's (QA's cases, `qa_cases.snapshot`): copied like a
+    fixture, and outside the person's input guard.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -3853,9 +3856,12 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     # other input of a case that is not one of the package's fixtures.
     smoke_inputs = guarded_inputs(ctx, identifier, project, timeout_s=timeout_s,
                                   described=described_by_mode[identifier])
+    platform_owned = Path(own_inputs).resolve() if own_inputs is not None else None
     persons = list({inp.path: inp for inp in [*smoke_inputs, *(
         inp for entry in planned for inp in entry["inputs"])]
-        if not Path(inp.path).resolve().is_relative_to(package_root)}.values())
+        if not Path(inp.path).resolve().is_relative_to(package_root)
+        and not (platform_owned is not None
+                 and Path(inp.path).resolve().is_relative_to(platform_owned))}.values())
     if guard is None:
         input_guard.baseline(ctx.workdir, persons)
     else:

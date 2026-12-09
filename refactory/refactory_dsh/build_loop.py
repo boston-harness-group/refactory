@@ -115,16 +115,17 @@ HEALTH_DUTIES = (
     "is a finding.\n"
 )
 
-#: A package's code reviewer does not run the README's command (X29): its shell has no
-#: model (`workspace.in_tool_shell`), and the command is the QA director's first live run
-#: (`QA_LIVE_RUN_PACKAGE`). It checks the command against what the run's smoke ran.
+#: A package's code reviewer does not run or re-check the README's command (X29): its
+#: shell has no model (`workspace.in_tool_shell`); the package check already holds the
+#: command to the package, a mode it has and the knobs that mode declares
+#: (`create_ops.readme_command_problems`, C33, a send-back); and the command is the QA
+#: director's first live run (`QA_LIVE_RUN_PACKAGE`). A comparison with the smoke's values
+#: flagged correct commands (the smoke runs on a sample, the README names a placeholder).
 PACKAGE_HEALTH_DUTIES = HEALTH_DUTIES.replace(
     "2. The README's run command works as written: run it exactly as the README gives it.\n",
-    "2. The README's run command names what the run's own smoke ran: compare its mode and "
-    "each `--knob` name with `mode` and `sample_knobs` in `smoke.json` in the run directory. A "
-    "mode the smoke did not run, or a knob the mode does not declare, is BLOCKING, with "
-    "the command and the smoke's values side by side. Do not run the command: your shell "
-    "has no model, and the command is QA's first live run.\n")
+    "2. The README's run command is not yours to run or re-check: the package check holds "
+    "it to the package's modes and their declared knobs, and QA runs it as its first live "
+    "case.\n")
 
 #: The QA director runs the built pipeline itself (C62, owner: "the key thing is that QA
 #: does run the pipeline so we know it works end to end"): one or two live runs, never

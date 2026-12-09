@@ -4744,6 +4744,13 @@ def gate_judges(ctx: Any) -> Any:
                 evidence.stop_unrepairable("unavailable", unavailable)
             runner += [f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({name}: {line})"
                        for line in judges.runner_unavailable_lines(text)]
+    # QA's live runs, from the platform's own receipt (C62, `qa_cases`): a full round
+    # whose runs did not happen says so on the pull request, never silently.
+    from refactory_dsh import qa_cases
+    live = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    if live and live.get("status") != "ran" and not ctx.facts.get("fix_round"):
+        runner.append(f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({qa_cases.RECEIPT}: "
+                      f"{live.get('status')}: {live.get('reason') or 'no reason given'})")
     stale = evidence.current_problems(ctx, ("code_reviewer", "qa_director", "overwatch"))
     missing = [name for name, _ in DESIGN_QA_REVIEWS
                if not (ctx.exists(name) and ctx.read_text(name).strip())]
@@ -4758,11 +4765,8 @@ def gate_judges(ctx: Any) -> Any:
     stop = judges.unavailable(ow) if ow is not None else ""
     if stop:
         evidence.stop_unrepairable("unavailable", stop)
-    blocking = [item for item in [
-        *(ow.blocking if ow is not None and ow.verdict == "redo" else []),
-        *_kept_findings(_unaccounted(ctx, ow))]
-        if not (item.get("what", "").startswith(judges.UNAVAILABLE)
-                and judges.runner_unavailable(item.get("what", "")))]
+    blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
+                *_kept_findings(_unaccounted(ctx, ow))]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),

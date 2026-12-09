@@ -279,6 +279,7 @@
     "refactory_dsh.data.examples.repro_test.mode",
     "refactory_dsh.data.examples.repro_test.ops",
     "refactory_dsh.platform_cases",
+    "refactory_dsh.qa_cases",
     "refactory_dsh.success_author",
     "refactory_dsh.success_check",
     "refactory_dsh.graph_op"

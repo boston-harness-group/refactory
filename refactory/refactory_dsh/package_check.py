@@ -1014,6 +1014,7 @@ WINDOWS = {
     "platform": "the platform's own cases' run (crash and noisy baseline)",
     "platform-holds": "the platform's own cases' run on the smoke's result",
     "authored": "the success author's cases' run",
+    "qa": "the QA director's live runs",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, the QA judge or "
                 "the overwatch)"),

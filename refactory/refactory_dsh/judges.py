@@ -50,27 +50,36 @@ UNAVAILABLE = "UNAVAILABLE:"
 #: or instead of the JSON can.
 UNAVAILABLE_LINE = re.compile(r"(?im)^\s*UNAVAILABLE:.*$")
 
-#: An ``UNAVAILABLE:`` that names refactory's own runner, not a dependency of the artifact
-#: (X29): an agent's shell has no model, so a mode run there refuses
-#: (`workspace.TOOL_SHELL_REFUSAL`), or failed with a ProfileError before it did. The run
-#: itself has the model and runs QA's cases (`qa_cases`), so such a line never stops the
-#: run (d1_g1_1209_1710 halted on one): it is said as "QA's live run did not happen".
+#: The text refactory's own runner writes when an agent's shell cannot run a mode (X29):
+#: its refusal (`workspace.TOOL_SHELL_REFUSAL` and the line for any other shell), or,
+#: before it, the profile error a shell without a profile got (`dsh_profile.requirement`:
+#: "ProfileError: the DSH profile 'graph' does not exist at ..."). Only these mark an
+#: ``UNAVAILABLE:`` as the runner's: the run itself has the model and runs QA's cases
+#: (`qa_cases`), so it never stops the run (d1_g1_1209_1710 halted on one) and is said as
+#: "QA's live run did not happen". Anything else, a 401 or a crash included, is not.
 RUNNER_UNAVAILABLE = re.compile(
-    r"ProfileError|DSH (?:graph )?profile|profile ['\"`]?graph\b|dsh plugin|"
-    r"refactory run\b|sandbox\.smoke|cannot run a mode|qa-live-runs", re.IGNORECASE)
+    r"ProfileError: the DSH profile|the DSH profile '[\w-]+' does not exist|"
+    r"This shell cannot run a mode: it has no model")
+
+#: A judge's ``UNAVAILABLE:`` must-fix item that is about a live run of the built mode
+#: (QA's, `qa_cases`, or one it tried): the mode failed there, which the builder can fix,
+#: so it goes back as a must-fix item rather than stopping the run.
+LIVE_RUN = re.compile(r"qa-live-runs|QA(?:'s)? (?:live )?(?:case|run)|live run|"
+                      r"refactory run\b|sandbox\.smoke", re.IGNORECASE)
 
 #: How a runner ``UNAVAILABLE:`` is recorded instead of stopping the run.
 LIVE_RUN_DID_NOT_HAPPEN = "QA's live run did not happen"
 
 
 def runner_unavailable(text: str) -> bool:
-    """Whether an ``UNAVAILABLE:`` text names refactory's own runner (`RUNNER_UNAVAILABLE`)."""
+    """Whether ``text`` holds the text refactory's own runner writes when a shell cannot
+    run a mode (`RUNNER_UNAVAILABLE`)."""
     return bool(RUNNER_UNAVAILABLE.search(text or ""))
 
 
 def stopping_unavailable(text: str) -> str:
-    """The first ``UNAVAILABLE:`` line of ``text`` that stops the run: one naming a
-    dependency outside refactory's own runner (`runner_unavailable`); "" when none."""
+    """The first ``UNAVAILABLE:`` line of ``text`` that stops the run: any but one holding
+    the runner's own text (`runner_unavailable`); "" when none."""
     for line in UNAVAILABLE_LINE.finditer(text or ""):
         if not runner_unavailable(line[0]):
             return line[0].strip()
@@ -290,11 +299,14 @@ def excerpt(ctx: Any, name: str, limit: int = 300) -> str:
 
 
 def unavailable(judgment: Judgment) -> str:
-    """The first must-fix item saying a dependency is unavailable, or ``""``; one naming
-    refactory's own runner (`runner_unavailable`) never stops the run."""
+    """The first must-fix item saying a dependency is unavailable, or ``""``. One holding
+    the runner's own text (`runner_unavailable`), or about a live run of the built mode
+    (`LIVE_RUN`: the mode failed there), is not a stop: it stays a must-fix item, and goes
+    back to the builder like any other."""
     for item in judgment.must_fix:
         what = item.get("what", "")
-        if what.startswith(UNAVAILABLE) and not runner_unavailable(what):
+        if what.startswith(UNAVAILABLE) and not runner_unavailable(what) \
+                and not LIVE_RUN.search(what):
             return item["what"]
     return ""
 

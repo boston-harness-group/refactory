@@ -744,11 +744,11 @@ def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: 
     imported its package perfectly still has no profile until somebody runs the
     command.
     """
-    from refactory_dsh.workspace import TOOL_SHELL_REFUSAL, in_tool_shell
+    from refactory_dsh.workspace import in_tool_shell, tool_shell_refusal
 
     if in_tool_shell():
         # An agent's shell (X29): never a profile path, or a command that makes one.
-        return TOOL_SHELL_REFUSAL
+        return tool_shell_refusal()
     entry = target(name)
     directory = profile_dir(name, home=home)
     prefix = f"DSH_HOME={shlex.quote(str(dsh_home(home)))} " if home is not None else ""
