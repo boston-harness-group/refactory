@@ -39,6 +39,26 @@ if TYPE_CHECKING:
 SEP = "__"
 
 
+def _item_view_op(ctx):
+    """Build a component's item view: chain item + only this component's wired fields.
+
+    Reads ``current_item.json`` (the chain task's item, written by the data
+    node), overlays the wired upstream facts, and writes the result to the
+    component's own path (declared in the node's ``writes``).  The component's
+    entry reads that path through ``read_renames``, so it never sees another
+    component's overlaid fields.
+    """
+    import json as _json
+    item = _json.loads(ctx.path("current_item.json").read_text())
+    for field in ctx.fact_renames:
+        val = ctx.facts.get(field)
+        if val is not None:
+            item[field] = val
+    out_name = ctx._declared[0]
+    ctx.write_text(out_name, _json.dumps(item))
+    return "done"
+
+
 class ChainError(GraphError):
     """A chain declaration or compilation is not valid."""
 
@@ -182,8 +202,11 @@ class Chain:
         _fuse_data_nodes(graph, self._components, component_graphs,
                          chain_task_ref=self._task)
         _wire_sequential(graph, self._components, component_graphs)
-        _apply_wires(graph, self._components, self._component_names,
-                     component_graphs)
+        item_field_wires = _apply_wires(
+            graph, self._components, self._component_names, component_graphs,
+        )
+        if item_field_wires:
+            _insert_item_view_ops(graph, item_field_wires, component_graphs)
         _add_intra_component_reads(graph)
         _apply_explicit_connections(graph, self._connections, self._components,
                                    self._component_names, component_graphs)
@@ -484,14 +507,45 @@ def _wire_sequential(
             graph.connect(source, target)
 
 
+def _component_item_fields(comp_name: str, graph: Graph) -> set[str]:
+    """The dataset input fields of a component's task, if any."""
+    for nid, node in graph.nodes.items():
+        if nid.startswith(comp_name + SEP) and node.kind == "data" and node.task_ref:
+            try:
+                from refactory_dsh.task import load_task
+                task = load_task(node.task_ref)
+                if hasattr(task, "_dataset") and hasattr(task._dataset, "inputs"):
+                    return set(task._dataset.inputs)
+            except Exception:
+                pass
+    if FUSED_DATA_ID in graph.nodes:
+        prov = graph.nodes[FUSED_DATA_ID].provenance or {}
+        comp_refs = prov.get("component_task_refs", {})
+        ref = comp_refs.get(comp_name)
+        if ref:
+            try:
+                from refactory_dsh.task import load_task
+                task = load_task(ref)
+                if hasattr(task, "_dataset") and hasattr(task._dataset, "inputs"):
+                    return set(task._dataset.inputs)
+            except Exception:
+                pass
+    return set()
+
+
 def _apply_wires(
     graph: Graph,
     components: list[Component],
     component_names: set[str],
     component_graphs: dict[str, Graph],
-) -> None:
+) -> dict[str, dict[str, tuple[str, str]]]:
     """Apply ``wire=`` overrides: each entry maps a local input name to a
-    ``component.port`` that supplies the value."""
+    ``component.port`` that supplies the value.
+
+    Returns item-field wires: ``{comp_name: {field: (src_comp, src_port)}}``
+    for wires that target a component's task dataset input rather than a node
+    read or input.  These need an overlay op inserted by the caller.
+    """
     comp_outputs: dict[str, set[str]] = {}
     for comp in components:
         cg = component_graphs[comp.name]
@@ -503,6 +557,8 @@ def _apply_wires(
                 outputs.add(p)
         comp_outputs[comp.name] = outputs
 
+    item_field_wires: dict[str, dict[str, tuple[str, str]]] = {}
+
     for comp in components:
         if not comp.wire:
             continue
@@ -513,13 +569,8 @@ def _apply_wires(
                 all_inputs.add(r)
             for inp in node.inputs:
                 all_inputs.add(inp)
+        item_fields = _component_item_fields(comp.name, graph)
         for local_input, source_ref in comp.wire.items():
-            if local_input not in all_inputs:
-                raise ChainError(
-                    f"wire on component {comp.name!r}: {local_input!r} is not "
-                    f"a declared input (reads or inputs) of any node in "
-                    f"{comp.mode_id!r}"
-                )
             if "." not in source_ref:
                 raise ChainError(
                     f"wire on component {comp.name!r}: {source_ref!r} must be "
@@ -536,8 +587,21 @@ def _apply_wires(
                     f"wire on component {comp.name!r}: port {src_port!r} is not "
                     f"a declared output of component {src_comp_name!r}"
                 )
-            _apply_single_wire(graph, comp.name, local_input, src_comp_name,
-                               src_port, component_graphs)
+            if local_input in all_inputs:
+                _apply_single_wire(graph, comp.name, local_input, src_comp_name,
+                                   src_port, component_graphs)
+            elif local_input in item_fields:
+                item_field_wires.setdefault(comp.name, {})[local_input] = (
+                    src_comp_name, src_port,
+                )
+            else:
+                raise ChainError(
+                    f"wire on component {comp.name!r}: {local_input!r} is not "
+                    f"a declared input (reads or inputs) of any node in "
+                    f"{comp.mode_id!r}, nor an item field of its task"
+                )
+
+    return item_field_wires
 
 
 def _apply_single_wire(
@@ -915,8 +979,12 @@ def _fuse_data_nodes(
         )
 
     prov = None
+    produces: tuple[str, ...] = (SCORES_FACT,)
     if chain_task_ref is not None and len(set(comp_refs.values())) > 1:
         prov = {"component_task_refs": comp_refs}
+        produces = produces + tuple(
+            f"{name}{SEP}item_scores" for name in comp_refs
+        )
 
     fused = Node(
         id=FUSED_DATA_ID,
@@ -925,7 +993,7 @@ def _fuse_data_nodes(
         subgraph_entry=entries[0],
         subgraph_exit=exits_[-1],
         writes=(CURRENT_ITEM,),
-        produces=(SCORES_FACT,),
+        produces=produces,
         parallelism=first_dnode.parallelism,
         parallelism_knob=first_dnode.parallelism_knob,
         knobs=first_dnode.knobs,
@@ -949,3 +1017,88 @@ def _fuse_data_nodes(
             continue
         graph.edges = [e for e in graph.edges if e.source != nid and e.target != nid]
         del graph.nodes[nid]
+
+
+def _insert_item_view_ops(
+    graph: Graph,
+    item_field_wires: dict[str, dict[str, tuple[str, str]]],
+    component_graphs: dict[str, Graph],
+) -> None:
+    """Insert overlay ops for item-field wires.
+
+    For each component with item-field wires, an op node is added before the
+    component's subgraph entry.  It reads the shared ``current_item.json``
+    (written once per item by the data node), overlays the wired upstream facts,
+    and writes the result to ``<component>/current_item.json`` — the component's
+    own view.  The component's entry node is then remapped to read that path
+    through ``read_renames``, so it never sees another component's overlaid
+    fields and nothing else writes to the shared ``current_item.json``.
+    """
+    from .executor import CURRENT_ITEM
+
+    fused = graph.nodes.get(FUSED_DATA_ID)
+    if fused is None:
+        return
+
+    for comp_name, field_map in item_field_wires.items():
+        overlay_id = _prefixed_id(comp_name, "_item_view")
+        comp_item = _prefix_file(comp_name, CURRENT_ITEM)
+        inputs_list: list[str] = []
+        fact_renames: dict[str, str] = {}
+        for field, (src_comp, src_port) in field_map.items():
+            source_cg = component_graphs[src_comp]
+            is_fact = src_port in {
+                p for n in source_cg.nodes.values() for p in n.produces
+            }
+            if is_fact:
+                ns_source = _prefixed_id(src_comp, src_port)
+            else:
+                ns_source = _prefix_file(src_comp, src_port)
+            inputs_list.append(ns_source)
+            fact_renames[field] = ns_source
+
+        overlay_node = Node(
+            id=overlay_id,
+            kind="op",
+            call="refactory_dsh.nn.chain:_item_view_op",
+            reads=(CURRENT_ITEM,),
+            writes=(comp_item,),
+            inputs=tuple(inputs_list),
+            renames={"fact_reads": fact_renames},
+        )
+        graph.add(overlay_node)
+
+        cg = component_graphs[comp_name]
+        data_ids = [nid for nid, n in cg.nodes.items() if n.kind == "data"]
+        if data_ids:
+            comp_entry = _prefixed_id(comp_name, cg.nodes[data_ids[0]].subgraph_entry)
+        else:
+            comp_entry = _prefixed_id(comp_name, cg.start)
+
+        entry_node = graph.nodes[comp_entry]
+        if CURRENT_ITEM in entry_node.reads:
+            new_reads = tuple(
+                comp_item if r == CURRENT_ITEM else r for r in entry_node.reads
+            )
+            new_rr = tuple(
+                comp_item if r == CURRENT_ITEM else r for r in entry_node.required_reads
+            )
+            renames = dict(entry_node.renames or {})
+            read_renames = dict(renames.get("reads") or {})
+            read_renames[CURRENT_ITEM] = comp_item
+            renames["reads"] = read_renames
+            graph.nodes[comp_entry] = replace(
+                entry_node, reads=new_reads, required_reads=new_rr, renames=renames,
+            )
+
+        for edge in list(graph.edges):
+            if edge.target == comp_entry:
+                graph.edges.remove(edge)
+                graph.connect(edge.source, overlay_id, edge.condition)
+        graph.connect(overlay_id, comp_entry)
+
+        if fused.subgraph_entry == comp_entry:
+            graph.nodes[FUSED_DATA_ID] = replace(
+                fused, subgraph_entry=overlay_id,
+            )
+            fused = graph.nodes[FUSED_DATA_ID]
