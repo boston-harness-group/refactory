@@ -213,7 +213,14 @@ project = Path.cwd()
 _, ModeClass = resolve(project, 'sales_v1/sales_chain')
 mode = ModeClass()
 
-# Stub model: return deterministic answers
+# Stub model: return valid JSON answers for each agent node
+STUB_RESPONSES = {
+    'decide': '[]',
+    'choose': json.dumps({'breakdowns': ['region_month_promo']}),
+    'propose': json.dumps([{'region': 'North East', 'month': 6}]),
+    'select': json.dumps({'region': 'North East', 'month': 6, 'effect_pct': 0.15, 'decoy_reported': False}),
+    'write_report': '# Report\n\nRegion: North East\nMonth: 6\nEffect: 15.0%\n',
+}
 class StubModel:
     calls = []
     def for_node(self, nid, role=''):
@@ -225,7 +232,11 @@ class StubModel:
     def route(self): return {'worker_backend': 'dsh'}
     def complete(self, prompt, *, system='', workdir=None, cwd=None, env=None, confine=False):
         self.calls.append(getattr(self, '_node', ''))
-        return f'stub response for {getattr(self, \"_node\", \"unknown\")}'
+        nid = getattr(self, '_node', '')
+        for key, val in STUB_RESPONSES.items():
+            if key in nid:
+                return val
+        return '[]'
 
 result = mode.run(workdir, model=StubModel(), verdicts={'check_summary': 'proceed'})
 print(json.dumps({'exit_ok': result.exit_ok, 'score': getattr(result, 'score', None)}, default=str))
@@ -264,11 +275,23 @@ lowering.write_declarations(state, workdir)
 graph_dir = workdir / '.graphs'
 graph_path, _ = lowering.write_mode_graph(state, graph_dir, name='chain-spine')
 
-# Stub responses
+# Stub responses: valid JSON for each agent node
+_STUB = {
+    'decide': '[]',
+    'choose': json.dumps({'breakdowns': ['region_month_promo']}),
+    'propose': json.dumps([{'region': 'North East', 'month': 6}]),
+    'select': json.dumps({'region': 'North East', 'month': 6, 'effect_pct': 0.15, 'decoy_reported': False}),
+    'write_report': '# Report\n\nRegion: North East\nMonth: 6\nEffect: 15.0%\n',
+}
 responses = {}
 for nid, n in graph.nodes.items():
     if n.kind == 'agent':
-        responses[nid] = f'stub response for {nid}'
+        resp = '[]'
+        for key, val in _STUB.items():
+            if key in nid:
+                resp = val
+                break
+        responses[nid] = resp
 resp_path = workdir / 'responses.json'
 resp_path.write_text(json.dumps(responses))
 

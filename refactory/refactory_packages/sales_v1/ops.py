@@ -435,6 +435,8 @@ def summarize_prepare(ctx: Any) -> dict[str, Any]:
         ("clean_stores_json", "clean_stores.json"),
         ("promotions_json", "promotions.json"),
     ):
+        if ctx.path(fname).exists():
+            continue
         raw = item.get(key, "[]")
         data = json.loads(raw) if isinstance(raw, str) else raw
         ctx.write_json(fname, data)

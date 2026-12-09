@@ -6,6 +6,8 @@ placement.  Zero post-compile code.
 """
 from __future__ import annotations
 
+from dataclasses import replace as _replace
+
 from refactory_dsh import nn
 from refactory_dsh.nn.chain import Chain, Component
 from refactory_dsh.nn.declarations import Port
@@ -96,8 +98,8 @@ class SalesChain(nn.Mode):
             "summarize", "sales_v1/summarize",
             knobs={"breakdown_instruction": "breakdown_instruction"},
             wire={
-                "clean_orders_json": "clean.clean_orders_json",
-                "clean_stores_json": "clean.clean_stores_json",
+                "clean_orders_json": "clean.clean_orders_file",
+                "clean_stores_json": "clean.clean_stores_file",
             },
         ))
         chain.add(Component(
@@ -123,7 +125,31 @@ class SalesChain(nn.Mode):
 
         chain.connect("check_summary", "summarize.choose", "reloop")
 
-        return chain.compile()
+        graph = chain.compile()
+
+        # Summarize's ops read files via _load_json_fact (dynamic ctx.read_json
+        # calls).  In the chain, namespace prefixes make the bare filenames
+        # unresolvable.  Add read renames so every op resolves:
+        #   clean_orders/stores → clean's namespace (upstream handoff)
+        #   promotions          → summarize's own namespace (local write)
+        file_reads = {
+            "clean_orders.json": "clean/clean_orders.json",
+            "clean_stores.json": "clean/clean_stores.json",
+            "promotions.json": "summarize/promotions.json",
+        }
+        for nid in list(graph.nodes):
+            if not nid.startswith("summarize__"):
+                continue
+            node = graph.nodes[nid]
+            if node.kind not in ("op", "gate"):
+                continue
+            renames = dict(node.renames or {})
+            reads = dict(renames.get("reads", {}))
+            reads.update(file_reads)
+            renames["reads"] = reads
+            graph.nodes[nid] = _replace(node, renames=renames)
+
+        return graph
 
     def score(self, run: nn.RunResult) -> float:
         scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
