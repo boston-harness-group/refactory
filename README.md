@@ -48,6 +48,34 @@ uv run refactory doctor      # should report "local configuration ready"
 
 That stored choice is the model every run uses. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both), and `uv run refactory runtime` shows which model a run here would use (look for the summary line on stderr: `model: <provider>/<model> (<source>) · ready: yes/no`). For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
+**Any other provider** that speaks the OpenAI or Anthropic API works through a `refactory.workers.json` file at the project root. Create the file with a provider profile, export the key, and select the model:
+
+```json
+{
+  "provider": "myprovider",
+  "model": "my-model",
+  "provider_config": {
+    "myprovider": {
+      "displayName": "My Provider",
+      "api": "openai-completions",
+      "apiKeyEnv": "MYPROVIDER_KEY",
+      "baseURL": "https://api.example.com",
+      "models": [{"id": "my-model", "contextWindow": 65536}]
+    }
+  }
+}
+```
+
+`api` is `openai-completions`, `openai-responses` or `anthropic-messages`. Export the key and check:
+
+```bash
+export MYPROVIDER_KEY=your-key
+uv run refactory model set --provider myprovider --model my-model
+uv run refactory doctor
+```
+
+`doctor` reports the model as **WARN** with "credential store checked, authentication not tested" — the credential configuration is found but authentication is not verified until the first run. See [Models](refactory/docs/models.md) and [Worker routing](refactory/docs/worker-routing.md) for the full field reference.
+
 ## Quickstart
 
 **1. Build something that passes a check** (about 30 minutes). Design researches the problem, plans the approach, builds it on its own branch in a git worktree, and reviews its own work:
@@ -175,10 +203,12 @@ What the loop can change, how it proposes, and how it selects: [Outer-loop refer
 
 Measured with DeepSeek v4-pro as both the task model and the optimizer, on this release and its release candidates. Each line is one command you can rerun.
 
-| Task | Command | Start → result |
-|---|---|---|
-| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | sum of radii 0.96 → **2.6175**, 99.3% of best known (leaderboard score 0.36 → 0.99); a second run reached 2.6224 within its first 5 candidates; the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii |
-| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points; the audited run showed no overfit flag); the model wrote a decision procedure for the look-alike intents |
+| Task | Model | Command | Start → result |
+|---|---|---|---|
+| Circle packing, 26 circles, maximise the sum of radii (best known 2.6360) | DeepSeek v4-pro | `refactory optimize discovery_math/circle_packing --optimizer autoresearch --epochs 4 --batch-size 4 --max-evaluations 17` | sum of radii 0.96 → **2.6175**, 99.3% of best known (leaderboard score 0.36 → 0.99); a second run reached 2.6224 within its first 5 candidates; the model rewrote the starting program into a scipy optimiser over the centres with a linear program for the radii |
+| Banking77 intent routing, 12 look-alike intents, 480 messages split 168/156/156 by intent | DeepSeek v4-pro | `refactory optimize banking77/route --optimizer autoresearch --epochs 2 --batch-size 3 --max-evaluations 7` | held-out test 75–78% → **84.0–84.6%** in each of 4 runs (+6.4 to +9.0 points; the audited run showed no overfit flag); the model wrote a decision procedure for the look-alike intents |
+
+Scores depend on the model. A model with a smaller output limit scores lower where proposals rewrite a whole program (the circle-packing row): on a fast, low-output model the same command reached about 0.96 of the leaderboard score instead of 0.99.
 
 The circle-packing task builds its sandboxed Python (numpy, scipy) on first use.
 
