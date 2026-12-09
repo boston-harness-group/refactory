@@ -100,15 +100,10 @@ def _with_reproducer(ctx, reproducer: Path, *, declared: bool = True) -> None:
 
 
 def _shielded(monkeypatch, kind: str = "bwrap") -> None:
-    """The platform's shield for a mode's code (`run_confine.code_runner`, which #960
-    adds) puts ``kind`` in front of the probe's ops. On a build without it, injected: the
-    claim check asks the platform, never the run, whether the code was shielded."""
-    from refactory_dsh import run_confine
-
-    monkeypatch.setattr(run_confine, "code_runner", lambda workdir, **kw: (
-        ("/bin/bash", "run_shield.sh", "refactory-shield", kind, "launcher"), {}),
-        raising=False)
-    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    """The claim check is told the probe's ops ran behind ``kind`` (`claim_check.ops_shield`,
+    whose own answer comes from the platform: #960's `run_confine.code_runner`). Only the
+    claim check's view is set: the run itself, and its shield, are left as they are."""
+    monkeypatch.setattr(claim_check, "ops_shield", lambda workdir: (kind, ""))
 
 
 @pytest.fixture(autouse=True)

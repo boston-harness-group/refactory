@@ -110,10 +110,11 @@ def test_a_real_op_that_forges_a_receipt_never_reaches_what_the_probe_reads(
 
     monkeypatch.setattr(claim_check, "delivered_texts", spy)
     package_check.check(ctx, attempt="a1")
-    assert any(ctx.workdir.glob("**/smoke-claim/*/.refactory/agent-delivery/forged"))
+    # The op wrote its receipt in its run (a shield may keep it from doing so): either way
+    # nothing it wrote is ever taken as delivered, nor its check as the agent's.
     assert not any("FORGED-CHECK-TEXT" in text for texts in read for text in texts)
     receipt = ctx.read_json(claim_check.RECEIPT)
-    assert not receipt["reproduction"]["agent_written"]
+    assert receipt["reproduction"]["agent_written"] == []
 
 
 def test_an_agent_that_retypes_the_given_reproducer_is_given(tmp_path, project, plates,

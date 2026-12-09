@@ -11,7 +11,6 @@ process; on a build without #960 the shielded branch is reached only by injectin
 """
 from __future__ import annotations
 
-import glob
 import json
 import os
 import sys
@@ -29,10 +28,6 @@ from test_package_check import plates, project  # noqa: F401  (fixtures)
 NOTE = "couldn't confirm the mode's code was shielded"
 
 
-def _mirrors() -> set[str]:
-    return set(glob.glob("/tmp/refactory-claim-*"))
-
-
 @pytest.mark.parametrize("kind", ["bwrap", "landlock", "landlock-restrict"])
 def test_a_shielded_run_lets_an_agent_written_check_call_the_model(tmp_path, project, plates,
                                                                   monkeypatch, kind):
@@ -44,22 +39,34 @@ def test_a_shielded_run_lets_an_agent_written_check_call_the_model(tmp_path, pro
     assert receipt["reproduction"]["agent_written"] == ["checks/check_claim.py"]
 
 
+#: Every reason the platform gives for not confirming the shield (`ops_shield`). Where the
+#: run's setup itself opts out (a machine with no bwrap), that reason comes first.
+PLATFORM_REASONS = ("does not shield a mode's own code", "REFACTORY_WORKSPACE_SANDBOX=unconfined",
+                    "no shield for a mode's code on", "which leaves the host's /tmp reachable",
+                    "could not be confirmed", "names no shield for its code")
+
+
+def _runner(kind):
+    return lambda workdir, **kw: (("/bin/bash", "/x/run_shield.sh", "refactory-shield", kind,
+                                   "launcher"), {})
+
+
 def _no_code_shield(monkeypatch):
     monkeypatch.delattr(run_confine, "code_runner", raising=False)
 
 
 def _opted_out(monkeypatch):
-    _shielded(monkeypatch)
+    monkeypatch.setattr(run_confine, "code_runner", _runner("bwrap"), raising=False)
     monkeypatch.setenv("REFACTORY_WORKSPACE_SANDBOX", "unconfined")
 
 
 def _macos(monkeypatch):
-    _shielded(monkeypatch)
+    monkeypatch.setattr(run_confine, "code_runner", _runner("bwrap"), raising=False)
     monkeypatch.setattr(sys, "platform", "darwin")
 
 
 def _seatbelt(monkeypatch):
-    _shielded(monkeypatch, "seatbelt")
+    monkeypatch.setattr(run_confine, "code_runner", _runner("seatbelt"), raising=False)
 
 
 def _refused(monkeypatch):
@@ -72,25 +79,49 @@ def _not_confined(monkeypatch):
     monkeypatch.setattr(run_confine, "code_runner", lambda workdir, **kw: None, raising=False)
 
 
-@pytest.mark.parametrize("unshield, why", [
+UNSHIELDED = [
     (_no_code_shield, "does not shield a mode's own code"),
     (_opted_out, "REFACTORY_WORKSPACE_SANDBOX=unconfined is set"),
     (_macos, "no shield for a mode's code on darwin"),
     (_seatbelt, "behind seatbelt"),
     (_refused, "could not be confirmed: no runner here"),
     (_not_confined, "names no shield for its code"),
-])
+]
+
+
+@pytest.mark.parametrize("unshield, why", UNSHIELDED)
+def test_the_platform_says_why_it_cannot_confirm_the_shield(tmp_path, monkeypatch, unshield,
+                                                            why):
+    """`ops_shield` alone, the platform's state set here: each reason, word for word."""
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    unshield(monkeypatch)
+    kind, said = claim_check.ops_shield(tmp_path)
+    assert kind == "" and why in said
+
+
+@pytest.mark.parametrize("kind", ["bwrap", "landlock", "landlock-restrict"])
+def test_the_platform_confirms_a_shield_that_hides_the_hosts_tmp(tmp_path, monkeypatch, kind):
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(run_confine, "code_runner", _runner(kind), raising=False)
+    assert claim_check.ops_shield(tmp_path) == (kind, "")
+
+
+@pytest.mark.parametrize("unshield, why", UNSHIELDED)
 def test_without_a_confirmed_shield_the_probe_keeps_mains_rule(tmp_path, project, plates,
                                                               monkeypatch, unshield, why):
     """The honest c1 shape, unshielded: its agent's delivery cannot be told from a forged
-    one, so its model calls before the check are refused, as on main, and it says why."""
+    one, so its model calls before the check are refused, as on main, and it says why (any
+    of the platform's reasons: a run set up opted out says that one first)."""
     unshield(monkeypatch)
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
     _probe(monkeypatch, _agent_writes_its_check, calls=5)
     with pytest.raises(claim_check.Finding, match="made 5 model call") as raised:
         _satisfied(ctx)
     receipt = raised.value.receipt
-    assert NOTE in receipt["reason"] and why in receipt["reason"], receipt["reason"]
+    assert NOTE in receipt["reason"], receipt["reason"]
+    assert any(reason in receipt["reason"] for reason in PLATFORM_REASONS), receipt["reason"]
     assert receipt["reproduction"]["agent_written"] == [] and receipt["code_shield"] is None
 
 
@@ -108,11 +139,9 @@ def test_the_mirror_is_gone_when_the_probe_raises(tmp_path, project, plates, mon
         raise TimeoutError("smoke cancelled")
 
     monkeypatch.setattr(sandbox, "smoke", smoke)
-    before = _mirrors()
     with pytest.raises(TimeoutError):
         _satisfied(ctx)
     assert seen["mirror"].parent == Path("/tmp") and not seen["mirror"].exists()
-    assert _mirrors() - before == set()
 
 
 def test_the_mirror_is_in_the_hosts_tmp_whatever_tmpdir_says(tmp_path, project, plates,
@@ -175,24 +204,33 @@ def test_a_real_op_that_forges_into_the_mirror_is_not_the_agents(tmp_path, proje
     not shielded, so whatever the op finds and writes, nothing counts as the agent's."""
     from refactory_dsh import create_ops, package_check
 
+    # A check of its own text: tests running beside it in this /tmp hold no copy of it.
+    own_check = CHECK + f"# {tmp_path.name}\n"
     ops = CLAIM.replace("BEFORE_CHECK", FORGE).replace(
-        "def summarise(ctx):", f"MODES = {modes!r}\nCHECK_TEXT = {CHECK!r}\n\ndef summarise(ctx):")
+        "def summarise(ctx):", f"MODES = {modes!r}\nCHECK_TEXT = {own_check!r}\n\ndef summarise(ctx):")
     ctx = _claim_run_real(tmp_path, monkeypatch, ops, plates)
     real = sandbox.smoke
     monkeypatch.setattr(create_ops, "_agent_nodes", lambda *a, **k: ["emit"])
 
+    mirrors: list[str] = []
+
     def smoke(*a, **kw):
+        mirror = (kw.get("env") or {}).get("REFACTORY_DELIVERY_MIRROR")
         ran = real(*a, **{**kw, "model": False})
-        if (kw.get("env") or {}).get("REFACTORY_DELIVERY_MIRROR"):
+        if mirror:
+            mirrors.append(mirror)
             ran.payload["model_calls"] = 3       # as if the mode's agents had been called
         return ran
 
     monkeypatch.setattr(sandbox, "smoke", smoke)
-    before = _mirrors()
     package_check.check(ctx, attempt="a1")
     receipt = ctx.read_json(claim_check.RECEIPT)
+    # Either the shield hid the mirror from the op (#960's own /tmp and process view), or
+    # the op found it, wrote its delivery there, and the delivery still did not count.
     found = [json.loads(p.read_text()) for p in Path(receipt["workdir"]).rglob("found.json")]
-    assert found and found[0], "the attack found no mirror to forge into"
-    assert receipt["status"] == "finding" and not receipt["reproduction"]["agent_written"]
-    assert NOTE in receipt["reason"]
-    assert _mirrors() - before == set()
+    hidden = not any(found)
+    assert hidden or NOTE in receipt["reason"], receipt["reason"]
+    # Whichever: the forgery is never the agent's, and the model calls stay refused.
+    assert receipt["status"] == "finding" and receipt["reproduction"]["agent_written"] == []
+    assert "made 3 model call" in receipt["reason"], receipt["reason"]
+    assert mirrors and not any(Path(mirror).exists() for mirror in mirrors)
