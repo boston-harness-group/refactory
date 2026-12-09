@@ -1138,52 +1138,72 @@ class Executor:
         if _pkg is not None and hasattr(_pkg, "__path__"):
             args_dict["_package_paths"] = {"refactory_packages": list(_pkg.__path__)}
 
-        _ensure_forkserver_preload(self.graph)
-        parent_conn, child_conn = _forkserver_ctx.Pipe()
-        try:
-            from .op_child import _op_child_target
+        # A confined run's package code runs behind the shield its agents' commands get,
+        # or not at all (`run_confine.code_runner`): its credentials covered, its writes in
+        # the run. Anything else is a forkserver child, as before.
+        from refactory_dsh import run_confine
 
-            child = _forkserver_ctx.Process(
-                target=_op_child_target, args=(child_conn, args_dict))
-            # When the parent was launched from stdin (``python -`` or a
-            # heredoc), ``__main__.__file__`` is ``<stdin>`` — not a real
-            # path.  ``Process.start()`` calls ``get_preparation_data()``
-            # which feeds that path to the child's ``_fixup_main_from_path``,
-            # which then fails with FileNotFoundError.  Our forkserver child
-            # runs ``_op_child_target`` directly and never needs ``__main__``,
-            # so we temporarily clear ``__file__`` for the start() call.
-            # The lock serialises concurrent fork-branch threads that modify
-            # the process-wide ``__main__.__file__`` global.
-            import __main__ as _main_mod
-            with _main_file_lock:
-                _saved_main_file = getattr(_main_mod, "__file__", None)
-                _saved_main_spec = getattr(_main_mod, "__spec__", None)
-                # Clear both whenever __main__ has them. A __file__ that is not
-                # a real file makes _fixup_main_from_path raise; one that IS a
-                # real file makes the child re-import the caller's main module,
-                # re-running its module-level code once per op visit (a
-                # module-level execute() then nests runs on one run directory).
-                # __spec__ matters too: get_preparation_data prefers
-                # __spec__.name over __file__, so a `python -m` caller re-imports
-                # its main module unless this is cleared as well.
-                _need_clear = _saved_main_file is not None
-                _need_clear_spec = _saved_main_spec is not None
-                if _need_clear:
-                    _main_mod.__file__ = None  # type: ignore[attr-defined]
-                if _need_clear_spec:
-                    _main_mod.__spec__ = None  # type: ignore[attr-defined]
-                try:
-                    child.start()
-                finally:
+        shielded = None
+        if run_confine.is_package_code(callable_target):
+            # Besides the run it may write a declared memory's folder and the budget's ledger.
+            outside = getattr(self.ctx.memory, "outside_run", None)
+            writes = [*(outside() if callable(outside) else ())]
+            if self.ctx.budget is not None:
+                writes.append(Path(self.ctx.budget.path).parent)
+            shielded = run_confine.code_runner(self.ctx.workdir, writes=tuple(writes),
+                                               reads=run_confine.named_paths(self.ctx.knobs))
+        if shielded is not None:
+            from .op_child import start_shielded
+
+            args_dict["env_snapshot"].update(shielded[1])
+            child, parent_conn = start_shielded(shielded[0], args_dict)
+        else:
+            _ensure_forkserver_preload(self.graph)
+            parent_conn, child_conn = _forkserver_ctx.Pipe()
+            try:
+                from .op_child import _op_child_target
+
+                child = _forkserver_ctx.Process(
+                    target=_op_child_target, args=(child_conn, args_dict))
+                # When the parent was launched from stdin (``python -`` or a
+                # heredoc), ``__main__.__file__`` is ``<stdin>`` — not a real
+                # path.  ``Process.start()`` calls ``get_preparation_data()``
+                # which feeds that path to the child's ``_fixup_main_from_path``,
+                # which then fails with FileNotFoundError.  Our forkserver child
+                # runs ``_op_child_target`` directly and never needs ``__main__``,
+                # so we temporarily clear ``__file__`` for the start() call.
+                # The lock serialises concurrent fork-branch threads that modify
+                # the process-wide ``__main__.__file__`` global.
+                import __main__ as _main_mod
+                with _main_file_lock:
+                    _saved_main_file = getattr(_main_mod, "__file__", None)
+                    _saved_main_spec = getattr(_main_mod, "__spec__", None)
+                    # Clear both whenever __main__ has them. A __file__ that is not
+                    # a real file makes _fixup_main_from_path raise; one that IS a
+                    # real file makes the child re-import the caller's main module,
+                    # re-running its module-level code once per op visit (a
+                    # module-level execute() then nests runs on one run directory).
+                    # __spec__ matters too: get_preparation_data prefers
+                    # __spec__.name over __file__, so a `python -m` caller re-imports
+                    # its main module unless this is cleared as well.
+                    _need_clear = _saved_main_file is not None
+                    _need_clear_spec = _saved_main_spec is not None
                     if _need_clear:
-                        _main_mod.__file__ = _saved_main_file  # type: ignore[attr-defined]
+                        _main_mod.__file__ = None  # type: ignore[attr-defined]
                     if _need_clear_spec:
-                        _main_mod.__spec__ = _saved_main_spec  # type: ignore[attr-defined]
-        except BaseException:
-            parent_conn.close()
+                        _main_mod.__spec__ = None  # type: ignore[attr-defined]
+                    try:
+                        child.start()
+                    finally:
+                        if _need_clear:
+                            _main_mod.__file__ = _saved_main_file  # type: ignore[attr-defined]
+                        if _need_clear_spec:
+                            _main_mod.__spec__ = _saved_main_spec  # type: ignore[attr-defined]
+            except BaseException:
+                parent_conn.close()
+                child_conn.close()
+                raise
             child_conn.close()
-            raise
-        child_conn.close()
 
         received = False
         try:
@@ -1194,8 +1214,11 @@ class Executor:
         except (EOFError, ConnectionResetError):
             # Its side effects may already have happened. Never replay an
             # unknown outcome as an unrecorded retry.
+            _finish_op_child(child)
+            said = getattr(child, "stderr_tail", "")
             raise OpOutcomeUnknown(
                 f"op {node.id!r} child exited before reporting its outcome"
+                + (f": {said}" if said else "")
             ) from None
         finally:
             parent_conn.close()

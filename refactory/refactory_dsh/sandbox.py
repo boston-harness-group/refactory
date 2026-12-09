@@ -221,6 +221,9 @@ _ALLOWED_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
     "REFACTORY_WORKDIR", "REFACTORY_KNOBS", "DSH_WORKFLOW_NODE", "SYSTEMROOT",
     "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS", "REFACTORY_HOME",
+    # The person's choice to run built packages unconfined (`workspace.UNCONFINED_OPT_IN`),
+    # and what the shield hands down to a process it holds (`run_confine`).
+    "REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED", "REFACTORY_COVERED_PATHS",
     # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
     # HOME is its folder, so it is told the parent's cache rather than looking under it.
     "REFACTORY_PACKAGE_ENVS",
@@ -697,10 +700,12 @@ def run_sandboxed(
     inactivity: bool = False,
     backstop_s: float | None = None,
     nested_watch: bool = False,
+    runner: tuple[str, ...] = (),
 ) -> SandboxResult:
     """Run a snippet in a subprocess with resource limits (not for model-written code).
 
-    Resource limits only — no filesystem confinement. For model-written code
+    Resource limits only — no filesystem confinement, unless ``runner`` puts one in
+    front of it (`smoke` passes `run_confine.code_shield`'s). For model-written code
     use :func:`snippet.execute <refactory_dsh.snippet.execute>` or
     :func:`snippet.check_claim <refactory_dsh.snippet.check_claim>` instead (C12).
 
@@ -737,7 +742,7 @@ def run_sandboxed(
         kwargs["preexec_fn"] = _limits(memory_mb, cpu_s, file_mb, address_space=address_space)
     if inactivity:
         return _run_watched(
-            [sys.executable, "-c", code], workdir=workdir, env=child_env, timeout_s=timeout_s,
+            [*runner, sys.executable, "-c", code], workdir=workdir, env=child_env, timeout_s=timeout_s,
             backstop_s=backstop_s if backstop_s is not None else min(4 * timeout_s, COMMAND_BACKSTOP_S),
             nested_watch=nested_watch, cpu_s=cpu_s,
             **kwargs,
@@ -748,13 +753,13 @@ def run_sandboxed(
             from refactory_dsh.owned_process import run_owned
 
             result = run_owned(
-                [sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                [*runner, sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, cwd=str(workdir), env=child_env, timeout=timeout_s,
                 label="budgeted validation", **kwargs,
             )
         else:
             result = subprocess.run(
-                [sys.executable, "-c", code], capture_output=True, text=True,
+                [*runner, sys.executable, "-c", code], capture_output=True, text=True,
                 cwd=str(workdir), env=child_env, timeout=timeout_s, **kwargs,
             )
     except subprocess.TimeoutExpired as exc:
@@ -1555,9 +1560,26 @@ def smoke(
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
+    # The package's code runs behind the shield, or the smoke is refused
+    # (`run_confine.ConfinementRefused`). Without a model the whole smoke does: importing
+    # the package, building its mode, its steps and its score. With one, the process that
+    # reaches the model stays outside (DSH reads the credential store), and each of the
+    # package's steps is shielded on its own (`run_confine.code_runner`).
+    found = run_confine.find(Path(workdir))
+    if found is not None:
+        run_confine.require_shield(found)
+    ledger = context.get("budget_ledger")
+    shielded = run_confine.code_runner(Path(workdir), reads=(project, *run_confine.named_paths(knobs)),
+                                       writes=(Path(ledger).parent,) if ledger else ())
+    shield_env = {run_confine.COVERED_ENV: os.pathsep.join(
+        str(path) for path in run_confine._named_by_environment() if ":" not in str(path))}
+    if shielded is not None and not model:
+        kwargs["runner"] = shielded[0]
+        shield_env.update(shielded[1])
     from refactory_dsh import toolchain
 
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
+    forwarded.update(shield_env)
     forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
     if model:
@@ -1597,6 +1619,51 @@ def smoke(
         code, workdir=Path(workdir), env=dict(os.environ), forwarded=forwarded,
         inactivity=True, nested_watch=model, **kwargs,
     )
+
+
+def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
+                       reads: tuple[Any, ...] = ()) -> Any:
+    """``kwargs`` for a `run_sandboxed` that inspects the package ``name`` by importing it
+    (its structure, its manifest), and a folder to remove afterwards: when the package is
+    one a model wrote (`shielded_package.wanted`), the whole inspection runs behind the
+    shield (`run_confine.code_shield`), where it may import the package for real. Refused
+    (`run_confine.ConfinementRefused`) where nothing can shield it."""
+    import tempfile
+
+    from refactory_dsh import run_confine, shielded_package
+
+    if not shielded_package.wanted(registry.where(name, project)):
+        return kwargs, None
+    scratch = Path(tempfile.mkdtemp(prefix="refactory-inspect-")).resolve()
+    confinement = run_confine.Confinement(run=scratch, package=name, by=run_confine.SMOKE)
+    runner, why = run_confine.code_shield(
+        confinement, reads=(project, *(path for path in reads if path)))
+    if runner is None:
+        import shutil
+
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+    forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
+    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+        forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
+    else:
+        forwarded.update({key: str(confinement.tmp()) for key in ("TMPDIR", "TMP", "TEMP")})
+        confinement.tmp().mkdir(parents=True, exist_ok=True)
+    return {**kwargs, "runner": runner, "forwarded": forwarded}, scratch
+
+
+def _inspect(name: str, project: Path, code: str, kwargs: dict[str, Any],
+             reads: tuple[Any, ...] = ()) -> SandboxResult:
+    """`run_sandboxed` for a snippet that imports the package ``name`` to look at it,
+    behind the shield when a model wrote it (`_behind_the_shield`)."""
+    import shutil
+
+    kwargs, scratch = _behind_the_shield(name, project, kwargs, reads)
+    try:
+        return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def verify_sandboxed(
@@ -1834,7 +1901,7 @@ def verify_sandboxed(
         "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
         " 'knob_use': knob_use}))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs, (shared_project, env_site_packages))
 
 
 def describe_package(
@@ -1866,7 +1933,7 @@ def describe_package(
         "    }\n"
         "print(json.dumps(payload))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs)
 
 
 def promote(project: Path, name: str, *, note: str = "") -> dict[str, Any]:
@@ -1935,6 +2002,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": result.ok, "problem": result.problem(), **result.payload}))
             return 0 if result.ok else 1
     except SandboxError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
+    except RuntimeError as exc:
+        from refactory_dsh.run_confine import ConfinementRefused
+
+        if not isinstance(exc, ConfinementRefused):
+            raise
+        # Nothing here can shield the package's code: said, never a traceback.
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
     print(usage(), file=sys.stderr)

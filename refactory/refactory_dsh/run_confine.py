@@ -40,6 +40,7 @@ model call reads it, from the folder it is given or the nearest one above it.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import os
@@ -75,6 +76,18 @@ SOCKET_FILES = ("/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.
                 "/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket",
                 "/run/systemd/private", "/run/systemd/notify")
 
+#: Set to 1 in a process the shield already holds (a shielded op, a shielded smoke): the
+#: package code it starts is behind the same shield, so none is put in front of it again.
+#: Set only by the shield's callers here, for what they start.
+SHIELDED_ENV = "REFACTORY_SHIELDED"
+#: What `code_shield` tells `run_shield.sh`'s Landlock arms to keep readable from the
+#: shared /tmp, and writable besides the run (colon-separated).
+SHIELD_READS_ENV = "REFACTORY_SHIELD_READS"
+SHIELD_WRITES_ENV = "REFACTORY_SHIELD_WRITES"
+#: The credential paths the environment of the process that started a smoke names
+#: (`_named_by_environment`), handed down because the smoke's own environment is scrubbed.
+COVERED_ENV = "REFACTORY_COVERED_PATHS"
+
 #: ``by`` for a run create's smoke started: its package has no ``.origin.json`` yet, so a
 #: run start that finds none keeps this record rather than clearing it.
 SMOKE = "create-smoke"
@@ -96,7 +109,8 @@ RUN_MARKERS = ("run-config.json", "spine-status.json", "progress.json", "invocat
 
 
 class ConfinementRefused(RuntimeError):
-    """A built mode's agent cannot be confined here, and nobody opted out of confinement."""
+    """A built mode's code or agents cannot be walled off here, and nobody opted out
+    (``workspace.UNCONFINED_OPT_IN``): on Linux the run is refused, never run unconfined."""
 
 
 @dataclass(frozen=True)
@@ -373,6 +387,12 @@ def package_root(mode: Any) -> tuple[str, Path | None]:
     parts = str(getattr(cls, "__module__", "")).split(".")
     if len(parts) < 2 or parts[0] != "refactory_packages":
         return "", None
+    # A stand-in for a mode that is only ever imported behind the shield says where its
+    # package is (`shielded_package`): the import system here never saw it.
+    from refactory_dsh.shielded_package import ROOT_ATTRIBUTE
+
+    if getattr(cls, ROOT_ATTRIBUTE, None):
+        return parts[1], Path(getattr(cls, ROOT_ATTRIBUTE))
     # From the file the class was loaded from, never by importing: a package the registry
     # evicted must not be loaded again from here.
     try:
@@ -439,8 +459,11 @@ def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = (),
 
 
 def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
-             graph: Any = None) -> bool:
+             graph: Any = None, require: bool = False) -> bool:
     """At a run's start, on either runtime: record whether its agents are confined.
+
+    ``require`` (what both runtimes' run starts pass) refuses a confined run this machine
+    cannot shield, before any of it runs (`require_shield`).
 
     The record is written for a built package's mode and removed for any other, so a
     folder that once held a built mode's run does not confine the next. A record create's
@@ -460,6 +483,9 @@ def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
         found = _read(path) if path.is_file() else {}
         mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()),
              network=declares_network(root), granted_secrets=granted_secrets)
+        if require:
+            require_shield(Confinement(Path(workdir).resolve(), package, ORIGIN,
+                                       network=declares_network(root)))
         if (_origin(root) or {}).get("trust") == IMPORTED:
             from refactory_dsh import target_guard
             target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
@@ -468,6 +494,8 @@ def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
         return True
     if path.is_file() and _read(path).get("by") == SMOKE:
         _remember(Path(workdir).resolve())
+        if require:
+            require_shield(find(Path(workdir)) or Confinement(Path(workdir).resolve(), package, SMOKE))
         return True
     path.unlink(missing_ok=True)
     _forget(Path(workdir).resolve())
@@ -513,13 +541,42 @@ def _opted_out() -> bool:
 
 
 def refusal(confinement: Confinement, why: str) -> str:
+    """What a person is told when a built mode cannot be walled off here: what happened,
+    why, what to install, and how to run it anyway."""
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
 
     name = confinement.package or "this mode"
-    return (f"{name} was built by create, so its agents may work only in their run folder "
-            f"{confinement.run}, and nothing here can confine them ({why}); install bubblewrap "
-            "or run where Landlock is enabled, on the dsh worker backend, or set "
-            f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let them run with full access")
+    return (f"refactory did not run {name}: a model wrote its code, and nothing on this machine "
+            f"can keep that code and its agents away from your keys and inside the run folder "
+            f"{confinement.run} ({why}). Install bubblewrap (`apt install bubblewrap` or "
+            "`dnf install bubblewrap`) and run it again; or set "
+            f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to run it with your account's full access")
+
+
+def _linux() -> bool:
+    import sys
+
+    return sys.platform.startswith("linux")
+
+
+def require_shield(confinement: Confinement) -> None:
+    """At the start of a confined run on Linux: refuse it (`ConfinementRefused`) when nothing
+    here can wall off its package's code, unless the person opted out
+    (``workspace.UNCONFINED_OPT_IN``), which is said in one line. Nothing on another
+    platform, and nothing in a process the shield already holds (`SHIELDED_ENV`)."""
+    if not _linux() or os.environ.get(SHIELDED_ENV) == "1":
+        return
+    if _opted_out():
+        from refactory_dsh import target_guard
+        from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+        target_guard.warn(f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} is set: "
+                          f"{confinement.package or 'this mode'}'s code and agents run with your "
+                          "account's full access and can read your keys")
+        return
+    runner, why = code_shield(confinement)
+    if runner is None:
+        raise ConfinementRefused(refusal(confinement, why))
 
 
 @dataclass(frozen=True)
@@ -541,6 +598,7 @@ class Call:
 SHIELD_FAILURE = "refactory-shield:"
 
 
+@functools.lru_cache(maxsize=1)
 def _user_namespaces() -> bool:
     import shutil
     import subprocess
@@ -565,9 +623,12 @@ def _socket_files() -> list[str]:
     return [path for path in dict.fromkeys(found) if ":" not in path]
 
 
-#: The person's credentials under their home, which an agent's command must not read (an
-#: ssh key would take it to ``ssh localhost`` and out of its confinement): an empty
-#: folder over each folder, /dev/null over each file (`run_shield.sh`).
+#: The person's credentials under their home, which model-written code and an agent's
+#: command must not read (an ssh key would take it to ``ssh localhost`` and out of its
+#: confinement): an empty folder over each folder, /dev/null over each file
+#: (`run_shield.sh`). These are the places known tools keep theirs; `CREDENTIAL_PATTERNS`,
+#: `DSH_HOME_MARKER`, `CREDENTIAL_NESTED` and the files credential variables name cover the rest
+#: (`_credential_paths`, the one list every shield uses).
 CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", ".config/gcloud",
                ".docker", ".kube", ".netrc", ".git-credentials", ".config/git/credentials",
                ".huggingface", ".cache/huggingface/token", ".pypirc", ".npmrc", ".yarnrc",
@@ -575,22 +636,88 @@ CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", 
                ".claude", ".claude.json", ".codex", ".config/anthropic",
                ".config/openai", ".dsh", ".config/rclone", ".s3cfg", ".boto", ".pgpass",
                ".my.cnf", ".refactory/confined-inputs")
+#: Key files people keep by habit rather than by a tool's convention: a file directly in
+#: the home whose name matches one of these (case-blind) is covered. Files only: a folder
+#: that merely has ``token`` in its name is left alone.
+CREDENTIAL_PATTERNS = (".env", ".env.*", ".*-key", ".*_key", ".*token*", ".*secret*",
+                       ".*credential*")
+#: What marks a folder directly in the home as a DSH home, wherever it is kept and
+#: whatever it is called: its credential store. The whole folder is covered, as ``~/.dsh``
+#: is (its sessions and stores hold transcripts).
+DSH_HOME_MARKER = ".credentials.yaml"
+#: Key files one folder below the home: a project's dotenv.
+CREDENTIAL_NESTED = (".env",)
 
 
-def _credential_paths() -> list[str]:
-    """`CREDENTIALS` under the person's home that exist, the DSH homes, Hugging Face's
-    token wherever its environment puts it, and where originals of inputs are kept."""
+def _homes() -> list[Path]:
+    """The person's home as the account says, and ``HOME`` when it differs (a smoke's is
+    its own folder)."""
     import pwd
 
-    homes = {Path(pwd.getpwuid(os.getuid()).pw_dir)}
-    if os.environ.get("HOME"):
-        homes.add(Path(os.environ["HOME"]))
-    found = [home / name for home in homes for name in CREDENTIALS]
+    homes = [Path(pwd.getpwuid(os.getuid()).pw_dir)]
+    if os.environ.get("HOME") and Path(os.environ["HOME"]) not in homes:
+        homes.append(Path(os.environ["HOME"]))
+    return homes
+
+
+def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
+    """The credential paths only this process's environment names: the DSH homes, Hugging
+    Face's token, each file a credential variable names, and what the process that
+    started this one found the same way (`COVERED_ENV`: a smoke's environment is
+    scrubbed, so it is told)."""
+    from refactory_dsh.sandbox import is_credential_name
+
+    found: list[Path] = []
     for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME", "HF_HOME"):
         if os.environ.get(name):
             found.append(Path(os.environ[name]) / ("token" if name == "HF_HOME" else ""))
     if os.environ.get("XDG_CACHE_HOME"):
         found.append(Path(os.environ["XDG_CACHE_HOME"]) / "huggingface" / "token")
+    for name, value in os.environ.items():
+        if name in granted or name == COVERED_ENV or not is_credential_name(name):
+            continue
+        found += [Path(part) for part in value.split(os.pathsep)
+                  if part.startswith("/") and os.path.isfile(part)]
+    found += [Path(part) for part in os.environ.get(COVERED_ENV, "").split(os.pathsep) if part]
+    return [path for path in found if path.exists() or path.is_symlink()]
+
+
+def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
+    """Every credential path that exists here, the one list each shield covers:
+
+    - `CREDENTIALS` under the person's home;
+    - files directly in the home named like a key (`CREDENTIAL_PATTERNS`); each folder
+      directly in it that is a DSH home (`DSH_HOME_MARKER`), whole; and the
+      `CREDENTIAL_NESTED` files of the others;
+    - the DSH homes, and Hugging Face's token wherever its environment puts it;
+    - each file a credential variable names (``GOOGLE_APPLICATION_CREDENTIALS``,
+      ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...: `sandbox.is_credential_name`),
+      unless the package was granted that variable (``granted``). Files only: such a
+      variable can also name a whole checkout (``GITHUB_WORKSPACE``);
+    - where originals of inputs are kept, and what the process that started this one
+      found in its environment (`COVERED_ENV`, `_named_by_environment`).
+    """
+    import fnmatch
+
+    found: list[Path] = []
+    for home in _homes():
+        found += [home / name for name in CREDENTIALS]
+        try:
+            entries = sorted(home.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            try:
+                folder = entry.is_dir()
+            except OSError:
+                continue
+            if folder and (entry / DSH_HOME_MARKER).is_file():
+                found.append(entry)
+            elif folder:
+                found += [entry / name for name in CREDENTIAL_NESTED if (entry / name).is_file()]
+            elif any(fnmatch.fnmatchcase(entry.name.lower(), pattern) for pattern in CREDENTIAL_PATTERNS):
+                found.append(entry)
+    found += _named_by_environment(granted)
     found.append(inputs_store())
     seen: list[str] = []
     for path in found:
@@ -628,84 +755,77 @@ def declares_network(root: Path | None) -> bool:
     return False
 
 
-def _landlock_restrict_grants(root: Path, launcher: str) -> str:
-    """Build a landlock-restrict grants string that hides credentials.
+#: The most entries of one folder `_read_grants` grants one by one, and the most bytes its
+#: whole list may take: the list is one argument of the launcher's command (128 KiB at most
+#: on Linux), and a shared /tmp can hold tens of thousands of entries.
+GRANT_ENTRIES = 1000
+GRANT_BYTES = 100_000
 
-    Instead of ``--ro /`` (which exposes all credential files), enumerate each
-    top-level entry of ``/`` and each entry of ``$HOME``, skipping credential
-    directories from ``CREDENTIALS`` and the DSH homes. The run root, refactory
-    checkout, and package-env cache are always granted.
-    """
-    import pwd
 
-    homes: set[Path] = {Path(pwd.getpwuid(os.getuid()).pw_dir)}
-    if os.environ.get("HOME"):
-        homes.add(Path(os.environ["HOME"]))
-    home_parents: set[Path] = set()
-    for home in homes:
-        if home.parent != Path("/"):
-            home_parents.add(home.parent)
-        else:
-            home_parents.add(home)
-    cred_set = set(CREDENTIALS)
-    dsh_homes: set[Path] = set()
-    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
-        val = os.environ.get(name)
-        if val:
-            dsh_homes.add(Path(val).resolve())
-    grants: list[str] = []
-    try:
-        for entry in sorted(Path("/").iterdir()):
-            if entry in home_parents or entry.resolve() in {p.resolve() for p in home_parents}:
-                continue
-            grants.append(str(entry))
-    except OSError:
-        grants.append("/")
-        return ",".join(grants)
-    for home in sorted(homes):
+def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[str]:
+    """What a command may read when only Landlock confines it (``landlock-restrict``):
+    Landlock grants folders and cannot take one back, so instead of ``/`` this is every
+    entry of ``/`` and of each folder leading to a covered path, except the covered paths
+    (`_credential_paths`). Of the folder a home is in only the home is granted, never the
+    homes beside it. A folder that cannot be listed grants nothing. A folder outside the
+    homes with more than `GRANT_ENTRIES` entries is granted whole, covered paths and all,
+    and named in ``opened`` so the caller can say so."""
+    hidden: set[Path] = set()
+    for text in covered:
+        hidden.add(Path(text))
         try:
-            for entry in sorted(home.iterdir()):
-                rel = str(entry.relative_to(home))
-                if rel in cred_set or entry.resolve() in dsh_homes:
-                    continue
-                skip = False
-                for cred in cred_set:
-                    cred_parts = cred.split("/", 1)
-                    if len(cred_parts) > 1 and rel == cred_parts[0]:
-                        skip = True
-                        break
-                if skip:
-                    _grant_dir_entries(entry, home, cred_set, grants)
-                else:
-                    grants.append(str(entry))
+            hidden.add(Path(text).resolve())
+        except (OSError, RuntimeError):
+            pass
+    homes = set(_homes())
+    leads_to = {parent for path in (*hidden, *homes) for parent in path.parents}
+    # The folder each home is in (``/home``), but never a home or a folder inside one (a
+    # smoke's HOME is its run folder, inside the person's own).
+    above_home = {home.parent for home in homes
+                  if not any(home.parent == other or other in home.parent.parents for other in homes)}
+    above_home.discard(Path("/"))
+    grants: list[str] = []
+
+    def walk(folder: Path) -> None:
+        try:
+            entries = sorted(folder.iterdir())
         except OSError:
-            grants.append(str(home))
-    for extra_env in ("REFACTORY_PACKAGE_ENVS",):
-        val = os.environ.get(extra_env)
-        if val and val not in grants:
-            grants.append(val)
-    return ",".join(grants)
-
-
-def _grant_dir_entries(directory: Path, home: Path, cred_set: set[str],
-                       grants: list[str]) -> None:
-    """Add entries of ``directory`` to ``grants``, skipping credential paths
-    and recursing into directories that are ancestors of deeper credentials."""
-    try:
-        for entry in sorted(directory.iterdir()):
-            rel = str(entry.relative_to(home))
-            if rel in cred_set:
+            return
+        if len(entries) > GRANT_ENTRIES and not any(folder == home or home in folder.parents
+                                                    for home in homes):
+            grants.append(str(folder))
+            if opened is not None:
+                opened.append(str(folder))
+            return
+        for entry in entries:
+            try:
+                real = entry.resolve()
+            except (OSError, RuntimeError):
                 continue
-            if entry.is_dir() and any(c.startswith(rel + "/") for c in cred_set):
-                _grant_dir_entries(entry, home, cred_set, grants)
-            else:
+            if entry in hidden or real in hidden or "," in str(entry):
+                continue
+            if entry.is_symlink():
+                # A link is granted as what it leads to: never one into a covered path's
+                # folders (the real path is walked on its own).
+                if (real not in leads_to and folder not in above_home
+                        and not any(path in real.parents for path in hidden)):
+                    grants.append(str(entry))
+            elif entry in leads_to and entry.is_dir():
+                walk(entry)
+            elif folder not in above_home or entry in homes:
                 grants.append(str(entry))
-    except OSError:
-        pass
+
+    walk(Path("/"))
+    val = os.environ.get("REFACTORY_PACKAGE_ENVS")
+    if val and val not in grants and "," not in val:
+        grants.append(val)
+    return grants
 
 
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
-           root: Path, *, granted: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+           root: Path, *, granted: tuple[str, ...] = (),
+           keep_record: bool = True,
+           also_cover: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -721,7 +841,15 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     effective writable set is the run folder alone. Sockets, credentials and PID isolation
     need mount namespaces and are not covered in this case; credential environment variables
     are still dropped. Both runtimes reach here through the same ``DshModelClient`` path.
+
+    ``keep_record=False`` leaves the run's ``.refactory`` writable: a package's code step
+    keeps the run's own books there (`code_shield`). ``also_cover`` are credential paths
+    the caller knows beyond `_credential_paths`: the DSH homes this model call really uses
+    (`apply`), which a smoke's scrubbed environment does not name.
     """
+    known = _credential_paths(granted)
+    known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
+              if text and ":" not in text and text not in known and os.path.exists(text)]
     import sys
 
     if not sys.platform.startswith("linux"):
@@ -742,14 +870,19 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             # Credentials are hidden by granting reads per-entry of / and $HOME, skipping
             # the credential directories. Unix sockets are not a Landlock FS right.
             script = Path(__file__).with_name("run_shield.sh")
-            root_resolved = Path(root).resolve()
-            grants = _landlock_restrict_grants(root_resolved, launcher)
+            opened: list[str] = []
+            grants = ",".join(_read_grants(known, opened))
+            if len(grants) > GRANT_BYTES:
+                return None, ("without user namespaces Landlock is given each readable path by "
+                              "name, and there are too many here")
             return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
                     launcher, str(os.getuid()), str(os.getgid()),
                     grants, ":", "none",
                     ":".join(granted)), (
                         "Landlock cannot stop a command reaching unix sockets; "
-                        "credential files and /tmp writes are blocked")
+                        "credential files and /tmp writes are blocked"
+                        + (f" (not the credential paths under {', '.join(opened)}, which holds "
+                           "too many entries to grant one by one)" if opened else ""))
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
     import shutil
@@ -764,14 +897,165 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     # The run's whole .refactory (its record, the fence's log, its state), when the agent
     # could otherwise write it.
     own = confinement.run / ".refactory"
-    kept = [str(own)] if own.is_dir() and (own == root or root in own.parents) else []
-    cover = [path for path in (*_socket_files(), *_credential_paths())
+    kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
+    cover = [path for path in (*_socket_files(), *known)
              if not (Path(path) == root or Path(path) in root.parents)]
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
             str(os.getgid()), ":".join(cover), ":".join(kept),
             "outbound" if network else "none",
             ":".join(granted)), ""
+
+
+# ── a package's own code (its ops, and create's smoke of it) ─────────────────
+
+def _code_reads() -> list[Path]:
+    """What a process running a package's code must still read: this interpreter and
+    everything on its path (refactory, the package, its libraries), the packages' own
+    folders, the built package environments and the project. Only those under ``/tmp``
+    need naming (`code_shield`): the shield leaves the rest of the machine readable."""
+    import sys
+
+    from refactory_dsh import package_env
+    from refactory_dsh.paths import project_for_nodes
+
+    found = [Path(sys.prefix), Path(sys.base_prefix), Path(sys.exec_prefix), Path.cwd(),
+             Path(__file__).resolve().parents[1], package_env.envs_root(),
+             *(Path(entry) for entry in sys.path if entry)]
+    packages = sys.modules.get(package_env.ROOT_PACKAGE)
+    found += [Path(entry) for entry in getattr(packages, "__path__", ())]
+    found += [Path(entry) for entry in
+              os.environ.get("_REFACTORY_WORKSPACE_PATHS", "").split(os.pathsep) if entry]
+    try:
+        found.append(Path(os.environ.get("REFACTORY_PROJECT") or project_for_nodes()))
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return found
+
+
+def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
+                writes: tuple[Path | str, ...] = (),
+                granted: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+    """The command prefix that runs a process of a confined run's package code behind the
+    shield agents' commands get (`shield`, `run_shield.sh`): the person's credentials
+    covered, credential variables dropped, a /tmp, /proc and network of its own, and
+    writes only in the run folder and ``writes``. Or None and why nothing here can.
+
+    The code may read the rest of the machine as before; ``reads`` (and `_code_reads`)
+    name what it needs from the shared ``/tmp``, which it otherwise does not see. The
+    run's ``.refactory`` stays writable: a step keeps the run's books there.
+    """
+    if not _linux():
+        import sys
+
+        return None, f"no shield for package code on {sys.platform}"
+    from refactory_dsh.paths import dsh_root
+    from refactory_dsh.workspace import _sandbox_runner
+
+    kind, why = _sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))
+    if not kind:
+        return None, why
+    run = confinement.run.resolve()
+    runner, why = shield(kind, None, confinement, run, granted=granted, keep_record=False)
+    if runner is None:
+        return None, why
+    profile = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
+               "--die-with-parent", "--tmpfs", "/tmp"]
+    tmp = Path("/tmp")
+    kept: dict[str, list[str]] = {"--ro-bind": [], "--bind": []}
+
+    def named(paths: Any, flag: str) -> None:
+        seen: list[Path] = []
+        for path in paths:
+            try:
+                real = Path(path).resolve()
+            except (OSError, RuntimeError):
+                continue
+            if real in seen or real == run or run in real.parents or not real.exists():
+                continue
+            if flag == "--ro-bind" and tmp not in real.parents:
+                continue
+            seen.append(real)
+        for real in sorted(seen, key=lambda found: len(found.parts)):
+            if ":" not in str(real):
+                profile.extend((flag, str(real), str(real)))
+                kept[flag].append(str(real))
+
+    # The Landlock launcher too, when it is the runner (the script's fifth argument).
+    launcher = [Path(runner[4]).parent] if runner[4] != "-" else []
+    named((*_code_reads(), *reads, *launcher), "--ro-bind")
+    for path in writes:
+        try:
+            Path(path).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    named(writes, "--bind")
+    # The run folder last: `run_shield.sh` takes the last --bind as the folder to work in.
+    profile += ["--bind", str(run), str(run)]
+    # The same two lists for the Landlock arms, which take no profile (`run_shield.sh`).
+    env = ("/usr/bin/env", f"{SHIELD_READS_ENV}={':'.join(kept['--ro-bind'])}",
+           f"{SHIELD_WRITES_ENV}={':'.join(kept['--bind'])}")
+    return (*env, *runner, *profile, "--"), why
+
+
+def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
+                writes: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...], dict[str, str]] | None:
+    """How a process of package code starts in the run ``workdir`` is (or lies in): the
+    shield's command prefix (`code_shield`) and the environment to add; or None when it
+    starts as it always did: the run is not a confined one, this is not Linux, the process
+    is already behind the shield (`SHIELDED_ENV`), or the person opted out
+    (``workspace.UNCONFINED_OPT_IN``). Raises `ConfinementRefused` when the run is
+    confined and nothing here can shield it: package code never runs unconfined by default.
+    """
+    confinement = find(workdir)
+    if (confinement is None or not _linux() or os.environ.get(SHIELDED_ENV) == "1"
+            or _opted_out()):
+        return None
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    granted = tuple(dict.fromkeys((*confinement.granted_secrets,
+                                   *(n for n in os.environ.get(GRANTED_ENV, "").split(":") if n),
+                                   GRANTED_ENV)))
+    # A run under a budget keeps its books in a ledger its steps write too (`budgets`); a
+    # smoke's is the ledger of the run that started it, outside its own folder.
+    from refactory_dsh.budgets import ENV_LEDGER
+
+    ledger = os.environ.get(ENV_LEDGER)
+    if ledger:
+        writes = (*writes, Path(ledger).parent)
+    runner, why = code_shield(confinement, reads=reads, writes=writes, granted=granted)
+    if runner is None:
+        raise ConfinementRefused(refusal(confinement, why))
+    env = {name: value for name, value in confinement.environment().items() if value is not None}
+    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+        # The process has a /tmp of its own: its temporary files go there, where a path is
+        # short enough for a socket (multiprocessing's), not deep in the run folder.
+        env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
+    env[SHIELDED_ENV] = "1"
+    return runner, env
+
+
+def named_paths(values: Any) -> tuple[Path, ...]:
+    """The existing absolute paths among a run's knob values: what a step was pointed at,
+    which the shield keeps readable when it lies in the shared /tmp (`code_shield`)."""
+    found = []
+    for value in (values or {}).values() if isinstance(values, dict) else ():
+        if isinstance(value, str) and value.startswith("/") and "\n" not in value and len(value) < 4096:
+            try:
+                if os.path.exists(value):
+                    found.append(Path(value))
+            except (OSError, ValueError):
+                pass
+    return tuple(found)
+
+
+def is_package_code(target: str) -> bool:
+    """Whether a step's ``module:function`` target is a package's code (under
+    ``refactory_packages``), not refactory's own."""
+    from refactory_dsh.package_env import ROOT_PACKAGE
+
+    module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
+    return module.split(".")[0] == ROOT_PACKAGE
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
@@ -784,8 +1068,10 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     caches, behind the run fence.
 
     Each command it runs goes through the shield (`shield`), unless it is a sealed step,
-    whose seal does more. Where nothing can confine it, it runs with full access, said
-    in a one-line warning (suppressed when ``workspace.UNCONFINED_OPT_IN`` is set).
+    whose seal does more. Where nothing can shield it on Linux the call is refused
+    (`ConfinementRefused`) unless ``workspace.UNCONFINED_OPT_IN`` is set. On another
+    platform, or on a worker backend that brings its own sandbox settings, it runs with
+    full access, said in a one-line warning.
     """
     from refactory_dsh import target_guard
     from refactory_dsh.workspace import confinement as runner_for
@@ -825,13 +1111,24 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     shielded: tuple[str, ...] | None = None
     shield_method = "seal" if sealed else ""
     if confine and not sealed:
+        # The DSH homes this call really uses are covered whatever the environment says:
+        # the agent's commands get the run's own copy of them, without credentials.
+        from refactory_dsh import dsh_profile
+
         shielded, why = shield(kind, runtime_root, confinement, where,
-                               granted=(*confinement.granted_secrets, *_DSH_GRANT, *api_grant, GRANTED_ENV))
+                               granted=(*confinement.granted_secrets, *_DSH_GRANT, *api_grant, GRANTED_ENV),
+                               also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)))
         confine = shielded is not None
         shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:
         shield_method = ""
         if not _opted_out():
+            if (_linux() and (route.get("worker_backend") or "dsh") == "dsh"
+                    and (route.get("permission_mode") or "skip") == "skip"):
+                # DSH's own runner is the one that would confine it, and cannot here: refused,
+                # as its package's code is (`code_runner`). Another backend brings its own
+                # sandbox settings and goes on, said below.
+                raise ConfinementRefused(refusal(confinement, why))
             target_guard.warn(f"This machine can't confine the built tool's agents ({why}); "
                               "running them with your account's access")
         path = confinement.run / RECORD

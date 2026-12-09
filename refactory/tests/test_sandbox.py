@@ -561,17 +561,18 @@ def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap_only_for_a_m
 
     from refactory_dsh.model import DshModelClient
 
-    # Written beside the run directory, which holds only what the graph declares.
+    # Written among the run's own books (the run folder holds only what the graph declares,
+    # and a smoke's code writes nowhere else: `run_confine.code_shield`).
     _stage_finishing_with(tmp_path, (
         "    import json, resource\n"
-        "    (ctx.workdir.parent / 'limits.json').write_text(json.dumps({"
+        "    (ctx.workdir / '.refactory' / 'limits.json').write_text(json.dumps({"
         "'as': resource.getrlimit(resource.RLIMIT_AS)[0], 'data': resource.getrlimit(resource.RLIMIT_DATA)[0]}))\n"
     ))
     context = DshModelClient(attempts=1).context() if model else None
     result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
                            model_context=context)
     assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
-    limits = json.loads((tmp_path / "limits.json").read_text())
+    limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
     cap = sandbox.DEFAULT_MEMORY_MB * 1024 * 1024
     assert limits == {"as": resource.RLIM_INFINITY if model else cap, "data": cap}
 

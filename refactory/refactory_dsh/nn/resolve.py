@@ -24,6 +24,10 @@ def resolve(target: str) -> Callable[..., Any]:
     """
     if not target or not isinstance(target, str):
         raise ResolutionError(f"empty callable target: {target!r}")
+    # A package a model wrote is never imported outside the shield (`shielded_package`).
+    from refactory_dsh import shielded_package
+
+    shielded_package.install_guard()
     if ":" in target:
         module_name, _, attribute = target.partition(":")
     else:

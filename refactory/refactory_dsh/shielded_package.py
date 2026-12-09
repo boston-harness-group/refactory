@@ -1,0 +1,361 @@
+"""A built package's own Python runs behind the shield, never in the driver's process.
+
+A package create or edit built is code a model wrote: not only its steps (`run_confine.
+code_runner`) but the module itself (whatever its top level does on import), its mode's
+``build()`` and its ``score()``. Loaded in the driver's process, any of them reads what
+the person can read: their keys. So on Linux the driver never imports such a package.
+`registry.load` asks here instead, and gets a manifest whose mode classes are stand-ins:
+
+- :func:`load` runs a child process behind the shield (`run_confine.code_shield`, the
+  one the package's steps get) that imports the package, builds each mode, and answers
+  with plain data: each mode's names and its state (`Mode.state_dict`: the graph, the
+  knobs, the ports, the memory), as JSON.
+- A stand-in mode (`_stand_in`) is an ordinary `Mode` built from that state. Its
+  ``score()`` asks a shielded child again, handing it the run's result and getting a
+  number back.
+
+Only JSON crosses back, so nothing the child answers can make the driver import the
+package (a pickle could). Where nothing can shield the child the load is refused
+(`run_confine.ConfinementRefused`) before any of the package's code has run. Not on
+another platform, not behind the shield already, not with the person's opt-out, and not
+for a hand-written, shipped, hand-imported or trusted package: those load in process, as
+before.
+
+What does not cross: ``invariants()`` and ``insertable()`` (they hold code and nodes
+the outer loop uses; a stand-in has none), and a built package's own strategies,
+optimizers and rankers (the outer loop's, which load a package in process).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+#: The hooks of a mode whose answers are plain data: asked once behind the shield and
+#: answered by the stand-in from then on.
+HOOKS = ("protected_nodes", "grader_nodes", "claude_code_versions", "edit_protected",
+         "grader_scope", "edit_policy", "guidance", "preferred_edits")
+#: The class attribute a stand-in carries: its package's folder (`run_confine.package_root`
+#: cannot ask the import system where a class it never imported came from).
+ROOT_ATTRIBUTE = "__refactory_package_root__"
+#: Seconds a shielded child gets to import a package and answer.
+TIMEOUT_S = 300
+
+_REQUEST = "request.pickle"
+_ANSWER = "answer.json"
+#: What each package's child last answered, by its folder and its files' state.
+_described: dict[tuple[str, tuple[Any, ...]], dict[str, Any]] = {}
+_lock = threading.Lock()
+
+
+def wanted(package_dir: Path | None) -> bool:
+    """Whether the package in ``package_dir`` loads behind the shield here: one a model
+    wrote -- a built one (`run_confine.is_built`), or one create is still building
+    (`_under_construction`) -- on Linux, in a process
+    the shield does not already hold, unless the person opted out
+    (``workspace.UNCONFINED_OPT_IN``)."""
+    from refactory_dsh import run_confine
+
+    if package_dir is None or not run_confine._linux():
+        return False
+    if os.environ.get(run_confine.SHIELDED_ENV) == "1" or run_confine._opted_out():
+        return False
+    return run_confine.is_built(Path(package_dir)) or _under_construction(Path(package_dir))
+
+
+def _under_construction(package_dir: Path) -> bool:
+    """Whether ``package_dir`` is create's view of a package it is building: a project's
+    package (in a ``.factory/packages`` folder) inside a run's folder. Not a package in
+    an agent's workspace there (the agent's own sandbox holds whatever its shell runs),
+    and never a shipped package, wherever a clone of the checkout lies."""
+    from refactory_dsh import run_confine
+    from refactory_dsh.paths import PROJECT_MARKER
+
+    here = package_dir.resolve()
+    parts = here.parts
+    if parts[-len(PROJECT_MARKER.parts) - 1:-1] != PROJECT_MARKER.parts:
+        return False
+    if any(parts[i:i + 2] == (".refactory", "workspaces") for i in range(len(parts) - 1)):
+        return False
+    return run_confine.in_a_run(here)
+
+
+# ── nothing imports it here by another road ───────────────────────────────────
+
+class _Refusing:
+    """The loader of a module that loads only behind the shield: found, never run."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def create_module(self, spec: Any) -> None:
+        return None
+
+    def exec_module(self, module: Any) -> None:
+        raise ImportError(
+            f"{self.name} is code a model wrote, which runs only behind the shield "
+            "(refactory_dsh.shielded_package): this process may ask its package for a mode "
+            "through the registry, and may not import it", name=self.name)
+
+
+class _Guard:
+    """An import finder, ahead of the others: a module of a package that loads behind the
+    shield (`wanted`) is found with a loader that refuses to run it, so no other road
+    (a Task reference, a fingerprint, a check that resolves a callable) imports a
+    model-written module into this process unnoticed."""
+
+    @staticmethod
+    def find_spec(fullname: str, path: Any = None, target: Any = None) -> Any:
+        import importlib.machinery
+
+        parts = fullname.split(".")
+        if len(parts) < 2 or parts[0] != "refactory_packages":
+            return None
+        packages = sys.modules.get("refactory_packages")
+        for root in getattr(packages, "__path__", ()):
+            folder = Path(root) / parts[1]
+            if not (folder / "__init__.py").exists():
+                continue
+            if not wanted(folder):
+                return None
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if spec is not None:
+                spec.loader = _Refusing(fullname)
+            return spec
+        return None
+
+
+def install_guard() -> None:
+    """Put `_Guard` first among this process's import finders, once."""
+    if not any(finder is _Guard for finder in sys.meta_path):
+        sys.meta_path.insert(0, _Guard)
+
+
+# ── the driver's side ─────────────────────────────────────────────────────────
+
+def _fingerprint(package_dir: Path) -> tuple[Any, ...]:
+    """The package's Python files as they are now: a changed package is asked again."""
+    found = []
+    for path in sorted(Path(package_dir).rglob("*.py")):
+        try:
+            status = path.stat()
+        except OSError:
+            continue
+        found.append((str(path), status.st_mtime_ns, status.st_size))
+    return tuple(found)
+
+
+def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, Any], *,
+        reads: tuple[Path | str, ...] = (), writes: tuple[Path | str, ...] = ()) -> dict[str, Any]:
+    """One question to the package ``name``, answered by a child process behind the
+    shield that imports it; the answer is JSON. Raises `ConfinementRefused` when nothing
+    here can shield the child, and `RuntimeError` with the child's own words when it
+    fails."""
+    from refactory_dsh import run_confine
+    from refactory_dsh.sandbox import drop_credentials
+
+    with tempfile.TemporaryDirectory(prefix="refactory-shielded-") as scratch:
+        folder = Path(scratch).resolve()
+        confinement = run_confine.Confinement(
+            run=folder, package=name, by=run_confine.ORIGIN,
+            network=run_confine.declares_network(package_dir))
+        runner, why = run_confine.code_shield(
+            confinement, reads=(package_dir, *([project] if project else []), *reads),
+            writes=writes)
+        if runner is None:
+            raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+        packages = sys.modules.get("refactory_packages")
+        (folder / _REQUEST).write_bytes(pickle.dumps({
+            **request, "name": name, "project": str(project) if project else None,
+            "sys_path": list(sys.path),
+            "package_paths": list(getattr(packages, "__path__", ()))}))
+        here = str(Path(__file__).resolve().parents[1])
+        code = (f"import sys; sys.path.insert(0, {here!r}); "
+                f"from refactory_dsh.shielded_package import child_main; child_main({str(folder)!r})")
+        env = drop_credentials(dict(os.environ))
+        env.update({key: value for key, value in confinement.environment().items() if value is not None})
+        if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+            env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
+        env[run_confine.SHIELDED_ENV] = "1"
+        try:
+            done = subprocess.run([*runner, sys.executable, "-c", code], env=env, cwd=str(folder),
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"package {name!r} did not answer behind the shield within "
+                               f"{TIMEOUT_S}s") from None
+        try:
+            answer = json.loads((folder / _ANSWER).read_text())
+        except (OSError, ValueError):
+            answer = None
+    if not isinstance(answer, dict):
+        said = (done.stderr or done.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"package {name!r} could not be loaded behind the shield "
+                           f"(exit {done.returncode}): {said or 'it said nothing'}")
+    if "error" in answer:
+        raise _Failed(str(answer.get("kind") or "RuntimeError"), str(answer["error"]))
+    return answer
+
+
+class _Failed(RuntimeError):
+    """The package's own code raised behind the shield: its type's name and message."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+        self.message = message
+
+
+def load(name: str, project: Path | None, package_dir: Path) -> Any:
+    """The manifest of the built package ``name``, its modes stand-ins (module docstring)."""
+    from refactory_dsh.nn import Package
+    from refactory_dsh.nn.package import PackageError
+
+    key = (str(Path(package_dir).resolve()), _fingerprint(package_dir))
+    with _lock:
+        described = _described.get(key)
+    if described is None:
+        try:
+            described = ask(name, project, package_dir, {"do": "describe"})
+        except _Failed as exc:
+            raise PackageError(f"cannot import package {name!r}: {exc}") from None
+        with _lock:
+            _described[key] = described
+    modes = tuple(_stand_in(name, project, Path(package_dir), entry) for entry in described["modes"])
+    manifest = described["package"]
+    return Package(name=manifest["name"], description=manifest["description"],
+                   version=manifest["version"], modes=modes, ops=tuple(manifest["ops"]),
+                   extends=manifest["extends"], requires=tuple(manifest["requires"]))
+
+
+def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict[str, Any]) -> type:
+    """A `Mode` class that stands in the driver's process for one a model wrote: built
+    from the state its real class built behind the shield, scored by asking there."""
+    from refactory_dsh.nn import Graph, Knob, Memory, Port
+    from refactory_dsh.nn.mode import Mode
+
+    state = entry["state"]
+    hooks = entry["hooks"]
+
+    def declare(cls: type) -> dict[str, Any]:
+        return {name: Knob.from_spec(dict(knob["spec"])) for name, knob in state["knobs"].items()}
+
+    def build(self: Any) -> Any:
+        return Graph.from_state(state["graph"])
+
+    def ports(self: Any) -> tuple[Any, ...]:
+        return tuple(Port.from_state(port) for port in state.get("ports") or ())
+
+    def memory(self: Any) -> tuple[Any, ...]:
+        return tuple(Memory.from_state(declared) for declared in state.get("memory") or ())
+
+    def score(self: Any, run: Any) -> float:
+        # The run's folder stays the score's to write, as it was in process (a score that
+        # leaves a report there); the keys it could have copied in are what it cannot read.
+        folder = (run.workdir,) if getattr(run, "workdir", None) else ()
+        try:
+            answer = ask(package, project, package_dir,
+                         {"do": "score", "mode": entry["mode"], "state": self.state_dict(),
+                          "result": run}, writes=folder)
+        except _Failed as exc:
+            # As the mode's own score() raising would read (`Mode.evaluate`).
+            raise RuntimeError(exc.message).with_traceback(None) from None
+        return float(answer["score"])
+
+    def upgrade_state(cls: type, state_: Any) -> tuple[dict[str, Any], list[str]]:
+        answer = ask(package, project, package_dir,
+                     {"do": "upgrade_state", "mode": entry["mode"], "state": dict(state_)})
+        return dict(answer["state"]), [str(note) for note in answer["notes"]]
+
+    body: dict[str, Any] = {
+        "__module__": entry["module"], "__qualname__": entry["class"], "__doc__": entry.get("doc"),
+        "name": entry["mode"], "description": entry["description"],
+        "unscored_reason": entry["unscored_reason"], "output_scope": tuple(entry["output_scope"]),
+        ROOT_ATTRIBUTE: str(package_dir),
+        "declare": classmethod(declare), "build": build, "ports": ports, "memory": memory,
+    }
+    if entry["scored"]:
+        body["score"] = score
+    if entry["upgrades"]:
+        body["upgrade_state"] = classmethod(upgrade_state)
+    for hook in HOOKS:
+        if hook in hooks:
+            body[hook] = _answering(hooks[hook])
+    return type(entry["class"], (Mode,), body)
+
+
+def _answering(value: Any) -> Any:
+    """A hook that answers what the real one answered behind the shield (JSON has no
+    tuples: a list comes back as the tuple a hook returns, a dict's lists likewise)."""
+    def frozen(found: Any) -> Any:
+        if isinstance(found, list):
+            return tuple(frozen(item) for item in found)
+        if isinstance(found, dict):
+            return {key: frozen(item) for key, item in found.items()}
+        return found
+
+    answer = frozen(value)
+    return lambda self: answer
+
+
+# ── the child's side, behind the shield ───────────────────────────────────────
+
+def child_main(folder: str) -> None:
+    """The shielded child: read the request, import the package for real (this process is
+    behind the shield, `run_confine.SHIELDED_ENV`), do what was asked, and leave the
+    answer as JSON. Whatever the package prints goes nowhere near the answer."""
+    scratch = Path(folder)
+    request = pickle.loads((scratch / _REQUEST).read_bytes())
+    sys.path[:] = request["sys_path"]
+    try:
+        answer = _answer(request)
+    except BaseException as exc:  # noqa: BLE001 - the package's own failure, reported as data
+        answer = {"error": str(exc), "kind": type(exc).__name__}
+    (scratch / _ANSWER).write_text(json.dumps(answer, default=str))
+
+
+def _answer(request: dict[str, Any]) -> dict[str, Any]:
+    import importlib
+
+    from refactory_dsh import registry
+    from refactory_dsh.nn.mode import Mode
+
+    if request["package_paths"]:
+        packages = importlib.import_module("refactory_packages")
+        packages.__path__ = list(request["package_paths"])
+        importlib.invalidate_caches()
+    project = Path(request["project"]) if request["project"] else None
+    package = registry.load(request["name"], project)
+    if request["do"] == "describe":
+        modes = []
+        for cls in package.modes:
+            mode = cls()
+            hooks = {}
+            for hook in HOOKS:
+                if getattr(cls, hook) is not getattr(Mode, hook):
+                    hooks[hook] = getattr(mode, hook)()
+            modes.append({
+                "mode": cls.name, "class": cls.__name__, "module": cls.__module__,
+                "doc": cls.__doc__, "description": cls.description,
+                "unscored_reason": cls.unscored_reason, "output_scope": list(cls.output_scope),
+                "state": mode.state_dict(), "scored": mode.is_scored(),
+                "upgrades": cls.upgrade_state.__func__ is not Mode.upgrade_state.__func__,
+                "hooks": hooks})
+        return {"package": {"name": package.name, "description": package.description,
+                            "version": package.version, "ops": list(package.ops),
+                            "extends": package.extends, "requires": list(package.requires)},
+                "modes": modes}
+    cls = package.mode(request["mode"])
+    if request["do"] == "score":
+        return {"score": float(cls(state=request["state"]).score(request["result"]))}
+    if request["do"] == "upgrade_state":
+        state, notes = cls.upgrade_state(request["state"])
+        return {"state": state, "notes": list(notes)}
+    raise ValueError(f"unknown request {request['do']!r}")
