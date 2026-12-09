@@ -103,9 +103,23 @@ class Chain:
         self._bare_nodes: list[Node] = []
         self._connections: list[tuple[str, str, str | None]] = []
         self._compiled_modes: dict[str, Mode] = {}
+        self._between_placements: list[tuple[str, tuple[str, str]]] = []
 
-    def add(self, item: Component | Node) -> None:
+    def add(
+        self,
+        item: "Component | Node",
+        *,
+        between: tuple[str, str] | None = None,
+    ) -> None:
+        """Add a component or a chain-level node.
+
+        ``between`` places a chain-level node between two components:
+        ``chain.add(node, between=("a", "b"))`` compiles to
+        ``a-exit → node → b-entry``, removing the automatic sequential edge.
+        """
         if isinstance(item, Component):
+            if between is not None:
+                raise ChainError("between= is for chain-level nodes, not components")
             if item.name in self._component_names:
                 raise ChainError(f"duplicate component name {item.name!r}")
             if any(n.id == item.name for n in self._bare_nodes):
@@ -124,6 +138,8 @@ class Chain:
                     f"chain-level node id {item.id!r} must not contain {SEP!r}"
                 )
             self._bare_nodes.append(item)
+            if between is not None:
+                self._between_placements.append((item.id, between))
         else:
             raise ChainError(
                 f"chain.add() takes a Component or Node, got {type(item).__name__}"
@@ -162,11 +178,16 @@ class Chain:
             all_ids.add(node.id)
             graph.add(node)
 
+        _fuse_data_nodes(graph, self._components, component_graphs)
         _wire_sequential(graph, self._components, component_graphs)
         _apply_wires(graph, self._components, self._component_names,
                      component_graphs)
+        _add_intra_component_reads(graph)
         _apply_explicit_connections(graph, self._connections, self._components,
                                    self._component_names, component_graphs)
+        _apply_between_placements(graph, self._between_placements,
+                                  self._components, self._component_names,
+                                  component_graphs)
         _validate_no_duplicate_writers(graph)
 
         if not graph.start:
@@ -275,8 +296,16 @@ def _namespace_and_merge(
 def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
     knob_map = comp.knobs
 
+    # Strip auto system-prompt bindings added by the component mode's
+    # _auto_system_prompt_knobs.  The chain mode's own pass will re-add
+    # them with correctly namespaced names and register the knobs.
+    _auto_sp = {knob for field, knob in node.field_bindings
+                if field == "system_prompt_template" and knob.endswith("__system_prompt")
+                and knob not in knob_map}
+
     new_knobs = tuple(
         knob_map.get(k, _prefixed_id(prefix, k)) for k in node.knobs
+        if k not in _auto_sp
     )
     new_reads = tuple(_prefix_file(prefix, f) for f in node.reads)
     new_required_reads = tuple(_prefix_file(prefix, f) for f in node.required_reads)
@@ -303,6 +332,7 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
     new_field_bindings = tuple(
         (field, knob_map.get(knob, _prefixed_id(prefix, knob)))
         for field, knob in node.field_bindings
+        if knob not in _auto_sp
     )
     new_knob_outputs = None
     if node.knob_outputs is not None:
@@ -383,6 +413,51 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
         renames=built_renames or None,
         provenance=provenance,
     )
+
+
+def _add_intra_component_reads(graph: Graph) -> None:
+    """Add ``fact_reads`` renames so every node in a component can resolve every
+    fact available within that component (produced locally or received via wire).
+
+    Without this, a template ``{{raw_data}}`` inside component ``clean`` would
+    resolve to the bare name ``raw_data``, but the actual fact is namespaced as
+    ``clean__raw_data``.  The runtime resolves it through fact_renames in the
+    declarations; the validator resolves it through the node's renames (Fix 1).
+    """
+    by_component: dict[str, list[str]] = {}
+    for nid, node in graph.nodes.items():
+        if node.provenance:
+            comp = node.provenance["component"].split(".")[0]
+            by_component.setdefault(comp, []).append(nid)
+
+    for comp, node_ids in by_component.items():
+        all_fact_map: dict[str, str] = {}
+        prefix = comp + SEP
+        for nid in node_ids:
+            node = graph.nodes[nid]
+            for p in node.produces:
+                if p.startswith(prefix):
+                    all_fact_map[p[len(prefix):]] = p
+            if node.renames:
+                for bare, ns in (node.renames.get("fact_reads") or {}).items():
+                    if bare not in all_fact_map:
+                        all_fact_map[bare] = ns
+
+        for nid in node_ids:
+            node = graph.nodes[nid]
+            existing_renames = node.renames or {}
+            existing_facts = existing_renames.get("facts", {})
+            existing_reads = existing_renames.get("fact_reads", {})
+            new_reads = dict(existing_reads)
+            added = False
+            for bare, ns in all_fact_map.items():
+                if bare not in existing_facts and bare not in new_reads:
+                    new_reads[bare] = ns
+                    added = True
+            if added:
+                new_renames = dict(existing_renames)
+                new_renames["fact_reads"] = new_reads
+                graph.nodes[nid] = replace(node, renames=new_renames)
 
 
 # ── wiring ────────────────────────────────────────────────────────────────
@@ -560,8 +635,80 @@ def _resolve_ref(
     if ref in component_names:
         for comp in components:
             if comp.name == ref:
-                return _prefixed_id(comp.name, component_graphs[comp.name].start)
+                cg = component_graphs[comp.name]
+                prefixed_start = _prefixed_id(comp.name, cg.start)
+                if prefixed_start in graph.nodes:
+                    return prefixed_start
+                for nid, n in cg.nodes.items():
+                    if n.kind == "data" and n.subgraph_entry:
+                        body_entry = _prefixed_id(comp.name, n.subgraph_entry)
+                        if body_entry in graph.nodes:
+                            return body_entry
     raise ChainError(f"connect references unknown node {ref!r}")
+
+
+def _apply_between_placements(
+    graph: Graph,
+    placements: list[tuple[str, tuple[str, str]]],
+    components: list[Component],
+    component_names: set[str],
+    component_graphs: dict[str, Graph],
+) -> None:
+    """Place chain-level nodes between two components.
+
+    ``("gate", ("summarize", "find_effect"))`` replaces the automatic
+    sequential edge ``summarize-exit → find_effect-entry`` with
+    ``summarize-exit → gate → find_effect-entry``.
+    """
+    comp_by_name = {c.name: c for c in components}
+    for node_id, (before_name, after_name) in placements:
+        if node_id not in graph.nodes:
+            raise ChainError(f"between: node {node_id!r} not in graph")
+        if before_name not in comp_by_name:
+            raise ChainError(
+                f"between: {before_name!r} is not a component name"
+            )
+        if after_name not in comp_by_name:
+            raise ChainError(
+                f"between: {after_name!r} is not a component name"
+            )
+        before_comp = comp_by_name[before_name]
+        after_comp = comp_by_name[after_name]
+        before_cg = component_graphs[before_comp.name]
+        after_cg = component_graphs[after_comp.name]
+
+        source = None
+        for nid, n in before_cg.nodes.items():
+            if n.kind == "data" and n.subgraph_exit:
+                source = _prefixed_id(before_comp.name, n.subgraph_exit)
+                break
+        if source is None or source not in graph.nodes:
+            before_terminals = before_cg.terminals()
+            if not before_terminals:
+                raise ChainError(
+                    f"between: component {before_name!r} has no terminal node"
+                )
+            source = _prefixed_id(before_comp.name, before_terminals[0])
+
+        target = None
+        for nid, n in after_cg.nodes.items():
+            if n.kind == "data" and n.subgraph_entry:
+                target = _prefixed_id(after_comp.name, n.subgraph_entry)
+                break
+        if target is None or target not in graph.nodes:
+            target = _prefixed_id(after_comp.name, after_cg.start)
+            if target not in graph.nodes:
+                target = None
+
+        graph.edges = [
+            e for e in graph.edges
+            if not (e.source == source and e.target == target
+                    and e.condition is None)
+        ]
+        graph.connect(source, node_id)
+        placed = graph.nodes[node_id]
+        if placed.kind != "gate":
+            graph.connect(node_id, target)
 
 
 # ── validation ────────────────────────────────────────────────────────────
@@ -580,3 +727,140 @@ def _validate_no_duplicate_writers(graph: Graph) -> None:
         raise ChainError(
             f"duplicate writers for {first!r}: {dupes[first]}"
         )
+
+
+# ── data-node fusion ──────────────────────────────────────────────────────
+
+
+FUSED_DATA_ID = "_data"
+
+
+def _fuse_data_nodes(
+    graph: Graph,
+    components: list[Component],
+    component_graphs: dict[str, Graph],
+) -> None:
+    """When every component has a data node over the same task, fuse them into
+    one chain-level data pass.  Per item the component bodies run in chain
+    order; ``current_item.json`` is mapped through renames so each component's
+    ops read it unchanged.  A mix of data and non-data components, or
+    different task_refs, is refused."""
+    comp_data: dict[str, str] = {}
+    for comp in components:
+        cg = component_graphs[comp.name]
+        data_ids = [nid for nid, n in cg.nodes.items() if n.kind == "data"]
+        if not data_ids:
+            continue
+        if len(data_ids) > 1:
+            raise ChainError(
+                f"component {comp.name!r} has {len(data_ids)} data nodes; "
+                "chain fusion supports at most one per component"
+            )
+        comp_data[comp.name] = _prefixed_id(comp.name, data_ids[0])
+
+    if not comp_data:
+        return
+
+    without = [c.name for c in components if c.name not in comp_data]
+    if without:
+        raise ChainError(
+            f"cannot compile chain: components {sorted(comp_data)} have data "
+            f"nodes but {without} do not; every component in a chain must "
+            f"iterate the same task or none may have a data node"
+        )
+
+    if len(comp_data) < 2:
+        return
+
+    refs = {name: graph.nodes[did].task_ref for name, did in comp_data.items()}
+    unique = set(refs.values())
+    if len(unique) > 1:
+        raise ChainError(
+            f"cannot fuse data nodes: components iterate different tasks — {refs}"
+        )
+    task_ref = next(iter(unique))
+
+    data_comps = [c for c in components if c.name in comp_data]
+    first_data_comp = data_comps[0]
+    last_data_comp = data_comps[-1]
+
+    from refactory_dsh.items import SCORES_FACT
+
+    entries: list[str] = []
+    exits_: list[str] = []
+    first_dnode = graph.nodes[comp_data[first_data_comp.name]]
+
+    for comp in data_comps:
+        did = comp_data[comp.name]
+        dnode = graph.nodes[did]
+        entries.append(dnode.subgraph_entry)
+        exits_.append(dnode.subgraph_exit)
+
+    all_post_loop: list[tuple[str, str | None]] = []
+    for comp in data_comps:
+        did = comp_data[comp.name]
+        for e in graph.out_edges(did):
+            all_post_loop.append((e.target, e.condition))
+
+    for comp in data_comps:
+        did = comp_data[comp.name]
+        graph.edges = [
+            e for e in graph.edges if e.source != did and e.target != did
+        ]
+        del graph.nodes[did]
+
+    for i in range(len(data_comps) - 1):
+        graph.connect(exits_[i], entries[i + 1])
+
+    from .executor import CURRENT_ITEM
+
+    for ci, comp in enumerate(data_comps):
+        entry_id = entries[ci]
+        entry_node = graph.nodes[entry_id]
+        ns_item = _prefix_file(comp.name, CURRENT_ITEM)
+        if ns_item not in entry_node.reads:
+            continue
+        new_reads = tuple(
+            CURRENT_ITEM if r == ns_item else r for r in entry_node.reads
+        )
+        new_rr = tuple(
+            CURRENT_ITEM if r == ns_item else r for r in entry_node.required_reads
+        )
+        renames = dict(entry_node.renames or {})
+        read_renames = dict(renames.get("reads") or {})
+        read_renames[CURRENT_ITEM] = CURRENT_ITEM
+        renames["reads"] = read_renames
+        graph.nodes[entry_id] = replace(
+            entry_node, reads=new_reads, required_reads=new_rr, renames=renames,
+        )
+
+    fused = Node(
+        id=FUSED_DATA_ID,
+        kind="data",
+        task_ref=task_ref,
+        subgraph_entry=entries[0],
+        subgraph_exit=exits_[-1],
+        writes=(CURRENT_ITEM,),
+        produces=(SCORES_FACT,),
+        parallelism=first_dnode.parallelism,
+        parallelism_knob=first_dnode.parallelism_knob,
+        knobs=first_dnode.knobs,
+        limit=first_dnode.limit,
+    )
+    graph.add(fused)
+    if all_post_loop:
+        first_target, first_cond = all_post_loop[0]
+        graph.connect(FUSED_DATA_ID, first_target, first_cond)
+        for i in range(len(all_post_loop) - 1):
+            prev_target = all_post_loop[i][0]
+            next_target = all_post_loop[i + 1][0]
+            graph.connect(prev_target, next_target)
+    graph.start = FUSED_DATA_ID
+
+    orphans = set(graph.nodes) - graph.reachable()
+    for nid in sorted(orphans):
+        node = graph.nodes[nid]
+        if node.provenance is None:
+            continue
+        graph.edges = [e for e in graph.edges if e.source != nid and e.target != nid]
+        del graph.nodes[nid]
