@@ -5,6 +5,8 @@ change, a proposer's edit, create/edit's `graph-op` — produces **code**: an ed
 harness's `mode.py` (`declare()` and `build()`). Nothing edits a graph's data and converts it
 back. A graph exists only as what loading that code builds, and every check runs on it.
 
+Chains are not yet supported: edit a stage's own mode and re-run the chain.
+
 ## Edit routes
 
 The outer loop supports two edit routes, chosen per run via `LoopConfig.edit_route`:

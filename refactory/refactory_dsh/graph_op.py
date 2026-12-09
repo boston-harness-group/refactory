@@ -466,6 +466,13 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
                 "that one is done"])
         with importable(found.package, found.root):
             located = _mode_class(found)
+            import importlib as _il
+            _mod = _il.import_module(f"{registry.ROOT_PACKAGE}.{located.package}")
+            _cls = getattr(_mod, "PACKAGE").mode(located.mode)
+            from refactory_dsh.nn.chain import chain_stages, refuse_chain
+            _stages = chain_stages(_cls().graph())
+            if _stages:
+                raise GraphOpError(refuse_chain(identifier, _stages))
             outcome = attempt(located, edit)
             if outcome.ok and not dry_run:
                 _write(outcome)
