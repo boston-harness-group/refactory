@@ -415,6 +415,55 @@ def test_self_check_cleans_up_temp_dir(tmp_path, monkeypatch):
     assert not leaked, f"temp dir not cleaned up: {leaked}"
 
 
+def test_self_check_in_builder_shell_uses_the_runs_model_home(tmp_path, monkeypatch):
+    """The builder's shell has DSH_HOME = its empty tool home and no REFACTORY_*
+    variables (tool-env.sh unsets them). `install`, run in the run's own process,
+    records the run's model home; `_run_sample` exports it, so the smoke's DSH
+    launch (`dsh_runtime.run_on_dsh` -> `dsh_profile.model_home`) resolves the
+    run's home, not the empty tool home (wave 18: "the DSH profile 'graph' does
+    not exist", ModelChoiceError). Mutations: dropping the context key in
+    `install`, or the export in `_run_sample`, makes the check see the tool home."""
+    from refactory_dsh import dsh_profile, package_check, self_check_command
+    from refactory_dsh.workspace import tool_dsh_home
+
+    run_home = tmp_path / "run-dsh-home"
+    (run_home / "profiles" / "graph").mkdir(parents=True)
+    ws_root = tmp_path / "ws"
+    clone = ws_root / "repo"
+    (clone / ".git").mkdir(parents=True)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "brief.json").write_text("{}")
+    project = tmp_path / "project"
+    project.mkdir()
+    (ws_root / package_check.CONTEXT).write_text(json.dumps({"project": str(project)}))
+
+    # The run's own process: DSH_HOME is the run's home.
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", "")
+    monkeypatch.setenv("REFACTORY_PROJECT", "")
+    monkeypatch.setenv("DSH_HOME", str(run_home))
+    self_check_command.install(run_dir, ws_root, {"path": str(clone)},
+                               {"acceptance": "package", "name": "my_pkg"})
+
+    # The builder's shell: its own empty tool home, REFACTORY_* unset.
+    tool_home = tool_dsh_home(clone)
+    tool_home.mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME")
+    seen: dict[str, Path] = {}
+
+    def fake_check(ctx, **kw):
+        seen["home"] = dsh_profile.model_home()
+        return SimpleNamespace(ok=True, payload={}, stdout="")
+
+    monkeypatch.setattr(package_check, "check", fake_check)
+    context = json.loads((ws_root / self_check_command.CONTEXT).read_text())
+    self_check_command._run_sample(context)
+
+    assert seen["home"] == run_home, seen
+    assert not any(tool_home.iterdir()), "nothing may be copied into the tool home"
+
+
 def test_probe_finding_explains_working_copy():
     """ProbeFinding's message explains that ctx.knob() points at the writable copy,
     names input-copies/ as internal, and names the run's working copy path.
