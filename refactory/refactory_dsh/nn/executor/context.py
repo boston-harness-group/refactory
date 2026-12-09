@@ -131,6 +131,7 @@ class RunContext:
         #: stores it under the declared name. Reads resolve bare names through
         #: this mapping so components never collide on bare names.
         self._fact_renames: dict[str, str] = {}
+        self._knob_renames: dict[str, str] = {}
         self._produced: set[str] = set()
         self.writes_made: list[str] = []
         #: A code or verdict node's declaration (`refactory_dsh.snippet.spec`): its code,
@@ -156,9 +157,27 @@ class RunContext:
                 view[bare] = self.facts[namespaced]
         return view
 
+    @property
+    def knob_renames(self) -> dict[str, str]:
+        return self._knob_renames
+
+    @knob_renames.setter
+    def knob_renames(self, value: dict[str, str]) -> None:
+        self._knob_renames = value
+
+    def knobs_view(self) -> dict[str, Any]:
+        """The current node's view of knobs: namespaced knobs plus bare-name
+        aliases for the current component's own renames."""
+        view = dict(self.knobs)
+        for bare, namespaced in self._knob_renames.items():
+            if namespaced in self.knobs:
+                view[bare] = self.knobs[namespaced]
+        return view
+
     # ── knobs ──────────────────────────────────────────────────────────────
     def knob(self, name: str, default: Any = None) -> Any:
-        return self.knobs.get(name, default)
+        actual = self._knob_renames.get(name, name)
+        return self.knobs.get(actual, default)
 
     # ── files ──────────────────────────────────────────────────────────────
     def path(self, name: str) -> Path:
@@ -417,7 +436,8 @@ def render(template: str, ctx: RunContext) -> str:
 
     # Fallback for SimpleNamespace mock contexts in tests.
     _fv = ctx.facts_view() if hasattr(ctx, "facts_view") else ctx.facts
-    values = {**ctx.knobs, **_fv}
+    _kv = ctx.knobs_view() if hasattr(ctx, "knobs_view") else ctx.knobs
+    values = {**_kv, **_fv}
 
     def replace(match: re.Match[str]) -> str:
         key = match.group(1).strip()

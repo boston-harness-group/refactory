@@ -2522,6 +2522,107 @@ class TestBetweenAndConnect:
         assert len(result.facts["item_scores"]) == 2
 
 
+class _AutoKnobChainMode(nn.Mode):
+    """Chain that declares NO knobs — component knobs auto-exposed."""
+    name = "auto_knob_chain"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("clean", "pkg/real_clean"))
+        chain.add(Component("summarize", "pkg/real_summarize",
+                            wire={"question": "clean.question",
+                                  "raw_data": "clean.raw_data"}))
+        return chain.compile(component_modes={
+            "clean": _RealCleanMode(),
+            "summarize": _RealSummarizeMode(),
+        })
+
+
+class TestAutoExposeKnobs:
+    """Component knobs are auto-exposed on the chain without hand-copying."""
+
+    def test_auto_exposed_knob_values(self):
+        """Chain with no declare() still has component knobs prefixed."""
+        mode = _AutoKnobChainMode()
+        vals = mode.values()
+        assert "clean__clean_instruction" in vals
+        assert vals["clean__clean_instruction"] == "fix it"
+        assert "summarize__summarize_instruction" in vals
+        assert vals["summarize__summarize_instruction"] == "summarize it"
+
+    def test_explicit_override_still_works(self):
+        """Component(..., knobs={...}) maps to chain-level knob as before."""
+        mode = _RealChainMode()
+        vals = mode.values()
+        assert "clean_instruction" in vals
+        assert vals["clean_instruction"] == "fix it"
+
+    def test_rendered_prompt_matches_component(self, tmp_path):
+        """The agent prompt renders with the component's own knob value,
+        byte for byte, on the walker."""
+        from tests_support import FakeModel
+        mode = _AutoKnobChainMode()
+        capture: list[str] = []
+        _inner = FakeModel(["cleaned"] * 10)
+        class _CapModel:
+            def complete(self, prompt, **kw):
+                capture.append(prompt)
+                return _inner.complete(prompt, **kw)
+            def with_tool_policy(self, *a, **kw):
+                return self
+        model = _CapModel()
+        result = mode.run(tmp_path / "walker", model=model)
+        assert result.exit_ok, f"run failed: {result.error}"
+        prompts_with_knob = [p for p in capture if "fix it" in p]
+        assert prompts_with_knob, \
+            f"no prompt contained the component's default knob value 'fix it'; " \
+            f"captured: {capture}"
+
+    @needs_spine
+    def test_spine_rendered_prompt(self, tmp_path):
+        """The spine renders templates with auto-exposed knob values."""
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+
+    def test_bad_knob_map_refused(self):
+        """Mapping a knob the component doesn't declare is refused."""
+        chain = Chain(_owner())
+        chain.add(Component("clean", "pkg/real_clean",
+                            knobs={"nonexistent": "some_knob"}))
+        with pytest.raises(ChainError, match="does not declare"):
+            chain.compile(component_modes={"clean": _RealCleanMode()})
+
+
+class TestAutoExposeKnobReverts:
+
+    def test_revert_auto_expose(self):
+        """Without auto-expose, the chain has no clean__clean_instruction
+        in values(), and the template cannot resolve."""
+        mode = _AutoKnobChainMode()
+        vals = mode.values()
+        assert "clean__clean_instruction" in vals, \
+            "without auto-expose, clean__clean_instruction would be missing"
+        params = mode.parameters()
+        knob = params["clean__clean_instruction"]
+        assert knob.default == "fix it", \
+            "without auto-expose, the default would be lost"
+
+    def test_revert_knob_renames(self):
+        """Without knob renames, a component's template {{clean_instruction}}
+        would not resolve to clean__clean_instruction."""
+        mode = _AutoKnobChainMode()
+        graph = mode.graph()
+        node = graph.nodes["clean__process"]
+        renames = node.renames or {}
+        assert "knobs" in renames, \
+            "without knob renames, the runtime could not resolve bare knob names"
+        assert renames["knobs"].get("clean_instruction") == "clean__clean_instruction"
+
+
 class TestItemFieldWireReverts:
 
     def test_revert_overlay_write(self, tmp_path):

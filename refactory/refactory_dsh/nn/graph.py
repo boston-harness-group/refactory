@@ -350,9 +350,9 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
     name it records under one the op declares, once; ``reads`` only on an op or a gate,
     each built name mapped to a file name."""
     value = node.renames
-    if not isinstance(value, Mapping) or set(value) - {"facts", "files", "reads", "fact_reads"}:
+    if not isinstance(value, Mapping) or set(value) - {"facts", "files", "reads", "fact_reads", "knobs"}:
         raise GraphError(f"node {node.id!r}: renames is {{'facts': {{...}}, 'files': {{...}}, "
-                         "'reads': {...}, 'fact_reads': {...}}")
+                         "'reads': {...}, 'fact_reads': {...}, 'knobs': {...}}")
     if (value.get("facts") or value.get("files")) and node.kind not in ("op", "agent", "data"):
         raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it "
                          "returns; only an op, agent or data node does")
@@ -387,6 +387,13 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
                              f"must be one of its declared {key} {list(declared)}, once")
         if table:
             out[key] = dict(table)
+    knob_map = value.get("knobs") or {}
+    if not isinstance(knob_map, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in knob_map.items()):
+        raise GraphError(f"node {node.id!r}: renames['knobs'] maps a bare knob name to its "
+                         "namespaced name")
+    if knob_map:
+        out["knobs"] = dict(knob_map)
     return out or None
 
 
