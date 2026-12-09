@@ -25,6 +25,8 @@ whose shell has gone (the agent's tool call timed out and was killed) is stopped
 (`_watch`), so it neither runs on with the run's environment nor holds the agent's next
 command back (wave 19: a builder's 300 s tool timeout killed its shell mid-check, the
 orphaned check kept the service busy, and its next two checks were not picked up).
+While a quiet command's runs show signs of work, the shell is told it is still working
+(`_report_work`), so the quiet-command guard stops only a command that stopped working.
 """
 
 from __future__ import annotations
@@ -32,8 +34,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -57,10 +61,18 @@ HEARTBEAT_S = 1.0
 ORPHAN_AFTER_S = 15.0
 #: How many commands one agent's shell may have running at once.
 MAX_RUNNING = 2
-#: How often the waiting shell says the command is still running. A command that prints
-#: nothing for the quiet window is stopped (`quiet_guard`); a full check's stages can be
-#: silent for longer than that while they run.
+#: How often the run's process looks for signs that a quiet command is still working, and
+#: says so when it is. A command that prints nothing for the quiet window is stopped
+#: (`quiet_guard`); a full check's runs can work silently for longer than that. Only real
+#: work keeps it going (`_worked`): a hung command goes quiet and is stopped.
 PROGRESS_S = 120.0
+#: What counts as a run's work in a served command's folder: the signs a watched run is
+#: judged by (`activity`): each worker's activity file, touched on every streamed frame;
+#: the watch mark node commands write as they print; the run's own state files.
+_SIGN_NAMES = frozenset({"events.jsonl", "spine-status.json", "spine-checkpoint.json",
+                         "progress.json", "facts.json"})
+#: Folders a sign never sits in (checkouts, environments).
+_NOT_SIGNS = frozenset({".git", "node_modules", ".venv", "__pycache__"})
 
 
 def requests_dir(tool_home: str | os.PathLike[str]) -> Path:
@@ -118,7 +130,8 @@ def serve(tool_home: str | os.PathLike[str] | None) -> Iterator[None]:
     folder = requests_dir(tool_home)
     stop = threading.Event()
     lock = threading.Lock()
-    running: dict[str, subprocess.Popen[str]] = {}
+    # A command's slot: None while it starts (reserved), then its process.
+    running: dict[str, subprocess.Popen[str] | None] = {}
     answering: list[threading.Thread] = []
 
     def loop() -> None:
@@ -147,7 +160,7 @@ def serve(tool_home: str | os.PathLike[str] | None) -> Iterator[None]:
         # A command still running when the agent's session ends ends with it: it holds the
         # run's environment and must not outlive the session.
         with lock:
-            procs = list(running.values())
+            procs = [proc for proc in running.values() if proc is not None]
         for proc in procs:
             _end(proc)
         for answer in answering:
@@ -172,6 +185,50 @@ def _end(proc: subprocess.Popen[str]) -> None:
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait(timeout=10)
+
+
+def _newest_sign(root: str) -> int:
+    """The newest change, in ns, to a sign of work of any run under ``root``."""
+    from refactory_dsh import activity
+
+    newest = 0
+    stack = [root]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name not in _NOT_SIGNS:
+                                stack.append(entry.path)
+                        elif (entry.name.endswith(".activity") or entry.name in _SIGN_NAMES
+                              or (entry.name == activity.MARK
+                                  and entry.path.endswith(f"{activity.WATCH_DIR}/{activity.MARK}"))):
+                            newest = max(newest, entry.stat(follow_symlinks=False).st_mtime_ns)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return newest
+
+
+def _report_work(proc: subprocess.Popen[str], work: str, argv0: str, out: Any,
+                 write: threading.Lock, started: float) -> None:
+    """While ``proc`` runs: every `PROGRESS_S`, say it is still working, only when a run
+    under ``work`` (its own temporary folder) changed a sign of work since the last look."""
+    seen = _newest_sign(work)
+    while proc.poll() is None:
+        time.sleep(PROGRESS_S)
+        if proc.poll() is not None:
+            return
+        now = _newest_sign(work)
+        if now > seen:
+            seen = now
+            with write, contextlib.suppress(ValueError):  # the log closes as the command ends
+                out.write(f"refactory: `refactory {argv0}` is still working in the build's "
+                          f"own process ({int((time.monotonic() - started) // 60)} min so "
+                          "far)...\n")
+                out.flush()
 
 
 def _shell_gone(alive: Path) -> bool:
@@ -206,7 +263,7 @@ def _valid(request: Any) -> str:
     return ""
 
 
-def _answer(folder: Path, claimed: Path, running: dict[str, subprocess.Popen[str]],
+def _answer(folder: Path, claimed: Path, running: dict[str, subprocess.Popen[str] | None],
             lock: threading.Lock, stop: threading.Event) -> None:
     name = claimed.name[: -len(".running")]
     log, done = folder / f"{name}.log", folder / f"{name}.result"
@@ -221,17 +278,27 @@ def _answer(folder: Path, claimed: Path, running: dict[str, subprocess.Popen[str
         secrets = _redactions()
         with open(log, "a", encoding="utf-8") as out:
             problem = _valid(body)
-            with lock:
-                busy = sum(1 for proc in running.values() if proc.poll() is None)
-            if not problem and busy >= MAX_RUNNING:
-                problem = (f"{busy} commands from this shell are still running; wait for "
-                           "one to finish, then ask again")
+            if not problem:
+                # The slot is taken in the same lock as the count, so two requests picked
+                # up together cannot both get the last one (#952 review).
+                with lock:
+                    busy = sum(1 for proc in running.values()
+                               if proc is None or proc.poll() is None)
+                    if busy >= MAX_RUNNING:
+                        problem = (f"{busy} commands from this shell are still running; "
+                                   "wait for one to finish, then ask again")
+                    else:
+                        running[name] = None
             if problem:
                 out.write(f"refactory: {problem}.\n")
             else:
+                # The command's own temporary folder: its runs' signs of work are looked
+                # for there (`_report_work`), and it goes when the command ends.
+                work = tempfile.mkdtemp(prefix="refactory-agent-command-")
                 try:
                     proc = subprocess.Popen(
-                        _command(list(body["argv"])), cwd=str(body["cwd"]), env=dict(os.environ),
+                        _command(list(body["argv"])), cwd=str(body["cwd"]),
+                        env={**os.environ, "TMPDIR": work},
                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         text=True, errors="replace", bufsize=1, start_new_session=True)
                     with lock:
@@ -246,19 +313,29 @@ def _answer(folder: Path, claimed: Path, running: dict[str, subprocess.Popen[str
                     if body.get("heartbeat"):
                         threading.Thread(target=_watch, args=(proc, alive, orphaned),
                                          name="agent-command-watch", daemon=True).start()
+                    write = threading.Lock()
+                    threading.Thread(target=_report_work,
+                                     args=(proc, work, body["argv"][0], out, write,
+                                           time.monotonic()),
+                                     name="agent-command-work", daemon=True).start()
                     try:
                         assert proc.stdout is not None
                         for line in proc.stdout:
-                            out.write(_redact(line, secrets))
-                            out.flush()
+                            with write:
+                                out.write(_redact(line, secrets))
+                                out.flush()
                         code = proc.wait()
                     finally:
                         timer.cancel()
                         with lock:
                             running.pop(name, None)
                 except Exception as exc:  # noqa: BLE001 - always answer the shell, never hang it
+                    with lock:
+                        running.pop(name, None)
                     out.write(_redact(f"refactory: the run's process could not run the command: "
                                       f"{type(exc).__name__}: {exc}\n", secrets))
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
     except Exception:  # noqa: BLE001 - one bad request must not stop the service
         code = 2
     finally:
@@ -305,13 +382,7 @@ def delegate(argv: list[str]) -> int | None:
         alive.unlink(missing_ok=True)
         return None
     offset = 0
-    said = time.monotonic()
     while True:
-        if time.monotonic() - said >= PROGRESS_S:
-            minutes = int((time.monotonic() - started) // 60)
-            print(f"refactory: `refactory {argv[0]}` is still running in the build's own "
-                  f"process ({minutes} min so far)...", flush=True)
-            said = time.monotonic()
         if time.monotonic() - beat >= HEARTBEAT_S:
             with contextlib.suppress(OSError):
                 alive.touch()
@@ -327,7 +398,6 @@ def delegate(argv: list[str]) -> int | None:
         if text:
             sys.stdout.write(text)
             sys.stdout.flush()
-            said = time.monotonic()
         if finished:
             break
         if time.monotonic() - started > COMMAND_TIMEOUT_S + 300:
