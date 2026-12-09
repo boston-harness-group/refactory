@@ -277,6 +277,7 @@ class LiveMathTask(Task):
     """
 
     name = "livemath"
+    item_fields = ("question", "choices", "theorem_type")
     graded_files = ("answer.txt",)
     grader_fields = ("correct_choice", "label", "label_text", "theorem", "sketch")
     item_metadata = ("task_type",)

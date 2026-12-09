@@ -353,6 +353,7 @@ class CirclePackingTask(Task):
     """Circle packing: 26 circles in the unit square, maximise sum of radii."""
 
     name = "circle_packing"
+    item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
     tool_environment = _tool_env
@@ -368,6 +369,7 @@ class HeilbronnTask(Task):
     """Heilbronn: 13 points, maximise min triangle area / hull area."""
 
     name = "heilbronn"
+    item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
     tool_environment = _tool_env
@@ -387,6 +389,7 @@ class C2Task(Task):
     """
 
     name = "c2"
+    item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
     tool_environment = _tool_env
