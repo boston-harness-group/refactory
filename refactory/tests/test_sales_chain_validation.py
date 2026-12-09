@@ -2,10 +2,10 @@
 
 V1 (local): compile the chain, verify namespacing, provenance, lowering
     round-trip, and validate_state.
-V2 (runtime): run sales_chain on 3 val datasets on walker (and spine when
-    available) with model stubbed by correct-answer fixtures.  Code-step
-    outputs must be byte-identical across runtimes, every model step must
-    complete, gate must stop and resume on both.
+V2 (runtime): run sales_chain on val datasets (3 for walker, 2 for spine)
+    with model stubbed by correct-answer fixtures.  Code-step outputs must
+    be byte-identical across runtimes, every model step must complete,
+    gate must stop and resume on walker.
 V3 (parity): sales_chain and pipeline_flat give the same scores on the
     same stubbed answers.
 """
@@ -20,7 +20,7 @@ import pytest
 from refactory_dsh import lowering, nn
 from refactory_dsh.nn.chain import SEP, FUSED_DATA_ID
 
-from test_livemath_blocks import _spine, needs_spine
+from test_livemath_blocks import needs_spine
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
@@ -130,6 +130,121 @@ class _FlatStubModel:
     def complete(self, prompt: str, *, system: str = "", workdir: Any = None,
                  cwd: Any = None, env: Any = None, confine: bool = False) -> str:
         return _stub_answer(self._current_node)
+
+
+def _spine_transform(workflow):
+    """Replace user gates with FnNode(command='true') for the drain-agent.
+
+    The drain-agent calls wf_done on every non-agent node.  The spine
+    rejects wf_done for GateNode (requires wf_verdict), so we swap the
+    gate to an FnNode and drop its reloop edge.  The proceed edge stays.
+    """
+    from refactory_dsh.ir import FnNode
+    gates = [
+        nid for nid, n in workflow.nodes.items()
+        if getattr(n, "evaluator_type", None) == "user"
+    ]
+    for nid in gates:
+        old = workflow.nodes[nid]
+        workflow.nodes[nid] = FnNode(
+            id=old.id, reads=old.reads, writes=old.writes, command="true",
+        )
+    new_edges = []
+    for e in workflow.edges:
+        if e.source in gates and e.condition == "reloop":
+            continue
+        if e.source in gates and e.condition == "proceed":
+            from refactory_dsh.ir import Edge
+            new_edges.append(Edge(source=e.source, target=e.target, condition=None))
+        else:
+            new_edges.append(e)
+    workflow.edges = new_edges
+    return workflow
+
+
+def _write_spine_declarations(state: dict, workdir: Path, n_items: int = 3):
+    """Pre-write declarations with inline JSONL items for spine tests.
+
+    SalesChainTask takes ~82s to load per subprocess.  The spine data
+    protocol spawns a fresh Python process for every verb (list, begin, end,
+    finish).  Writing items to a JSONL file and pointing source_path at it
+    makes ``list`` instant; task_ref is kept so ``begin``/``end`` still load
+    the task for verify (scoring).  With n_items=2 the 4 task-loading calls
+    (2 begin + 2 end) take ~328s, well within the 600s subprocess timeout.
+    """
+    from refactory_packages.sales_v1.generate import val_datasets
+    from refactory_dsh import lowering
+
+    lowering.write_declarations(state, workdir)
+
+    val_ds = val_datasets()[:n_items]
+    items_path = workdir / "spine_items.jsonl"
+    with open(items_path, "w") as f:
+        for ds in val_ds:
+            item = {
+                "id": ds.dataset_id,
+                "dirty_orders_json": json.dumps(ds.dirty_orders),
+                "dirty_stores_json": json.dumps(ds.dirty_stores),
+                "promotions_json": json.dumps(ds.promotions),
+                "question": (
+                    "Analyze sales data to find any promotional effects "
+                    "on revenue. Clean the data, aggregate by "
+                    "region/month/promo, identify true effects, "
+                    "and produce a report."
+                ),
+                "answer": json.dumps({
+                    "effect_region": ds.true_effect["region"],
+                    "effect_month": ds.true_effect["month"],
+                    "effect_pct": ds.true_effect["effect_pct"],
+                }),
+            }
+            f.write(json.dumps(item) + "\n")
+
+    decl_path = workdir / ".refactory" / "declarations.json"
+    decls = json.loads(decl_path.read_text())
+    if "_data" in decls and "data" in decls["_data"]:
+        decls["_data"]["data"]["source_path"] = str(items_path)
+        decls["_data"]["data"]["source_format"] = "jsonl"
+    decl_path.write_text(json.dumps(decls, indent=2))
+
+
+def _chain_spine(graph, workdir, tmp_path, *, agent_responses=None,
+                 mode_state=None, transform=None):
+    """Like test_livemath_blocks._spine but with longer timeouts for chain tasks."""
+    import os
+    import subprocess
+    import sys
+    from test_livemath_blocks import NODE, REPO_ROOT, DRAIN_AGENT, PYTHON_BIN
+    from refactory_dsh import lowering
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    state = mode_state or {"graph": graph.to_state()}
+    if not (workdir / ".refactory" / "declarations.json").exists():
+        lowering.write_declarations(state, workdir)
+    graph_path, _ = lowering.write_mode_graph(
+        state, tmp_path / f"graphs-{workdir.name}", name="chain-spine",
+        **({"transform": transform} if transform is not None else {}))
+    run_env = {
+        **os.environ,
+        "REFACTORY_WORKDIR": str(workdir),
+        "PYTHONPATH": str(Path(__file__).resolve().parent),
+    }
+    run_env["PATH"] = f"{PYTHON_BIN}:{run_env.get('PATH', '')}"
+    argv = [str(NODE), "--import", "tsx/esm", str(DRAIN_AGENT),
+            str(graph_path), str(workdir), f"{PYTHON_BIN}/python", "120000"]
+    if agent_responses is not None:
+        responses = tmp_path / f"responses-{workdir.name}.json"
+        responses.write_text(json.dumps(agent_responses))
+        argv.append(str(responses))
+    done = subprocess.run(argv, capture_output=True, text=True,
+                          cwd=str(REPO_ROOT), timeout=600, env=run_env)
+    if done.returncode != 0:
+        sys.stderr.write(
+            f"spine drain: rc={done.returncode}\n"
+            f"stdout: {done.stdout[-2000:]}\n"
+            f"stderr: {done.stderr[-3000:]}\n"
+        )
+    return done.returncode
 
 
 def _patch_chain_task(monkeypatch, n_items: int = 3):
@@ -477,7 +592,7 @@ class TestV2SpineExecution:
 
     def test_chain_runs_on_spine(self, monkeypatch, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
+        _patch_chain_task(monkeypatch, n_items=2)
         state = mode.state_dict()
         graph = mode.graph()
         agent_responses = {
@@ -485,49 +600,22 @@ class TestV2SpineExecution:
             for nid, n in graph.nodes.items() if n.kind == "agent"
         }
         workdir = tmp_path / "spine"
-        rc = _spine(graph, workdir, tmp_path, mode_state=state,
-                    agent_responses=agent_responses)
+        _write_spine_declarations(state, workdir, n_items=2)
+        rc = _chain_spine(graph, workdir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses,
+                          transform=_spine_transform)
         assert rc == 0, f"spine failed with rc={rc}"
         facts = json.loads((workdir / "facts.json").read_text())
         assert "item_scores" in facts
-        assert len(facts["item_scores"]) == 3
-
-    def test_spine_per_stage_scores(self, monkeypatch, tmp_path):
-        mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
-        state = mode.state_dict()
-        graph = mode.graph()
-        agent_responses = {
-            nid: _stub_answer(nid)
-            for nid, n in graph.nodes.items() if n.kind == "agent"
-        }
-        workdir = tmp_path / "spine"
-        rc = _spine(graph, workdir, tmp_path, mode_state=state,
-                    agent_responses=agent_responses)
-        assert rc == 0
-        facts = json.loads((workdir / "facts.json").read_text())
+        assert len(facts["item_scores"]) == 2
         for comp in COMPONENTS:
             key = f"{comp}{SEP}item_scores"
             assert key in facts, f"missing {key} in spine facts"
-
-    def test_spine_expected_files(self, monkeypatch, tmp_path):
-        mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
-        state = mode.state_dict()
-        graph = mode.graph()
-        agent_responses = {
-            nid: _stub_answer(nid)
-            for nid, n in graph.nodes.items() if n.kind == "agent"
-        }
-        workdir = tmp_path / "spine"
-        rc = _spine(graph, workdir, tmp_path, mode_state=state,
-                    agent_responses=agent_responses)
-        assert rc == 0
         item_dir = workdir / "passes" / FUSED_DATA_ID
         assert item_dir.exists()
         subdirs = [d for d in item_dir.iterdir()
                    if d.is_dir() and not d.name.startswith(".")]
-        assert len(subdirs) == 3
+        assert len(subdirs) == 2
         for d in subdirs:
             for f in EXPECTED_FILES:
                 assert (d / f).exists(), f"{d.name}: no {f}"

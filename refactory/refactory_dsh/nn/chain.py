@@ -779,10 +779,6 @@ def _apply_between_placements(
             after_comp.name, graph, component_graphs,
         )
 
-        item_view_id = _prefixed_id(after_comp.name, "_item_view")
-        if item_view_id in graph.nodes:
-            target = item_view_id
-
         graph.edges = [
             e for e in graph.edges
             if not (e.source == source and e.target == target

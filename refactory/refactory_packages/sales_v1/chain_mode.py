@@ -121,8 +121,7 @@ class SalesChain(nn.Mode):
             on_exhausted="continue",
         ), between=("summarize", "find_effect"))
 
-        chain.connect("check_summary", "find_effect___item_view", "proceed")
-        chain.connect("check_summary", "summarize__choose", "reloop")
+        chain.connect("check_summary", "summarize.choose", "reloop")
 
         return chain.compile()
 
