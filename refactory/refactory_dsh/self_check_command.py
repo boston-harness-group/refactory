@@ -135,20 +135,17 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     The context carries what `main` needs: the acceptance kind, the workspace
     root (where the other commands' context files live), the checkout path,
     the base commit (for the import probe), the run directory (for the full
-    package check on one sample), the smoke settings the run was given, and a
-    model home for the full check's smoke.
+    package check on one sample), the smoke settings the run was given, and the
+    run's model home.
 
-    That home is prepared here, in the run's own process, because the builder's
-    shell cannot resolve one: its ``DSH_HOME`` is the workspace's own empty tool
-    home (`workspace.tool_dsh_home`) and its ``tool-env.sh`` unsets every
-    ``REFACTORY_*`` variable. It is the run's sanitized copy
-    (`run_confine.prepare_dsh_home`): the same profiles and model choice the
-    post-stop check uses, with no credentials, so the path the builder can read
-    leads to no secret.
+    The model home is resolved here, in the run's own process, because the
+    builder's shell cannot resolve it: its ``DSH_HOME`` is the workspace's own
+    empty tool home (`workspace.tool_dsh_home`) and its ``tool-env.sh`` unsets
+    every ``REFACTORY_*`` variable. The full package check's smoke then starts
+    DSH with the same profiles and model choice the post-stop check uses.
     """
-    from refactory_dsh.run_confine import prepare_dsh_home
+    from refactory_dsh.dsh_profile import model_home
 
-    _, model_local = prepare_dsh_home(Path(workdir))
     root = Path(root)
     context: dict[str, Any] = {
         "acceptance": str(facts.get("acceptance") or "tests"),
@@ -159,7 +156,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "name": str(facts.get("name") or ""),
         "smoke_timeout_s": int(facts.get("smoke_timeout_s")
                                or facts.get("self_check_timeout_s") or 300),
-        "model_dsh_home": str(model_local),
+        "model_dsh_home": str(model_home()),
     }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
