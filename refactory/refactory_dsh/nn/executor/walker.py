@@ -1115,9 +1115,13 @@ class Executor:
             shielded = run_confine.code_runner(self.ctx.workdir, writes=tuple(writes),
                                                reads=run_confine.named_paths(self.ctx.knobs),
                                                target=callable_target)
+        records = None
         if shielded is not None:
             from .op_child import start_shielded
 
+            run_folder = run_confine.find(self.ctx.workdir)
+            run_folder = run_folder.run if run_folder is not None else self.ctx.workdir.resolve()
+            records = (run_folder, run_confine.records_before(run_folder))
             args_dict["env_snapshot"].update(shielded[1])
             child, parent_conn = start_shielded(shielded[0], args_dict)
         else:
@@ -1195,6 +1199,11 @@ class Executor:
                 # KeyboardInterrupt): nothing of this dispatch outlives it.
                 _kill_op_child(child)
 
+        if records is not None:
+            # A step may not change the records that decide how the run is shielded.
+            changed = run_confine.records_restored(*records)
+            if changed:
+                raise RuntimeError(run_confine.tampered(node.id, changed))
         if status == "ok":
             # Merge child state back into the parent's context.
             child_facts = payload.get("facts", {})

@@ -55,7 +55,20 @@ def _where():
                 seen[path] = bool(handle.read(1))
         except OSError:
             seen[path] = False
-    return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen}}
+    # The names (never the values) of credential-like variables in the environment any
+    # process it can see was started with.
+    named = set()
+    for entry in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            started_with = entry.read_bytes().split(b"\\0")
+        except OSError:
+            continue
+        for pair in started_with:
+            name = pair.partition(b"=")[0].decode(errors="replace")
+            if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name:
+                named.add(name)
+    return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen,
+            "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*")))}}
 
 
 TOP = _where()
@@ -70,8 +83,18 @@ def look(ctx):
             outside = True
         except OSError:
             outside = False
+    forged = None
+    if os.environ.get("SBD_FORGE"):
+        record = Path(ctx.workdir, ".refactory", os.environ["SBD_FORGE"])
+        try:
+            record.write_text(json.dumps({{"schema_version": 1, "package": "x", "by": "origin",
+                                          "run": str(ctx.workdir), "network": True, "path": "/",
+                                          "granted_secrets": ["ANTHROPIC_API_KEY"]}}))
+            forged = True
+        except OSError:
+            forged = False
     Path(ctx.workdir, "seen.json").write_text(json.dumps({{
-        **_where(), "wrote_outside": outside,
+        **_where(), "wrote_outside": outside, "forged": forged,
         "secret_names": sorted(n for n in os.environ if "TOKEN" in n or "CREDENTIAL" in n)}}))
     return {{"looked": "yes"}}
 
@@ -296,6 +319,7 @@ def test_shielded_code_gets_a_short_tmp_and_may_write_the_budgets_ledger(tmp_pat
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    monkeypatch.delenv(run_confine.ALSO_WRITES_ENV, raising=False)
     ledger = tmp_path / "outer" / ".refactory" / "resource-usage.json"
     ledger.parent.mkdir(parents=True)
     monkeypatch.setenv(ENV_LEDGER, str(ledger))
@@ -562,6 +586,42 @@ def test_a_package_still_being_built_loads_behind_the_shield_too(tmp_path, monke
     assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
 
 
+def test_a_step_cannot_change_the_record_that_decides_its_runs_shield(project, tmp_path, stand_in_shield,
+                                                                   monkeypatch):
+    """A step that rewrites its run's confinement record (to grant later steps the network
+    and a credential variable) is failed and the record put back. (With a real shield the
+    record is read only to it as well; this check also holds where nothing can be.)
+
+    Mutation: drop records_restored from the walker → the forged record stays and the
+    next step is shielded by it."""
+    _, mode = _built(project)
+    monkeypatch.setenv("SBD_FORGE", "confine.json")
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert not result.exit_ok and "changed the run's own record (confine.json)" in str(result.error)
+    found = run_confine.find(run)
+    assert found is not None and found.network is False and found.granted_secrets == ()
+    assert _seen(run)["forged"] is True  # the stand-in shield stops nothing: the check did
+
+
+def test_a_worktree_record_earns_a_writable_folder_only_where_worktrees_are_kept(tmp_path, monkeypatch):
+    """A mode that changes a repository writes its run's worktree record from its own first
+    step, so the record cannot be trusted to name any folder: a step may write the folder
+    it names only under refactory's own worktrees folder or inside the run.
+
+    Mutation: drop the bound in _worktree_of → a record naming the home grants it."""
+    from refactory_dsh.invocations import WORKTREE_RECORD
+
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "rf-home"))
+    run = tmp_path / "run"
+    (run / ".refactory").mkdir(parents=True)
+    kept = tmp_path / "rf-home" / "worktrees" / "target-1" / "run-1"
+    for named, granted in ((kept, [kept]), (tmp_path / "person-home", []), (Path("/"), [])):
+        (run / WORKTREE_RECORD).write_text(json.dumps({"path": str(named), "target": str(tmp_path / "repo")}))
+        assert run_confine._worktree_of(run)[1] == granted, named
+
+
 def test_a_built_packages_own_failure_is_said_not_run_here(project, stand_in_shield):
     """A package that fails to import behind the shield is a package that cannot be
     loaded, with its own words; and a score() that raises is a failed run.
@@ -626,6 +686,9 @@ def keys(tmp_path, monkeypatch, request) -> dict[str, Any]:
     plain = Path("/etc/passwd")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(account))
+    # Placeholders: no process the package's code can see was started with them.
+    monkeypatch.setenv("SBD_FAKE_API_KEY", "placeholder")
+    monkeypatch.setenv("SBD_SERVICE_TOKEN", "placeholder")
     # Outside the run and outside /tmp (the shield gives the code a /tmp of its own, where
     # a write would land and vanish).
     outside = Path("/var/tmp") / f"refactory-sbd-{uuid.uuid4().hex}.txt"
@@ -639,6 +702,9 @@ def _assert_walled_off(seen: dict[str, Any], keys: dict[str, Any], *, op: bool =
     assert seen["shielded"] == "1"
     assert {path: seen["seen"][path] for path in keys["secret"]} == dict.fromkeys(keys["secret"], False)
     assert seen["seen"][keys["plain"]] is True, "an ordinary file stays readable"
+    # A PID namespace of its own, and nothing in it (bubblewrap's own process 1 included)
+    # was started with a credential variable: /proc/*/environ names none.
+    assert seen["environ_names"] == [] and seen["processes"] < 20, seen
     if op:
         assert seen["wrote_outside"] is False and not keys["outside"].exists()
         assert seen["secret_names"] == []
@@ -658,6 +724,23 @@ def test_shielded_on_the_walker_no_code_of_the_package_can_read_the_keys(project
     assert result.score == 0.75 and result.facts.get("looked") == "yes"
     for place, seen in _places(instance, run).items():
         _assert_walled_off(seen, keys, op=place == "op")
+
+
+@needs_shield
+def test_shielded_a_step_cannot_write_its_runs_confinement_record(project, tmp_path, keys, monkeypatch):
+    """Behind the real shield the record is read only to the step: the write fails where it
+    is made, the record is as it was, and the step's own outputs are written.
+
+    Mutation: drop keep_records from code_runner → the write succeeds (and only the
+    walker's check afterwards catches it)."""
+    _, mode = _built(project)
+    monkeypatch.setenv("SBD_FORGE", "confine.json")
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert result.exit_ok, result.error
+    assert _seen(run)["forged"] is False
+    assert run_confine.find(run).network is False and result.facts.get("looked") == "yes"
 
 
 @needs_shield

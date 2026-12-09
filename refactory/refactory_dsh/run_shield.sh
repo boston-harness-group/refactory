@@ -213,6 +213,9 @@ case "$kind" in
             [ -n "${_dropped[$name]:-}" ] && continue
             [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
         done
+        # bubblewrap itself starts without them too: it stays as process 1 of the command's
+        # PID namespace, and /proc/1/environ there shows what it was started with.
+        for name in "${!_dropped[@]}"; do unset "$name"; done
         exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)

@@ -828,7 +828,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            root: Path, *, granted: tuple[str, ...] = (),
            keep_record: bool = True,
            also_cover: tuple[Path | str, ...] = (),
-           cover_only: bool = False) -> tuple[tuple[str, ...] | None, str]:
+           cover_only: bool = False,
+           also_keep: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -911,6 +912,7 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     # could otherwise write it.
     own = confinement.run / ".refactory"
     kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
+    kept += [path for path in also_keep if ":" not in path]
     cover = [path for path in (*_socket_files(), *known)
              if not (Path(path) == root or Path(path) in root.parents)]
     script = Path(__file__).with_name("run_shield.sh")
@@ -1001,7 +1003,8 @@ def _code_reads() -> list[Path]:
 def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
                 writes: tuple[Path | str, ...] = (),
                 granted: tuple[str, ...] = (),
-                make: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+                make: tuple[Path | str, ...] = (),
+                keep_records: bool = False) -> tuple[tuple[str, ...] | None, str]:
     """The command prefix that runs a process of a confined run's package code behind the
     shield agents' commands get (`shield`, `run_shield.sh`): the person's credentials
     covered, credential variables dropped, a /tmp, /proc and network of its own, and
@@ -1022,7 +1025,12 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     if not kind:
         return None, why
     run = confinement.run.resolve()
-    runner, why = shield(kind, None, confinement, run, granted=granted, keep_record=False)
+    # A step keeps the run's books in ``.refactory`` (its facts' lock, its visit count), so
+    # the folder stays writable; the records that decide trust there are read only for it
+    # (``keep_records``: one step of a run, not a smoke that is the whole run).
+    kept = tuple(str(path) for path in _records(run)[1] if path.exists()) if keep_records else ()
+    runner, why = shield(kind, None, confinement, run, granted=granted, keep_record=False,
+                         also_keep=kept)
     if runner is None:
         return None, why
     profile = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
@@ -1067,6 +1075,75 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     return (*env, *runner, *profile, "--"), why
 
 
+#: What each record that decides a run's trust says that a step must not change. The
+#: other fields move while the run goes on (the shield an agent's call recorded, a
+#: worktree's last commit), and are no step's to decide anything with.
+_DECIDING = {"confine": ("package", "by", "run", "allow", "network", "granted_secrets"),
+             "package-env": ("package", "env")}
+
+
+def _records(run: Path) -> tuple[dict[Path, tuple[str, ...]], list[Path]]:
+    """``(deciding, kept)`` for a run: the records in its ``.refactory`` that decide how
+    its steps are trusted, shielded and where they may write (its confinement record, the
+    environment recorded for its agents, the worktree it may write), each with the fields
+    that decide (`_DECIDING`); and everything there the shield makes read only for a step
+    (those, the fence's log and the run's markers)."""
+    from refactory_dsh import package_env
+    from refactory_dsh.invocations import WORKTREE_RECORD
+
+    run = Path(run)
+    deciding = {run / RECORD: _DECIDING["confine"],
+                run / package_env.RUN_RECORD: _DECIDING["package-env"]}
+    return deciding, [*deciding, run / FOLDER, *(run / ".refactory" / name for name in RUN_MARKERS)]
+
+
+def _deciding(path: Path, fields: tuple[str, ...]) -> Any:
+    """What ``path`` decides: its deciding fields, None when it is not there."""
+    if not path.is_file():
+        return None
+    found = _read(path)
+    return {name: found.get(name) for name in fields}
+
+
+def records_before(run: Path) -> dict[str, tuple[Any, bytes | None]]:
+    """The run's deciding records before a shielded step: what each decides, and its bytes."""
+    found: dict[str, tuple[Any, bytes | None]] = {}
+    for path, fields in _records(run)[0].items():
+        try:
+            found[str(path)] = (_deciding(path, fields), path.read_bytes() if path.is_file() else None)
+        except OSError:
+            found[str(path)] = (None, None)
+    return found
+
+
+def records_restored(run: Path, before: dict[str, tuple[Any, bytes | None]]) -> list[str]:
+    """Put back every deciding record a shielded step changed, removed or made, and name
+    them. The shield makes the ones that exist read only for the step (`code_shield`);
+    this catches one it made where there was none, and the Landlock-only arm, which can
+    make nothing read only inside a folder the step writes."""
+    changed: list[str] = []
+    fields = {str(path): names for path, names in _records(run)[0].items()}
+    for text, (decided, was) in before.items():
+        path = Path(text)
+        if _deciding(path, fields.get(text, ())) == decided:
+            continue
+        changed.append(path.name)
+        try:
+            if was is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(was)
+        except OSError:
+            pass
+    return changed
+
+
+def tampered(step: str, changed: list[str]) -> str:
+    return (f"step {step!r} changed the run's own record ({', '.join(changed)}), which decides "
+            "how the run's steps are shielded and where they may write; it was put back, and "
+            "the step is failed: a step writes its declared files, never the run's records")
+
+
 def also_write(path: Path | str) -> None:
     """Let shielded package code of this process, and of the processes it starts, write
     ``path`` too (`ALSO_WRITES_ENV`): a folder one of refactory's own checks reads back
@@ -1087,6 +1164,13 @@ def _worktree_of(run: Path) -> tuple[list[Path], list[Path]]:
     path, target = found.get("path"), found.get("target")
     reads = [Path(target)] if isinstance(target, str) and target else []
     if not (isinstance(path, str) and path):
+        return reads, []
+    # The record is the run's steps' own to write, so it earns a writable folder only
+    # where refactory keeps runs' worktrees (its home) or inside the run itself: a record
+    # naming any other folder (the person's home, say) grants nothing.
+    place, home = Path(path).resolve(), (inputs_store().parent / "worktrees").resolve()
+    here = Path(run).resolve()
+    if not (home in place.parents or here in place.parents):
         return reads, []
     # Where its git data really is (a worktree's ``.git`` is a file that says).
     try:
@@ -1130,7 +1214,10 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
 
     tree_reads, tree_writes = _worktree_of(confinement.run)
     reads = (*reads, *tree_reads)
-    make = writes
+    # A mode that changes a repository makes its run's worktree from its own first step
+    # (`repo_change.prepare`), where refactory keeps every run's: that folder is a step's to
+    # write, on a person's machine as in a test whose home is under /tmp.
+    make = (*writes, inputs_store().parent / "worktrees") if target else writes
     writes = (*tree_writes,
               *(entry for entry in os.environ.get(ALSO_WRITES_ENV, "").split(os.pathsep) if entry))
 
@@ -1144,7 +1231,8 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
     ledger = os.environ.get(ENV_LEDGER)
     if ledger:
         writes = (*writes, Path(ledger).parent)
-    runner, why = code_shield(confinement, reads=reads, writes=writes, granted=granted, make=make)
+    runner, why = code_shield(confinement, reads=reads, writes=writes, granted=granted, make=make,
+                              keep_records=bool(target))
     if runner is None:
         raise ConfinementRefused(refusal(confinement, why))
     env = {name: value for name, value in confinement.environment().items() if value is not None}

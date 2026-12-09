@@ -726,7 +726,14 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: l
     import signal
     import subprocess
 
+    from refactory_dsh import run_confine
+    from refactory_dsh.paths import project_for_nodes
+
     runner, env = shielded
+    directory = Path(os.environ.get(WORKDIR_ENV) or project_for_nodes())
+    found = run_confine.find(directory)
+    run_folder = found.run if found is not None else directory.resolve()
+    before = run_confine.records_before(run_folder)
     proc = subprocess.Popen([*runner, sys.executable, "-m", "refactory_dsh.run", *arguments],
                             env={**os.environ, **env})
 
@@ -736,6 +743,13 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: l
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, passed_on)
     code = proc.wait()
+    changed = run_confine.records_restored(run_folder, before)
+    if changed:
+        message = run_confine.tampered(arguments[-1] if "--node" in arguments else arguments[0], changed)
+        print(f"RuntimeError: {message}", file=sys.stderr)
+        print(FAILURE_MARKER, file=sys.stderr)
+        print(f"RuntimeError: {message}", file=sys.stderr)
+        return 1
     if code == 97:  # `run_shield.sh` could not shield it, and said why above
         print(FAILURE_MARKER, file=sys.stderr)
         print("ConfinementRefused: the shield could not start this step "
