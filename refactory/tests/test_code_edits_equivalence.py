@@ -240,8 +240,9 @@ _UIDS = [f"{pkg}/{cls}/{knob}" for pkg, cls, knob in _UNANCHORABLE]
 
 
 @pytest.mark.parametrize("pkg,cls,knob_name", _UNANCHORABLE, ids=_UIDS)
-def test_unanchorable_refused(pkg: str, cls: str, knob_name: str) -> None:
-    """A knob whose default can't be located statically is refused with E-code-anchor."""
+def test_unanchorable_accepted_via_fallback(pkg: str, cls: str, knob_name: str) -> None:
+    """A knob whose default can't be located statically is now accepted via
+    the add_knob fallback (no E-code-anchor refusal)."""
     source = _mode_source(pkg, _source_file(pkg, cls))
     package = f"refactory_packages.{pkg}"
     _mode, orig_state = load_mode_from_source(source, cls, package=package)
@@ -252,8 +253,10 @@ def test_unanchorable_refused(pkg: str, cls: str, knob_name: str) -> None:
     result = apply_code_op(source, cls,
                            {"op": "set_knob", "name": knob_name, "value": new_val},
                            package=package)
-    assert isinstance(result, Refusal), "expected refusal for unanchorable knob"
-    assert result.code == "E-code-anchor", f"expected E-code-anchor, got {result.code}"
+    assert isinstance(result, CodeEdit), (
+        f"expected acceptance via fallback, got Refusal({result.code}): {result.message}"
+        if isinstance(result, Refusal) else f"unexpected type: {type(result)}")
+    assert result.state["knobs"][knob_name]["value"] == new_val
 
 
 # ── structural-op equivalence ───────────────────────────────────────────
