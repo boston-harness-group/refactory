@@ -1610,6 +1610,11 @@ class DshModelClient:
             shield = None
         client = copy.copy(self)
         client._run_fence = fence
+        # Its file tools run in DSH's own process, where no shield reaches: the person's
+        # credentials are refused to them, in every mode (a confined run's fence does it).
+        client._tools_cover = (run_confine.tools_cover(self.route(), Path(cwd) if cwd is not None else run_dir,
+                                                       dsh_home=self._dsh_home)
+                               if confined is None and seal is None else None)
         client._in_run = in_run
         client._run_shield = shield
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
@@ -1737,13 +1742,14 @@ class DshModelClient:
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
                         run_fence=getattr(self, "_run_fence", None),
-                        run_shield=getattr(self, "_run_shield", None))
+                        run_shield=getattr(self, "_run_shield", None),
+                        tools_cover=getattr(self, "_tools_cover", None))
             cmd += ["--patch", str(patch)]
         else:
             from refactory_dsh.workers import write_model_patch
             model_patch = write_model_patch(
                 Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
-                self.route())
+                self.route(), getattr(self, "_tools_cover", None))
             if model_patch is not None:
                 cmd += ["--patch", str(model_patch)]
         if self._worker_backend == "dsh":

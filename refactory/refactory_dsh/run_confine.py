@@ -847,9 +847,9 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     the caller knows beyond `_credential_paths`: the DSH homes this model call really uses
     (`apply`), which a smoke's scrubbed environment does not name.
     ``cover_only`` is the shield of an agent of a hand-written mode (`agent_cover`): the
-    credential paths read empty and nothing else changes -- the network, /tmp, sockets,
-    processes and environment stay as DSH's own policy leaves them (``asis`` to the
-    script).
+    credential paths read empty and credential variables are dropped, and nothing else
+    changes -- the network, /tmp, sockets and processes stay as DSH's own policy leaves
+    them (``asis`` to the script).
     """
     known = _credential_paths(granted)
     known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
@@ -935,8 +935,10 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     policy in a run that is not a confined one (a hand-written mode's: create's builder and
     reviewers, design's, edit's): `run_shield.sh` with the cover alone. The person's
     credentials (`_credential_paths`, and the DSH homes this call uses) read empty to its
-    shell; its writes, its network, its /tmp and its environment are what DSH's policy
-    for its workspace already made them.
+    shell, and the variables that could carry one are dropped from its environment
+    (`run_shield.sh`'s ``dropped``, the rule `sandbox.is_credential_name` mirrors); its
+    writes, its network and its /tmp are what DSH's policy for its workspace already made
+    them.
 
     None where it does not apply: not Linux, another worker backend or permission mode
     (it brings its own sandbox settings), or the person opted out. Raises
@@ -952,8 +954,10 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     kind, why = runner_for(route, runtime_root)
     runner = None
     if kind:
+        # Its shell keeps the DSH home it was told (a workspace's own); every other variable
+        # that could carry a credential is dropped, as for a built mode's agent.
         runner, why = shield(kind, runtime_root, Confinement(run=root, package="", by=""), root,
-                             cover_only=True,
+                             cover_only=True, granted=_DSH_GRANT,
                              also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)))
     if runner is None:
         raise ConfinementRefused(agent_refusal(root, why))
@@ -1256,4 +1260,32 @@ def fence_config(run: Path) -> dict[str, Any]:
             "log": str(Path(run).resolve() / FOLDER / TOOL_LOG),
             "allow": list(found.allow) if found is not None else [],
             "deny": [str(inputs_store())],
+            "secrets": secret_paths(Path(run)),
             "networkHint": "" if network else NETWORK_HINT}
+
+
+def secret_paths(root: Path, *, dsh_home: Path | None = None) -> list[str]:
+    """The credential paths an agent that works in ``root`` is kept from, by its shell's
+    cover and by its file tools' guard alike: `_credential_paths` and the DSH homes in
+    use, less any that is ``root`` or holds it."""
+    from refactory_dsh import dsh_profile
+
+    root = Path(root).resolve()
+    known = _credential_paths()
+    for home in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)):
+        text = str(home).rstrip("/")
+        if text and text not in known and os.path.exists(text):
+            known.append(text)
+    return [path for path in known if not (Path(path) == root or Path(path) in root.parents)]
+
+
+def tools_cover(route: dict[str, Any], root: Path, *, dsh_home: Path | None = None) -> dict[str, Any] | None:
+    """The settings of the guard an agent's file tools get in a run that is not a confined
+    one (`run_fence_plugin.mjs` with ``secretsOnly``): `secret_paths` refused to ``read``,
+    ``glob``, ``grep``, ``write`` and ``edit``, which DSH runs in its own process where no
+    shield reaches. Every agent on the dsh backend on Linux, whatever its sandbox policy;
+    None on another platform or backend, or with the person's opt-out."""
+    if not _linux() or _opted_out() or (route.get("worker_backend") or "dsh") != "dsh":
+        return None
+    root = Path(root).resolve()
+    return {"run": str(root), "secrets": secret_paths(root, dsh_home=dsh_home), "secretsOnly": True}

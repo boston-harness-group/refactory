@@ -26,9 +26,10 @@
 # arguments, --, the command.
 #
 # ``asis`` is the cover alone, for an agent of a hand-written mode (create's builder,
-# design's, their reviewers: `run_confine.agent_cover`): the paths to cover read empty,
-# and everything else is as DSH's own policy leaves it -- the host's network, /tmp,
-# /run/user, processes and environment, and the folders its profile lets it write.
+# design's, their reviewers: `run_confine.agent_cover`): the paths to cover read empty
+# and the variables that could carry a credential are dropped, and everything else is
+# as DSH's own policy leaves it -- the host's network, /tmp, /run/user and processes,
+# and the folders its profile lets it write.
 #
 # The same runner shields a package's own code (`run_confine.code_shield`), which names
 # what it reads from the shared /tmp and the folders besides its run it may write: in the
@@ -88,6 +89,7 @@ if [ "${1:-}" = refactory-shield-inner ]; then
         done
         also=()
         for p in "${writes[@]}"; do [ -n "$p" ] && [ -e "$p" ] && also+=(--rw "$p"); done
+        for name in $(dropped "$granted"); do unset "$name"; done
         exec unshare --user --map-user="$uid" --map-group="$gid" -- \
             "$landlock" --ro / --rw /dev/null --rw /tmp "${also[@]}" --rw "$root" -- "$@"
         fail "cannot start the command"
@@ -204,17 +206,13 @@ case "$kind" in
             extra+=(--ro-bind "$k" "$k")
         done
         declare -A _dropped=()
-        if [ "$network" = asis ]; then
-            extra+=(--unsetenv REFACTORY_SHIELD_READS --unsetenv REFACTORY_SHIELD_WRITES)
-        else
-            for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do
-                extra+=(--unsetenv "$name"); _dropped[$name]=1
-            done
-            for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
-                [ -n "${_dropped[$name]:-}" ] && continue
-                [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
-            done
-        fi
+        for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do
+            extra+=(--unsetenv "$name"); _dropped[$name]=1
+        done
+        for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
+            [ -n "${_dropped[$name]:-}" ] && continue
+            [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
+        done
         exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)
@@ -234,11 +232,8 @@ case "$kind" in
         # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
-        if [ "$network" = asis ]; then
-            ll_args+=(--rw /tmp)
-        else
-            for name in $(dropped "$granted"); do unset "$name"; done
-        fi
+        [ "$network" = asis ] && ll_args+=(--rw /tmp)
+        for name in $(dropped "$granted"); do unset "$name"; done
         IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
         unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
         for w in "${writes[@]}"; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done

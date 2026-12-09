@@ -583,13 +583,20 @@ def model_selection_rows(route: dict[str, Any]) -> list[dict[str, Any]]:
              'config': {'provider': route['provider'], 'model': route['model']}}]
 
 
-def write_model_patch(directory: Path, route: dict[str, Any]) -> Path | None:
-    """A patch holding only `model_selection_rows`, for a call with no worker patch.
+def write_model_patch(directory: Path, route: dict[str, Any],
+                      tools_cover: dict[str, Any] | None = None) -> Path | None:
+    """A patch holding only `model_selection_rows`, for a call with no worker patch, and
+    the guard that keeps its file tools from the person's credentials
+    (`run_confine.tools_cover`), when there is one.
 
     Named by its content, so concurrent calls on one route share one file, and written
-    by replace, so no reader sees it half-written. None when the route selects nothing.
+    by replace, so no reader sees it half-written. None when it would hold nothing.
     """
     rows = model_selection_rows(route)
+    if tools_cover is not None and route.get('worker_backend', 'dsh') == 'dsh':
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows = [*rows, {'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                    'config': dict(tools_cover)}]}]
     if not rows:
         return None
     text = json.dumps(rows, indent=2) + '\n'
@@ -724,7 +731,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 seal: dict[str, Any] | None = None,
                 session_store: Path | None = None, quiet_command_s: int = 0,
                 run_fence: Path | None = None,
-                run_shield: tuple[str, ...] | list[str] | None = None) -> None:
+                run_shield: tuple[str, ...] | list[str] | None = None,
+                tools_cover: dict[str, Any] | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -745,6 +753,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     tools read no other run's folder and ask for no wider access (``run_fence_plugin.mjs``).
     ``run_shield`` is the runner DSH's local sandbox puts in front of each of that agent's
     commands (`run_confine.shield`): its own /tmp, no socket outside the run.
+    ``tools_cover`` (`run_confine.tools_cover`) is the guard any other agent's file tools
+    get: the person's credentials are refused to them (the same plugin, ``secretsOnly``).
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -802,6 +812,10 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('run_fence_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
                                  'config': fence_config(run_fence)}]})
+    elif tools_cover is not None and route.get('worker_backend', 'dsh') == 'dsh':
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                 'config': dict(tools_cover)}]})
     # ── no-tools enforcement ─────────────────────────────────────────────
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')
