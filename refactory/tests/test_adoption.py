@@ -963,3 +963,19 @@ def test_a_winner_journaled_without_code_is_rendered_and_says_so(finished_run, t
     assert "class Adopted(Exact):" in written and "class Exact(" not in written
     _, mode_class = registry.resolve(tmp_path, result["mode"])
     assert mode_class().state_dict()["graph"] == best(run)["state"]["graph"]
+
+
+def test_writeback_fallback_is_recorded_in_adopted_json(finished_run, tmp_path, monkeypatch):
+    """When minimal write-back fails, adopt uses the full re-render and
+    records ``"minimal": false`` with a reason in .adopted.json.
+    Fails when the fallback is silent."""
+    import json
+    import refactory_dsh.adopt as adopt_mod
+
+    monkeypatch.setattr(adopt_mod, "_try_writeback", lambda *a, **kw: None)
+
+    result = adopt(finished_run, as_name="fallback_recorded", project=tmp_path)
+    adopted = json.loads(Path(result["package_root"], ".adopted.json").read_text())
+    assert "writeback" in adopted, ".adopted.json must record the writeback outcome"
+    assert adopted["writeback"]["minimal"] is False
+    assert "reason" in adopted["writeback"]
