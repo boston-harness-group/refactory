@@ -52,6 +52,7 @@ def test_split_counts():
     assert len(test_datasets()) == 12
 
 
+@pytest.mark.slow
 def test_split_ids_disjoint():
     from refactory_packages.sales_v1.generate import (
         train_datasets, val_datasets, test_datasets,
@@ -69,6 +70,7 @@ def test_split_ids_disjoint():
 # ── planted errors ──────────────────────────────────────────────────────
 
 
+@pytest.mark.slow
 def test_all_error_types_present():
     from refactory_packages.sales_v1.generate import all_datasets
 
@@ -172,6 +174,7 @@ def test_legitimate_repeat_present():
 # ── effect detection ────────────────────────────────────────────────────
 
 
+@pytest.mark.slow
 def test_planted_effect_detectable():
     """Effect detectable on clean data >= 90% of datasets."""
     from refactory_packages.sales_v1.generate import (
@@ -192,6 +195,7 @@ def test_planted_effect_detectable():
     )
 
 
+@pytest.mark.slow
 def test_decoy_disappears_on_clean():
     """Decoy absent in clean data aggregates."""
     from refactory_packages.sales_v1.generate import (
@@ -1042,6 +1046,7 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
 # ── generator guarantees ───────────────────────────────────────────────
 
 
+@pytest.mark.slow
 def test_local_truth_equals_planted_all_datasets():
     """On every dataset, find_strongest_effect on clean data returns the planted effect."""
     from refactory_packages.sales_v1.generate import (
@@ -1064,6 +1069,7 @@ def test_local_truth_equals_planted_all_datasets():
         )
 
 
+@pytest.mark.slow
 def test_answer_key_matches_measured_truth():
     """Answer key region, month, effect_pct, decoy equal measured values on final data."""
     from refactory_packages.sales_v1.generate import (
