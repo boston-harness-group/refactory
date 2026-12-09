@@ -25,6 +25,7 @@ from refactory_dsh.nn.executor.context import _TrackedDict
 from refactory_dsh.nn.unread_outputs import (
     ReadTracker,
     agent_reads,
+    collect_unread_findings,
     find_unproduced_fact_reads,
     find_unread_agent_outputs,
     is_sendback,
@@ -642,3 +643,139 @@ def test_package_check_sales_v1_sendback():
     assert len(sendbacks) >= 2, f"expected send-backs for fix_decisions: {findings}"
     assert any(f["output"] == "fix_decisions" for f in sendbacks)
     assert any(f["output"] == "fix_decisions.txt" for f in sendbacks)
+
+
+# ── (6) spine path: evaluate_on_dsh → package_check unread-model-output ──
+
+
+class _SpineMode(Mode):
+    """A mode with one unread agent node, for the spine-path test."""
+    __module__ = "fake_pkg.mode"
+    name = "spine_unread_probe"
+
+    @classmethod
+    def declare(cls):
+        from refactory_dsh.nn.knob import Knob
+        return {"prompt": Knob(kind="str", default="solve this")}
+
+    def build(self):
+        g = Graph()
+        g.add(Node("solve", "agent", prompt_template="{{prompt}}",
+                    produces=("solution",), writes=("solution.txt",)))
+        g.add(Node("finish", "op", call="loop_ops:identity"))
+        g.connect("solve", "finish")
+        return g
+
+    def score(self, result):
+        return 1.0
+
+
+def test_spine_path_unread_outputs(tmp_path, monkeypatch):
+    """evaluate_on_dsh computes unread_outputs via collect_unread_findings,
+    so the spine result carries the same send-back findings the walker would."""
+    import json
+    from dataclasses import dataclass
+    from refactory_dsh import dsh_runtime
+    from refactory_dsh.nn.unread_outputs import READS_DIR
+
+    mode = _SpineMode()
+    state = mode.state_dict()
+    workdir = tmp_path / "run"
+    workdir.mkdir(parents=True)
+
+    @dataclass
+    class FakeRun:
+        facts: dict
+        workdir: Path
+        returncode: int = 0
+        stdout: str = ""
+        stderr: str = ""
+        duration_s: float = 1.0
+        timeout_kind: str | None = None
+
+    def fake_run_on_dsh(state, wd, **kwargs):
+        wd = Path(wd)
+        wd.mkdir(parents=True, exist_ok=True)
+        (wd / ".refactory").mkdir(exist_ok=True)
+        (wd / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "done"}))
+        reads_dir = wd / READS_DIR
+        reads_dir.mkdir(parents=True, exist_ok=True)
+        persist_reads(wd, "finish", set(), set())
+        return FakeRun(facts={"solution": "42"}, workdir=wd)
+
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", fake_run_on_dsh)
+    from refactory_dsh.nn import executor as _executor_mod
+    monkeypatch.setattr(_executor_mod, "_run_end_cleanup",
+                        lambda *a, **k: None)
+    from refactory_dsh import run_confine
+    monkeypatch.setattr(run_confine, "mark_run", lambda *a, **k: False)
+    monkeypatch.setattr(run_confine, "package_root", lambda m: ("probe", tmp_path))
+    from refactory_dsh import secrets as _secrets
+    monkeypatch.setattr(_secrets, "grant_at_start", lambda *a, **k: ([], {}))
+
+    result = dsh_runtime.evaluate_on_dsh(mode, state, workdir, timeout_s=30)
+    assert result.exit_ok, f"run failed: {result.error}"
+    sendbacks = [f for f in result.unread_outputs if is_sendback(f)]
+    assert sendbacks, f"spine path produced no send-backs: {result.unread_outputs}"
+    assert any(f["output"] == "solution" and f["kind"] == "fact" for f in sendbacks)
+    assert any(f["output"] == "solution.txt" and f["kind"] == "file" for f in sendbacks)
+
+    from refactory_dsh.package_check import _check_unread_outputs
+    smoke = {"ok": True, "unread_outputs": result.unread_outputs}
+    rejected = _check_unread_outputs(smoke)
+    assert rejected, "package_check should reject unread spine findings"
+
+
+def test_spine_path_unread_outputs_revert(tmp_path, monkeypatch):
+    """Revert: when the finish op reads the agent's output, no send-back."""
+    import json
+    from dataclasses import dataclass
+    from refactory_dsh import dsh_runtime
+    from refactory_dsh.nn.unread_outputs import READS_DIR
+
+    mode = _SpineMode()
+    state = mode.state_dict()
+    workdir = tmp_path / "run"
+    workdir.mkdir(parents=True)
+
+    @dataclass
+    class FakeRun:
+        facts: dict
+        workdir: Path
+        returncode: int = 0
+        stdout: str = ""
+        stderr: str = ""
+        duration_s: float = 1.0
+        timeout_kind: str | None = None
+
+    def fake_run_on_dsh(state, wd, **kwargs):
+        wd = Path(wd)
+        wd.mkdir(parents=True, exist_ok=True)
+        (wd / ".refactory").mkdir(exist_ok=True)
+        (wd / ".refactory" / "spine-status.json").write_text(
+            json.dumps({"status": "done"}))
+        reads_dir = wd / READS_DIR
+        reads_dir.mkdir(parents=True, exist_ok=True)
+        persist_reads(wd, "finish", {"solution"}, {"solution.txt"})
+        return FakeRun(facts={"solution": "42"}, workdir=wd)
+
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", fake_run_on_dsh)
+    from refactory_dsh.nn import executor as _executor_mod
+    monkeypatch.setattr(_executor_mod, "_run_end_cleanup",
+                        lambda *a, **k: None)
+    from refactory_dsh import run_confine
+    monkeypatch.setattr(run_confine, "mark_run", lambda *a, **k: False)
+    monkeypatch.setattr(run_confine, "package_root", lambda m: ("probe", tmp_path))
+    from refactory_dsh import secrets as _secrets
+    monkeypatch.setattr(_secrets, "grant_at_start", lambda *a, **k: ([], {}))
+
+    result = dsh_runtime.evaluate_on_dsh(mode, state, workdir, timeout_s=30)
+    assert result.exit_ok, f"run failed: {result.error}"
+    sendbacks = [f for f in result.unread_outputs if is_sendback(f)]
+    assert not sendbacks, f"revert: should have no send-backs: {result.unread_outputs}"
+
+    from refactory_dsh.package_check import _check_unread_outputs
+    smoke = {"ok": True, "unread_outputs": result.unread_outputs}
+    rejected = _check_unread_outputs(smoke)
+    assert not rejected, "revert: package_check should not reject"

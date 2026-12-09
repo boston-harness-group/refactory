@@ -163,6 +163,50 @@ def find_unread_agent_outputs(
     return findings
 
 
+def collect_unread_findings(
+    graph: "Graph",
+    workdir: Path,
+    *,
+    knobs: Mapping[str, Any] | None = None,
+    ports: Sequence[Any] = (),
+    initial_facts: Mapping[str, Any] | None = None,
+    tracker: "ReadTracker | None" = None,
+) -> list[dict[str, str]]:
+    """Unread-output and unproduced-read findings for one run.
+
+    Both runtimes call this: the walker passes its in-memory *tracker*;
+    the spine omits it, so one is built from persisted reads, static
+    agent-template analysis, and Task graded-file declarations.
+    """
+    if tracker is None:
+        tracker = load_tracker(workdir, graph, knobs)
+        _record_task_graded_files(tracker, graph, workdir)
+    return (
+        find_unread_agent_outputs(graph, tracker, knobs=knobs, ports=ports)
+        + find_unproduced_fact_reads(
+            graph, tracker, knobs=knobs, initial_facts=initial_facts)
+    )
+
+
+def _record_task_graded_files(
+    tracker: ReadTracker, graph: "Graph", workdir: Path,
+) -> None:
+    """Record Task graded files as file reads by their data node."""
+    for node in graph.nodes.values():
+        if node.kind != "data" or not node.task_ref:
+            continue
+        try:
+            from refactory_dsh.task import load_task
+            task = load_task(node.task_ref, workdir)
+        except Exception:
+            continue
+        graded: set[str] = set(getattr(task, "graded_files", ()) or ())
+        if hasattr(task, "_ds_graded_files"):
+            graded |= set(task._ds_graded_files or ())
+        if graded:
+            tracker.record_node(node.id, set(), graded)
+
+
 _SENDBACK_KINDS = frozenset({"fact", "file"})
 
 

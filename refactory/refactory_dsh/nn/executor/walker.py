@@ -17,7 +17,7 @@ from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
-from ..unread_outputs import ReadTracker, agent_reads, find_unproduced_fact_reads, find_unread_agent_outputs
+from ..unread_outputs import ReadTracker, agent_reads, collect_unread_findings
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
 from .failures import (
     ExecutionError,
@@ -762,17 +762,11 @@ class Executor:
                 gate_stop_id = m.group(1)
         if isinstance(error, str) and "halted the run" in error:
             halted = True
-        unread = find_unread_agent_outputs(
-            self.graph, self.read_tracker,
-            knobs=self.ctx.knobs,
-            ports=self.ports,
+        unread = collect_unread_findings(
+            self.graph, self._run_workdir or self.ctx.workdir,
+            knobs=self.ctx.knobs, ports=self.ports,
+            initial_facts=_initial_facts, tracker=self.read_tracker,
         )
-        unproduced = find_unproduced_fact_reads(
-            self.graph, self.read_tracker,
-            knobs=self.ctx.knobs,
-            initial_facts=_initial_facts,
-        )
-        unread = unread + unproduced
         if unread:
             from refactory_dsh.live import emit as _emit_unread
             for finding in unread:

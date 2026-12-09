@@ -446,7 +446,7 @@ def problems_text(problems: list[str]) -> str:
             + "\n".join(f"- {problem}" for problem in problems))
 
 
-def _check_unread_outputs(smoke: dict[str, Any], view: Path) -> list[dict[str, str]]:
+def _check_unread_outputs(smoke: dict[str, Any]) -> list[dict[str, str]]:
     """Check the smoke run for agent outputs nothing reads.
 
     Only send-back-severity findings (kind ``fact`` or ``file``) cause a
@@ -590,7 +590,7 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     probe = ctx.read_json("probe.json", {}) or {}
     platform = ctx.read_json("platform-cases.json", {}) or {}
     authored = ctx.read_json("authored-cases.json", {}) or {}
-    unread = _check_unread_outputs(smoke, view)
+    unread = _check_unread_outputs(smoke)
     if unread:
         detail = ("the package check found an agent node whose output nothing reads: "
                   + "; ".join(f"node {u['node']!r} produced {u['output']!r} ({u['kind']}) "

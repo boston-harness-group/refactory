@@ -653,11 +653,26 @@ def evaluate_on_dsh(
     result = RunResult(facts=run.facts, duration_s=run.duration_s, workdir=run.workdir,
                        model_calls=spine_model_calls(Path(run.workdir)),
                        timeout_kind=run.timeout_kind)
+    from refactory_dsh.nn.executor.context import _TrackedDict
+    tracked = _TrackedDict(result.facts)
+    result.facts = tracked
     try:
         result.score = float(mode.score(result))
     except Exception as exc:
         result.exit_ok = False
         result.error = f"score() raised {type(exc).__name__}: {exc}"
+    score_reads = tracked._reads
+    result.facts = dict(tracked)
+    from refactory_dsh.nn.unread_outputs import collect_unread_findings
+    graph = mode.graph()
+    findings = collect_unread_findings(
+        graph, Path(workdir), knobs=mode.values(), ports=mode.port_declarations(),
+    )
+    result.unread_outputs = [
+        f for f in findings
+        if f["kind"] not in ("fact", "unread-model-output-partial")
+        or f["output"] not in score_reads
+    ]
     return result
 
 
