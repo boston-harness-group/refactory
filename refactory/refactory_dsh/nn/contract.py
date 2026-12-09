@@ -323,7 +323,8 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
         task_cls = _task_class(dn.task_ref)
         if task_cls is None:
             continue
-        if "item_fields" in task_cls.__dict__:
+        if any("item_fields" in c.__dict__ for c in task_cls.__mro__
+               if c is not Task):
             any_declared = True
         declared = tuple(getattr(task_cls, "item_fields", ()) or ())
         grader = set(getattr(task_cls, "grader_fields", ()) or ())

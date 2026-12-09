@@ -703,3 +703,42 @@ class TestItemFieldsComplete:
                     f"{pkg_name}/{mode_cls.name} task {node.task_ref}: "
                     f"declared={sorted(declared)}, actual={sorted(actual)}"
                 )
+
+    def test_item_fields_cover_dataset_inputs(self):
+        """item_fields must be a superset of Dataset.inputs for every tasks.Task subclass.
+
+        This catches fields that reach current_item.json (not in grader_fields,
+        present in the Dataset's inputs) but are missing from item_fields — without
+        needing external data to build items.
+        """
+        import importlib
+        from refactory_dsh.task import _task_class
+        from refactory_dsh.tasks import Dataset, Task as DatasetTask
+
+        for pkg_name, mode_cls, pkg_root in self._modes_with_data():
+            mode = mode_cls()
+            graph = mode.graph()
+            for node in graph.nodes.values():
+                if node.kind != "data" or not node.task_ref:
+                    continue
+                task_cls = _task_class(node.task_ref)
+                if task_cls is None or not issubclass(task_cls, DatasetTask):
+                    continue
+                declared = set(getattr(task_cls, "item_fields", ()) or ())
+                grader = set(getattr(task_cls, "grader_fields", ()) or ())
+                mod = importlib.import_module(task_cls.__module__)
+                ds_classes = [
+                    v for v in vars(mod).values()
+                    if isinstance(v, type) and issubclass(v, Dataset)
+                    and v is not Dataset
+                ]
+                for ds_cls in ds_classes:
+                    inputs = set(getattr(ds_cls, "inputs", ()) or ())
+                    if not inputs:
+                        continue
+                    visible_inputs = inputs - grader - {"id"}
+                    missing = visible_inputs - declared
+                    assert not missing, (
+                        f"{pkg_name}/{mode_cls.name} task {node.task_ref}: "
+                        f"Dataset.inputs has {sorted(missing)} not in item_fields"
+                    )
