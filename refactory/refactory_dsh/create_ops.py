@@ -3367,8 +3367,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         # evidence a builder needs to see why its mode failed (c1_g1: four rounds lost
         # guessing from the error line alone).
         raise ValueError(f"the new mode did not finish a run{qualifier}: "
-                         f"{error or 'it failed without saying why'} (the run's folder, with what "
-                         f"each step wrote: {Path(workdir).resolve()})")
+                         f"{error or 'it failed without saying why'} (what each step wrote is in "
+                         f"the run directory's smoke/{Path(workdir).name})")
     try:
         _check_artifacts(workdir, samples)
     except ValueError:

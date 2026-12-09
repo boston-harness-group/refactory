@@ -91,6 +91,18 @@ STRAY_END = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+#: The format rule every agent writing emit.txt reads, on both emit paths (a worktree's and
+#: an artifact directory's): a block has no end marker, so text after it lands in the file
+#: (c1_g1: a built mode's "two sentences" after its test became lines of the test, 4 rounds).
+EMIT_BLOCKS_ONLY = ("There is no end marker: a block runs to the next header or to the end of "
+                    "emit.txt, so emit.txt holds blocks only; put any other text (an explanation, a "
+                    "summary) in your reply, never in emit.txt.\n")
+
+#: How many of a file's last non-empty lines `refuse_trailing_text` treats as the block's
+#: tail: text written after a ===FILE: block is short (a sentence or two).
+TRAILING_LINES = 3
+
+
 #: The lines that frame one edit in an `===EDIT:` block: text copied from the file, and
 #: what replaces it.
 SEARCH, DIVIDER, REPLACE = "<<<<<<< SEARCH", "=======", ">>>>>>> REPLACE"
@@ -492,10 +504,8 @@ def _open_worktree(ctx: Any, name: str, task: dict[str, Any],
                 f"<the text that replaces it>\n{REPLACE}\nwhere the copied text appears in the file "
                 "exactly once;\n"
                 "===DELETE: <relative path>=== on its own, to remove a file.\n"
-                "There is no end marker: a block runs to the next header or to the end of "
-                "emit.txt, so emit.txt holds blocks only; put any other text (an explanation, a "
-                "summary) in your reply, never in emit.txt.\n"
-                "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
+                + EMIT_BLOCKS_ONLY
+                + "Prefer ===EDIT: for a file that exists: retyping a long file risks changing lines you "
                 "did not mean to. Never copy the read tool's line numbers, or a note such as "
                 "'(line truncated to 2000 chars)', into a block.\n"
                 "Scripts are run as `python <path>` from the repo root, so "
@@ -561,10 +571,10 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
                               "whether emit writes to it directly")
         located = {"target": str(project), "worktree": NO_WORKTREE, "branch": NO_WORKTREE,
                    "base": NO_WORKTREE, "source": str(project), "check_root": "the artifact's own directory",
-                   "emit_scope": "Paths are relative to the artifact's own directory, which holds "
-                                 "only the files you write here. Write each file as a block "
-                                 "introduced by a line of exactly ===FILE: <relative path>=== "
-                                 "followed by its full contents."}
+                   "emit_scope": ("Paths are relative to the artifact's own directory, which holds "
+                                  "only the files you write here. Write each file as a block "
+                                  "introduced by a line of exactly ===FILE: <relative path>=== "
+                                  "followed by its full contents. " + EMIT_BLOCKS_ONLY)}
     # Resolved once, as create resolves its own inputs: the check reads the fact.
     setup = str(task.get("setup") or ctx.knob("setup", "") or "").strip()
     generate = str(task.get("generate") or ctx.knob("generate", "") or "").strip()
@@ -697,6 +707,7 @@ def _emitted(answer: str, *, edits: bool) -> tuple[dict[Path, str], Edits, tuple
                                  "whole files; write every file with ===FILE:")
         if kind == "FILE":
             refuse_truncated(path, body)
+            refuse_trailing_text(path, body)
             files[path] = body + "\n"
         elif kind == "EDIT":
             changed.setdefault(path, []).extend(_pairs(path, body))
@@ -826,6 +837,67 @@ def _line_starts(text: str, lines: str) -> list[int]:
             found.append(at)
         at = text.find(lines, at + 1)
     return found
+
+
+def refuse_trailing_text(path: Path, body: str) -> None:
+    """Refuse a ===FILE: block whose last lines are text written after it, not file content.
+
+    A block has no end marker (`EMIT_BLOCKS_ONLY`), so an explanation written after a file
+    lands in it (c1_g1: four rounds of a test file ending in prose). Decided only where it
+    can be decided without guessing: a Python or JSON file that does not parse, whose first
+    error is in its last `TRAILING_LINES` non-empty lines, while everything before that line
+    parses. A broken file whose error sits earlier is left to the checks, and so is anything
+    under a ``fixtures`` folder, where a package may keep a broken file on purpose.
+    """
+    import json
+
+    if "fixtures" in Path(path).parts:
+        return
+    lines = body.split("\n")
+    filled = [index for index, line in enumerate(lines) if line.strip()]
+    if not filled:
+        return
+    tail_from = filled[max(0, len(filled) - TRAILING_LINES)]
+    suffix = Path(path).suffix.lower()
+    if suffix == ".py":
+        try:
+            compile(body, str(path), "exec")
+            return
+        except SyntaxError as error:
+            at = (error.lineno or 0) - 1
+        except ValueError:
+            return
+        if at < tail_from:
+            return
+        try:
+            compile("\n".join(lines[:at]), str(path), "exec")
+        except (SyntaxError, ValueError):
+            return
+    elif suffix == ".json":
+        text = body.strip()
+        try:
+            json.loads(text)
+            return
+        except ValueError:
+            pass
+        start = body.find(text)
+        try:
+            _value, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            return
+        rest = text[end:]
+        if not rest.strip():
+            return
+        extra = start + end + (len(rest) - len(rest.lstrip()))
+        at = body[:extra].count("\n")
+        if at < tail_from:
+            return
+    else:
+        return
+    raise AttemptRefused(
+        f"text after the ===FILE: block became part of {path} (line {at + 1}: "
+        f"{lines[at].strip()[:80]!r}), and the file no longer parses; a block has no end marker, "
+        "so emit.txt holds blocks only: put explanations in your reply, not emit.txt")
 
 
 def refuse_truncated(path: Path, text: str) -> None:

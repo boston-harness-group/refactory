@@ -1697,9 +1697,10 @@ def test_a_mode_that_raises_is_not_reported_as_a_measured_zero(monkeypatch, tmp_
     # the failure names the sample run's folder, which holds what each step wrote.
     # Mutation: dropping the folder from the message fails this.
     message = str(raised.value)
-    assert "the run's folder, with what each step wrote: " in message
-    named = Path(message.rsplit("each step wrote: ", 1)[1].rstrip(")"))
-    assert named.is_dir() and named.parent == (workdir / "smoke").resolve()
+    assert "what each step wrote is in the run directory's smoke/" in message
+    named = message.rsplit("the run directory's ", 1)[1].rstrip(")")
+    assert (workdir / named).is_dir() and str(tmp_path) not in message, (
+        "the folder is named relative to the run directory, never by its host path")
 
 
 def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):

@@ -1316,15 +1316,50 @@ def test_the_design_mode_declares_the_knobs_the_ceo_passes():
         "/somewhere", "v1", False, "make", "make")
 
 
-def test_the_emission_format_says_a_block_runs_to_the_next_header():
+def test_both_emit_paths_tell_agents_a_block_runs_to_the_next_header():
     """emit.txt has no end marker: a ===FILE: block runs to the next header or the end, so
     an explanation written after a block lands inside the file. c1_g1's built mode asked its
     agent for "two sentences" after the block and wrote them into tests/test_repro.py four
-    times. Every agent that writes through {{emit_scope}} is told so, and told to keep
-    other text out of emit.txt. Mutation: dropping the sentence from `_open_worktree`'s
-    emit_scope fails this test."""
+    times. Both emit paths (a worktree's and an artifact directory's) carry the one rule.
+    Mutation: dropping `EMIT_BLOCKS_ONLY` from either path fails this test."""
     import inspect
 
-    text = " ".join(inspect.getsource(repo_change._open_worktree).split())
-    assert "There is no end marker: a block runs to the next header or to the end of" in text
-    assert "emit.txt holds blocks only" in text and "in your reply, never in emit.txt" in text
+    assert "emit.txt holds blocks only" in repo_change.EMIT_BLOCKS_ONLY
+    assert "in your reply, never in emit.txt" in repo_change.EMIT_BLOCKS_ONLY
+    worktree_path = " ".join(inspect.getsource(repo_change._open_worktree).split())
+    directory_path = " ".join(inspect.getsource(repo_change.locate).split())
+    assert "+ EMIT_BLOCKS_ONLY" in worktree_path
+    assert "followed by its full contents. \" + EMIT_BLOCKS_ONLY" in directory_path
+
+
+@pytest.mark.parametrize("name, body", [
+    ("tests/test_repro.py",
+     "import pytest\n\n\ndef test_bug():\n    assert 1 + 1 == 3\n\n"
+     "This test pins down the overlap bug. It fails now and passes once fixed."),
+    ("result.json", '{"verdict": "resolved", "score": 1}\n\nThe tool resolved the defect.'),
+])
+def test_text_after_a_file_block_is_refused_at_emit_time(name, body):
+    """Prose written after a ===FILE: block of a Python or JSON file is refused when it is
+    emitted, with the line and what to do, not found by a test rounds later (c1_g1).
+    Mutation: not calling `refuse_trailing_text` in `_emitted` fails this test."""
+    with pytest.raises(repo_change.AttemptRefused) as refused:
+        repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
+    message = str(refused.value)
+    assert f"text after the ===FILE: block became part of {name}" in message
+    assert "put explanations in your reply, not emit.txt" in message
+
+
+@pytest.mark.parametrize("name, body", [
+    ("tool.py", "def ok():\n    return 1\n"),
+    ("data.json", '{"a": 1}\n'),
+    ("notes.md", "# Notes\n\nAny prose at all.\nMore prose."),
+    # A genuine syntax error early in a long file is left to the checks, not called prose.
+    ("broken.py", "def f(:\n    pass\n\n\ndef g():\n    return 1\n\n\ndef h():\n    return 2\n"),
+    # A package may keep a broken file on purpose as a fixture for its cases.
+    ("fixtures/crashing/tool.py", "import os\n\nthis is not python on purpose\n"),
+])
+def test_files_that_parse_or_cannot_be_judged_are_not_refused(name, body):
+    """Only the structural case is refused: everything before the tail parses and the tail
+    does not. Mutation: refusing every Python file that fails to parse fails this test."""
+    files, _edits, _deletes = repo_change._emitted(f"===FILE: {name}===\n{body}\n", edits=True)
+    assert [str(path) for path in files] == [name]
