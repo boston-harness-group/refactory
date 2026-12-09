@@ -135,9 +135,11 @@ export function apply(ctx) {
     }
     let route = await next()
     rootSessionId ??= agent.session.id
-    if (backend === 'dsh' && initial.requested_route.effort && agent.session.id === rootSessionId) {
-      route = { ...route, reasoningEffort: initial.requested_route.effort }
-    }
+    // The effort is never set here: DSH fixes a step's provider, model and effort before
+    // this hook runs and refuses a request that changes any of them. The route's effort
+    // is selected before the agent starts (`agent-default-model` for a node's worker,
+    // the graph runner's `--effort` for the coordinator), and what is recorded below is
+    // the effort the request actually carries.
     // The route's output cap (a node route's `max_completion_tokens`, e.g. the
     // LiveMath solve node's) bounds every request of this worker, the root's
     // and any delegated child's alike: it is a limit on the node's calls, and a

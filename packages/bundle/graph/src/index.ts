@@ -15,7 +15,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { CONFIGURED_RUN_SERVICE } from '@deepseek-ai/dsh-workflow-spine'
@@ -470,11 +470,17 @@ async function run(ctx: Context, io: Io): Promise<void> {
   const { agent } = await agents.create({
     sessionId: brandString<SessionId>(`session-${randomUUID()}`),
     meta: { cwd: startup.workdir },
-    agentOptions: { provider, model },
+    // The run's effort is part of the selection the agent is created with: DSH
+    // 0.2.2 fixes a step's selection before `agent/request`, and refuses a request
+    // whose effort differs from it.
+    agentOptions: {
+      provider, model,
+      ...startup.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(startup.effort) },
+    },
     setup: (agentCtx) => {
       // The Agent's own selection falls back to `agentOptions` until one is
-      // recorded, so `--provider`/`--model` stay effective; this only adds the
-      // model-switch notice.
+      // recorded, so `--provider`/`--model`/`--effort` stay effective; this only
+      // adds the model-switch notice.
       installModelSelection(agentCtx)
     },
   })
