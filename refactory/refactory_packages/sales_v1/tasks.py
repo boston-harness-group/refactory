@@ -819,3 +819,165 @@ class PipelineFlatTask(Task):
         super().__init__(
             PipelineFlatDataset(), scorer=pipeline_flat_scorer,
         )
+
+
+# -- Chain task (all stages, namespaced files) ---------------------------------
+
+def sales_chain_scorer(
+    item: dict[str, Any], output: ScorerOutput,
+) -> Verdict:
+    """Score the chain run: same logic as pipeline_flat_scorer with namespaced paths."""
+    answer = json.loads(item["answer"])
+    score = 0.0
+    notes: list[str] = []
+
+    try:
+        text = Path(output.files["find_effect/effect.json"]).read_text()
+        result = _extract_json_object(text) or {}
+    except (KeyError, Exception):
+        result = {}
+
+    if isinstance(result, dict):
+        if result.get("region") == answer["effect_region"]:
+            score += 0.3
+            notes.append("region")
+        if result.get("month") == answer["effect_month"]:
+            score += 0.3
+            notes.append("month")
+        found_pct = result.get("effect_pct", 0.0)
+        if abs(found_pct - answer["effect_pct"]) <= 0.05:
+            score += 0.2
+            notes.append("pct")
+        if not result.get("decoy_reported", True):
+            score += 0.2
+            notes.append("decoy_rejected")
+
+    stage_scores: list[str] = []
+    try:
+        cv = clean_scorer(
+            {"id": item["id"], "answer": "{}"},
+            ScorerOutput(
+                reply="", files={"clean.csv": output.files["clean/clean.csv"]},
+            ),
+        )
+        stage_scores.append(f"clean={cv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("clean=N/A")
+
+    try:
+        clean_csv_text = Path(output.files["clean/clean.csv"]).read_text()
+        reader = csv.DictReader(io.StringIO(clean_csv_text))
+        clean_orders = []
+        for r in reader:
+            clean_orders.append({
+                "order_id": int(r["order_id"]),
+                "store_id": int(r["store_id"]),
+                "month": int(r["month"]),
+                "category": r["category"],
+                "price": float(r["price"]),
+                "quantity": int(r["quantity"]),
+            })
+        ds = _get_dataset(item["id"])
+        sum_item = {
+            "id": item["id"],
+            "clean_orders_json": json.dumps(clean_orders),
+            "clean_stores_json": json.dumps(ds.clean_stores),
+            "answer": "{}",
+        }
+        sv = summarize_scorer(
+            sum_item,
+            ScorerOutput(
+                reply="",
+                files={"summary.csv": output.files["summarize/summary.csv"]},
+            ),
+        )
+        stage_scores.append(f"summ={sv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("summ=N/A")
+
+    try:
+        summary_text = Path(output.files["summarize/summary.csv"]).read_text()
+        reader2 = csv.DictReader(io.StringIO(summary_text))
+        summary_rows = list(reader2)
+        fe_item = {
+            "id": item["id"],
+            "summary_json": json.dumps(summary_rows),
+            "answer": item["answer"],
+        }
+        fv = find_effect_scorer(
+            fe_item,
+            ScorerOutput(
+                reply="",
+                files={"effect.json": output.files["find_effect/effect.json"]},
+            ),
+        )
+        stage_scores.append(f"effect={fv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("effect=N/A")
+
+    try:
+        effect_text = Path(output.files["find_effect/effect.json"]).read_text()
+        rp_item = {
+            "id": item["id"],
+            "effect_json": effect_text,
+            "answer": item["answer"],
+        }
+        rv = report_scorer(
+            rp_item,
+            ScorerOutput(
+                reply="",
+                files={"report.md": output.files["report/report.md"]},
+            ),
+        )
+        stage_scores.append(f"report={rv.score:.2f}")
+    except (KeyError, Exception):
+        stage_scores.append("report=N/A")
+
+    prediction = "; ".join(notes)
+    if stage_scores:
+        prediction += " | " + " ".join(stage_scores)
+
+    return Verdict(
+        score=score, passed=score >= 0.7,
+        prediction=prediction,
+    )
+
+
+class SalesChainTask(Task):
+    name = "sales_v1_chain"
+    graded_files = (
+        "clean/clean.csv",
+        "summarize/summary.csv",
+        "find_effect/effect.json",
+        "report/report.md",
+    )
+
+    def __init__(self) -> None:
+        super().__init__(
+            PipelineFlatDataset(), scorer=sales_chain_scorer,
+        )
+
+    def verify(
+        self, instance, workspace: Path,
+        *, part=None, seed=None,
+    ):
+        from refactory_dsh.task import TaskInstance, VerifyResult
+
+        item = {"id": instance.id, **instance.metadata}
+        if instance.path:
+            item["path"] = instance.path
+        reply_text = ""
+        answer_file = workspace / self.graded_files[0]
+        if answer_file.exists():
+            reply_text = answer_file.read_text()
+        files: dict[str, Path] = {}
+        for entry in sorted(workspace.rglob("*")):
+            if entry.is_file() and not entry.name.startswith("."):
+                rel = str(entry.relative_to(workspace))
+                files[rel] = entry
+        output = ScorerOutput(reply=reply_text, files=files)
+        result = sales_chain_scorer(item, output)
+        return VerifyResult(
+            passed=result.passed, score=result.score,
+            prediction=result.prediction,
+        )

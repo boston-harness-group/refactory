@@ -1150,11 +1150,11 @@ def test_package_loads():
     from refactory_packages.sales_v1 import PACKAGE
 
     assert PACKAGE.name == "sales_v1"
-    assert len(PACKAGE.modes) == 5
+    assert len(PACKAGE.modes) == 6
     names = {m.name for m in PACKAGE.modes}
     assert names == {
         "clean", "summarize", "find_effect",
-        "report", "pipeline_flat",
+        "report", "pipeline_flat", "sales_chain",
     }
 
 
@@ -1164,6 +1164,7 @@ def test_package_ids():
     ids = PACKAGE.ids()
     assert "sales_v1/clean" in ids
     assert "sales_v1/pipeline_flat" in ids
+    assert "sales_v1/sales_chain" in ids
 
 
 # ── agent node properties ──────────────────────────────────────────────
