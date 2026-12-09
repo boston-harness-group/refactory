@@ -1328,8 +1328,9 @@ def test_normalize_finding_strips_volatile_fragments():
 
 
 def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
-    """On-demand fill: when REFACTORY_TOOL_DSH_HOME_SOURCE is set and DSH_HOME
-    has no profiles, ensure_tool_profiles copies them (credential-filtered).
+    """On-demand fill: when REFACTORY_TOOL_DSH_HOME and _SOURCE are set and
+    DSH_HOME equals the marked home with no profiles, ensure_tool_profiles
+    copies them (credential-filtered).
 
     Mutation guards: removing the _copy_dsh_profiles call, or the marker check,
     fails this test."""
@@ -1349,6 +1350,7 @@ def test_ensure_tool_profiles_fills_on_demand(tmp_path, monkeypatch):
     assert not tool_home.exists()
 
     monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
     monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     ensure_tool_profiles()
 
@@ -1392,6 +1394,7 @@ def test_ensure_tool_profiles_noop_when_same_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(home))
     monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(home))
     ensure_tool_profiles()
     assert not (home / "profiles").exists(), "no copy when homes match"
@@ -1411,9 +1414,86 @@ def test_ensure_tool_profiles_idempotent(tmp_path, monkeypatch):
     (tool_home / "profiles" / "refactory" / "cordis.patch.yml").write_text("already-there\n")
 
     monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
     monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     ensure_tool_profiles()
     assert (tool_home / "profiles" / "refactory" / "cordis.patch.yml").read_text() == "already-there\n"
+
+
+def test_confined_worker_marker_points_at_sanitized_copy(tmp_path, monkeypatch):
+    """A confined worker's marker source is the sanitized DSH_HOME override from
+    run_confine, not the worker's real home.  Confinement may forbid reading the
+    real home; the sanitized copy is what the tool shell should copy from.
+
+    Mutation guard: using self._dsh_home unconditionally (ignoring _env_overrides)
+    makes the marker point at the real home and fails this test."""
+    import subprocess
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.workspace import tool_dsh_home
+
+    real_home = tmp_path / "real-dsh-home"
+    (real_home / "profiles" / "graph").mkdir(parents=True)
+
+    sanitized = tmp_path / "sanitized-dsh-home"
+    (sanitized / "profiles" / "graph").mkdir(parents=True)
+    (sanitized / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    receipt = run_dir / ".refactory" / "workers" / "worker-fake.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}")
+
+    seen_env = {}
+
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):
+        seen_env.update(self._environment())
+        return subprocess.CompletedProcess(cmd, 0, "done", "")
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+    client = DshModelClient(provider="p", model="m", dsh_home=real_home)
+    client._worker_receipt = receipt
+    client._cwd = cwd.resolve()
+    client._env_overrides = {"DSH_HOME": str(sanitized)}
+    client._in_run = False
+    client._confine = True
+    client._runtime_root = tmp_path / "rt"
+    client._provider_config = {}
+    client._seal = None
+    client._dsh_sessions = None
+    client._run_fence = None
+    client._run_shield = None
+    client._complete("task", system="", workdir=run_dir)
+
+    assert seen_env.get("REFACTORY_TOOL_DSH_HOME_SOURCE") == str(sanitized), \
+        "confined worker's marker source is the sanitized copy, not the real home"
+    assert seen_env.get("REFACTORY_TOOL_DSH_HOME") == str(tool_dsh_home(cwd)), \
+        "marker home is the tool_dsh_home path"
+
+
+def test_ensure_tool_profiles_noop_when_dsh_home_redirected(tmp_path, monkeypatch):
+    """When DSH_HOME does not equal the marked tool home (a command in the shell
+    redirected it), ensure_tool_profiles writes nothing.
+
+    Mutation guard: removing the REFACTORY_TOOL_DSH_HOME equality check would
+    write profiles into the redirected location and fail this test."""
+    from refactory_dsh.workspace import ensure_tool_profiles
+
+    source = tmp_path / "source"
+    (source / "profiles" / "graph").mkdir(parents=True)
+    (source / "profiles" / "graph" / "cordis.yml").write_text("name: graph\n")
+
+    tool_home = tmp_path / "tool-home"
+    elsewhere = tmp_path / "elsewhere"
+
+    monkeypatch.setenv("DSH_HOME", str(elsewhere))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
+    ensure_tool_profiles()
+    assert not elsewhere.exists(), \
+        "no write when DSH_HOME differs from the marked tool home"
 
 
 def test_solver_folder_has_no_refactory(tmp_path, monkeypatch):
@@ -1461,8 +1541,8 @@ def test_solver_folder_has_no_refactory(tmp_path, monkeypatch):
 
 def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
     """model_home() triggers ensure_tool_profiles: a builder-like tool shell
-    with REFACTORY_TOOL_DSH_HOME_SOURCE set gets profiles filled the first
-    time model_home is called.
+    with the marker env vars set gets profiles filled the first time
+    model_home is called.
 
     Mutation guard: removing the ensure_tool_profiles call from model_home
     leaves tool_home empty and fails this test."""
@@ -1475,6 +1555,7 @@ def test_model_home_triggers_on_demand_fill(tmp_path, monkeypatch):
 
     tool_home = tmp_path / "tool-home"
     monkeypatch.setenv("DSH_HOME", str(tool_home))
+    monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME", str(tool_home))
     monkeypatch.setenv("REFACTORY_TOOL_DSH_HOME_SOURCE", str(source))
     monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(source))
     model_home()
