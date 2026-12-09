@@ -799,6 +799,7 @@ def test_mutation_tools_without_the_new_node_rule_is_caught(monkeypatch):
     _finds("tools", seeds=("fuzz_dataflow", "fuzz_gates"))
 
 
+@pytest.mark.slow
 def test_mutation_route_without_the_run_s_routes_is_caught(monkeypatch):
     monkeypatch.setattr(base_mod, "_step_route_refusals", lambda parent, state, routes: [])
     _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"))
