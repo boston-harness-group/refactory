@@ -22,6 +22,21 @@ import type { NodeView } from './spine.ts'
  */
 export const NODE_ENV_KEY = 'DSH_WORKFLOW_NODE'
 
+/**
+ * Variables only a dispatched agent's worker may see. Every other node command (an op,
+ * a gate's evaluator, a data command) gets them blank, whatever the run's environment
+ * holds: the claim probe's delivery mirror (`agent_delivery.MIRROR_ENV`) lies outside
+ * the run, and a mode's own code must not be told where, or it could write a delivery
+ * its agents never made.
+ */
+export const AGENT_ONLY_ENV = ['REFACTORY_DELIVERY_MIRROR'] as const
+
+/** The environment entries a node command overrides: agent-only ones blank, but for an agent. */
+function agentOnlyFor(node: NodeView): Record<string, string> {
+  if (node._type === 'AgentNode' || node._type === 'LLMNode') return {}
+  return Object.fromEntries(AGENT_ONLY_ENV.map(key => [key, '']))
+}
+
 /** What a node command is told about the node it is running as. */
 export interface NodeManifest {
   id: string
@@ -222,7 +237,7 @@ function requestFor(node: NodeView, command: string, config: CommandRunnerConfig
   }
   return {
     command,
-    env: { ...config.env, [NODE_ENV_KEY]: JSON.stringify(manifestOf(node, command, promptFile, feedbackFile)) },
+    env: { ...config.env, ...agentOnlyFor(node), [NODE_ENV_KEY]: JSON.stringify(manifestOf(node, command, promptFile, feedbackFile)) },
     timeoutMs: seconds === undefined ? config.timeoutMs : seconds * 1000,
     ...(config.workdir === undefined ? {} : { workdir: config.workdir }),
     ...(config.sandboxPolicy === undefined ? {} : { sandboxPolicy: config.sandboxPolicy }),

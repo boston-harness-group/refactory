@@ -197,6 +197,12 @@ class Executor:
 
     def run(self, *, start: str | None = None) -> RunResult:
         started = time.time()
+        # The walker runs a mode's ops in its own process, beside its agents: a delivery
+        # mirror it was told of would be the ops' to write too, so it keeps none (an agent's
+        # delivery here is never evidence for the claim probe, `agent_delivery.MIRROR_ENV`).
+        import os as _os
+        from refactory_dsh.agent_delivery import MIRROR_ENV
+        _os.environ.pop(MIRROR_ENV, None)
         self._run_workdir = self.ctx.workdir
         self._resume_at = start
         visits = self._gate_iterations
