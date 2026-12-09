@@ -1005,11 +1005,20 @@ def main() -> int:
             from refactory_dsh.nn.executor import RunContext, render
             prompt = request['prompt']
             context = RunContext(workdir, knobs=_knobs(), facts=_read_facts(workdir))
+            from refactory_dsh.run import declarations
+            _decl = declarations(workdir, request['node'])
+            context.fact_renames = dict(_decl.get("fact_renames") or {})
+            context.knob_renames = dict(_decl.get("knob_renames") or {})
             # Re-fill feedback keys before rendering — a failure to re-derive
             # a declared key refuses the dispatch (dm-120).
-            values = {**context.knobs, **context.facts}
+            values = {**context.knobs_view(), **context.facts_view()}
             values, refilled_keys = fill_feedback(workdir, request['node'], values)
-            context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in (refilled_keys or [])}})
+            if refilled_keys:
+                _saved_fr = context.fact_renames
+                _saved_kr = context.knob_renames
+                context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
+                context.fact_renames = _saved_fr
+                context.knob_renames = _saved_kr
             rendered = render(prompt, context)
             # Detect unresolved template keys from the template itself (not
             # substituted values).  Record as a warning, not a refusal: the

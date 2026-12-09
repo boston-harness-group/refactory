@@ -386,6 +386,8 @@ def declarations(workdir: Path, node_id: str) -> dict[str, Any]:
                 result["write_renames"] = dict(entry["write_renames"])
             if isinstance(entry.get("fact_renames"), dict):
                 result["fact_renames"] = dict(entry["fact_renames"])
+            if isinstance(entry.get("knob_renames"), dict):
+                result["knob_renames"] = dict(entry["knob_renames"])
             if isinstance(entry.get("verdict"), dict):
                 result["verdict"] = dict(entry["verdict"])
             return result

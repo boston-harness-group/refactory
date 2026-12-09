@@ -2615,6 +2615,36 @@ class TestAutoExposeKnobs:
         vals = mode.values()
         assert vals["clean__clean_instruction"] == "OVERRIDE"
 
+    def test_agent_delivery_renders_with_knob_renames(self, tmp_path):
+        """The production spine path (agent_delivery.main) renders a chain
+        component's template through knob renames — the same path as
+        `refactory run --headless`."""
+        from refactory_dsh.nn.executor import RunContext, render
+        from refactory_dsh import lowering
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        workdir = tmp_path / "spine_ad"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        from refactory_dsh.run import declarations
+        node_id = "clean__process"
+        _decl = declarations(workdir, node_id)
+        ctx = RunContext(workdir, knobs=knob_values)
+        ctx.fact_renames = dict(_decl.get("fact_renames") or {})
+        ctx.knob_renames = dict(_decl.get("knob_renames") or {})
+        graph = mode.graph()
+        agent = graph.nodes[node_id]
+        prompt = agent.prompt_template
+        rendered = render(prompt, ctx)
+        assert "{{clean_instruction}}" not in rendered, \
+            f"template not rendered: {rendered!r}"
+        assert "fix it" in rendered, \
+            f"knob value missing from rendered prompt: {rendered!r}"
+
     def test_spine_worker_preserves_renames_after_refill(self):
         """worker_node.py re-creates RunContext when feedback_keys refill;
         both fact_renames and knob_renames must survive the re-creation."""
@@ -2648,6 +2678,27 @@ class TestAutoExposeKnobReverts:
         knob = params["clean__clean_instruction"]
         assert knob.default == "fix it", \
             "without auto-expose, the default would be lost"
+
+    def test_revert_agent_delivery_no_renames(self, tmp_path):
+        """Without loading declarations in agent_delivery, the bare knob
+        name is unresolvable and the template stays literal."""
+        from refactory_dsh.nn.executor import RunContext, render
+        from refactory_dsh import lowering
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        workdir = tmp_path / "spine_ad_revert"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        ctx_bare = RunContext(workdir, knobs=knob_values)
+        graph = mode.graph()
+        prompt = graph.nodes["clean__process"].prompt_template
+        rendered = render(prompt, ctx_bare)
+        assert "{{clean_instruction}}" in rendered, \
+            "without renames, the bare knob name would stay literal"
 
     def test_revert_spine_worker_refill(self):
         """Without carrying renames across RunContext re-creation,
