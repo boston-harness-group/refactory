@@ -232,7 +232,8 @@ def test_the_speedup_needs_room_in_the_item_limit(tmp_path, monkeypatch, one_see
     verify = SkillTask.verify
     lock = threading.Lock()
     state = {"in_flight": 0, "peak": 0, "arrived": 0}
-    meet = threading.Barrier(8, timeout=20)
+    expected_peaks = {"serial": 2, "default limit": 2, "raised limit": 8}
+    rendezvous = threading.Barrier(2, timeout=20)
     label = ""
 
     def counted(self, instance, workspace, *, part=None, seed=None):  # type: ignore[no-untyped-def]
@@ -240,12 +241,10 @@ def test_the_speedup_needs_room_in_the_item_limit(tmp_path, monkeypatch, one_see
             state["in_flight"] += 1
             state["peak"] = max(state["peak"], state["in_flight"])
             state["arrived"] += 1
-            first_eight = state["arrived"] <= 8
+            in_scope = state["arrived"] <= expected_peaks[label]
         try:
-            if part == "train" and label == "raised limit" and first_eight and round_two["on"]:
-                meet.wait()  # eight items of four children in flight together
-            else:
-                time.sleep(0.01)
+            if part == "train" and round_two["on"] and in_scope:
+                rendezvous.wait()
             return verify(self, instance, workspace, part=part, seed=seed)
         finally:
             with lock:
@@ -255,7 +254,6 @@ def test_the_speedup_needs_room_in_the_item_limit(tmp_path, monkeypatch, one_see
     forward = Loop.forward
 
     def marked(self, **kwargs):  # type: ignore[no-untyped-def]
-        # Count only the round of four children.
         children = len([c for c in self.population if not c.evaluated]) == 4
         with lock:
             state.update(in_flight=0, peak=0, arrived=0)
@@ -273,6 +271,7 @@ def test_the_speedup_needs_room_in_the_item_limit(tmp_path, monkeypatch, one_see
     for label, extra in (("serial", {"max_concurrent_evaluations": 1}),
                          ("default limit", {"max_concurrent_evaluations": 4}),
                          ("raised limit", {"max_concurrent_evaluations": 4, "max_items_in_flight": 8})):
+        rendezvous = threading.Barrier(expected_peaks[label], timeout=20)
         with _patch_mode(_TwoAtOnce):
             loop = _loop(tmp_path / label.replace(" ", "-"), val_gate=True, epochs=2,
                          batch_size=4, **extra)
