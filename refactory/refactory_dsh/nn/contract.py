@@ -186,8 +186,10 @@ class Contract:
         # Item
         lines.append("Item:")
         item_fields = self.item.get("fields")
-        if isinstance(item_fields, list):
+        if isinstance(item_fields, list) and item_fields:
             lines.append(f"  fields: {', '.join(item_fields)}")
+        elif isinstance(item_fields, list):
+            lines.append("  (no item fields)")
         elif item_fields is None:
             lines.append("  (no data pass)")
         else:
@@ -316,17 +318,22 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
     from ..task import Task, _task_class
 
     item_fields_all: list[str] = []
+    any_declared = False
     for dn in data_nodes:
         task_cls = _task_class(dn.task_ref)
         if task_cls is None:
             continue
+        if any("item_fields" in c.__dict__ for c in task_cls.__mro__
+               if c is not Task):
+            any_declared = True
         declared = tuple(getattr(task_cls, "item_fields", ()) or ())
         grader = set(getattr(task_cls, "grader_fields", ()) or ())
-        # item never lists grader_fields
         item_fields_all.extend(f for f in declared if f not in grader)
 
     if item_fields_all:
         return {"fields": list(dict.fromkeys(item_fields_all))}
+    if any_declared:
+        return {"fields": []}
     return {"fields": "undeclared"}
 
 
@@ -357,7 +364,11 @@ def _derive_needs(
     if roles:
         needs["roles"] = sorted(roles)
 
-    # network: not derivable from code in a reliable way; left for mode to declare
+    # network: from the package's NETWORK = True declaration
+    if package_root is not None:
+        from refactory_dsh.run_confine import declares_network
+        if declares_network(package_root):
+            needs["network"] = True
 
     # secrets: from the package's secrets opt-in
     if package_root is not None:
