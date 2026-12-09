@@ -155,6 +155,7 @@
     "refactory_dsh.seal_cgroup",
     "refactory_dsh.seal_reaper",
     "refactory_dsh.seed_cache",
+    "refactory_dsh.shielded_package",
     "refactory_dsh.snippet",
     "refactory_dsh.spawn_count",
     "refactory_dsh.steer_probe",
