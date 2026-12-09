@@ -2,10 +2,10 @@
 
 V1 (local): compile the chain, verify namespacing, provenance, lowering
     round-trip, and validate_state.
-V2 (runtime): run sales_chain on val datasets (3 for walker, 2 for spine)
-    with model stubbed by correct-answer fixtures.  Code-step outputs must
-    be byte-identical across runtimes, every model step must complete,
-    gate must stop and resume on walker.
+V2 (runtime): run sales_chain on val datasets with model stubbed by
+    correct-answer fixtures.  Code-step outputs must be byte-identical
+    across runtimes, every model step must complete, gate must stop and
+    resume on both walker and spine.
 V3 (parity): sales_chain and pipeline_flat give the same scores on the
     same stubbed answers.
 """
@@ -132,105 +132,62 @@ class _FlatStubModel:
         return _stub_answer(self._current_node)
 
 
-def _spine_transform(workflow):
-    """Replace user gates with FnNode(command='true') for the drain-agent.
+def _seed_ledger(workdir: Path, gate: str = "check_summary",
+                 verdict: str = "proceed"):
+    """Pre-seed the intent ledger with an upfront approval verdict.
 
-    The drain-agent calls wf_done on every non-agent node.  The spine
-    rejects wf_done for GateNode (requires wf_verdict), so we swap the
-    gate to an FnNode and drop its reloop edge.  The proceed edge stays.
+    The spine's gateCommand bridge (python -m refactory_dsh.steering) reads
+    this ledger and returns the pre-seeded verdict, so the user gate is
+    answered without a person attached — the same mechanism headless create
+    runs use.
     """
-    from refactory_dsh.ir import FnNode
-    gates = [
-        nid for nid, n in workflow.nodes.items()
-        if getattr(n, "evaluator_type", None) == "user"
-    ]
-    for nid in gates:
-        old = workflow.nodes[nid]
-        workflow.nodes[nid] = FnNode(
-            id=old.id, reads=old.reads, writes=old.writes, command="true",
-        )
-    new_edges = []
-    for e in workflow.edges:
-        if e.source in gates and e.condition == "reloop":
-            continue
-        if e.source in gates and e.condition == "proceed":
-            from refactory_dsh.ir import Edge
-            new_edges.append(Edge(source=e.source, target=e.target, condition=None))
-        else:
-            new_edges.append(e)
-    workflow.edges = new_edges
-    return workflow
+    from refactory_dsh.steering import Ledger
+    ledger = Ledger.seed(workdir, "test: analyze sales data")
+    if verdict:
+        ledger.verdict(gate, verdict, approval=True)
 
 
-def _write_spine_declarations(state: dict, workdir: Path, n_items: int = 3):
-    """Pre-write declarations with inline JSONL items for spine tests.
+def _write_smoke_sample(workdir: Path, item_ids: list[str],
+                        node_id: str = "_data"):
+    refactory_dir = workdir / ".refactory"
+    refactory_dir.mkdir(parents=True, exist_ok=True)
+    (refactory_dir / "smoke-sample.json").write_text(
+        json.dumps({node_id: item_ids}))
 
-    SalesChainTask takes ~82s to load per subprocess.  The spine data
-    protocol spawns a fresh Python process for every verb (list, begin, end,
-    finish).  Writing items to a JSONL file and pointing source_path at it
-    makes ``list`` instant; task_ref is kept so ``begin``/``end`` still load
-    the task for verify (scoring).  With n_items=2 the 4 task-loading calls
-    (2 begin + 2 end) take ~328s, well within the 600s subprocess timeout.
-    """
-    from refactory_packages.sales_v1.generate import val_datasets
-    from refactory_dsh import lowering
 
-    lowering.write_declarations(state, workdir)
-
-    val_ds = val_datasets()[:n_items]
-    items_path = workdir / "spine_items.jsonl"
-    with open(items_path, "w") as f:
-        for ds in val_ds:
-            item = {
-                "id": ds.dataset_id,
-                "dirty_orders_json": json.dumps(ds.dirty_orders),
-                "dirty_stores_json": json.dumps(ds.dirty_stores),
-                "promotions_json": json.dumps(ds.promotions),
-                "question": (
-                    "Analyze sales data to find any promotional effects "
-                    "on revenue. Clean the data, aggregate by "
-                    "region/month/promo, identify true effects, "
-                    "and produce a report."
-                ),
-                "answer": json.dumps({
-                    "effect_region": ds.true_effect["region"],
-                    "effect_month": ds.true_effect["month"],
-                    "effect_pct": ds.true_effect["effect_pct"],
-                }),
-            }
-            f.write(json.dumps(item) + "\n")
-
-    decl_path = workdir / ".refactory" / "declarations.json"
-    decls = json.loads(decl_path.read_text())
-    if "_data" in decls and "data" in decls["_data"]:
-        decls["_data"]["data"]["source_path"] = str(items_path)
-        decls["_data"]["data"]["source_format"] = "jsonl"
-    decl_path.write_text(json.dumps(decls, indent=2))
+CHAIN_DRAIN_AGENT = (
+    Path(__file__).resolve().parent.parent.parent
+    / "packages" / "workflow" / "workflow-spine"
+    / "tests" / "fixtures" / "chain-drain-agent.mts"
+)
 
 
 def _chain_spine(graph, workdir, tmp_path, *, agent_responses=None,
-                 mode_state=None, transform=None):
-    """Like test_livemath_blocks._spine but with longer timeouts for chain tasks."""
+                 mode_state=None, n_items=0):
+    """Run the chain on the spine with user-gate support via the ledger bridge."""
     import os
     import subprocess
     import sys
-    from test_livemath_blocks import NODE, REPO_ROOT, DRAIN_AGENT, PYTHON_BIN
+    from test_livemath_blocks import NODE, REPO_ROOT, PYTHON_BIN
     from refactory_dsh import lowering
 
     workdir.mkdir(parents=True, exist_ok=True)
     state = mode_state or {"graph": graph.to_state()}
+    if n_items:
+        for nd in state.get("graph", {}).get("nodes", {}).values():
+            if nd.get("kind") == "data":
+                nd["limit"] = n_items
     if not (workdir / ".refactory" / "declarations.json").exists():
         lowering.write_declarations(state, workdir)
     graph_path, _ = lowering.write_mode_graph(
-        state, tmp_path / f"graphs-{workdir.name}", name="chain-spine",
-        **({"transform": transform} if transform is not None else {}))
+        state, tmp_path / f"graphs-{workdir.name}", name="chain-spine")
     run_env = {
         **os.environ,
         "REFACTORY_WORKDIR": str(workdir),
         "PYTHONPATH": str(Path(__file__).resolve().parent),
     }
     run_env["PATH"] = f"{PYTHON_BIN}:{run_env.get('PATH', '')}"
-    argv = [str(NODE), "--import", "tsx/esm", str(DRAIN_AGENT),
+    argv = [str(NODE), "--import", "tsx/esm", str(CHAIN_DRAIN_AGENT),
             str(graph_path), str(workdir), f"{PYTHON_BIN}/python", "120000"]
     if agent_responses is not None:
         responses = tmp_path / f"responses-{workdir.name}.json"
@@ -246,39 +203,6 @@ def _chain_spine(graph, workdir, tmp_path, *, agent_responses=None,
         )
     return done.returncode
 
-
-def _patch_chain_task(monkeypatch, n_items: int = 3):
-    import refactory_packages.sales_v1.tasks as tasks_mod
-    from refactory_packages.sales_v1.generate import val_datasets
-
-    val_ds = val_datasets()[:n_items]
-    items = []
-    for ds in val_ds:
-        items.append({
-            "id": ds.dataset_id,
-            "dirty_orders_json": json.dumps(ds.dirty_orders),
-            "dirty_stores_json": json.dumps(ds.dirty_stores),
-            "promotions_json": json.dumps(ds.promotions),
-            "question": (
-                "Analyze sales data to find any promotional effects "
-                "on revenue. Clean the data, aggregate by "
-                "region/month/promo, identify true effects, "
-                "and produce a report."
-            ),
-            "answer": json.dumps({
-                "effect_region": ds.true_effect["region"],
-                "effect_month": ds.true_effect["month"],
-                "effect_pct": ds.true_effect["effect_pct"],
-            }),
-        })
-
-    original_init = tasks_mod.PipelineFlatDataset.__init__
-
-    def patched_init(self):
-        original_init(self)
-        self._items = items
-
-    monkeypatch.setattr(tasks_mod.PipelineFlatDataset, "__init__", patched_init)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -522,12 +446,14 @@ EXPECTED_FILES = {
 @pytest.mark.slow
 class TestV2WalkerExecution:
 
-    def test_chain_runs_all_agents(self, monkeypatch, tmp_path):
+    def test_chain_runs_all_agents(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
+        val_ids = ["val_000", "val_001", "val_002"]
         model = _SalesStubModel()
+        workdir = tmp_path / "walker"
+        _write_smoke_sample(workdir, val_ids)
         result = mode.run(
-            tmp_path / "walker", model=model,
+            workdir, model=model,
             verdicts={"check_summary": "proceed"},
         )
         assert result.exit_ok, f"walker failed: {result.error}"
@@ -535,11 +461,13 @@ class TestV2WalkerExecution:
         for a in AGENT_NODES:
             assert a in model.calls, f"agent {a} was not called"
 
-    def test_per_stage_local_scores_present(self, monkeypatch, tmp_path):
+    def test_per_stage_local_scores_present(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
+        val_ids = ["val_000", "val_001", "val_002"]
+        workdir = tmp_path / "walker"
+        _write_smoke_sample(workdir, val_ids)
         result = mode.run(
-            tmp_path / "walker", model=_SalesStubModel(),
+            workdir, model=_SalesStubModel(),
             verdicts={"check_summary": "proceed"},
         )
         assert result.exit_ok
@@ -548,10 +476,11 @@ class TestV2WalkerExecution:
             assert key in result.facts, f"missing {key}"
             assert len(result.facts[key]) == 3
 
-    def test_expected_files_per_item(self, monkeypatch, tmp_path):
+    def test_expected_files_per_item(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=3)
+        val_ids = ["val_000", "val_001", "val_002"]
         workdir = tmp_path / "walker"
+        _write_smoke_sample(workdir, val_ids)
         mode.run(
             workdir, model=_SalesStubModel(),
             verdicts={"check_summary": "proceed"},
@@ -569,17 +498,19 @@ class TestV2WalkerExecution:
 @pytest.mark.slow
 class TestV2GateWalker:
 
-    def test_gate_stops_without_verdict(self, monkeypatch, tmp_path):
+    def test_gate_stops_without_verdict(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=1)
-        result = mode.run(tmp_path / "walker_gate", model=_SalesStubModel())
+        workdir = tmp_path / "walker_gate"
+        _write_smoke_sample(workdir, ["val_000"])
+        result = mode.run(workdir, model=_SalesStubModel())
         assert not result.exit_ok
 
-    def test_gate_continues_with_verdict(self, monkeypatch, tmp_path):
+    def test_gate_continues_with_verdict(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=1)
+        workdir = tmp_path / "walker_verdict"
+        _write_smoke_sample(workdir, ["val_000"])
         result = mode.run(
-            tmp_path / "walker_verdict", model=_SalesStubModel(),
+            workdir, model=_SalesStubModel(),
             verdicts={"check_summary": "proceed"},
         )
         assert result.exit_ok, f"walker with verdict failed: {result.error}"
@@ -590,9 +521,8 @@ class TestV2GateWalker:
 @needs_spine
 class TestV2SpineExecution:
 
-    def test_chain_runs_on_spine(self, monkeypatch, tmp_path):
+    def test_chain_runs_on_spine(self, tmp_path):
         mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=2)
         state = mode.state_dict()
         graph = mode.graph()
         agent_responses = {
@@ -600,14 +530,13 @@ class TestV2SpineExecution:
             for nid, n in graph.nodes.items() if n.kind == "agent"
         }
         workdir = tmp_path / "spine"
-        _write_spine_declarations(state, workdir, n_items=2)
+        _seed_ledger(workdir, "check_summary", "proceed")
         rc = _chain_spine(graph, workdir, tmp_path, mode_state=state,
-                          agent_responses=agent_responses,
-                          transform=_spine_transform)
+                          agent_responses=agent_responses, n_items=5)
         assert rc == 0, f"spine failed with rc={rc}"
         facts = json.loads((workdir / "facts.json").read_text())
         assert "item_scores" in facts
-        assert len(facts["item_scores"]) == 2
+        assert len(facts["item_scores"]) >= 3
         for comp in COMPONENTS:
             key = f"{comp}{SEP}item_scores"
             assert key in facts, f"missing {key} in spine facts"
@@ -615,10 +544,132 @@ class TestV2SpineExecution:
         assert item_dir.exists()
         subdirs = [d for d in item_dir.iterdir()
                    if d.is_dir() and not d.name.startswith(".")]
-        assert len(subdirs) == 2
+        assert len(subdirs) >= 3
         for d in subdirs:
             for f in EXPECTED_FILES:
                 assert (d / f).exists(), f"{d.name}: no {f}"
+
+
+@pytest.mark.slow
+@needs_spine
+class TestV2GateSpine:
+
+    def test_gate_stops_without_verdict(self, tmp_path):
+        mode = _chain_mode()
+        state = mode.state_dict()
+        graph = mode.graph()
+        agent_responses = {
+            nid: _stub_answer(nid)
+            for nid, n in graph.nodes.items() if n.kind == "agent"
+        }
+        workdir = tmp_path / "spine_no_verdict"
+        _seed_ledger(workdir, "check_summary", verdict="")
+        rc = _chain_spine(graph, workdir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses, n_items=3)
+        assert rc != 0, "spine should halt without a verdict"
+
+    def test_gate_continues_with_verdict(self, tmp_path):
+        mode = _chain_mode()
+        state = mode.state_dict()
+        graph = mode.graph()
+        agent_responses = {
+            nid: _stub_answer(nid)
+            for nid, n in graph.nodes.items() if n.kind == "agent"
+        }
+        workdir = tmp_path / "spine_verdict"
+        _seed_ledger(workdir, "check_summary", "proceed")
+        rc = _chain_spine(graph, workdir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses, n_items=5)
+        assert rc == 0, f"spine with verdict failed: rc={rc}"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert "item_scores" in facts
+        assert len(facts["item_scores"]) >= 1
+
+
+@pytest.mark.slow
+@needs_spine
+class TestV2CrossRuntime:
+
+    def test_code_step_outputs_byte_identical(self, tmp_path):
+        mode = _chain_mode()
+        val_ids = ["val_000", "val_001", "val_002"]
+        walker_dir = tmp_path / "walker_xrt"
+        _write_smoke_sample(walker_dir, val_ids)
+        mode.run(
+            walker_dir, model=_SalesStubModel(),
+            verdicts={"check_summary": "proceed"},
+        )
+        state = mode.state_dict()
+        graph = mode.graph()
+        agent_responses = {
+            nid: _stub_answer(nid)
+            for nid, n in graph.nodes.items() if n.kind == "agent"
+        }
+        spine_dir = tmp_path / "spine_xrt"
+        _seed_ledger(spine_dir, "check_summary", "proceed")
+        _write_smoke_sample(spine_dir, val_ids)
+        rc = _chain_spine(graph, spine_dir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses)
+        assert rc == 0, f"spine failed: rc={rc}"
+
+        walker_pass = walker_dir / "passes" / FUSED_DATA_ID
+        spine_pass = spine_dir / "passes" / FUSED_DATA_ID
+        walker_items = {d.name: d for d in walker_pass.iterdir()
+                        if d.is_dir() and not d.name.startswith(".")}
+        spine_items = {d.name: d for d in spine_pass.iterdir()
+                       if d.is_dir() and not d.name.startswith(".")}
+        common = sorted(walker_items.keys() & spine_items.keys())
+        assert len(common) >= 3, (
+            f"expected >=3 common items, got {len(common)}: "
+            f"walker={sorted(walker_items)}, spine={sorted(spine_items)}"
+        )
+        for item_id in common[:3]:
+            wd = walker_items[item_id]
+            sd = spine_items[item_id]
+            for rel in ("clean/clean.csv", "summarize/summary.csv",
+                        "find_effect/effect.json"):
+                w_text = (wd / rel).read_text()
+                s_text = (sd / rel).read_text()
+                assert w_text == s_text, (
+                    f"{rel} differs for item {item_id}"
+                )
+
+    def test_per_stage_scores_equal(self, tmp_path):
+        mode = _chain_mode()
+        val_ids = ["val_000", "val_001", "val_002"]
+        walker_dir = tmp_path / "walker_scores"
+        _write_smoke_sample(walker_dir, val_ids)
+        walker_result = mode.run(
+            walker_dir, model=_SalesStubModel(),
+            verdicts={"check_summary": "proceed"},
+        )
+        assert walker_result.exit_ok
+        state = mode.state_dict()
+        graph = mode.graph()
+        agent_responses = {
+            nid: _stub_answer(nid)
+            for nid, n in graph.nodes.items() if n.kind == "agent"
+        }
+        spine_dir = tmp_path / "spine_scores"
+        _seed_ledger(spine_dir, "check_summary", "proceed")
+        _write_smoke_sample(spine_dir, val_ids)
+        rc = _chain_spine(graph, spine_dir, tmp_path, mode_state=state,
+                          agent_responses=agent_responses)
+        assert rc == 0, f"spine failed: rc={rc}"
+        spine_facts = json.loads((spine_dir / "facts.json").read_text())
+        walker_ids = {s["id"] for s in walker_result.facts["item_scores"]}
+        for comp in COMPONENTS:
+            w_key = f"{comp}{SEP}item_scores"
+            w_scores = {s["id"]: s["score"]
+                        for s in walker_result.facts[w_key]}
+            s_scores = {s["id"]: s["score"]
+                        for s in spine_facts[w_key]
+                        if s["id"] in walker_ids}
+            for item_id in sorted(walker_ids):
+                assert w_scores[item_id] == s_scores[item_id], (
+                    f"{comp} score differs for {item_id}: "
+                    f"walker={w_scores[item_id]} spine={s_scores[item_id]}"
+                )
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -629,19 +680,22 @@ class TestV2SpineExecution:
 @pytest.mark.slow
 class TestV3Parity:
 
-    def test_chain_and_flat_same_scores(self, monkeypatch, tmp_path):
+    def test_chain_and_flat_same_scores(self, tmp_path):
         from refactory_packages.sales_v1.pipeline_flat_mode import PipelineFlat
 
         chain_mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=1)
+        chain_dir = tmp_path / "chain"
+        _write_smoke_sample(chain_dir, ["val_000"])
         chain_result = chain_mode.run(
-            tmp_path / "chain", model=_SalesStubModel(),
+            chain_dir, model=_SalesStubModel(),
             verdicts={"check_summary": "proceed"},
         )
         assert chain_result.exit_ok, f"chain failed: {chain_result.error}"
 
+        flat_dir = tmp_path / "flat"
+        _write_smoke_sample(flat_dir, ["val_000"], node_id="data")
         flat_mode = PipelineFlat()
-        flat_result = flat_mode.run(tmp_path / "flat", model=_FlatStubModel())
+        flat_result = flat_mode.run(flat_dir, model=_FlatStubModel())
         assert flat_result.exit_ok, f"flat failed: {flat_result.error}"
 
         chain_items = chain_result.facts["item_scores"]
@@ -654,18 +708,21 @@ class TestV3Parity:
                 f"score differs for {ci['id']}: chain={ci['score']} flat={fi['score']}"
             )
 
-    def test_chain_and_flat_code_step_byte_identical(self, monkeypatch, tmp_path):
+    def test_chain_and_flat_code_step_byte_identical(self, tmp_path):
         from refactory_packages.sales_v1.pipeline_flat_mode import PipelineFlat
 
         chain_mode = _chain_mode()
-        _patch_chain_task(monkeypatch, n_items=1)
+        chain_dir = tmp_path / "chain"
+        _write_smoke_sample(chain_dir, ["val_000"])
         chain_mode.run(
-            tmp_path / "chain", model=_SalesStubModel(),
+            chain_dir, model=_SalesStubModel(),
             verdicts={"check_summary": "proceed"},
         )
 
+        flat_dir = tmp_path / "flat"
+        _write_smoke_sample(flat_dir, ["val_000"], node_id="data")
         flat_mode = PipelineFlat()
-        flat_mode.run(tmp_path / "flat", model=_FlatStubModel())
+        flat_mode.run(flat_dir, model=_FlatStubModel())
 
         chain_pass_dir = tmp_path / "chain" / "passes" / FUSED_DATA_ID
         flat_pass_dir = tmp_path / "flat" / "passes" / "data"
