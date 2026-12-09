@@ -1092,10 +1092,14 @@ def _cmd_chain(args: argparse.Namespace) -> int:
         return 0
 
     if args.chain_command == "validate":
-        from refactory_dsh.nn.chain import validate_chain, Chain
+        from refactory_dsh.nn.chain import validate_chain
 
         try:
-            chain = Chain(mode)
+            chain = mode.chain()
+            if chain is None:
+                print(f"refactory chain validate: {mode_id!r} is not a chain mode",
+                      file=sys.stderr)
+                return 1
             errors = validate_chain(chain)
             if errors:
                 for err in errors:

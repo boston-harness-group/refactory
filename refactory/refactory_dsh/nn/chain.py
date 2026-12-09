@@ -220,6 +220,7 @@ class Chain:
         if item_entries:
             graph.start = item_entries[0]
 
+        self._owner._chain = self  # type: ignore[attr-defined]
         return graph
 
     # ── aggregated metadata from components ──────────────────────────────
@@ -682,25 +683,39 @@ def _validate_contracts(components: list[Component]) -> None:
 def parallel(
     *components: Component,
     join: Literal["concatenate", "best_score", "all_must_pass"] = "concatenate",
+    verdict_fact: str | None = None,
+    score_fact: str | None = None,
 ) -> _ParallelSpec:
     """Declare components to run in parallel with a fork/join structure.
 
     Compiles to existing fork and join nodes; no runtime changes needed.
-    For ``all_must_pass``, each branch component must declare a verdict fact in
-    ``contract.produces`` (the first element is used).
-    For ``best_score``, each branch component must declare a score fact in
-    ``contract.produces`` (the first element is used).
+    For ``all_must_pass``, pass ``verdict_fact`` naming the fact each branch
+    produces that holds its verdict.
+    For ``best_score``, pass ``score_fact`` naming the fact each branch
+    produces that holds its score.
     """
     if not components:
         raise ChainError("parallel() requires at least one component")
-    if join in ("all_must_pass", "best_score"):
+    if join == "all_must_pass":
+        if verdict_fact is None:
+            raise ChainError(
+                "parallel(join='all_must_pass') requires verdict_fact=<name>")
         for comp in components:
-            if not comp.contract.produces:
+            if verdict_fact not in comp.contract.produces:
                 raise ChainError(
-                    f"parallel(join={join!r}): component {comp.name!r} must declare "
-                    f"at least one fact in contract.produces"
-                )
-    return _ParallelSpec(list(components), join)
+                    f"parallel(join='all_must_pass'): component {comp.name!r} "
+                    f"does not produce {verdict_fact!r}")
+    elif join == "best_score":
+        if score_fact is None:
+            raise ChainError(
+                "parallel(join='best_score') requires score_fact=<name>")
+        for comp in components:
+            if score_fact not in comp.contract.produces:
+                raise ChainError(
+                    f"parallel(join='best_score'): component {comp.name!r} "
+                    f"does not produce {score_fact!r}")
+    return _ParallelSpec(list(components), join,
+                         verdict_fact=verdict_fact, score_fact=score_fact)
 
 
 def when(
@@ -732,6 +747,8 @@ class _ParallelSpec:
     """Internal: a parallel composition waiting to be compiled."""
     components: list[Component]
     join: str
+    verdict_fact: str | None = None
+    score_fact: str | None = None
 
 
 @dataclass
@@ -847,7 +864,7 @@ def _compile_parallel(
 
     if spec.join == "all_must_pass":
         verdict_facts = [
-            _prefixed_id(comp.name, sorted(comp.contract.produces)[0])
+            _prefixed_id(comp.name, spec.verdict_fact)
             for comp in spec.components
         ]
         gate_id = f"gate_all_must_pass_{comp_names}"
@@ -873,7 +890,7 @@ def _compile_parallel(
 
     elif spec.join == "best_score":
         score_facts = [
-            _prefixed_id(comp.name, sorted(comp.contract.produces)[0])
+            _prefixed_id(comp.name, spec.score_fact)
             for comp in spec.components
         ]
         op_id = f"best_score_{comp_names}"
@@ -1025,6 +1042,8 @@ def validate_chain(
     """Validate a chain's contracts and compilation.
 
     Returns a list of error messages (empty if valid).
+    If the chain was already compiled (via build()), only contracts are
+    re-checked; a second compile is skipped.
     """
     errors: list[str] = []
 
@@ -1033,9 +1052,10 @@ def validate_chain(
     except ChainError as exc:
         errors.append(str(exc))
 
-    try:
-        chain_instance.compile(component_modes=component_modes)
-    except (ChainError, GraphError) as exc:
-        errors.append(f"compilation failed: {exc}")
+    if not chain_instance._compiled_modes:
+        try:
+            chain_instance.compile(component_modes=component_modes)
+        except (ChainError, GraphError) as exc:
+            errors.append(f"compilation failed: {exc}")
 
     return errors

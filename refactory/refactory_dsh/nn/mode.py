@@ -434,6 +434,10 @@ class Mode:
         """The architecture as a runnable graph."""
         return Graph.from_state(self._graph_state)
 
+    def chain(self) -> "Chain | None":
+        """The compiled Chain, if this mode was built with one."""
+        return getattr(self, "_chain", None)
+
     # ── running ────────────────────────────────────────────────────────────
     def run(
         self,

@@ -673,20 +673,40 @@ class TestChainErrors:
         with pytest.raises(ChainError, match="gate"):
             loop(Component("x", "pkg/x"), node)
 
-    def test_parallel_all_must_pass_requires_produces(self):
-        with pytest.raises(ChainError, match="contract.produces"):
+    def test_parallel_all_must_pass_requires_verdict_fact(self):
+        with pytest.raises(ChainError, match="verdict_fact"):
             parallel(
                 Component("a", "pkg/a"),
                 Component("b", "pkg/b"),
                 join="all_must_pass",
             )
 
-    def test_parallel_best_score_requires_produces(self):
-        with pytest.raises(ChainError, match="contract.produces"):
+    def test_parallel_all_must_pass_branch_must_produce(self):
+        with pytest.raises(ChainError, match="does not produce"):
+            parallel(
+                Component("a", "pkg/a",
+                           contract=StateContract(produces=frozenset({"verdict"}))),
+                Component("b", "pkg/b"),
+                join="all_must_pass",
+                verdict_fact="verdict",
+            )
+
+    def test_parallel_best_score_requires_score_fact(self):
+        with pytest.raises(ChainError, match="score_fact"):
             parallel(
                 Component("a", "pkg/a"),
                 Component("b", "pkg/b"),
                 join="best_score",
+            )
+
+    def test_parallel_best_score_branch_must_produce(self):
+        with pytest.raises(ChainError, match="does not produce"):
+            parallel(
+                Component("a", "pkg/a",
+                           contract=StateContract(produces=frozenset({"score"}))),
+                Component("b", "pkg/b"),
+                join="best_score",
+                score_fact="score",
             )
 
 
@@ -860,6 +880,7 @@ class _AllMustPassChainMode(nn.Mode):
             Component("b", "pkg/b",
                        contract=StateContract(produces=frozenset({"verdict"}))),
             join="all_must_pass",
+            verdict_fact="verdict",
         ))
         return chain.compile(component_modes={
             "a": _VerdictMode(), "b": _VerdictMode()})
@@ -875,6 +896,7 @@ class _BestScoreChainMode(nn.Mode):
             Component("b", "pkg/b",
                        contract=StateContract(produces=frozenset({"score"}))),
             join="best_score",
+            score_fact="score",
         ))
         return chain.compile(component_modes={
             "a": _ScoreMode(), "b": _ScoreMode()})
@@ -977,3 +999,32 @@ class TestJoinStrategies:
         assert rc == 0
         facts = json.loads((workdir / "facts.json").read_text())
         assert facts["best_branch"] == "b__score"
+
+
+# ── 14. CLI validate via mode.chain() ────────────────────────────────
+
+
+class TestChainValidateCLI:
+
+    def test_valid_chain_mode_has_chain(self):
+        mode = _ConcatMode()
+        chain = mode.chain()
+        assert chain is not None
+        errors = validate_chain(chain)
+        assert errors == []
+
+    def test_non_chain_mode_returns_none(self):
+        mode = _VerdictMode()
+        assert mode.chain() is None
+
+    def test_nested_unmet_requires_reported(self):
+        chain = Chain(_owner())
+        chain.add(parallel(
+            Component("a", "pkg/a"),
+            Component("b", "pkg/b",
+                       contract=StateContract(
+                           requires=frozenset({"missing"}))),
+        ))
+        errors = validate_chain(chain, component_modes={
+            "a": StepA(), "b": StepB()})
+        assert any("requires" in e for e in errors)
