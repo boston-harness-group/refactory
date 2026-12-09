@@ -52,6 +52,7 @@ def test_split_counts():
     assert len(test_datasets()) == 12
 
 
+@pytest.mark.slow
 def test_split_ids_disjoint():
     from refactory_packages.sales_v1.generate import (
         train_datasets, val_datasets, test_datasets,
