@@ -135,8 +135,17 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     The context carries what `main` needs: the acceptance kind, the workspace
     root (where the other commands' context files live), the checkout path,
     the base commit (for the import probe), the run directory (for the full
-    package check on one sample), and the smoke settings the run was given.
+    package check on one sample), the smoke settings the run was given, and the
+    run's model home.
+
+    The model home is resolved here, in the run's own process, because the
+    builder's shell cannot resolve it: its ``DSH_HOME`` is the workspace's own
+    empty tool home (`workspace.tool_dsh_home`) and its ``tool-env.sh`` unsets
+    every ``REFACTORY_*`` variable. The full package check's smoke then starts
+    DSH with the same profiles and model choice the post-stop check uses.
     """
+    from refactory_dsh.dsh_profile import model_home
+
     root = Path(root)
     context: dict[str, Any] = {
         "acceptance": str(facts.get("acceptance") or "tests"),
@@ -147,6 +156,7 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "name": str(facts.get("name") or ""),
         "smoke_timeout_s": int(facts.get("smoke_timeout_s")
                                or facts.get("self_check_timeout_s") or 300),
+        "model_dsh_home": str(model_home()),
     }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
@@ -210,6 +220,12 @@ def _run_sample(context: dict[str, Any]) -> int:
         from refactory_dsh.nn.executor.context import RunContext
 
         os.environ["REFACTORY_PROJECT"] = project_str
+        # The run's model home (`install`), so the smoke's DSH launch and model
+        # choice resolve as in the post-stop check instead of from this shell's
+        # empty tool home (`dsh_profile.model_home`).
+        model_dsh_home = str(context.get("model_dsh_home") or "").strip()
+        if model_dsh_home:
+            os.environ["REFACTORY_MODEL_DSH_HOME"] = model_dsh_home
         check_dir = Path(_tmp)
         brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
         if brief_src and brief_src.is_file():
