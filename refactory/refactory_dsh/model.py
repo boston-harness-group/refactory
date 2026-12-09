@@ -1599,6 +1599,13 @@ class DshModelClient:
                                      api_key_env=profile_key_env)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
+        elif confine and cwd is not None and seal is None:
+            # Any other agent whose commands DSH runs under its sandbox policy (a
+            # hand-written mode's: create's builder and reviewers, design's): the person's
+            # credentials read empty to its shell, and nothing else changes
+            # (`run_confine.agent_cover`). Refused on Linux where nothing can cover them.
+            shield = run_confine.agent_cover(self.route(), self._runtime_root, Path(cwd),
+                                             dsh_home=self._dsh_home)
         else:
             shield = None
         client = copy.copy(self)

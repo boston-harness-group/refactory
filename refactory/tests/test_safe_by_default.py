@@ -94,6 +94,18 @@ class Built(nn.Mode):
     def score(self, run):
         Path(run.workdir, "scored.json").write_text(json.dumps(_where()))
         return 0.75
+
+    def protected_nodes(self):
+        return ("look",)
+
+    def insertable(self):
+        return (nn.Node("extra", "op", call="refactory_packages.{name}.mode:look"),)
+
+    def invariants(self):
+        def look_stays(graph, state):
+            where = _where()
+            return None if "look" in graph.nodes else f"look is gone (pid {{where['pid']}}, shielded {{where['shielded']}})"
+        return (nn.Invariant("look-stays", "the look step is never removed", look_stays),)
 '''
 
 
@@ -461,6 +473,26 @@ def test_nothing_of_a_built_package_runs_in_the_drivers_process(project, tmp_pat
     for place, where in places.items():
         assert where["shielded"] == "1" and where["pid"] != os.getpid(), (place, where)
     assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+
+
+def test_a_stand_in_keeps_the_modes_hooks_and_its_invariants_check_behind_the_shield(project, stand_in_shield):
+    """The outer loop's view of a built mode is what it was: its plain-data hooks, the
+    nodes it may insert, and its invariants -- each invariant's check runs the real one
+    behind the shield and answers with its violation or nothing.
+
+    Mutation: drop invariants from the stand-in → the validator has no rule to check."""
+    from refactory_dsh import nn
+
+    _, mode = _built(project)
+    instance = mode()
+    assert instance.protected_nodes() == ("look",)
+    assert [node.id for node in instance.insertable()] == ["extra"]
+    [invariant] = instance.invariants()
+    assert (invariant.name, invariant.description) == ("look-stays", "the look step is never removed")
+    state = instance.state_dict()
+    assert invariant.check(instance.graph(), state) is None
+    said = invariant.check(nn.Graph(), state)
+    assert said.startswith("look is gone") and "shielded 1" in said and f"pid {os.getpid()}," not in said
 
 
 def test_no_other_road_imports_a_built_package_here(project, stand_in_shield):

@@ -824,7 +824,8 @@ def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[st
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            root: Path, *, granted: tuple[str, ...] = (),
            keep_record: bool = True,
-           also_cover: tuple[Path | str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+           also_cover: tuple[Path | str, ...] = (),
+           cover_only: bool = False) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -845,6 +846,10 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     keeps the run's own books there (`code_shield`). ``also_cover`` are credential paths
     the caller knows beyond `_credential_paths`: the DSH homes this model call really uses
     (`apply`), which a smoke's scrubbed environment does not name.
+    ``cover_only`` is the shield of an agent of a hand-written mode (`agent_cover`): the
+    credential paths read empty and nothing else changes -- the network, /tmp, sockets,
+    processes and environment stay as DSH's own policy leaves them (``asis`` to the
+    script).
     """
     known = _credential_paths(granted)
     known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
@@ -876,7 +881,7 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
                               "name, and there are too many here")
             return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
                     launcher, str(os.getuid()), str(os.getgid()),
-                    grants, ":", "none",
+                    grants, ":", "asis" if cover_only else "none",
                     ":".join(granted)), (
                         "Landlock cannot stop a command reaching unix sockets; "
                         "credential files and /tmp writes are blocked"
@@ -886,6 +891,12 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         return None, f"no socket shield for the {kind} runner"
     import shutil
 
+    if cover_only:
+        root = Path(root).resolve()
+        cover = [path for path in known if not (Path(path) == root or Path(path) in root.parents)]
+        script = Path(__file__).with_name("run_shield.sh")
+        return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
+                str(os.getgid()), ":".join(cover), "", "asis", ":".join(granted)), ""
     from refactory_dsh.secrets import DUMMY_ENV
     dummy = os.environ.get(DUMMY_ENV) == "1"
     network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
@@ -904,6 +915,49 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             str(os.getgid()), ":".join(cover), ":".join(kept),
             "outbound" if network else "none",
             ":".join(granted)), ""
+
+
+# ── every other agent: the cover alone ───────────────────────────────────────
+
+def agent_refusal(root: Path, why: str) -> str:
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    return (f"refactory did not start this agent: its commands could read your keys, and "
+            f"nothing on this machine can cover them while it works in {root} ({why}). Install "
+            "bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; "
+            f"or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run with your "
+            "account's full access")
+
+
+def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
+                dsh_home: Path | None = None) -> tuple[str, ...] | None:
+    """The runner for the commands of an agent that works in ``root`` under DSH's sandbox
+    policy in a run that is not a confined one (a hand-written mode's: create's builder and
+    reviewers, design's, edit's): `run_shield.sh` with the cover alone. The person's
+    credentials (`_credential_paths`, and the DSH homes this call uses) read empty to its
+    shell; its writes, its network, its /tmp and its environment are what DSH's policy
+    for its workspace already made them.
+
+    None where it does not apply: not Linux, another worker backend or permission mode
+    (it brings its own sandbox settings), or the person opted out. Raises
+    `ConfinementRefused` when nothing here can cover them."""
+    if not _linux() or _opted_out():
+        return None
+    if (route.get("worker_backend") or "dsh") != "dsh" or (route.get("permission_mode") or "skip") != "skip":
+        return None
+    from refactory_dsh import dsh_profile
+    from refactory_dsh.workspace import confinement as runner_for
+
+    root = Path(root).resolve()
+    kind, why = runner_for(route, runtime_root)
+    runner = None
+    if kind:
+        runner, why = shield(kind, runtime_root, Confinement(run=root, package="", by=""), root,
+                             cover_only=True,
+                             also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)))
+    if runner is None:
+        raise ConfinementRefused(agent_refusal(root, why))
+    return runner
 
 
 # ── a package's own code (its ops, and create's smoke of it) ─────────────────
