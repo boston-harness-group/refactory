@@ -19,16 +19,27 @@ on the builder's PATH by `clones.prepare`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import shlex
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 COMMAND = "refactory-self-check"
 CONTEXT = "self-check.json"
+#: Where the builder's shell leaves full-check requests for the run's own process
+#: (`serve`), under the workspace root.
+REQUESTS = "self-check-requests"
+#: How long one full check may take in the run's process.
+FULL_CHECK_TIMEOUT_S = 3600
+#: How long the shell waits for the run's process to pick a request up.
+PICKUP_TIMEOUT_S = 30
 
 
 # ── shared: used by both this command and design_ops._script_import_probe ──
@@ -266,6 +277,127 @@ def _run_sample(context: dict[str, Any]) -> int:
         shutil.rmtree(_tmp, ignore_errors=True)
 
 
+# ── the full check runs in the run's own process, not the builder's shell ──
+#
+# The full check's smoke starts DSH with a model, which needs the run's profiles, model
+# choice and provider credentials. The builder's shell must need none of them: it runs
+# the agent's commands, so whatever it can reach the agent can read (wave 18: builders
+# chasing a missing profile read the credential store into their transcripts). The shell
+# leaves a request; the run's process, which already holds the model route, runs the
+# check and writes the result back.
+
+
+def _package_context(root: Path) -> dict[str, Any] | None:
+    try:
+        context = json.loads((Path(root) / CONTEXT).read_text())
+    except (OSError, ValueError):
+        return None
+    return context if context.get("acceptance") == "package" else None
+
+
+@contextlib.contextmanager
+def serve(root: Path) -> Iterator[None]:
+    """Answer the builder's full-check requests while its agent works (`workspace.ask`).
+
+    A no-op unless ``root`` (a workspace root) has the package self-check installed.
+    Each request runs ``refactory-self-check --full-check-here`` in a subprocess with
+    this process's environment, so the check sees the run's DSH home exactly as the
+    post-stop check does.
+    """
+    root = Path(root)
+    if _package_context(root) is None:
+        yield
+        return
+    requests = root / REQUESTS
+    requests.mkdir(parents=True, exist_ok=True)
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.is_set():
+            for request in sorted(requests.glob("*.request")):
+                if stop.is_set():
+                    break
+                _answer(root, request)
+            stop.wait(0.5)
+
+    thread = threading.Thread(target=loop, name="self-check-service", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
+def _answer(root: Path, request: Path) -> None:
+    running = request.with_suffix(".running")
+    try:
+        request.rename(running)
+    except OSError:
+        return
+    context = _package_context(root) or {}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-m", "refactory_dsh.self_check_command",
+             str(root / CONTEXT), "--full-check-here"],
+            cwd=str(context.get("path") or root), env=dict(os.environ),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=FULL_CHECK_TIMEOUT_S)
+        result = {"code": proc.returncode, "output": (proc.stdout or "") + (proc.stderr or "")}
+    except subprocess.TimeoutExpired:
+        result = {"code": 1, "output": f"{COMMAND}: the full package check did not finish "
+                                        f"within {FULL_CHECK_TIMEOUT_S}s."}
+    except Exception as exc:  # noqa: BLE001 - reported to the builder, never raised into the run
+        result = {"code": 2, "output": f"{COMMAND}: the build could not run the full package "
+                                        f"check: {type(exc).__name__}: {exc}"}
+    done = running.with_suffix(".result")
+    partial = running.with_suffix(".partial")
+    partial.write_text(json.dumps(result))
+    partial.replace(done)
+    running.unlink(missing_ok=True)
+
+
+def _request_full_check(ws_root: Path) -> int:
+    """From the builder's shell: have the run's process run the full check (`serve`)."""
+    requests = Path(ws_root) / REQUESTS
+    if not requests.is_dir():
+        print(f"{COMMAND}: the full package check runs in the build's own process, which is "
+              "not available to this shell. The structural check above passed; the build runs "
+              "the full check itself after you finish.")
+        return 2
+    name = uuid.uuid4().hex
+    request, running, done = (requests / f"{name}{suffix}"
+                              for suffix in (".request", ".running", ".result"))
+    partial = requests / f"{name}.partial-request"
+    partial.write_text(json.dumps({"requested": time.time()}))
+    partial.replace(request)
+    print(f"{COMMAND}: running the full package check in the build's own process "
+          f"(up to {FULL_CHECK_TIMEOUT_S // 60} min)...", flush=True)
+    started = time.monotonic()
+    while request.exists() and time.monotonic() - started < PICKUP_TIMEOUT_S:
+        time.sleep(0.5)
+    if request.exists():
+        request.unlink(missing_ok=True)
+        print(f"{COMMAND}: the build's own process did not pick up the full check. The "
+              "structural check above passed; the build runs the full check itself after you "
+              "finish.")
+        return 2
+    next_note = 60.0
+    while not done.exists():
+        if time.monotonic() - started > FULL_CHECK_TIMEOUT_S + 120:
+            print(f"{COMMAND}: no result from the build's own process after "
+                  f"{FULL_CHECK_TIMEOUT_S // 60} min.")
+            return 2
+        if time.monotonic() - started >= next_note:
+            print(f"{COMMAND}: still running ({int(next_note // 60)} min)...", flush=True)
+            next_note += 60.0
+        time.sleep(1.0)
+    result = json.loads(done.read_text())
+    done.unlink(missing_ok=True)
+    print(str(result.get("output") or "").rstrip())
+    return int(result.get("code", 2))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then the mode's check.
 
@@ -283,12 +415,19 @@ def main(argv: list[str] | None = None) -> int:
         "and the full package check (package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
+    # The run's own process (`serve`) runs only the full check, in its environment.
+    parser.add_argument("--full-check-here", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     context = json.loads(Path(args.context).read_text())
 
     # The workspace root is where clones.prepare writes each command's context
     # file; the clone (context["path"]) is one level below it.
     ws_root = Path(context.get("workspace_root") or Path(args.context).parent)
+    if args.full_check_here:
+        from refactory_dsh import package_check
+        pc_file = ws_root / package_check.CONTEXT
+        pc_context = json.loads(pc_file.read_text()) if pc_file.exists() else {}
+        return _run_sample({**context, "project": pc_context.get("project", "")})
     root = Path(context["path"])
     acceptance = str(context.get("acceptance") or "tests")
     base = str(context.get("base") or "")
@@ -326,10 +465,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
             return code
 
-        # Stage 3: run the mode on one sample in a sandbox.
-        pc_context = json.loads(ctx_file.read_text()) if ctx_file.exists() else {}
-        merged = {**context, "project": pc_context.get("project", "")}
-        return _run_sample(merged)
+        # Stage 3: the full package check, run by the build's own process (`serve`).
+        return _request_full_check(ws_root)
 
     from refactory_dsh import targeted_tests
 

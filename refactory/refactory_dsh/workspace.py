@@ -922,8 +922,13 @@ def ask(workspace: Workspace, client: Any, prompt: str, *, workdir: Path, system
         kwargs["seal"] = {"tools": list(workspace.tools), "runner": list(workspace.runner),
                           **({"backend": workspace.backend}
                              if workspace.backend == "claude_code" else {})}
+    # The builder's `refactory-self-check` asks this process for its full package check,
+    # which needs the run's model route; the agent's shell never does (`self_check_command`).
+    from refactory_dsh.self_check_command import serve
+
     try:
-        return str(client.complete(prompt, **kwargs))
+        with serve(workspace.root):
+            return str(client.complete(prompt, **kwargs))
     except Exception:
         if workspace.runner:
             # A seal that failed while the session ran (a Claude Code step whose tool call
