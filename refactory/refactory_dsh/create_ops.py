@@ -3363,7 +3363,12 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     if not ok:
         ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
-        raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
+        # The run's folder holds what each step wrote (its emit.txt, its outputs): the
+        # evidence a builder needs to see why its mode failed (c1_g1: four rounds lost
+        # guessing from the error line alone).
+        raise ValueError(f"the new mode did not finish a run{qualifier}: "
+                         f"{error or 'it failed without saying why'} (the run's folder, with what "
+                         f"each step wrote: {Path(workdir).resolve()})")
     try:
         _check_artifacts(workdir, samples)
     except ValueError:

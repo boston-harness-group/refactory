@@ -1314,3 +1314,17 @@ def test_the_design_mode_declares_the_knobs_the_ceo_passes():
             state["knobs"]["worktree"]["value"], state["knobs"]["setup"]["value"],
             state["knobs"]["generate"]["value"]) == (
         "/somewhere", "v1", False, "make", "make")
+
+
+def test_the_emission_format_says_a_block_runs_to_the_next_header():
+    """emit.txt has no end marker: a ===FILE: block runs to the next header or the end, so
+    an explanation written after a block lands inside the file. c1_g1's built mode asked its
+    agent for "two sentences" after the block and wrote them into tests/test_repro.py four
+    times. Every agent that writes through {{emit_scope}} is told so, and told to keep
+    other text out of emit.txt. Mutation: dropping the sentence from `_open_worktree`'s
+    emit_scope fails this test."""
+    import inspect
+
+    text = " ".join(inspect.getsource(repo_change._open_worktree).split())
+    assert "There is no end marker: a block runs to the next header or to the end of" in text
+    assert "emit.txt holds blocks only" in text and "in your reply, never in emit.txt" in text
