@@ -685,6 +685,27 @@ def _apply_explicit_connections(
         graph.connect(src_id, tgt_id, condition)
 
 
+def _component_entry(
+    comp_name: str,
+    graph: Graph,
+    component_graphs: dict[str, Graph],
+) -> str | None:
+    """The actual entry for a component, accounting for ``_item_view`` overlay."""
+    item_view = _prefixed_id(comp_name, "_item_view")
+    if item_view in graph.nodes:
+        return item_view
+    cg = component_graphs[comp_name]
+    for nid, n in cg.nodes.items():
+        if n.kind == "data" and n.subgraph_entry:
+            body_entry = _prefixed_id(comp_name, n.subgraph_entry)
+            if body_entry in graph.nodes:
+                return body_entry
+    prefixed_start = _prefixed_id(comp_name, cg.start)
+    if prefixed_start in graph.nodes:
+        return prefixed_start
+    return None
+
+
 def _resolve_ref(
     ref: str,
     graph: Graph,
@@ -699,17 +720,15 @@ def _resolve_ref(
         if prefixed in graph.nodes:
             return prefixed
     if ref in component_names:
-        for comp in components:
-            if comp.name == ref:
-                cg = component_graphs[comp.name]
-                prefixed_start = _prefixed_id(comp.name, cg.start)
-                if prefixed_start in graph.nodes:
-                    return prefixed_start
-                for nid, n in cg.nodes.items():
-                    if n.kind == "data" and n.subgraph_entry:
-                        body_entry = _prefixed_id(comp.name, n.subgraph_entry)
-                        if body_entry in graph.nodes:
-                            return body_entry
+        entry = _component_entry(ref, graph, component_graphs)
+        if entry is not None:
+            return entry
+    if "." in ref:
+        comp_part, _, node_part = ref.partition(".")
+        if comp_part in component_names:
+            prefixed = _prefixed_id(comp_part, node_part)
+            if prefixed in graph.nodes:
+                return prefixed
     raise ChainError(f"connect references unknown node {ref!r}")
 
 
@@ -756,15 +775,9 @@ def _apply_between_placements(
                 )
             source = _prefixed_id(before_comp.name, before_terminals[0])
 
-        target = None
-        for nid, n in after_cg.nodes.items():
-            if n.kind == "data" and n.subgraph_entry:
-                target = _prefixed_id(after_comp.name, n.subgraph_entry)
-                break
-        if target is None or target not in graph.nodes:
-            target = _prefixed_id(after_comp.name, after_cg.start)
-            if target not in graph.nodes:
-                target = None
+        target = _component_entry(
+            after_comp.name, graph, component_graphs,
+        )
 
         graph.edges = [
             e for e in graph.edges
@@ -773,7 +786,9 @@ def _apply_between_placements(
         ]
         graph.connect(source, node_id)
         placed = graph.nodes[node_id]
-        if placed.kind != "gate":
+        if placed.kind == "gate":
+            graph.connect(node_id, target, "proceed")
+        else:
             graph.connect(node_id, target)
 
 
