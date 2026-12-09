@@ -16,7 +16,8 @@ in a git worktree. A package is not a repository change, so the run makes its ow
   ``<project>/.factory/packages/<name>`` with the conflict check and atomic swap
   ``register`` used (`create_ops.install_conflict`, `create_ops.swap_in`), writes the
   package's provenance (``.origin.json``: the run, the smoke passed, and for an edit the
-  comparison ``revision.json`` recorded), and registers it. Nothing is installed before:
+  comparison ``revision.json`` recorded) and its contract card (`CARD_FILE`, also in
+  ``delivery.md``), and registers it. Nothing is installed before:
   the attempts are checked on views of their commits (`package_check`).
 - `gate_install` (the loop's ``delivery_gate``) ends the run there. A conflict (another
   run changed the package since this one's prepare) or a draft (a limit stop) installs
@@ -35,15 +36,20 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import registry, worktree
+from refactory_dsh import package_contract, registry, worktree
 from refactory_dsh.nn import Verdict
 
 #: The run's scratch repository, inside the run directory.
 PACKAGE_REPO = "package-repo"
 
+#: The installed package's contract card, which `install_package` writes from the reviewed
+#: code each time.
+CARD_FILE = package_contract.CARD_FILE
+
 #: What the scratch repository never tracks: bytecode, and the registry's provenance
-#: file, which `install_package` writes into the installed package itself.
-UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN)
+#: file and the contract card, which `install_package` writes into the installed package
+#: itself.
+UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN, CARD_FILE)
 
 #: The ``install_result`` fact's states.
 INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
@@ -75,6 +81,7 @@ def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list
         (staging / ".git" / "info" / "exclude").write_text("\n".join(UNTRACKED) + "\n")
         dropped = _copy_package(source, staging) if source is not None else []
         (staging / registry.ORIGIN).unlink(missing_ok=True)
+        (staging / CARD_FILE).unlink(missing_ok=True)
         worktree.git(staging, "add", "-A")
         worktree.git(staging, *worktree.NO_HOOKS, "-c", "gc.auto=0",
                      "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false",
@@ -277,7 +284,15 @@ def install_package(ctx: Any) -> dict[str, Any]:
                 package.mkdir(parents=True)
                 _archive(Path(found.path), commit, package)
                 from refactory_dsh import package_env
-                package_env.ensure(package)
+                env_path = package_env.ensure(package)
+                # What the package takes and gives, as `refactory mode card` prints it from
+                # the reviewed code (in a subprocess): in the package and in delivery.md.
+                card, why = package_contract.card(
+                    package, env_site=(str(package_env.site_packages(env_path))
+                                       if env_path is not None else None))
+                if card:
+                    (package / CARD_FILE).write_text(card)
+                card_section = package_contract.delivery_section(card, why)
                 origin = _origin(ctx, shared)
                 # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
                 # before included, checked in the sandbox; the record never stops an install, and
@@ -308,6 +323,9 @@ def install_package(ctx: Any) -> dict[str, Any]:
     # a retry of this step finds the reviewed commit where it was.
     release_worktree(found)
     ctx.write_json("registered.json", described.payload["describe"])
+    delivered = ctx.read_text("delivery.md") if ctx.exists("delivery.md") else "# Delivery\n"
+    head = delivered.split(package_contract.DELIVERY_HEADING)[0].rstrip("\n") + "\n"
+    ctx.write_text("delivery.md", head + card_section)
     registered = ", ".join(described.payload["ids"])
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
                             package_path=str(shared), registered=registered)
