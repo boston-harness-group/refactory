@@ -424,6 +424,82 @@ def test_snapshot_at_claim_time_creates_baseline(tmp_path):
     assert (baseline / "data.txt").read_text() == "original\n"
 
 
+def test_check_from_a_removed_throwaway_copy_reruns_on_the_original(tmp_path):
+    """The mode ran its claim check from a throwaway copy it made (as the D2 brief asks),
+    with a script it wrote there, then removed the copy. The re-run must still find the
+    script, on the person's original files (wave-18 repro: the re-run moved to
+    input-copies/, lacked checks/check_defect.py, crashed with CannotStart and sent the
+    builder back). Mutations: `run_script` keeping no files, or the redirect ignoring
+    them, fails this."""
+    import shutil
+
+    smoke = tmp_path / "smoke"
+    copy = smoke / "throwaway-copy"
+    (copy / "checks").mkdir(parents=True)
+    (copy / "checks" / "check_defect.py").write_text(
+        "import pathlib, sys\nsys.exit(0 if 'original' in pathlib.Path('app.py').read_text() else 1)\n")
+    (copy / "app.py").write_text("patched = True\n")
+    original = smoke / "input-copies" / "knob-defect_report"
+    original.mkdir(parents=True)
+    (original / "app.py").write_text("original = True\n")
+
+    import sys
+    ran = outcomes.run_script([sys.executable, "checks/check_defect.py"], copy)
+    assert ran.invocation["files"] == {
+        "checks/check_defect.py": (copy / "checks" / "check_defect.py").read_text()}
+    shutil.rmtree(copy)  # the mode cleans up after itself
+
+    result = claim_check._redirect_to_immutable(ran.invocation, smoke, "defect_report")
+    target = Path(result["cwd"])
+    assert (target / "checks" / "check_defect.py").is_file(), target
+    assert (target / "app.py").read_text() == "original = True\n", "the person's original"
+    again = outcomes.run_script(result["cmd"], target)
+    assert again.returncode == 0 and not again.crashed, again
+
+
+def test_check_reruns_on_the_input_its_folder_was_copied_from(tmp_path):
+    """D2: the claim names the defect report, but the check ran in a copy of the
+    repository and imports the repository's package. The re-run must use the original
+    repository, not the defect report (wave-18 repro: ModuleNotFoundError 'filekit').
+    Mutation: always using the claim's own input copy fails this."""
+    import shutil
+    import sys
+
+    smoke = tmp_path / "smoke"
+    repo = smoke / "input-copies" / "knob-target"
+    (repo / "filekit").mkdir(parents=True)
+    (repo / "filekit" / "__init__.py").write_text("STATE = 'original'\n")
+    (repo / "README.md").write_text("repo\n")
+    report = smoke / "input-copies" / "knob-defect_report"
+    report.mkdir(parents=True)
+    (report / "description.md").write_text("the defect\n")
+    copy = smoke / "throwaway-copy"
+    shutil.copytree(repo, copy)
+    (copy / "filekit" / "__init__.py").write_text("STATE = 'patched'\n")
+    (copy / "check.py").write_text(
+        "import sys, filekit\nsys.exit(0 if filekit.STATE == 'original' else 1)\n")
+
+    ran = outcomes.run_script([sys.executable, "check.py"], copy)
+    shutil.rmtree(copy)
+    result = claim_check._redirect_to_immutable(ran.invocation, smoke, "defect_report")
+    assert (Path(result["cwd"]) / "filekit").is_dir(), result["cwd"]
+    again = outcomes.run_script(result["cmd"], result["cwd"])
+    assert again.returncode == 0 and not again.crashed, (again.returncode, again.message)
+
+
+def test_run_script_keeps_only_relative_files_inside_its_folder(tmp_path):
+    """Absolute paths, paths leaving the folder, flags and big files are not kept."""
+    import sys
+
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / "ok.py").write_text("pass\n")
+    (tmp_path / "w" / "big.py").write_text("#" * (300 * 1024))
+    (tmp_path / "outside.py").write_text("pass\n")
+    ran = outcomes.run_script([sys.executable, "ok.py", "-q", "../outside.py", "big.py",
+                               str(tmp_path / "outside.py")], tmp_path / "w")
+    assert set(ran.invocation.get("files") or {}) == {"ok.py"}
+
+
 def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     """When input-copies/knob-{knob} does not exist, the re-run uses claim-baseline.
 
