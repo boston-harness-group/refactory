@@ -1355,6 +1355,9 @@ def test_cleanup_warning_names_a_warm_clone_it_cannot_remove(tmp_path, unremovab
             def score(self, result):
                 return 0.0
 
+            def graph(self):
+                return None
+
         ended = DshRun(facts={"name": "test"}, workdir=run, returncode=0,
                        stdout="", stderr="", duration_s=1.0)
         with patch("refactory_dsh.dsh_runtime.run_on_dsh", return_value=ended):
@@ -1409,6 +1412,8 @@ def test_dsh_evaluator_run_end_removes_warm_clone(tmp_path):
         name = "test"
         def score(self, result):
             return 0.0
+        def graph(self):
+            return None
 
     with patch("refactory_dsh.dsh_runtime.run_on_dsh", return_value=mock_run):
         evaluate_on_dsh(_FakeMode(), {}, workdir=run)

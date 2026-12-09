@@ -438,7 +438,8 @@ def mark(workdir: Path, *, package: str, by: str, allow: tuple[str, ...] = (),
     return path
 
 
-def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = ()) -> bool:
+def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
+             graph: Any = None) -> bool:
     """At a run's start, on either runtime: record whether its agents are confined.
 
     The record is written for a built package's mode and removed for any other, so a
@@ -447,12 +448,13 @@ def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = ())
     Returns whether the run is confined.
 
     It also records the environment of the package's own libraries for the run's agents
-    (`package_env.mark_run`), on every run, confined or not.
+    (`package_env.mark_run`), on every run, confined or not.  When ``graph`` is given (a
+    chain), per-node environments are recorded so each stage's agents use the right one.
     """
     package, root = package_root(mode)
     from refactory_dsh import package_env
 
-    package_env.mark_run(Path(workdir), root)
+    package_env.mark_run(Path(workdir), root, graph=graph)
     path = Path(workdir) / RECORD
     if is_built(root):
         found = _read(path) if path.is_file() else {}

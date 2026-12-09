@@ -717,6 +717,8 @@ def test_evaluate_on_dsh_exit_zero_no_facts_message(tmp_path, monkeypatch):
         name = "test"
         def score(self, result):
             return 0.0
+        def graph(self):
+            return None
 
     ended = DshRun(facts={}, workdir=run, returncode=0,
                    stdout="", stderr="", duration_s=1.0)
