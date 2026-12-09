@@ -8,7 +8,7 @@
  */
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const [repo, ...rest] = process.argv.slice(2)
 const keyedProviders = rest[0] === '--keyed-providers'
@@ -39,6 +39,9 @@ try {
   const entries = composeEntries([
     ...profile.layers.map(layer => layer.patches), profile.patches,
     loadOptionalPatches('refactory readiness', join(home, 'cordis.patch.yml')) ?? [],
+    // Every node launch adds this overlay last (`model.NODE_PATCH`); it restores the
+    // managed credential store the shipped 0.2.2 headless profile disables.
+    loadOptionalPatches('refactory readiness', fileURLToPath(new URL('./patches/agent-node.yml', import.meta.url))) ?? [],
   ])
   // Check the installed profile's actual entries. A custom service is not silently
   // treated as the local file provider, and !!js config is not reimplemented here.
