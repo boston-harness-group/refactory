@@ -424,41 +424,50 @@ def test_snapshot_at_claim_time_creates_baseline(tmp_path):
     assert (baseline / "data.txt").read_text() == "original\n"
 
 
-def test_check_run_from_the_modes_own_copy_is_rerun_with_its_script(tmp_path):
-    """The mode ran its claim check from a throwaway copy it made inside its run (the D2
-    brief forbids touching real folders), with a relative script it wrote there. The
-    re-run must find that script, on the person's original files (wave-18 repro: the
-    re-run moved to input-copies/, lacked checks/check_defect.py, crashed with
-    CannotStart and sent the builder back). Mutation: snapshotting worktrees only."""
+def test_check_from_a_removed_throwaway_copy_reruns_on_the_original(tmp_path):
+    """The mode ran its claim check from a throwaway copy it made (as the D2 brief asks),
+    with a script it wrote there, then removed the copy. The re-run must still find the
+    script, on the person's original files (wave-18 repro: the re-run moved to
+    input-copies/, lacked checks/check_defect.py, crashed with CannotStart and sent the
+    builder back). Mutations: `run_script` keeping no files, or the redirect ignoring
+    them, fails this."""
+    import shutil
+
     smoke = tmp_path / "smoke"
     copy = smoke / "throwaway-copy"
     (copy / "checks").mkdir(parents=True)
-    (copy / "checks" / "check_defect.py").write_text("print('defect present')\n")
+    (copy / "checks" / "check_defect.py").write_text(
+        "import pathlib, sys\nsys.exit(0 if 'original' in pathlib.Path('app.py').read_text() else 1)\n")
     (copy / "app.py").write_text("patched = True\n")
     original = smoke / "input-copies" / "knob-defect_report"
     original.mkdir(parents=True)
     (original / "app.py").write_text("original = True\n")
 
-    invocation = {"kind": "script", "cmd": ["python", "checks/check_defect.py"],
-                  "cwd": str(copy), "holds_when_exit": "zero"}
-    outcomes.record_claim(smoke, outcomes.BEFORE, outcomes.ClaimRun(
-        holds=True, detail="ok", deterministic=True, invocation=invocation))
-    (copy / "checks" / "check_defect.py").unlink()  # the mode cleans up after itself
+    import sys
+    ran = outcomes.run_script([sys.executable, "checks/check_defect.py"], copy)
+    assert ran.invocation["files"] == {
+        "checks/check_defect.py": (copy / "checks" / "check_defect.py").read_text()}
+    shutil.rmtree(copy)  # the mode cleans up after itself
 
-    result = claim_check._redirect_to_immutable(invocation, smoke, "defect_report")
+    result = claim_check._redirect_to_immutable(ran.invocation, smoke, "defect_report")
     target = Path(result["cwd"])
     assert (target / "checks" / "check_defect.py").is_file(), target
     assert (target / "app.py").read_text() == "original = True\n", "the person's original"
+    again = outcomes.run_script(result["cmd"], target)
+    assert again.returncode == 0 and not again.crashed, again
 
 
-def test_the_input_copy_and_the_run_folder_are_not_snapshotted(tmp_path):
-    """A check run in the input copy, or the run folder itself, takes no snapshot."""
-    smoke = tmp_path / "smoke"
-    original = smoke / "input-copies" / "knob-k"
-    original.mkdir(parents=True)
-    for cwd in (original, smoke):
-        outcomes._snapshot_worktree_cwd(smoke, {"cwd": str(cwd)})
-        assert not (smoke / "claim-baseline").exists(), cwd
+def test_run_script_keeps_only_relative_files_inside_its_folder(tmp_path):
+    """Absolute paths, paths leaving the folder, flags and big files are not kept."""
+    import sys
+
+    (tmp_path / "w").mkdir()
+    (tmp_path / "w" / "ok.py").write_text("pass\n")
+    (tmp_path / "w" / "big.py").write_text("#" * (300 * 1024))
+    (tmp_path / "outside.py").write_text("pass\n")
+    ran = outcomes.run_script([sys.executable, "ok.py", "-q", "../outside.py", "big.py",
+                               str(tmp_path / "outside.py")], tmp_path / "w")
+    assert set(ran.invocation.get("files") or {}) == {"ok.py"}
 
 
 def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
