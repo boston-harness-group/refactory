@@ -941,10 +941,9 @@ def test_a_knob_winner_is_written_as_a_one_line_change_to_the_searched_code(
                if line[:1] in "+-" and not line.startswith(("+++", "---"))]
     assert len([line for line in changed if line.startswith("-")]) == 1, changed
     assert all("3" in line for line in changed if line.startswith("+")), changed
-    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["write_back"]
-    assert record["route"] == "minimal"
-    kinds = {(c["kind"], c["target"]): c["tier"] for c in record["changes"]}
-    assert kinds.get(("set_knob_default", "candidates")) == "in_place"
+    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["writeback"]
+    assert record["minimal"] is True
+    assert {"description": "set knob 'candidates'", "tier": 1} in record["changes"]
     _, mode_class = registry.resolve(tmp_path, result["mode"])
     assert mode_class().state_dict()["knobs"]["candidates"]["value"] == 3
     assert "build" not in vars(mode_class) and "declare" not in vars(mode_class)
@@ -1008,15 +1007,15 @@ def test_a_winner_that_cannot_be_written_as_a_change_is_rendered_with_the_reason
     from refactory_dsh import writeback
 
     def refuse(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        raise writeback.WriteBackError("knob 'x' is not declared by the mode's code")
+        raise ValueError("knob 'x' is not declared by the mode's code")
 
     monkeypatch.setattr(writeback, "write_back", refuse)
     result = adopt(finished_run, as_name="fell_back", project=tmp_path)
     assert result["route"] == "flattened"
     assert result["note"].endswith("knob 'x' is not declared by the mode's code")
-    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["write_back"]
-    assert record == {"route": "flattened",
-                      "fallback": "knob 'x' is not declared by the mode's code"}
+    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["writeback"]
+    assert record == {"minimal": False, "reason": "the change could not be written: "
+                                                   "knob 'x' is not declared by the mode's code"}
 
 
 def test_a_winner_journaled_with_code_is_adopted_from_its_state(finished_run, tmp_path):
@@ -1036,3 +1035,19 @@ def test_a_winner_journaled_with_code_is_adopted_from_its_state(finished_run, tm
     assert "this is not the winner's code" not in written and "99" not in written
     _, mode_class = registry.resolve(tmp_path, result["mode"])
     assert mode_class().state_dict()["graph"] == best(run)["state"]["graph"]
+
+
+def test_writeback_fallback_is_recorded_in_adopted_json(finished_run, tmp_path, monkeypatch):
+    """When minimal write-back fails, adopt uses the full re-render and
+    records ``"minimal": false`` with a reason in .adopted.json.
+    Fails when the fallback is silent."""
+    import json
+    import refactory_dsh.adopt as adopt_mod
+
+    monkeypatch.setattr(adopt_mod, "_try_writeback", lambda *a, **kw: None)
+
+    result = adopt(finished_run, as_name="fallback_recorded", project=tmp_path)
+    adopted = json.loads(Path(result["package_root"], ".adopted.json").read_text())
+    assert "writeback" in adopted, ".adopted.json must record the writeback outcome"
+    assert adopted["writeback"]["minimal"] is False
+    assert "reason" in adopted["writeback"]

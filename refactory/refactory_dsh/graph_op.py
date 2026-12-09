@@ -263,16 +263,21 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
         return outcome
     # The op ran on graph data under the loop's guards; the mode's code is written as the
     # smallest change that builds the result (`writeback`, as adopt writes a winner).
-    from refactory_dsh.writeback import WriteBackError, write_back
+    from refactory_dsh.writeback import verify_round_trip, write_back
 
     try:
-        outcome.after, _ = write_back(source, located.class_name, result.state,
-                                      package=located.module_package,
-                                      source_file=str(located.source_file))
-    except WriteBackError as exc:
+        after = write_back(source, located.class_name, state, result.state,
+                           package=located.module_package).source
+    except Exception as exc:  # noqa: BLE001 - any writer failure is a refusal, not a crash
+        reason: str | None = f"{type(exc).__name__}: {exc}"
+    else:
+        reason = verify_round_trip(after, located.class_name, result.state,
+                                   package=located.module_package)
+    if reason is not None:
         outcome.refused = [f"E-write-back: the result cannot be written into "
-                           f"{located.source_file.name}: {exc}"]
+                           f"{located.source_file.name}: {reason}"]
         return outcome
+    outcome.after = after
     outcome.candidate = result.id
     outcome.notes = [str(note) for note in (*result.repairs, *result.notes)]
     outcome.notes += beside_same_kind(state, result.state, str(edit.get("op")))

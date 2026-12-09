@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from refactory_dsh import nn
 from refactory_dsh.task import node_item
 from refactory_dsh.tasks import ScorerOutput, answer_match
@@ -124,6 +126,7 @@ def test_scorer_wrong_intent():
 # ── task check ────────────────────────────────────────────────────────
 
 
+@pytest.mark.slow
 def test_task_check():
     from refactory_dsh.task_check import run_checks
 

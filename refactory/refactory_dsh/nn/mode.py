@@ -35,6 +35,35 @@ _BOOL_TEXT = {"1": True, "true": True, "yes": True, "on": True,
               "0": False, "false": False, "no": False, "off": False}
 
 
+def auto_system_prompt_knobs(
+    graph_state: dict[str, Any],
+    declared_knobs: set[str],
+) -> dict[str, str]:
+    """Which system-prompt knobs ``Mode`` would auto-generate for *graph_state*.
+
+    Returns ``{knob_name: default_value}``.  The rule (F14): for each agent
+    node whose ``system_prompt_template`` field is not already bound by a
+    user knob, ``"{node_id}__system_prompt"`` is created with default =
+    ``system_prompt_template or ""``.  Skipped when the name collides with
+    a knob in *declared_knobs*.
+    """
+    nodes = graph_state.get("nodes") or {}
+    auto: dict[str, str] = {}
+    for node_id in sorted(nodes):
+        node = nodes[node_id]
+        if node.get("kind") != "agent":
+            continue
+        auto_name = f"{node_id}__system_prompt"
+        if auto_name in declared_knobs:
+            continue
+        field_bindings = node.get("field_bindings") or ()
+        if any(f == "system_prompt_template" and k != auto_name
+               for f, k in field_bindings):
+            continue
+        auto[auto_name] = node.get("system_prompt_template") or ""
+    return auto
+
+
 def _text_to_kind(knob: Knob, raw: str) -> Any:
     """CLI string to the type the knob's kind expects; unparseable values pass through for coerce to refuse."""
     text = raw.strip()
@@ -228,40 +257,29 @@ class Mode:
             self.load_state_dict(state)
 
     def _auto_system_prompt_knobs(self) -> None:
-        """Auto-declare a system-prompt knob on every agent node (F14).
-
-        The knob is named ``{node_id}__system_prompt``, is an open ``str`` knob
-        whose default is the node's current ``system_prompt_template`` (or ``""``
-        for empty templates), and a ``field_bindings`` entry ties it to the
-        ``system_prompt_template`` field.  Skipped when the name collides with a
-        user-declared knob.
-        """
+        """Auto-declare a system-prompt knob on every agent node (F14)."""
         from dataclasses import replace as _replace
 
+        auto = auto_system_prompt_knobs(self._graph_state, set(self._knobs))
+        if not auto:
+            return
         graph = Graph.from_state(self._graph_state)
-        changed = False
-        for node_id in sorted(graph.nodes):
-            node = graph.nodes[node_id]
-            if node.kind != "agent":
-                continue
-            auto_name = f"{node_id}__system_prompt"
-            if auto_name in self._knobs:
-                continue  # collision with a user-declared knob
-            # Skip if the node already has a binding for system_prompt_template
-            if any(f == "system_prompt_template" for f, _ in node.field_bindings):
-                continue
-            default_value = node.system_prompt_template or ""
+        for auto_name, default_value in auto.items():
             knob = Knob(default_value, "str",
-                        description=f"system prompt for {node_id}")
+                        description=f"system prompt for {auto_name.rsplit('__', 1)[0]}")
             self._knobs[auto_name] = {"value": knob.default, "spec": knob.spec()}
+            node_id = auto_name.rsplit("__system_prompt", 1)[0]
+            node = graph.nodes[node_id]
+            # Code that already names the knob on the node (as written-back code does, to
+            # keep the order a search left) is not given it twice.
+            binding = ("system_prompt_template", auto_name)
             graph.nodes[node_id] = _replace(
                 node,
-                knobs=(*node.knobs, auto_name),
-                field_bindings=(*node.field_bindings, ("system_prompt_template", auto_name)),
+                knobs=node.knobs if auto_name in node.knobs else (*node.knobs, auto_name),
+                field_bindings=(node.field_bindings if binding in node.field_bindings
+                                else (*node.field_bindings, binding)),
             )
-            changed = True
-        if changed:
-            self._graph_state = graph.to_state()
+        self._graph_state = graph.to_state()
 
     # ── the author's surface ───────────────────────────────────────────────
     @classmethod

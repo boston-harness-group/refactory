@@ -1399,6 +1399,14 @@ class DshModelClient:
                   "REFACTORY_RUNTIME_ROOT": str(self._runtime_root)}
         # Clear inherited values because this client owns the current call.
         result.pop("REFACTORY_SYSTEM_PROMPT", None)
+        _tool_home = getattr(self, "_tool_dsh_home", None)
+        _tool_source = getattr(self, "_tool_dsh_source", None)
+        if _tool_home is not None and _tool_source is not None:
+            result["REFACTORY_TOOL_DSH_HOME"] = _tool_home
+            result["REFACTORY_TOOL_DSH_HOME_SOURCE"] = _tool_source
+        else:
+            result.pop("REFACTORY_TOOL_DSH_HOME", None)
+            result.pop("REFACTORY_TOOL_DSH_HOME_SOURCE", None)
         # Which node's worker this is, so a command the agent runs can say so (the code
         # graph's query log, `code_graph.usage`); cleared when no node is bound.
         if getattr(self, "_node_id", ""):
@@ -1667,11 +1675,12 @@ class DshModelClient:
             tool_home = (tool_dsh_home(cwd) if cwd is not None
                          and not getattr(self, "_in_run", False) else None)
             if tool_home is not None:
-                env_dsh = (getattr(self, "_env_overrides", None) or {}).get("DSH_HOME", "")
-                if env_dsh and not (tool_home / "profiles").is_dir():
-                    from refactory_dsh.run_confine import _copy_dsh_profiles
-                    tool_home.mkdir(parents=True, exist_ok=True)
-                    _copy_dsh_profiles(Path(env_dsh), tool_home)
+                env_dsh = ((getattr(self, "_env_overrides", None) or {}).get("DSH_HOME") or "").strip()
+                self._tool_dsh_home = str(tool_home)
+                self._tool_dsh_source = env_dsh or str(self._dsh_home)
+            else:
+                self._tool_dsh_home = None
+                self._tool_dsh_source = None
             write_patch(patch, self._runtime_root, self.route(), provider_config=self._provider_config,
                         workspace_root=cwd if getattr(self, "_confine", False) else None,
                         tool_home=tool_home,

@@ -44,8 +44,8 @@ def _attempt_on(mode, *edits: dict, parent=None):
                               protected=mode.edit_protected())
     if not isinstance(out, list):
         base = seed_candidate(mode)
-        out.source, _changes = write_back(base.source, base.class_name, out.state,
-                                          package=base.package, source_file=base.source_file)
+        out.source = write_back(base.source, base.class_name, base.state, out.state,
+                                package=base.package).source
         out.class_name, out.package, out.source_file = (base.class_name, base.package,
                                                          base.source_file)
     return out
@@ -55,11 +55,12 @@ def _code_mode(out):
     """The mode an accepted candidate's written-back code builds, checked to build exactly
     the candidate's state."""
     from refactory_dsh.code_edits import load_mode_from_source
-    from refactory_dsh.writeback import state_mismatch
+    from refactory_dsh.writeback import verify_round_trip
 
-    mode, built = load_mode_from_source(out.source, out.class_name, package=out.package,
-                                        source_file=out.source_file)
-    assert state_mismatch(built, out.state) is None, state_mismatch(built, out.state)
+    mismatch = verify_round_trip(out.source, out.class_name, out.state, package=out.package)
+    assert mismatch is None, mismatch
+    mode, _built = load_mode_from_source(out.source, out.class_name, package=out.package,
+                                         source_file=out.source_file)
     return mode
 
 

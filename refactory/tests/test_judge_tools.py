@@ -52,14 +52,15 @@ def _code_mode(out, mode):
     """The mode an accepted candidate's code builds once written back into ``mode``'s
     code, as adopt writes it, checked to build the candidate's state."""
     from refactory_dsh.code_edits import load_mode_from_source
-    from refactory_dsh.writeback import state_mismatch, write_back
+    from refactory_dsh.writeback import verify_round_trip, write_back
 
     seed = seed_candidate(mode)
-    source, _changes = write_back(seed.source, seed.class_name, out.state,
-                                  package=seed.package, source_file=seed.source_file)
-    written, built = load_mode_from_source(source, seed.class_name, package=seed.package,
-                                           source_file=seed.source_file)
-    assert state_mismatch(built, out.state) is None, state_mismatch(built, out.state)
+    source = write_back(seed.source, seed.class_name, seed.state, out.state,
+                        package=seed.package).source
+    mismatch = verify_round_trip(source, seed.class_name, out.state, package=seed.package)
+    assert mismatch is None, mismatch
+    written, _built = load_mode_from_source(source, seed.class_name, package=seed.package,
+                                            source_file=seed.source_file)
     return written
 
 

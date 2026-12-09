@@ -177,8 +177,8 @@ def _run_sample(context: dict[str, Any]) -> int:
     """
     import os
     import shutil
+    import tempfile
     import traceback
-    import uuid
 
     name = str(context.get("name") or "")
     clone = Path(context["path"])
@@ -204,13 +204,13 @@ def _run_sample(context: dict[str, Any]) -> int:
     print(f"{COMMAND}: running the full package check "
           f"(timeout {timeout_s}s)...", flush=True)
 
+    _tmp = tempfile.mkdtemp(prefix="refactory-self-check-")
     try:
         from refactory_dsh import package_check
         from refactory_dsh.nn.executor.context import RunContext
 
         os.environ["REFACTORY_PROJECT"] = project_str
-        check_dir = clone / ".refactory" / "self-check-run" / uuid.uuid4().hex
-        check_dir.mkdir(parents=True, exist_ok=True)
+        check_dir = Path(_tmp)
         brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
         if brief_src and brief_src.is_file():
             shutil.copy2(brief_src, check_dir / "brief.json")
@@ -220,8 +220,7 @@ def _run_sample(context: dict[str, Any]) -> int:
             knobs={"smoke_timeout_s": timeout_s},
             enforce_writes=False,
         )
-        attempt = uuid.uuid4().hex
-        result = package_check.check(ctx, attempt=attempt)
+        result = package_check.check(ctx)
 
         elapsed = round(time.monotonic() - started, 1)
         stage = str((result.payload or {}).get("stage") or "")
@@ -247,6 +246,8 @@ def _run_sample(context: dict[str, Any]) -> int:
         print(f"\n{COMMAND}: CRASHED ({elapsed}s):")
         traceback.print_exc()
         return 1
+    finally:
+        shutil.rmtree(_tmp, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:

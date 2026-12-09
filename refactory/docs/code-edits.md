@@ -33,33 +33,33 @@ adopt:   winner state ──► diff against the searched mode's own state
 ## Writing the winner back
 
 `refactory adopt <run>` diffs the searched mode's own state against the winner's
-(`writeback.diff_graphs`, then the knobs) -- the two endpoints, never the edit history, so
-edits that cancelled out leave no trace -- and writes each difference with the code-patch
-primitives below, choosing the most local form that works. Each change is recorded with its
-**tier**:
+(`writeback.diff_states`: nodes, edges and knobs) -- the two endpoints, never the edit
+history, so edits that cancelled out leave no trace -- and writes each difference into a copy
+of `mode.py` with the code-patch primitives below, choosing the most local form that works.
+Each change is recorded with its **tier**:
 
 | Tier | What it means | Examples |
 |---|---|---|
-| `in_place` | an existing line was edited or deleted | a knob's default in `declare()`; a literal `Node("id", ...)` keyword; a literal `graph.connect` removed |
-| `appended` | statements were added after the author's construction, before `return graph` | a new `graph.add(Node(...))`; `graph.nodes[id].field = ...` for a loop- or helper-built node; an `edges` filter for a loop-built edge |
+| 1 | an existing line was edited or deleted | a knob's default in `declare()`; a literal `Node("id", ...)` keyword; a literal `graph.connect` removed |
+| 2 | a statement was added | a new `graph.add(Node(...))` or knob entry; `graph.nodes[id] = graph.nodes[id].with_fields(...)` for a loop- or helper-built node |
 | (flattened) | `build()` and `declare()` rendered whole from the winner's state | `--flatten`, or the fallback below |
 
+A changed node is written all on its own line (tier 1) or as one `with_fields(...)` statement
+(tier 2), never split: its fields are checked against each other when it is built (a binding
+names one of its knobs, a rename one of its files).
+
 The written source is loaded and built, and the result must equal the winner's state
-(`state_mismatch`; knob spec defaults aside). The writer runs up to three diff-and-write
-passes, since one change can expose another (an added agent node brings its automatic
-`<node>__system_prompt` knob, whose value the next pass sets). It stops early with
-`WriteBackError` when nothing more can be written, or when a change it already wrote comes
-round again -- the mode makes that part somewhere no patch reaches (after `build()`, or a
-knob from a shared helper rather than the class's own `declare()`).
+(`writeback.verify_round_trip`, which names the first difference: `graph mismatch`,
+`knob 'x': spec mismatch`, or the load error). When writing raises or the check fails, adopt
+**falls back** to the flattened render and says why (`note`). `--flatten` asks for the
+flattened render outright. Either way `.adopted.json` carries a `writeback` record:
+`{"minimal": true, "changes": [{description, tier}, ...], "in_place": n, "fallback": n}`, or
+`{"minimal": false, "reason": ...}`.
 
-On `WriteBackError`, adopt **falls back** to the flattened render and says why (`note`).
-`--flatten` asks for the flattened render outright. Either way `.adopted.json` carries a
-`write_back` record: `{"route": "minimal", "changes": [{kind, target, tier}, ...]}`, or
-`{"route": "flattened"[, "fallback": reason]}`.
-
-The automatic system-prompt knob on an agent node is written only when the mode would not
-make it the same way by itself: a node added by an edit gets it from the mode; a copied node
-whose knob keeps the original's description or binding order has it declared explicitly.
+The automatic system-prompt knob on an agent node is written only when the mode would make it
+exactly the same way by itself (same value, same description): a node added by an edit gets it
+from the mode; a copied node whose knob keeps the original's description is declared
+explicitly, with the binding on the node.
 
 `refactory graph-op` runs its op through `Optimizer.attempt` on graph data with the mode's
 own guards, then writes the result into the mode's file the same way; a result that cannot be
@@ -102,8 +102,11 @@ an author-facing edit changes only what the request asked).
 ## API
 
 ```python
-write_back(source: str, class_name: str, winner_state: dict, *, package="", source_file="")
-    -> (source: str, changes: list[Change(kind, target, tier)])   # or raises WriteBackError
+diff_states(seed_state, winner_state) -> StateDiff
+write_back(original_source, class_name, seed_state, winner_state, *, package="",
+           exclude_knob_values=None)
+    -> WritebackResult(source, changes: list[WritebackChange(description, tier)])
+verify_round_trip(source, class_name, winner_state, *, package="") -> str | None  # the mismatch
 ```
 
 `apply_code_op(source, class_name, op, ...)` (one operator as a code patch) and the
@@ -111,16 +114,13 @@ primitives remain in `code_edits.py` for callers that edit code directly.
 
 ## How it is tested
 
-* `tests/test_writeback.py`: in-place vs appended changes, a loop-built node, the automatic
-  vs copied system-prompt knob, and the refusal when a change does not take.
+* `tests/test_writeback.py`: the diff, anchored vs statement changes, and the round trip.
 * `tests/test_attempt_operators.py`: every operator in `nn_edits._specs()` through
   `Optimizer.attempt`, each accepted result written back into its mode's code.
 * `tests/test_adoption.py`: a knob winner is a one-line change; a structural winner keeps the
   author's build; `--flatten` and the fallback say so.
-
-A fuzz over every shipped mode (random operator walks, then `write_back`) wrote 172 of 174
-winners as changes; the two that fell back declare `<node>__system_prompt` knobs through a
-shared helper (`livemath`).
+* `tests/test_graph_op.py`, `tests/test_core_op_fixes.py`: graph-op results written into
+  hand-written and rendered modes, and the `E-write-back` refusal.
 
 ## History: the code route (2026-12-03 to 2026-12-08)
 

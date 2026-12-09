@@ -486,9 +486,9 @@ def test_operator_through_attempt(label, edit, state, pkg, cls, src_file, expect
     if expect == "accept":
         assert isinstance(out, Candidate), f"refused {label}: {out}"
         source, package = _source_of(pkg, src_file)
-        written, changes = write_back(source, cls, out.state, package=package)
-        assert changes, f"{label}: nothing written"
-        assert written != source
+        written = write_back(source, cls, state, out.state, package=package)
+        assert written.changes, f"{label}: nothing written"
+        assert written.source != source
     else:
         assert not isinstance(out, Candidate), f"expected a refusal of {label}"
         codes = {r.split(":")[0].strip() for r in out if isinstance(r, str) and ":" in r}

@@ -186,16 +186,16 @@ def _attempt(source, cls, edit, state):
     """``edit`` attempted on graph data, as the loop attempts it; an accepted candidate is
     written back into ``source`` (as adopt writes a winner), which must succeed and build
     the candidate's state."""
-    from refactory_dsh.writeback import state_mismatch, write_back
+    from refactory_dsh.writeback import verify_round_trip, write_back
 
     seed = Candidate.from_state(state)
     out = Optimizer().attempt(
         Proposal(edit=edit, parent=seed.id), seed, (), False, (),
         seed_state=state)
     if isinstance(out, Candidate):
-        written, _changes = write_back(source, cls, out.state)
-        _m, built = load_mode_from_source(written, cls)
-        assert state_mismatch(built, out.state) is None, state_mismatch(built, out.state)
+        written = write_back(source, cls, state, out.state).source
+        mismatch = verify_round_trip(written, cls, out.state)
+        assert mismatch is None, mismatch
         out.source = written
     return out
 

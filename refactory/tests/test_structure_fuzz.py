@@ -779,9 +779,22 @@ def test_mutation_tools_without_the_new_node_rule_is_caught(monkeypatch):
     _finds("tools", seeds=("fuzz_dataflow", "fuzz_gates"))
 
 
+@pytest.mark.slow
 def test_mutation_route_without_the_run_s_routes_is_caught(monkeypatch):
     monkeypatch.setattr(base_mod, "_step_route_refusals", lambda parent, state, routes: [])
     _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"))
+
+
+def test_step_route_refusals_rejects_a_new_route_with_no_run_routes():
+    from refactory_dsh.optim.refusals import _step_route_refusals
+
+    parent = {"graph": {"nodes": {"solve": {"kind": "agent"}}}}
+    candidate = {"graph": {"nodes": {"solve": {"kind": "agent",
+                 "route": {"model": "other-model"}}}}}
+    bad = _step_route_refusals(parent, candidate, routes=None)
+    assert bad and "E-route" in bad[0]
+    same = _step_route_refusals(candidate, candidate, routes=None)
+    assert same == []
 
 
 def test_mutation_walker_ignoring_a_step_s_route_is_caught(monkeypatch):
