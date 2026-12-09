@@ -401,3 +401,32 @@ def _winner_change_knob(seed):
 def _deep_copy(state):
     import json
     return json.loads(json.dumps(state))
+
+
+class TestAutoKnobAgreement:
+    def test_mode_and_writeback_agree(self):
+        """The shared auto_system_prompt_knobs function drives both Mode and
+        writeback — verify that loading a mode produces the same auto-knob set
+        as calling the shared function directly on the graph state."""
+        from refactory_dsh.nn.mode import auto_system_prompt_knobs
+
+        state = _load_state(HELPER_MODE_SOURCE, HELPER_MODE_CLASS)
+        graph_state = state["graph"]
+        all_knobs = state.get("knobs") or {}
+
+        agents = {
+            nid for nid, n in graph_state["nodes"].items()
+            if n.get("kind") == "agent"
+        }
+        auto_names = {f"{nid}__system_prompt" for nid in agents}
+        user_declared = set(all_knobs) - auto_names
+
+        from_shared = auto_system_prompt_knobs(graph_state, user_declared)
+
+        from_mode = {
+            name: entry["value"]
+            for name, entry in all_knobs.items()
+            if name in auto_names
+        }
+
+        assert from_shared == from_mode

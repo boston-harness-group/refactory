@@ -96,29 +96,8 @@ def _auto_generated_knobs(
     graph_state: dict[str, Any],
     user_declared_knobs: set[str],
 ) -> dict[str, str]:
-    """Knobs that ``Mode._auto_system_prompt_knobs`` would create.
-
-    Replicates the rule in ``nn/mode.py``: for each agent node whose
-    ``system_prompt_template`` is not already bound by a user knob,
-    ``"{node_id}__system_prompt"`` is auto-generated with default =
-    ``system_prompt_template or ""``.  Skipped when the name collides with
-    a user-declared knob.
-    """
-    nodes = graph_state.get("nodes") or {}
-    auto: dict[str, str] = {}
-    for node_id in sorted(nodes):
-        node = nodes[node_id]
-        if node.get("kind") != "agent":
-            continue
-        auto_name = f"{node_id}__system_prompt"
-        if auto_name in user_declared_knobs:
-            continue
-        field_bindings = node.get("field_bindings") or ()
-        if any(f == "system_prompt_template" and k != auto_name
-               for f, k in field_bindings):
-            continue
-        auto[auto_name] = node.get("system_prompt_template") or ""
-    return auto
+    from refactory_dsh.nn.mode import auto_system_prompt_knobs
+    return auto_system_prompt_knobs(graph_state, user_declared_knobs)
 
 
 def _strip_auto_fields(node_state: dict[str, Any], auto_name: str) -> dict[str, Any]:
