@@ -87,6 +87,29 @@ def _hand_written(paths: list[Path], key: str) -> list[str]:
     return found
 
 
+def _original_of(invocation: dict[str, Any], copies: Path, knob: str) -> Path:
+    """The input copy (``copies/knob-<k>``) the check's folder was made from (see
+    `_redirect_to_immutable`): the claim's own unless another shares more top-level
+    entries with the folder as it was when the check ran."""
+    own = copies / f"knob-{knob}"
+    listing = {str(name) for name in (invocation.get("listing") or ())}
+    if not listing or not copies.is_dir():
+        return own
+
+    def shared(copy: Path) -> int:
+        try:
+            return len(listing & {entry.name for entry in copy.iterdir()})
+        except OSError:
+            return -1
+
+    best, best_score = own, shared(own) if own.is_dir() else -1
+    for copy in sorted(copies.glob("knob-*")):
+        score = shared(copy)
+        if copy.is_dir() and score > best_score:
+            best, best_score = copy, score
+    return best
+
+
 def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
                            knob: str) -> dict[str, Any]:
     """Replace a mutable worktree cwd (and matching command arguments) with the immutable
@@ -96,18 +119,31 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     When both ``input-copies/knob-<k>`` and ``claim-baseline`` exist, the redirect target
     is a merged scratch directory: the input copy plus any files the mode added before the
     claim (present in baseline but absent from the input copy).  Files that exist in the
-    input copy are never overwritten by baseline versions."""
+    input copy are never overwritten by baseline versions.
+
+    The script files the check ran (``invocation["files"]``, kept by
+    `outcomes.run_script` while they existed) are added the same way: a check the mode
+    wrote in a throwaway copy it has since removed still runs, on the original files.
+
+    The original is the input the check's folder was copied from: the input copy whose
+    top-level entries best match the folder's (``invocation["listing"]``), which need not
+    be the claim's own input (D2: the claim names the defect report, the check runs in a
+    copy of the repository). The claim's input is kept on a tie."""
     import shutil
 
     old_cwd = str(invocation.get("cwd") or "")
-    input_copy = smoke_workdir / "input-copies" / f"knob-{knob}"
+    input_copy = _original_of(invocation, smoke_workdir / "input-copies", knob)
     baseline = smoke_workdir / "claim-baseline"
+    kept = {str(rel): str(text) for rel, text in (invocation.get("files") or {}).items()
+            if isinstance(text, str) and not Path(str(rel)).is_absolute()
+            and ".." not in Path(str(rel)).parts}
+    missing = {rel: text for rel, text in kept.items() if not (input_copy / rel).exists()}
 
-    if input_copy.is_dir() and baseline.is_dir():
-        merged = smoke_workdir / "merged-claim" / f"knob-{knob}"
+    if input_copy.is_dir() and (baseline.is_dir() or missing):
+        merged = smoke_workdir / "merged-claim" / input_copy.name
         if not merged.is_dir():
             shutil.copytree(str(input_copy), str(merged))
-            for src in baseline.rglob("*"):
+            for src in (baseline.rglob("*") if baseline.is_dir() else ()):
                 if not src.is_file():
                     continue
                 rel = src.relative_to(baseline)
@@ -115,6 +151,11 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
                 if not dst.exists():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
+            for rel, text in missing.items():
+                dst = merged / rel
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(text, encoding="utf-8")
         new_cwd = str(merged)
     elif input_copy.is_dir():
         new_cwd = str(input_copy)
