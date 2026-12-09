@@ -296,64 +296,234 @@ def _looks_like_repro(rel: str) -> bool:
         word in part.lower() for part in parts for word in _REPRO_WORDS)
 
 
-def _named_files(invocation: dict[str, Any]) -> list[str]:
-    """The files a kept check ran, as its invocation names them: a script's command and
-    kept files, a test run's paths and node ids. Folders and options are left out."""
+#: Programs that run a file named after them (``python check.py``): the file is what runs.
+_INTERPRETER = __import__("re").compile(
+    r"^(python[\d.]*|pypy[\d.]*|bash|sh|zsh|dash|node|perl|ruby|Rscript|julia)$")
+#: Input files read for their normal forms (`input_forms`), at most.
+_FORM_FILE_MAX, _FORM_FILES_MAX = 256 * 1024, 5000
+
+
+def _ran(invocation: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
+    """What a kept check ran, as its invocation names it: ``(runs, args, code)``. ``runs``
+    are the files that ran as the check (a script's file, or every test path); ``args``
+    the other arguments, which may be its data; ``code`` the text given inline
+    (``python -c``)."""
+    import os
     import shlex
 
     kind = invocation.get("kind")
-    names: list[str] = []
-    if kind == "script":
-        cmd = invocation.get("cmd") or ""
+    if kind == "tests":
+        tokens = [*(invocation.get("args") or ()), *(invocation.get("judge") or ())]
+        runs = [str(t).split("::", 1)[0] for t in tokens
+                if str(t) and not str(t).startswith("-")]
+        return list(dict.fromkeys(runs)), [], []
+    if kind != "script":
+        return [], [], []
+    cmd = invocation.get("cmd") or ""
+    try:
+        parts = shlex.split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
+    except ValueError:
+        return [], [], [str(cmd)]
+    if parts and os.path.basename(parts[0]) == "env":
+        parts = [part for part in parts[1:] if "=" not in part or part.startswith("-")]
+    runs: list[str] = []
+    code: list[str] = []
+    rest = parts[1:]
+    if parts and not _INTERPRETER.match(os.path.basename(parts[0])):
+        runs.append(parts[0])                       # ./check.sh: the file runs itself
+    else:
+        module = False
+        while rest and rest[0].startswith("-"):
+            flag = rest.pop(0)
+            if flag == "-c" and rest:
+                code.append(rest.pop(0))
+                break
+            if flag == "-m" and rest:
+                rest.pop(0)
+                module = True
+                break
+        else:
+            if rest:
+                runs.append(rest.pop(0))
+        if module:                                  # python -m pytest <tests>: all run
+            runs += [part for part in rest if not part.startswith("-")]
+            rest = []
+    args = [part.split("=", 1)[-1] for part in rest if part.split("=", 1)[-1]]
+    runs += [str(rel) for rel in (invocation.get("files") or {}) if str(rel) not in runs]
+    return list(dict.fromkeys(runs)), args, code
+
+
+def _forms(text: str) -> set[str]:
+    """The normal forms a copy with small edits still shares with its original: the
+    text without blank lines, ``#`` comment lines and spacing, and for Python, its syntax
+    tree without comments, docstrings and with every name renamed in order of first use."""
+    import ast
+    import re
+
+    forms: set[str] = set()
+    plain = re.sub(r"\s+", " ", " ".join(
+        line.strip() for line in text.splitlines()
+        if line.strip() and not line.strip().startswith("#"))).strip()
+    if len(plain) >= 16:
+        forms.add("t:" + _sha(plain.encode()))
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return forms
+    names: dict[str, str] = {}
+
+    def canonical(name: str) -> str:
+        return names.setdefault(name, f"v{len(names)}")
+
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            node.body = [stmt for stmt in body if not (
+                isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str))] or [ast.Pass()]
+        if isinstance(node, ast.Name):
+            node.id = canonical(node.id)
+        elif isinstance(node, ast.arg):
+            node.arg = canonical(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            node.name = canonical(node.name)
+        elif isinstance(node, ast.alias) and node.asname:
+            node.asname = canonical(node.asname)
+    dumped = ast.dump(tree, annotate_fields=False, include_attributes=False)
+    if len(tree.body) and len(dumped) >= 64:
+        forms.add("p:" + _sha(dumped.encode()))
+    return forms
+
+
+def input_forms(copies: Path) -> dict[str, Any]:
+    """Before the mode runs: the normal forms (`_forms`) of the text files in its copies
+    of the input, and the paths there named like a reproduction (`_looks_like_repro`),
+    inside each input (``knob-<k>/`` left off)."""
+    forms: set[str] = set()
+    named: set[str] = set()
+    count = 0
+    copies = Path(copies)
+    for path in sorted(copies.rglob("*")) if copies.is_dir() else ():
+        rel = path.relative_to(copies)
+        if ".git" in rel.parts or not path.is_file() or count >= _FORM_FILES_MAX:
+            continue
+        inner = Path(*rel.parts[1:]).as_posix() if len(rel.parts) > 1 else rel.as_posix()
+        if _looks_like_repro(inner) or path.suffix in REPRO_SUFFIXES and len(rel.parts) > 2:
+            named.add(inner)
         try:
-            parts = shlex.split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
-        except ValueError:
-            parts = []
-        names += [part.split("=", 1)[-1] for part in parts
-                  if Path(part.split("=", 1)[-1]).suffix in REPRO_SUFFIXES]
-        names += [str(rel) for rel in (invocation.get("files") or {})]
-    elif kind == "tests":
-        for arg in [*(invocation.get("args") or ()), *(invocation.get("judge") or ())]:
-            path = str(arg).split("::", 1)[0]
-            if not path.startswith("-") and path.endswith(".py"):
-                names.append(path)
-    return list(dict.fromkeys(names))
+            if path.stat().st_size > _FORM_FILE_MAX:
+                continue
+            forms |= _forms(path.read_text(encoding="utf-8"))
+            count += 1
+        except (OSError, UnicodeDecodeError):
+            continue
+    return {"forms": forms, "named": sorted(named)}
+
+
+def delivered_texts(workdir: Path, agent_nodes: list[str] | None) -> list[str]:
+    """What the mode's agents delivered in a run, as `agent_delivery` kept it: each
+    delivered artifact still as its receipt fingerprinted it, and each final response,
+    whitespace collapsed (and a patch's ``+`` lines unmarked)."""
+    import json
+    import re
+
+    from refactory_dsh import agent_delivery
+
+    nodes = set(agent_nodes or ())
+    texts: list[str] = []
+    if not nodes:
+        return texts                                # no agent, nothing an agent delivered
+
+    def add(text: str) -> None:
+        texts.append(re.sub(r"\s+", " ", text))
+        unmarked = "\n".join(line[1:] if line.startswith("+") else line
+                             for line in text.splitlines())
+        texts.append(re.sub(r"\s+", " ", unmarked))
+
+    for receipt in sorted(Path(workdir).rglob("agent-delivery/*/receipt.json")):
+        root = receipt.parent.parent.parent.parent       # <run>/.refactory/agent-delivery/<id>
+        if "input-copies" in receipt.relative_to(workdir).parts:
+            continue
+        try:
+            record = json.loads(receipt.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("node") not in nodes:
+            continue
+        final = receipt.parent / "final-response.txt"
+        try:
+            if final.is_file():
+                add(final.read_text(errors="replace"))
+        except OSError:
+            pass
+        for name, kept in (record.get("artifacts") or {}).items():
+            files = ([(name, kept)] if isinstance(kept, dict) and kept.get("kind") == "file"
+                     else [(f"{name}/{rel}", sub) for rel, sub in
+                           ((kept or {}).get("files") or {}).items()]
+                     if isinstance(kept, dict) else [])
+            for rel, fingerprint in files:
+                try:
+                    now = (agent_delivery._fingerprint(root, rel)
+                           if isinstance(fingerprint, dict) else None)
+                except (OSError, ValueError):
+                    now = None
+                if now and now.get("sha256") == fingerprint.get("sha256"):
+                    try:
+                        add((root / rel).read_text(errors="replace"))
+                    except OSError:
+                        pass
+    return texts
 
 
 def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, Any],
                        copies: Path, snapshot: dict[str, str], project: Path,
-                       run_dir: Path) -> tuple[list[str], list[str]]:
-    """Whether the claim's reproduction was GIVEN to the mode, or only its agent wrote it:
+                       run_dir: Path, inputs: dict[str, Any] | None = None,
+                       delivered: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """Whether the claim's reproduction was GIVEN to the mode, or its agent wrote it:
     ``(given, own)``, each a list of what shows it.
 
     Read only from what the platform holds, never from what the mode declares:
     ``values`` are the knob values the platform ran the mode with (the brief's samples,
-    the person's ``--sample`` values, the mode's defaults), ``copies`` and ``snapshot``
-    the run's copies of the input as they were before the mode ran
-    (`input_guard.snapshot_copies`), and ``invocations`` the before-runs `outcomes`
-    kept. GIVEN, any of:
+    the person's ``--sample`` values, the mode's defaults); ``copies``, ``snapshot`` and
+    ``inputs`` (`input_forms`) the run's copies of the input as they were before the mode
+    ran; ``delivered`` what its agents delivered (`delivered_texts`); ``invocations`` the
+    before-runs `outcomes` kept. GIVEN, any of:
 
     - a knob value names a script, test or patch file (`REPRO_SUFFIXES`, or ``#!``):
       outside the run, or inside one of the input copies under a reproduction's name
       (`_looks_like_repro`), whichever knob carries it, declared or not;
-    - a before-run ran a file that was in an input copy (by its path there) or has the
-      text of one, or a file outside this run.
+    - the check ran a file, whatever its suffix, that is in an input copy or in an input
+      the knobs name, or one at an input file's path; or a script, test or patch file at
+      such a path among its arguments;
+    - a file it ran, or its inline code, is a copy of an input file with small edits
+      (`_forms`: comments, spacing, names) or names an input file named like a
+      reproduction.
 
-    ``own``: the files the before-runs ran that are none of these. A before-run that
-    names no file, or a reproduction among the inputs, leaves ``own`` empty: only a
-    before-run of files no input holds shows the agent wrote it."""
+    ``own``: the files the check ran that exist in this run, outside the input copies,
+    none of the above, and whose text one of the mode's agents delivered. Anything else
+    (a file that does not exist, one the mode's own code wrote) shows nothing, so a
+    test or script with no ``own`` file is not shown to be the agent's."""
+    import re
+
     run_dir = Path(run_dir).resolve()
     copies = Path(copies)
+    copies_root = copies.resolve() if copies.exists() else copies.absolute()
     given: list[str] = []
-    hashes = {entry.split("@", 1)[0].split(":", 1)[0] for entry in snapshot.values()}
+    forms = set((inputs or {}).get("forms") or ())
+    named = list((inputs or {}).get("named") or ())
     inside = [rel for rel in snapshot if not rel.endswith(".git")]
+    delivered = list(delivered or ())
+
+    def resolved(path: Path) -> Path:
+        try:
+            return path.resolve()
+        except (OSError, RuntimeError):
+            return path.absolute()
 
     def in_run(path: Path) -> bool:
-        try:
-            return path.resolve().is_relative_to(run_dir)
-        except (OSError, ValueError):
-            return True
+        return resolved(path).is_relative_to(run_dir)
 
+    originals: list[Path] = []
     for knob, value in sorted(values.items()):
         text = str(value or "").strip() if isinstance(value, str) else ""
         if not text or "\n" in text or len(text) > 4096:
@@ -361,10 +531,11 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
         candidate = Path(text).expanduser()
         found = candidate if candidate.is_absolute() else Path(project) / candidate
         try:
+            if found.exists() and not in_run(found):
+                originals.append(resolved(found))
             if found.is_absolute() and _is_repro_file(found) and (
-                    not in_run(found) or found.resolve().is_relative_to(copies.resolve())):
+                    not in_run(found) or resolved(found).is_relative_to(copies_root)):
                 given.append(f"the input `{knob}` is a reproduction file ({found.name})")
-                hashes.add(_sha(found.read_bytes()))
                 continue
         except (OSError, ValueError):
             pass
@@ -374,35 +545,64 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
             if hit and _looks_like_repro(rel) and _is_repro_file(copies / hit):
                 given.append(f"the knob `{knob}` names {rel}, a file in the input")
 
+    def an_input(path: Path) -> bool:
+        where = resolved(path)
+        return where.is_relative_to(copies_root) or any(
+            where == original or where.is_relative_to(original) for original in originals)
+
+    def near_copy(text: str) -> bool:
+        return bool(forms & _forms(text))
+
+    def names_an_input(text: str) -> str:
+        return next((rel for rel in named if rel in text), "")
+
     own: list[str] = []
     for invocation in invocations:
         cwd = Path(str(invocation.get("cwd") or ""))
-        texts = {str(rel): str(text) for rel, text in (invocation.get("files") or {}).items()
-                 if isinstance(text, str)}
-        for name in _named_files(invocation):
-            path = Path(name)
-            full = path if path.is_absolute() else cwd / path
-            content = texts.get(name)
-            if content is None:
-                try:
-                    content = full.read_text(encoding="utf-8") if full.is_file() else None
-                except (OSError, UnicodeDecodeError):
-                    content = None
+        kept = {str(rel): str(text) for rel, text in (invocation.get("files") or {}).items()
+                if isinstance(text, str)}
+        runs, args, code = _ran(invocation)
+        for text in code:
+            rel = names_an_input(text)
+            if rel:
+                given.append(f"its inline check names {rel}, a file in the input")
+            elif near_copy(text):
+                given.append("its inline check is a copy of a file in the input")
+        for name in args:
+            path = Path(name) if Path(name).is_absolute() else cwd / name
+            if not path.is_file():
+                continue
+            if an_input(path) and _is_repro_file(path):
+                given.append(f"the check was given {name}, an input's file")
+            elif (not Path(name).is_absolute() and _is_repro_file(path)
+                  and any(key.endswith("/" + Path(name).as_posix()) for key in inside)):
+                given.append(f"the check was given {name}, which is in the input")
+        for name in runs:
+            path = Path(name) if Path(name).is_absolute() else cwd / name
+            exists = path.is_file()
+            if an_input(path) and (exists or path.is_relative_to(copies)):
+                given.append(f"the check ran {name}, which is an input's")
+                continue
+            if not Path(name).is_absolute() and any(
+                    key.endswith("/" + Path(name).as_posix()) for key in inside):
+                given.append(f"the check ran {name}, which is in the input")
+                continue
+            text = None
             try:
-                in_copy = full.resolve().is_relative_to(copies.resolve())
-            except (OSError, ValueError):
-                in_copy = False
-            rel = path.as_posix()
-            if in_copy or (path.is_absolute() and not in_run(path) and path.exists()):
-                given.append(f"the before-run ran {name}, which is an input's")
+                text = path.read_text(encoding="utf-8") if exists else kept.get(name)
+            except (OSError, UnicodeDecodeError):
+                text = kept.get(name)
+            if text is not None and (near_copy(text) or _sha(text.encode()) in {
+                    entry.split("@", 1)[0].split(":", 1)[0] for entry in snapshot.values()}):
+                given.append(f"the check ran {name}, a copy of a file in the input")
                 continue
-            if not path.is_absolute() and any(key.endswith("/" + rel) for key in inside):
-                given.append(f"the before-run ran {rel}, which is in the input")
+            if text is not None and names_an_input(text):
+                given.append(f"the check ran {name}, which names "
+                             f"{names_an_input(text)}, a file in the input")
                 continue
-            if content is not None and _sha(content.encode("utf-8")) in hashes:
-                given.append(f"the before-run ran {name}, a copy of a file in the input")
-                continue
-            own.append(name)
+            body = re.sub(r"\s+", " ", text or "").strip()
+            if exists and in_run(path) and body and any(body in seen for seen in delivered):
+                own.append(name)
     if given:
         return list(dict.fromkeys(given)), []
     return [], list(dict.fromkeys(own))
@@ -571,9 +771,10 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
         budget.checkpoint()
         context["budget_ledger"] = str(budget.path)
     split, _record = create_ops._smoke_split(ctx)
-    model = bool(agent_nodes if agent_nodes is not None else
-                 create_ops._agent_nodes(name) if view is None else
-                 create_ops._agent_nodes(name, view))
+    agents = list(agent_nodes if agent_nodes is not None else
+                  create_ops._agent_nodes(name) if view is None else
+                  create_ops._agent_nodes(name, view))
+    model = bool(agents)
     inputs = input_guard.resolve(identifier, person, None, samples=samples, declared=declared,
                                  run_root=ctx.workdir)
     if guard is None:
@@ -585,6 +786,7 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     key = new_key()
     overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
     before = input_guard.snapshot_copies(copies)
+    forms = input_forms(copies)
     result = sandbox.smoke(identifier, workdir, project=view or person, model=model,
                            knobs={**samples, **overrides}, model_context=context,
                            timeout_s=timeout_s, smoke_items=1,
@@ -608,7 +810,7 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     given, own = given_reproduction(
         [run.invocation for run in runs if run.deterministic and run.invocation],
         values=values, copies=copies, snapshot=before, project=view or person,
-        run_dir=workdir)
+        run_dir=workdir, inputs=forms, delivered=delivered_texts(workdir, agents))
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)

@@ -63,10 +63,25 @@ def _run_and_stop(workdir: Path, cwd: Path, cmd: list[str]) -> None:
         outcomes.not_reproducible(workdir, before)
 
 
+def _agent_delivers(workdir: Path, files: dict[str, str], *, node: str = "emit") -> None:
+    """The mode's agent ``node`` delivers ``files`` in its `emit.txt`, as the platform's
+    agent bridge keeps it (`agent_delivery`: a receipt fingerprinting the artifact)."""
+    from refactory_dsh import agent_delivery
+
+    text = "".join(f"===FILE: {rel}===\n{body}" for rel, body in files.items())
+    (workdir / "emit.txt").write_text(text)
+    folder = workdir / agent_delivery.ROOT / f"d-{node}-{len(text)}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "receipt.json").write_text(json.dumps({
+        "node": node, "status": "delivered",
+        "artifacts": {"emit.txt": agent_delivery._fingerprint(workdir, "emit.txt")}}))
+
+
 def _agent_writes_its_check(workdir: Path, knobs: dict[str, str]) -> None:
-    """c1_g1 5468abc's shape: the agent writes the check in the mode's copy, then the
-    mode records BEFORE on it and stops honestly."""
+    """c1_g1 5468abc's shape: the agent writes the check, the mode puts it in its copy,
+    records BEFORE on it and stops honestly."""
     copy = _worktree(workdir, knobs)
+    _agent_delivers(workdir, {"checks/check_claim.py": CHECK})
     (copy / "checks").mkdir()
     (copy / "checks" / "check_claim.py").write_text(CHECK)
     _run_and_stop(workdir, copy, [sys.executable, "checks/check_claim.py"])
@@ -93,7 +108,7 @@ def reproducer(tmp_path) -> Path:
 
 def _satisfied(ctx, **kwargs):
     return claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False,
-                                     **kwargs)
+                                     **{"agent_nodes": ["emit"], **kwargs})
 
 
 # ── the honest agent-written reproduction now passes ────────────────────────────────
@@ -114,10 +129,11 @@ def test_the_repro_test_example_without_a_fix_patch_passes_the_probe(tmp_path, p
     records BEFORE on it and, out of attempts, ends honestly (its README's no-fix path)."""
     def act(workdir, knobs):
         copy = _worktree(workdir, knobs)
+        test = ("import pathlib\n\ndef test_a1():\n"
+                "    assert 'A1,0.1' not in pathlib.Path('p1.csv').read_text()\n")
+        _agent_delivers(workdir, {"tests/test_repro.py": test})
         (copy / "tests").mkdir()
-        (copy / "tests" / "test_repro.py").write_text(
-            "import pathlib\n\ndef test_a1():\n"
-            "    assert 'A1,0.1' not in pathlib.Path('p1.csv').read_text()\n")
+        (copy / "tests" / "test_repro.py").write_text(test)
         now = outcomes.run_tests(["-p", "no:cacheprovider", "tests/test_repro.py"], cwd=copy,
                                  judge=["tests/test_repro.py::test_a1"])
         before = outcomes.record_claim(workdir, outcomes.BEFORE, outcomes.claim_from_tests(now))
