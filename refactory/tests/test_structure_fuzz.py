@@ -805,6 +805,18 @@ def test_mutation_route_without_the_run_s_routes_is_caught(monkeypatch):
     _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"))
 
 
+def test_step_route_refusals_rejects_a_new_route_with_no_run_routes():
+    from refactory_dsh.optim.refusals import _step_route_refusals
+
+    parent = {"graph": {"nodes": {"solve": {"kind": "agent"}}}}
+    candidate = {"graph": {"nodes": {"solve": {"kind": "agent",
+                 "route": {"model": "other-model"}}}}}
+    bad = _step_route_refusals(parent, candidate, routes=None)
+    assert bad and "E-route" in bad[0]
+    same = _step_route_refusals(candidate, candidate, routes=None)
+    assert same == []
+
+
 def test_mutation_walker_ignoring_a_step_s_route_is_caught(monkeypatch):
     monkeypatch.setattr(sf.ScriptedModel, "with_step_route", lambda self, route: self)
     # Seed 3: the generator's draws shift with each operator it learns (sealed tools, then
