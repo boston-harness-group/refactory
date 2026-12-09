@@ -129,7 +129,7 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             # it. The IR keeps writes as a set, so their order cannot carry this.
             entry["answer_file"] = node.writes[0]
         if node.kind == "data":
-            entry["data"] = {
+            data_entry: dict[str, Any] = {
                 "subgraph_entry": node.subgraph_entry,
                 "subgraph_exit": node.subgraph_exit,
                 "task_ref": node.task_ref,
@@ -138,6 +138,9 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "inline_items": [dict(item) for item in node.inline_items],
                 "limit": node.limit,
             }
+            if node.provenance:
+                data_entry["provenance"] = node.provenance
+            entry["data"] = data_entry
             # The nodes of the per-item pass, so the loader can tell a pass's own
             # writes from the run-level files it reads through (the walker takes the
             # same set from the graph: Graph.data_body).

@@ -1780,9 +1780,15 @@ class _AlphaDataset(_tasks_mod.Dataset):
         ][i]
 
 
+def _alpha_scorer(item, output):
+    if "alpha_out.json" in output.files:
+        return _tasks_mod.Verdict(score=0.8, passed=True, prediction="alpha_ok")
+    return _tasks_mod.Verdict(score=0.0, passed=False, prediction="")
+
+
 class _AlphaTask(_tasks_mod.Task):
     def __init__(self):
-        super().__init__(_AlphaDataset())
+        super().__init__(_AlphaDataset(), scorer=_alpha_scorer)
 
 
 class _BetaDataset(_tasks_mod.Dataset):
@@ -1798,9 +1804,15 @@ class _BetaDataset(_tasks_mod.Dataset):
         ][i]
 
 
+def _beta_scorer(item, output):
+    if "beta_out.json" in output.files:
+        return _tasks_mod.Verdict(score=0.6, passed=True, prediction="beta_ok")
+    return _tasks_mod.Verdict(score=0.0, passed=False, prediction="")
+
+
 class _BetaTask(_tasks_mod.Task):
     def __init__(self):
-        super().__init__(_BetaDataset())
+        super().__init__(_BetaDataset(), scorer=_beta_scorer)
 
 
 class _MismatchDataset(_tasks_mod.Dataset):
@@ -1956,6 +1968,12 @@ class TestChainTask:
             steps = {s["node"] for s in rec["steps"]}
             assert "alpha__process" in steps
             assert "beta__process" in steps
+        alpha_scores = result.facts["alpha__item_scores"]
+        assert len(alpha_scores) == 2
+        assert all(s["score"] == 0.8 for s in alpha_scores)
+        beta_scores = result.facts["beta__item_scores"]
+        assert len(beta_scores) == 2
+        assert all(s["score"] == 0.6 for s in beta_scores)
 
     @needs_spine
     def test_spine_run(self, tmp_path):
@@ -1968,6 +1986,10 @@ class TestChainTask:
         facts = json.loads((workdir / "facts.json").read_text())
         assert "item_scores" in facts
         assert len(facts["item_scores"]) == 2
+        assert len(facts["alpha__item_scores"]) == 2
+        assert all(s["score"] == 0.8 for s in facts["alpha__item_scores"])
+        assert len(facts["beta__item_scores"]) == 2
+        assert all(s["score"] == 0.6 for s in facts["beta__item_scores"])
 
     def test_unprovided_input_refused(self):
         """A component dataset input not in the chain task and not wired is
@@ -2043,3 +2065,14 @@ class TestChainTaskReverts:
         chain_ids = {i.id for i in load_task(_PIPELINE_TASK_REF).instances()}
         mismatch_ids = {i.id for i in load_task(_MISMATCH_TASK_REF).instances()}
         assert chain_ids != mismatch_ids, "ids must differ for the check to matter"
+
+    def test_revert_component_scores(self):
+        """Without per-component scoring, the fused node would only produce
+        item_scores (the chain task's), not the per-component keys."""
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _ChainTaskMode()
+        graph = mode.build()
+        fused = graph.nodes[FUSED_DATA_ID]
+        assert "alpha__item_scores" in fused.produces
+        assert "beta__item_scores" in fused.produces
+        assert "item_scores" in fused.produces

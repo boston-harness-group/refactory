@@ -328,6 +328,7 @@ class Executor:
                         task.verify, part=_walker_part, seed=_walker_seed)
 
                 scores: list[dict[str, Any]] = []
+                _comp_scores: dict[str, list[dict[str, Any]]] = {}
                 _data_halted = False
 
                 # ── pass isolation: compute declared reads and prepare ──
@@ -597,6 +598,11 @@ class Executor:
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
+                        from refactory_dsh.items import score_component_tasks
+                        for _cn, _cr in score_component_tasks(
+                            node, _pass_dir, item,
+                        ).items():
+                            _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:
                         # Disarm the per-item deadline and restore the
@@ -634,6 +640,10 @@ class Executor:
                     _is_key = self.ctx.fact_renames.get("item_scores", "item_scores")
                     if _is_key in node.produces:
                         self.ctx.set_fact("item_scores", scores)
+                    for _cn, _cs in _comp_scores.items():
+                        _ck = f"{_cn}__item_scores"
+                        if _ck in node.produces:
+                            self.ctx.set_fact(_ck, _cs)
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break

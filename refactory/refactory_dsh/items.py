@@ -84,6 +84,42 @@ def _scores_key(node: "Node", workdir: "Path") -> str | None:
         pass
     return None
 
+
+def score_component_tasks(
+    node: "Node",
+    pass_dir: "Path",
+    item: dict[str, Any],
+) -> dict[str, Any]:
+    """Score one item with each component task from the fused node's provenance.
+
+    Returns ``{component_name: verdict_dict}`` for components whose task
+    produced a verdict, where verdict_dict is ``{"id", "passed", "score"}``.
+    """
+    comp_refs = (node.provenance or {}).get("component_task_refs")
+    if not comp_refs:
+        return {}
+    from refactory_dsh.task import load_task
+
+    item_id = str(item.get("id", ""))
+    instance = instance_of(item)
+    results: dict[str, Any] = {}
+    for comp_name, comp_ref in comp_refs.items():
+        comp_ws = pass_dir / comp_name
+        if not comp_ws.is_dir():
+            continue
+        try:
+            comp_task = load_task(comp_ref)
+            verdict = comp_task.verify(instance, comp_ws)
+        except Exception:
+            continue
+        if verdict is not None:
+            results[comp_name] = {
+                "id": item_id,
+                "passed": verdict.passed,
+                "score": verdict.score,
+            }
+    return results
+
 #: The declaration key the data node's own fields travel under.
 DATA_KEY = "data"
 
@@ -1557,6 +1593,10 @@ def command_end(
     _sk = _scores_key(node, workdir)
     if record is not None and _sk:
         _write_facts(workdir, _sk, [record])
+    for _cn, _cr in score_component_tasks(node, pass_dir, item).items():
+        _ck = f"{_cn}__item_scores"
+        if _ck in node.produces:
+            _write_facts(workdir, _ck, [_cr])
     # Merge declared produces from the pass directory to the run directory.
     _merge_unless_concurrent(workdir, pass_dir, node.produces, concurrent)
     mark_pass_complete(pass_dir, record)

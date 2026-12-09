@@ -915,8 +915,12 @@ def _fuse_data_nodes(
         )
 
     prov = None
+    produces: tuple[str, ...] = (SCORES_FACT,)
     if chain_task_ref is not None and len(set(comp_refs.values())) > 1:
         prov = {"component_task_refs": comp_refs}
+        produces = produces + tuple(
+            f"{name}{SEP}item_scores" for name in comp_refs
+        )
 
     fused = Node(
         id=FUSED_DATA_ID,
@@ -925,7 +929,7 @@ def _fuse_data_nodes(
         subgraph_entry=entries[0],
         subgraph_exit=exits_[-1],
         writes=(CURRENT_ITEM,),
-        produces=(SCORES_FACT,),
+        produces=produces,
         parallelism=first_dnode.parallelism,
         parallelism_knob=first_dnode.parallelism_knob,
         knobs=first_dnode.knobs,
