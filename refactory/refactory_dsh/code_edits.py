@@ -1146,38 +1146,6 @@ def _stat(paths: "Sequence[str]") -> tuple:
     return tuple(out)
 
 
-class StateNotFromCode(RuntimeError):
-    """A candidate about to run holds a state its own code does not build. Every state
-    a run uses is compiled from code; one that is not was edited as data somewhere, and
-    its results would not be the harness's. A bug, never a refusal."""
-
-
-def require_state_from_code(candidate: Any) -> None:
-    """Raise `StateNotFromCode` unless ``candidate.state`` is what ``candidate.source``
-    builds, with the candidate's launch values (``run_inputs``): the same graph and the
-    same knob values (`optim.types.candidate_id`, which leaves declared defaults out).
-    The build is kept per source text (`_built_state`), so a check after the edit that
-    made the candidate costs a lookup, not a load."""
-    from refactory_dsh.optim.types import candidate_id
-
-    if not getattr(candidate, "source", ""):
-        raise StateNotFromCode(
-            f"candidate {getattr(candidate, 'id', '?')} carries no source code, so its state "
-            "is not known to come from code; it is never run")
-    try:
-        built = _built_state(candidate.source, candidate.class_name,
-                             package=candidate.package,
-                             source_file=getattr(candidate, "source_file", "") or "",
-                             knob_values=dict(candidate.run_inputs or {}) or None)
-    except Exception as exc:  # noqa: BLE001 - code that does not load built nothing
-        raise StateNotFromCode(
-            f"candidate {candidate.id}'s code does not load ({exc}); it is never run") from exc
-    if candidate_id(built) != candidate_id(candidate.state):
-        raise StateNotFromCode(
-            f"candidate {candidate.id}'s state is not what its code builds (its code builds "
-            f"{candidate_id(built)}); a state edited as data is never run")
-
-
 def _built_state(source: str, class_name: str, *, package: str = "", source_file: str = "",
                  knob_values: dict[str, Any] | None = None) -> dict[str, Any]:
     """The state ``class_name`` builds from ``source`` (`load_mode_from_source`), kept per
@@ -1288,80 +1256,9 @@ def load_mode_from_source(
 
 # ── apply_code_op ────────────────────────────────────────────────────────
 
-#: Results of example edits a proposal request shows, kept per (code text, edit,
-#: settings): a run renders several requests for the same candidate, each trying the
-#: same examples on the same code. Request rendering only; an attempt always applies its
-#: edit afresh (`apply_code_op`).
-_EXAMPLE_RESULTS: "dict[tuple, Any]" = {}
-_EXAMPLE_RESULTS_MAX = 4096
-
-
-def _example_key(*parts: Any) -> tuple:
-    """The parts exactly (a tuple is no list, ``1`` no ``"1"``): pickled, or their JSON
-    text when they cannot be."""
-    import pickle
-
-    out = []
-    for p in parts:
-        if isinstance(p, str):
-            out.append(p)
-            continue
-        try:
-            out.append(pickle.dumps(p, protocol=pickle.HIGHEST_PROTOCOL))
-        except Exception:  # noqa: BLE001 - not picklable: its JSON text, type-tagged
-            out.append((type(p).__name__, _json.dumps(p, sort_keys=True, default=repr)))
-    return tuple(out)
-
-
-def _remember(key: tuple, compute: Any) -> Any:
-    import copy
-
-    if key in _EXAMPLE_RESULTS:
-        value = _EXAMPLE_RESULTS.pop(key)
-    else:
-        value = compute()
-        while len(_EXAMPLE_RESULTS) >= _EXAMPLE_RESULTS_MAX:
-            _EXAMPLE_RESULTS.pop(next(iter(_EXAMPLE_RESULTS)))
-    _EXAMPLE_RESULTS[key] = value
-    return copy.deepcopy(value)
-
-
-def example_apply(source: str, class_name: str, op: dict[str, Any], *, package: str = "",
-                  frozen: Sequence[str] = (),
-                  knob_values: dict[str, Any] | None = None) -> "CodeEdit | Refusal":
-    """`apply_code_op` for an example a request shows: the same result, kept per code
-    text and edit (an edited file is a new text, so never served stale)."""
-    key = _example_key("apply", source, class_name, op, package, list(frozen),
-                       knob_values or {})
-    return _remember(key, lambda: apply_code_op(source, class_name, op, package=package,
-                                                frozen=tuple(frozen),
-                                                knob_values=knob_values))
-
-
-def example_precheck(source: str, class_name: str, package: str, edit: dict[str, Any],
-                     state: Mapping[str, Any],
-                     knob_values: dict[str, Any] | None = None) -> str | None:
-    """The operator's precheck of an example, planned on ``source`` (`simulate_with_code`)
-    under the run's launch values, kept per code text, edit and values. ``state`` is what
-    that code builds with them."""
-    from refactory_dsh.nn import edits as nn_edits
-
-    def compute() -> str | None:
-        try:
-            with simulate_with_code(source, class_name, package=package,
-                                    knob_values=knob_values):
-                return nn_edits.precheck(edit, dict(state))
-        except ValueError as exc:  # a plan the code cannot take is not an example
-            return str(exc) or type(exc).__name__
-
-    return _remember(_example_key("precheck", source, class_name, package, edit,
-                                  knob_values or {}), compute)
-
-
-def clear_example_results() -> None:
-    """Forget every kept example result and built state (tests that swap an operator or
-    a module out use this)."""
-    _EXAMPLE_RESULTS.clear()
+def clear_built_states() -> None:
+    """Forget every kept built state (tests that swap an operator or a module out use
+    this)."""
     _BUILT.clear()
 
 

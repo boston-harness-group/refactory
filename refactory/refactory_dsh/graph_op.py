@@ -7,11 +7,12 @@ list element -- with the outer loop's own operators instead of writing the wirin
     refactory graph-op <package>/<mode> <operator> --args '<json>' [--dry-run]
 
 The mode's code is the input and the output. Its class is loaded from its source file, a
-candidate is made from that code, and the one operator goes through `Optimizer.attempt`
-with the mode's own `invariants()`, `edit_protected()`, `grader_nodes()` and frozen knobs:
-the guard set, and so the refusals, the outer loop gives. On success the patched source
-(`code_edits.apply_code_op`'s minimal patch of ``build()``/``declare()``) replaces the mode's
-file atomically, the op is recorded (`record`), and the diff is printed. On a refusal the
+candidate is made from the state that code builds, and the one operator goes through
+`Optimizer.attempt` with the mode's own `invariants()`, `edit_protected()`, `grader_nodes()`
+and frozen knobs: the guard set, and so the refusals, the outer loop gives. On success the
+result is written into the code as the smallest change that builds it (`writeback`, as
+adopt writes a winner), replacing the mode's file atomically; the op is recorded
+(`record`), and the diff is printed. On a refusal the
 reasons are printed, the command exits non-zero, and nothing is written.
 
 Where the package is: found from the working directory (`locate`), never from a run's
@@ -252,10 +253,6 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
                            f"{type(exc).__name__}: {exc}"]
         return outcome
     parent = Candidate.from_state(state)
-    parent.source = source
-    parent.source_file = str(located.source_file)
-    parent.class_name = located.class_name
-    parent.package = located.module_package
     # Frozen knobs need no list here: `Optimizer.attempt` holds every knob its spec freezes.
     result = Optimizer().attempt(
         Proposal(edit=edit), parent, tuple(mode.invariants()), True, (), (parent.id,),
@@ -264,7 +261,18 @@ def attempt(located: Located, edit: dict[str, Any]) -> Outcome:
     if isinstance(result, list):
         outcome.refused = [str(reason) for reason in result] or ["E-internal: refused, no reason given"]
         return outcome
-    outcome.after = result.source
+    # The op ran on graph data under the loop's guards; the mode's code is written as the
+    # smallest change that builds the result (`writeback`, as adopt writes a winner).
+    from refactory_dsh.writeback import WriteBackError, write_back
+
+    try:
+        outcome.after, _ = write_back(source, located.class_name, result.state,
+                                      package=located.module_package,
+                                      source_file=str(located.source_file))
+    except WriteBackError as exc:
+        outcome.refused = [f"E-write-back: the result cannot be written into "
+                           f"{located.source_file.name}: {exc}"]
+        return outcome
     outcome.candidate = result.id
     outcome.notes = [str(note) for note in (*result.repairs, *result.notes)]
     outcome.notes += beside_same_kind(state, result.state, str(edit.get("op")))

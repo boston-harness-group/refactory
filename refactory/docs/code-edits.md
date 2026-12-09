@@ -1,61 +1,69 @@
-# Edits produce code
+# Search on graph data, write the winner back as code
 
-**The owner's rule (2026-12-03):** every change to a harness — a structural operator, a setting
-change, a proposer's edit, create/edit's `graph-op` — produces **code**: an edit to the
-harness's `mode.py` (`declare()` and `build()`). Nothing edits a graph's data and converts it
-back. A graph exists only as what loading that code builds, and every check runs on it.
+**The rule (2026-12-08, replaces the 2026-12-03 "edits produce code" rule):** a harness's
+code (`mode.py`: `declare()` and `build()`) is its definition, and the outer loop **searches
+on graph data**: a candidate is a state, and an edit is `nn.edits.apply` on it, with every
+check run on the result. The code is the **output**: when a winner is adopted, it is written
+into a copy of the searched mode's `mode.py` as the smallest change that builds it
+(`refactory_dsh/writeback.py`). The author's loops, helpers and comments stay, and the change
+reads as a diff.
 
-## Edit routes
-
-The outer loop supports two edit routes, chosen per run via `LoopConfig.edit_route`:
-
-| Route | Default | What a candidate holds | How an edit is applied |
-|---|---|---|---|
-| `"code"` | **yes** | source of `mode.py`, class name, package, launch values | `apply_edit_via_code` patches the parent's source; the loaded state is the result |
-| `"graph"` | no | graph state dict (no source code) | `nn_edits.apply` edits the state directly |
-
-Both routes keep every check: `validate_state`, protected and grader nodes, frozen knobs, the
-exam guard, `E-new-node-tools`, the integrity judge. The route is set once at run start and
-recorded in `config.json`, the journal and the report; a resume that asks for a different route
-is refused (`LoopError`).
-
-The routing logic lives in one module, `loop/edit_route.py` (`EditRoute`). No other module
-inspects the route string directly; each site calls a method on the `EditRoute` object.
+This replaced an earlier design where every candidate *was* code and every edit a code
+patch (`edit_route="code"`). That design made the loop's correctness depend on patching any
+author's code, and on keeping a code planner and a graph planner in agreement; the
+write-back moves the patching to one place, once per adopted winner, where a fallback exists.
 
 ## The shape
 
 ```
-edit request ──► plan (reads the LOADED graph, read-only) ──► code patch to mode.py
-                                                                     │
-                     same checks as today ◄── load the patched code ◄┘
+search:  state ──► nn.edits.apply ──► checks ──► run ──► score      (graph data only)
+adopt:   winner state ──► diff against the searched mode's own state
+                     ──► code patches to a copy of mode.py ──► load ──► must build the winner
 ```
 
-* **Candidate = code.** A candidate holds the source of its `mode.py`, its class and package
-  (and its parent id); its graph and knobs are whatever loading that source gives. The journal
-  records each candidate's full source and the launch values that still apply (`run_inputs`)
-  beside the state that code builds, so a run is reproducible from code alone. A run journaled
-  before code edits resumes, but its candidates carry no code, so further edits on them are
-  refused (`E-code-source`); start a new run.
-* **Plan on the code, then patch.** An operator's decision logic (where a judge goes, how a
-  loop is wired, which inputs are guaranteed at a join) plans on the candidate's code: each
-  step of its plan is applied as a code patch and the patched code is loaded to see what it
-  builds (`code_edits.simulate_with_code`). Strategies plan the same way: SkillOpt's proposer
-  routes a multi-knob patch, spots a patch that changes nothing and finds a duplicate by
-  patching the parent's code. Nothing plans by editing graph data, not even a copy; without
-  code there is nothing to plan on, and the edit is refused (`E-code-source`).
-  `tests/test_no_state_writes.py` forbids state edits in `loop/`, `optim/`, `code_edits.py`
-  and the SkillOpt proposer.
-* **Launch values.** A knob given a value at launch (`--knob`, `Mode(knobs=…)`) keeps it while
-  edits leave that knob's own `declare()` entry alone. An edit that rewrites the entry writes
-  the result into the code, and that launch value no longer applies (`CodeEdit.run_inputs`
-  are the ones that still do).
-* **Loads are kept.** Planning loads the same text several times (precheck, plan, final
-  check), so the state a text builds is kept per exact text, class, package, file and launch
-  values, and reused only while every file that build read (a program, a prompt) is unchanged.
-  Each caller gets its own copy.
-* **Load and check.** The patched source is loaded (`Mode` from source), and the result goes
-  through exactly today's checks: `validate_state`, protected and grader nodes, frozen knobs,
-  the exam guard, `E-new-node-tools`, the integrity judge. A refusal names the edit, as now.
+* **Candidate = state.** A candidate holds its graph, knobs, ports and memory. The journal
+  records states; a run journaled by the code route is resumed and adopted from its states
+  (the extra source keys are ignored).
+* **Operators plan on graph data.** An operator's decision logic runs on the graph engine
+  (`core_ops`); `code_edits.simulate_with_code` remains for planning on code where a caller
+  asks for it, and `core_ops.on_graph_data()` forces graph planning inside it.
+* **Every check.** `validate_state`, protected and grader nodes, frozen knobs, the exam guard,
+  `E-new-node-tools`, the integrity judge -- unchanged.
+
+## Writing the winner back
+
+`refactory adopt <run>` diffs the searched mode's own state against the winner's
+(`writeback.diff_graphs`, then the knobs) -- the two endpoints, never the edit history, so
+edits that cancelled out leave no trace -- and writes each difference with the code-patch
+primitives below, choosing the most local form that works. Each change is recorded with its
+**tier**:
+
+| Tier | What it means | Examples |
+|---|---|---|
+| `in_place` | an existing line was edited or deleted | a knob's default in `declare()`; a literal `Node("id", ...)` keyword; a literal `graph.connect` removed |
+| `appended` | statements were added after the author's construction, before `return graph` | a new `graph.add(Node(...))`; `graph.nodes[id].field = ...` for a loop- or helper-built node; an `edges` filter for a loop-built edge |
+| (flattened) | `build()` and `declare()` rendered whole from the winner's state | `--flatten`, or the fallback below |
+
+The written source is loaded and built, and the result must equal the winner's state
+(`state_mismatch`; knob spec defaults aside). The writer runs up to three diff-and-write
+passes, since one change can expose another (an added agent node brings its automatic
+`<node>__system_prompt` knob, whose value the next pass sets). It stops early with
+`WriteBackError` when nothing more can be written, or when a change it already wrote comes
+round again -- the mode makes that part somewhere no patch reaches (after `build()`, or a
+knob from a shared helper rather than the class's own `declare()`).
+
+On `WriteBackError`, adopt **falls back** to the flattened render and says why (`note`).
+`--flatten` asks for the flattened render outright. Either way `.adopted.json` carries a
+`write_back` record: `{"route": "minimal", "changes": [{kind, target, tier}, ...]}`, or
+`{"route": "flattened"[, "fallback": reason]}`.
+
+The automatic system-prompt knob on an agent node is written only when the mode would not
+make it the same way by itself: a node added by an edit gets it from the mode; a copied node
+whose knob keeps the original's description or binding order has it declared explicitly.
+
+`refactory graph-op` runs its op through `Optimizer.attempt` on graph data with the mode's
+own guards, then writes the result into the mode's file the same way; a result that cannot be
+written as a change is refused (`E-write-back`), never flattened over the author's code.
 
 ## Code-patch primitives
 
@@ -80,61 +88,45 @@ imperative statement after the author's construction and before `return graph` (
 `declare()` override entry), using Graph/Node's public API. For example,
 `graph.nodes["x"] = graph.nodes["x"].with_field(...)` for a field change, or
 `del graph.nodes["x"]` for a removal. This keeps every edit accepted regardless of how the
-author wrote `build()`. All shipped modes are patchable (a test runs every operator on every
-mode).
+author wrote `build()`. The write-back's ``appended`` form works the same way: it addresses
+the node by id on the built graph rather than by its construction
+(`tests/test_attempt_operators.py` writes every operator's result back on the shipped modes).
 
 ## Settings
 
-A setting change is `set_knob_default` in `declare()`. The search changes what a candidate's
-`declare()` says; `adopt` writes the winner's own code, followed by an `Adopted` subclass that
-makes the run's launch values its defaults. Only a run journaled before code edits, whose
-winner carries no code, is adopted by rendering `build()`/`declare()` from the recorded state,
-and the adopt result says so (`note`). `graph-op`
-edits in place with the author's defaults kept (`render_declare(defaults="original")`'s
-distinction carries over: an author-facing edit changes only what the request asked).
+A setting change is `set_knob_default` in `declare()`, written in place on the knob's own
+entry, so the adopted mode's defaults are the winner's values. `graph-op` edits in place with
+the author's defaults kept (`render_declare(defaults="original")`'s distinction carries over:
+an author-facing edit changes only what the request asked).
 
-## API (shared by the loop and `graph-op`)
+## API
 
 ```python
-apply_code_op(source: str, class_name: str, op: dict, *, protected=(), frozen=(), graders=(),
-              package="", knob_values=None)
-    -> CodeEdit(source: str, state: dict, run_inputs: dict | None)  |  Refusal(code: str, message: str)
+write_back(source: str, class_name: str, winner_state: dict, *, package="", source_file="")
+    -> (source: str, changes: list[Change(kind, target, tier)])   # or raises WriteBackError
 ```
 
-`knob_values` are the candidate's launch values; `CodeEdit.run_inputs` are the ones that still
-apply after the patch (see *Launch values* above).
+`apply_code_op(source, class_name, op, ...)` (one operator as a code patch) and the
+primitives remain in `code_edits.py` for callers that edit code directly.
 
-The loop calls it per proposal, through `Optimizer.attempt`. `refactory graph-op <pkg>/<mode>
-<op> --args …` (`refactory_dsh/graph_op.py`) makes the same call on the mode's code: it loads
-the class from its file, applies the op through `Optimizer.attempt` with the mode's own
-invariants, protected and grading nodes and frozen knobs, and writes the patched source back
-atomically (see [the command reference](cli.md#add-structure-with-the-outer-loops-operators)).
+## How it is tested
 
-## Proving nothing changed
+* `tests/test_writeback.py`: in-place vs appended changes, a loop-built node, the automatic
+  vs copied system-prompt knob, and the refusal when a change does not take.
+* `tests/test_attempt_operators.py`: every operator in `nn_edits._specs()` through
+  `Optimizer.attempt`, each accepted result written back into its mode's code.
+* `tests/test_adoption.py`: a knob winner is a one-line change; a structural winner keeps the
+  author's build; `--flatten` and the fallback say so.
 
-An **equivalence test** (`tests/test_code_edits_equivalence.py`) applies every operator, on
-every shipped mode, through the state engine (`nn.edits`, kept only as the test's reference and
-for create/edit/design) and through the code path, and requires the graph loaded from the
-patched code to equal the state engine's result exactly (the knob-default distinction aside).
-The outer loop's default route is code; the graph route (`edit_route="graph"`) reopens
-the state path for runs that need it.
+A fuzz over every shipped mode (random operator walks, then `write_back`) wrote 172 of 174
+winners as changes; the two that fell back declare `<node>__system_prompt` knobs through a
+shared helper (`livemath`).
 
-Operators plan only on code. When nothing sets the code simulator
-(`code_edits.simulate_with_code`, which `apply_code_op` uses), an operator raises
-`core_ops.NoCodeToPlanOn` instead of editing graph data. The graph engine is reached only
-inside `core_ops.on_graph_data()`: the tests marked `graph_reference` (the equivalence test,
-the structure fuzzer's checker, operator tests that build graphs) and
-`scripts/probe_guard_pattern.py`. No run enters it. `tests/test_code_edits_standalone.py`
-checks that an operator outside that context raises.
+## History: the code route (2026-12-03 to 2026-12-08)
 
-A run runs only a state its own code builds. Before a candidate is run (`loop/evaluate.py`,
-and an incident's rerun in `loop/incidents.py`), `code_edits.require_state_from_code` builds
-the candidate's code with its launch values and compares the result with the candidate's
-state (`candidate_id`: graph and knob values). A candidate with no code, or whose state
-differs, raises `StateNotFromCode`: a state edited as data is never run. The build is kept
-per source text, so the check costs a lookup. Tests that need a particular state get it as
-code: `tests/code_candidates.py` renders the state on a subclass of the mode (as `adopt`
-does), or makes a child by a code edit.
+The sections below record the plan and findings of the code route, kept for the decisions
+they explain. The code route itself (`edit_route`, candidates holding source,
+`require_state_from_code`, `NoCodeToPlanOn`, the dual-route parity tests) was removed.
 
 ## The root: `Mode` itself (do first)
 

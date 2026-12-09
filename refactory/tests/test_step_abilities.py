@@ -267,10 +267,6 @@ import item_files_ops as ifo
 import structure_fuzz as sf
 import structure_fuzz_graphs as fzg
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 class _WorkbookPass(ifo.ItemFilesMode):
     """Data pass with WorkbookTask: each item gets workbook.xlsx (A1=10, B1=5)."""

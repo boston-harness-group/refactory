@@ -132,7 +132,6 @@ class _IncidentsMixin:
                     self.budget.checkpoint(("final_validation" if final else "work")
                                            if self._owns_resource_budget else None)
                 with self.budget.retain_validation_reserve() if self.budget else nullcontext():
-                    self.edit_route.require_state_from_code(candidate)
                     again = self.evaluator.evaluate(
                         self.mode_class(state=candidate.state), candidate.state, rerun_dir,
                         **eval_kwargs)

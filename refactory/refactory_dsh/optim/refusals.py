@@ -394,10 +394,7 @@ def _grader_side_knobs(state: dict[str, Any], nodes: Sequence[str]) -> dict[str,
 
 
 def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
-               result: dict[str, Any], *, source: str,
-               class_name: str, package: str = "",
-               knob_values: dict[str, Any] | None = None,
-               edit_route: Any = None) -> int | None:
+               result: dict[str, Any]) -> int | None:
     """The index of a compound proposal's first edit the result does not depend on: the
     other edits, applied without it, reach the same state (a later edit overwrote it or
     undid it). ``None`` for a single edit, or when every edit counts. Protected nodes need
@@ -405,30 +402,13 @@ def _dead_edit(steps: Sequence[dict[str, Any]], start: dict[str, Any],
     knobs, which already passed it."""
     if len(steps) < 2:
         return None
-    if edit_route is not None and edit_route.is_graph:
-        pass  # graph route: nn_edits.apply below
-    elif not source or not class_name:
-        raise ValueError("_dead_edit needs the parent's source code and class name")
     target = candidate_id(result)
     for index in range(len(steps)):
         state = start
-        src = source
-        inputs = knob_values
         try:
             for other, edit in enumerate(steps):
                 if other != index:
-                    if edit_route is not None and edit_route.is_graph:
-                        with edit_route.graph_data():
-                            state = nn_edits.apply(edit, state)
-                    else:
-                        from refactory_dsh.code_edits import Refusal, apply_code_op
-                        r = apply_code_op(src, class_name, edit, package=package,
-                                          knob_values=inputs or None)
-                        if isinstance(r, Refusal):
-                            raise nn_edits.EditError(r.message, code=r.code)
-                        state, src = r.state, r.source
-                        if inputs:
-                            inputs = r.run_inputs
+                    state = nn_edits.apply(edit, state)
         except Exception:  # noqa: BLE001 - the others need this one: it counts
             continue
         if candidate_id(state) == target:
@@ -468,10 +448,7 @@ def unreadable_proposal(raw: Any, why: str) -> Proposal:
 
 def proposal_refusal(proposal: Proposal, *, permitted: Sequence[str] | None = None,
                      max_edits: int | None = None,
-                     parent_state: dict[str, Any] | None = None,
-                     parent_source: str = "", parent_class_name: str = "",
-                     parent_package: str = "",
-                     edit_route: Any = None) -> list[str]:
+                     parent_state: dict[str, Any] | None = None) -> list[str]:
     """Why a proposal is refused before it becomes a candidate; empty when it is not.
 
     An answer's entry that carried no edit (``E-proposal-shape``), too many changes
@@ -504,10 +481,7 @@ def proposal_refusal(proposal: Proposal, *, permitted: Sequence[str] | None = No
                     "keep the edits the fix needs together"]
         from .edit_count import count
 
-        made = count(steps, parent_state, source=parent_source,
-                     class_name=parent_class_name,
-                     package=parent_package,
-                     edit_route=edit_route)["logical"]
+        made = count(steps, parent_state)["logical"]
         if made > limit:
             return [f"E-too-many-edits: the proposal makes {made} changes ({len(steps)} edits) "
                     f"and the limit is {limit} changes per proposal. {COUNTING_RULE} Split "

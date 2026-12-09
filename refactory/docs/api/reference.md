@@ -541,7 +541,7 @@ Adopt a run's winner as a mode of its own.
 | kind | name | signature |
 |---|---|---|
 | class | `AdoptionError` | `` |
-| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False) -> 'dict[str, Any]'` |
+| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False, flatten: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `best` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`AdoptionError`** — A winner cannot be adopted. Always names what is wrong.

@@ -453,8 +453,8 @@ def checked_knob_value(state: Mapping[str, Any], edit: dict) -> Any:
     """The value a whole-value ``set_knob`` gives its knob, held to every rule the knob
     and the graph that ``state`` describes set (declared, not frozen, read by a node,
     within the knob's bounds, keeping the template slots its prompt needs), or
-    `EditError` (``E-knob``). It only reads ``state``: the code route
-    (`code_edits`) asks it about the state the candidate's code builds."""
+    `EditError` (``E-knob``). It only reads ``state``: `code_edits` asks it about the
+    state a mode's code builds before patching a knob's default."""
     out = _set_knob_checked(state, edit)
     return out["knobs"][edit["name"]]["value"]
 

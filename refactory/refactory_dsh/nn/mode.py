@@ -2,16 +2,15 @@
 
 The class plays the role ``nn.Module`` plays: it declares the parameters, builds
 the structure, and scores a run. The state dict records a snapshot of values and
-structure, but the **code is the authority** (the owner's 2026-12-03 rule):
-``build()`` defines the graph, ``declare()`` defines the knob specs and their
-defaults, and a knob value is set via ``Mode(knobs={…})``.  A graph exists only
-as what loading the code builds; every check runs on it.
+structure, but the **code is the authority**: ``build()`` defines the graph,
+``declare()`` defines the knob specs and their defaults, and a knob value is set
+via ``Mode(knobs={…})``.
 
 ``Mode(state=…)`` and ``load_state_dict`` load a recorded snapshot (a candidate's
 journaled state, a run resumed or sandboxed from its state file, the state the
-design, create and edit walkers hold). They never change what a harness is: the
-outer loop's edits are patches to the code (``refactory_dsh.code_edits``), and a
-candidate's state is what its code builds.
+design, create and edit walkers hold). The outer loop searches on such states
+(``nn.edits``); they change what a harness is only when an adopted winner is
+written back into its code (``refactory_dsh.writeback``).
 
 ``score()`` and ``invariants()`` are methods. They are never part of the state,
 so no proposal can reach them: protecting the score is structural, not defensive.

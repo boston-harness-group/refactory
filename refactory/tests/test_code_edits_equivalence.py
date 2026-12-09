@@ -28,10 +28,6 @@ from refactory_dsh.code_edits import (
 )
 from refactory_dsh.nn import edits as nn_edits
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 from refactory_dsh.nn.core_ops import on_graph_data  # noqa: E402
 
 # ── shipped modes ────────────────────────────────────────────────────────
@@ -708,40 +704,3 @@ def test_code_edits_preserve_comments_and_helpers() -> None:
         assert "# Scoring step uses the helper." in result.source, (
             f"{op_name}: score comment was deleted"
         )
-
-
-# ── nn_edits.apply must not be called on the code path ──────────────────
-
-
-def test_nn_edits_apply_is_not_called_during_a_code_path_loop_run(tmp_path, monkeypatch):
-    """A whole outer-loop run on a mode with anchorable source must never call
-    nn_edits.apply on the candidate-evolution path.  Request-building functions
-    (composition examples, _completed) may still use it on synthetic states
-    that have no source."""
-    import traceback
-    original_apply = nn_edits.apply
-
-    _REQUEST_MODULES = ("optim/request/composition.py", "optim/request/items.py")
-
-    def _guarded_apply(edit, state, **kw):
-        stack = "".join(traceback.format_stack())
-        if any(mod in stack for mod in _REQUEST_MODULES):
-            return original_apply(edit, state, **kw)
-        op = edit.get("op", "?") if isinstance(edit, dict) else "?"
-        raise AssertionError(
-            f"nn_edits.apply was called on the code path (op={op})"
-        )
-
-    monkeypatch.setattr(nn_edits, "apply", _guarded_apply)
-
-    from refactory_dsh.loop import Loop, LoopConfig
-    from pathlib import Path
-
-    config = LoopConfig(
-        epochs=1, batch_size=3, optimizer="random", seed=5,
-        elite=3, max_evaluations=64, runs_root=tmp_path,
-    )
-    result = Loop("circle_packing/adaptive", config, project=Path(".")).run()
-    assert result["evaluations"] >= 2, (
-        f"expected at least 2 evaluations, got {result['evaluations']}"
-    )

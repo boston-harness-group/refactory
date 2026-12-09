@@ -48,17 +48,19 @@ def _nodes(out) -> dict:
     return out.state["graph"]["nodes"]
 
 
-def _code_mode(out):
-    """The mode an accepted candidate's code builds, checked to build exactly the
-    candidate's state (its code is the harness; its state only what that code builds)."""
+def _code_mode(out, mode):
+    """The mode an accepted candidate's code builds once written back into ``mode``'s
+    code, as adopt writes it, checked to build the candidate's state."""
     from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_dsh.writeback import state_mismatch, write_back
 
-    assert out.source, "an accepted candidate carries its code"
-    mode, built = load_mode_from_source(out.source, out.class_name, package=out.package,
-                                        source_file=out.source_file,
-                                        knob_values=out.run_inputs or None)
-    assert built == out.state, "the candidate's state is what its code builds"
-    return mode
+    seed = seed_candidate(mode)
+    source, _changes = write_back(seed.source, seed.class_name, out.state,
+                                  package=seed.package, source_file=seed.source_file)
+    written, built = load_mode_from_source(source, seed.class_name, package=seed.package,
+                                           source_file=seed.source_file)
+    assert state_mismatch(built, out.state) is None, state_mismatch(built, out.state)
+    return written
 
 
 def test_a_loop_judge_with_tools_is_a_sealed_step_with_the_item_input_and_the_step_s_output():
@@ -157,9 +159,10 @@ def test_a_sealed_loop_judge_reads_the_item_and_the_answer_and_its_verdict_route
     from refactory_dsh.model import DshModelClient
 
     _sealable()
-    out = _attempt([LOOP], mode=ifo.AgentPass())
+    seed_mode = ifo.AgentPass()
+    out = _attempt([LOOP], mode=seed_mode)
     assert isinstance(out, Candidate), out
-    mode = _code_mode(out)
+    mode = _code_mode(out, seed_mode)
     script = tmp_path / "agent-cli"
     script.write_text(f"#!{sys.executable}\n" + JUDGE_AGENT)
     script.chmod(0o755)

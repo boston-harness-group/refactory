@@ -25,10 +25,6 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.outerloop import Run
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 #: A registered mode whose graph takes every core operator (a fork, agent steps, a chain).
 MODE = "livemath/skill_graph"
 
@@ -73,8 +69,7 @@ def test_every_strategy_takes_every_core_operator_or_declares_itself_text_only(n
                                                     seed=1, runs_root=tmp_path,
                                                     edit_preset="broad"), project=Path("."))
     loop.init()
-    seed = loop.population[0]  # the mode's code: every operator is a patch of it
-    assert seed.source
+    seed = loop.population[0]
     run = Run(_loop=loop)
     rng = random.Random(f"operators:{name}")
     taken = {op for op in nn_edits.CORE_OPS

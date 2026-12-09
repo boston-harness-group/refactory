@@ -245,7 +245,7 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "7fbf9812a1e0cf31",
+        "candidate_digest": "7a1e60ab81b1408b",
         "candidate_id": "abb501b39cfd"
       },
       "parent_state_ref": "25e43119808a51b7",
@@ -292,7 +292,7 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "92397433a5098f89",
+        "candidate_digest": "59190bc61508c269",
         "candidate_id": "9e474596951d"
       },
       "parent_state_ref": "25e43119808a51b7",
@@ -374,7 +374,7 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "45c5de65988215ba",
+        "candidate_digest": "fed0d7be3251da17",
         "candidate_id": "37e3274e1484"
       },
       "parent_state_ref": "25e43119808a51b7",
@@ -558,8 +558,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "1a6f854ea7127507",
-        "candidate_id": "2768c4e44a8e"
+        "candidate_digest": "7dc02e568cbd920c",
+        "candidate_id": "eeabb8aa4c36"
       },
       "parent_state_ref": "368db4a274326cfe",
       "provenance": [

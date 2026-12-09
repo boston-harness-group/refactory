@@ -7,7 +7,7 @@ copy of that mode's source, instead of re-rendering all of ``build()`` and
 ``declare()``. The author's loops, helpers and comments stay; the change reads as a
 diff.
 
-**What is written.** The two endpoint states are diffed (`diff_states`), never the
+**What is written.** The two endpoint states are diffed (`diff_graphs`, then the knobs), never the
 edit history, so edits that cancelled out or were superseded leave no trace. Each
 change is written by the `code_edits` patch helpers, which pick the most local form
 that works:
@@ -18,8 +18,10 @@ that works:
   ``return graph`` -- a new ``graph.add(Node(...))``, ``graph.nodes[id].field = ...``,
   an ``edges`` filter for a loop- or helper-built edge.
 
-``appended`` can express any graph difference, so a winner is never refused for the
-way its mode was written.
+``appended`` can express nearly any graph difference. What it cannot reach is a part
+the mode makes after ``build()`` returns, or a knob declared outside the class's own
+``declare()`` (a shared helper's); there the writer stops at the first change that
+did not take, and adopt renders the mode whole instead.
 
 **How it is checked.** The written source is loaded and built, and its state must
 equal the winner's (`state_mismatch`, the rule adopt has always checked). If it does

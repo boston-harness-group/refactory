@@ -47,10 +47,6 @@ from refactory_dsh.optim import Candidate
 from refactory_dsh.optim import base as base_mod
 from test_livemath_blocks import needs_spine
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 # `nn` exports the function `validate`, which shadows the module's name on the package.
 validate_mod = importlib.import_module("refactory_dsh.nn.validate")
 
@@ -746,22 +742,6 @@ def test_mutation_spine_without_distinct_gate_verdicts_is_caught(monkeypatch):
 
 def test_mutation_knobs_without_own_system_prompts_is_caught(monkeypatch):
     monkeypatch.setattr(edits_mod, "_own_bindings", lambda node, graph, state, **_: (node, {}))
-    from refactory_dsh.nn.mode import Mode
-    from refactory_dsh import code_edits as ce_mod
-    import contextvars
-    _suppress = contextvars.ContextVar("_suppress_auto", default=False)
-    orig_auto = Mode._auto_system_prompt_knobs
-    orig_load = ce_mod.load_mode_from_source
-    monkeypatch.setattr(Mode, "_auto_system_prompt_knobs",
-                        lambda self: None if _suppress.get() else orig_auto(self))
-
-    def _load_no_auto(*a, **kw):
-        tok = _suppress.set(True)
-        try:
-            return orig_load(*a, **kw)
-        finally:
-            _suppress.reset(tok)
-    monkeypatch.setattr(ce_mod, "load_mode_from_source", _load_no_auto)
     _finds("knobs", seeds=("fuzz_dataflow", "livemath_skill_graph"))
 
 
@@ -869,26 +849,25 @@ def test_mutation_compound_combined_state_unvalidated_is_caught(monkeypatch):
                            parent, invariants, *args, **kwargs)
         if not isinstance(outcome, base_mod.Candidate) or len(proposal.steps) == 1:
             return outcome
-        # The sabotage: the rest of the bundle patched straight into the code, with
+        # The sabotage: the rest of the bundle applied straight to the state, with
         # none of the attempt's checks.
-        from refactory_dsh.code_edits import CodeEdit, apply_code_op
+        from refactory_dsh.nn import edits as nn_edits
+        from refactory_dsh.nn.core_ops import on_graph_data
 
-        state, source = outcome.state, outcome.source
-        for edit in proposal.steps[1:]:
-            result = apply_code_op(source, outcome.class_name, edit, package=outcome.package)
-            if not isinstance(result, CodeEdit):
-                return ["E-precondition: mutated"]
-            state, source = result.state, result.source
+        state = outcome.state
+        with on_graph_data():
+            for edit in proposal.steps[1:]:
+                try:
+                    state = nn_edits.apply(edit, state)
+                except Exception:
+                    return ["E-precondition: mutated"]
         child = base_mod.Candidate.from_state(state, parent=parent.id,
                                               edits=[*parent.edits, *proposal.steps],
                                               step_edits=len(proposal.steps))
-        child.source, child.class_name, child.package = (
-            source, outcome.class_name, outcome.package)
         return child
 
     monkeypatch.setattr(base_mod.Optimizer, "attempt", first_only)
-    # 300 edits: the sabotage shows within the first 100 (seven violations of five kinds);
-    # 800 ran past the CI budget once the code route checked every edit.
+    # 300 edits: the sabotage shows within the first 100 (seven violations of five kinds).
     stats = sf.Fuzzer(3, seed_names=("fuzz_dataflow", "livemath_skill_graph"), walker=False,
                       shrink=False, compound=COMPOUND_SHARE).run(300)
     spec = {k: v for k, v in stats.violations.items() if k != "compound"}
