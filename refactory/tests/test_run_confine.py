@@ -2485,3 +2485,23 @@ def test_malformed_credential_store_raises_loudly(tmp_path, monkeypatch):
             store.write_text(old_store)
         else:
             store.unlink(missing_ok=True)
+
+
+def test_a_folder_the_scan_may_not_search_holds_no_other_run(tmp_path):
+    """Climbing from a path under a folder the scan may not search (a 0o000 folder, as
+    `/root` is to the run's user) finds no other run instead of crashing: Python 3.12's
+    `is_file` raises PermissionError there (claim-check replays, 12-09).
+    Mutation: calling `is_file` directly in `_another_run` fails this test."""
+    import os
+
+    from refactory_dsh import reach_scan
+
+    if os.geteuid() == 0:
+        pytest.skip("root can search any folder")
+    locked = tmp_path / "locked"
+    (locked / "inner").mkdir(parents=True)
+    locked.chmod(0o000)
+    try:
+        assert reach_scan._another_run(locked / "inner" / "x.txt", tmp_path / "run") is None
+    finally:
+        locked.chmod(0o755)

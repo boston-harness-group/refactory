@@ -138,9 +138,20 @@ def _another_run(path: Path, run: Path) -> Path | None:
     for folder in (path, *path.parents):
         if _inside(folder, run) or folder == run:
             return None
-        if any((folder / ".refactory" / name).is_file() for name in RUN_MARKERS):
+        if any(_is_marker(folder / ".refactory" / name) for name in RUN_MARKERS):
             return folder
     return None
+
+
+def _is_marker(path: Path) -> bool:
+    """Whether ``path`` is a run's marker file; a folder the scan may not search (`/root`)
+    holds no run of this machine's user, so it is not one. Python 3.12 raises
+    `PermissionError` from `is_file` there, which crashed the check (claim-check replays,
+    12-09)."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _strings(value: Any) -> list[str]:
