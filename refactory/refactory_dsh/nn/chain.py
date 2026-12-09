@@ -40,11 +40,13 @@ SEP = "__"
 
 
 def _item_view_op(ctx):
-    """Overlay current_item.json with upstream fact values for a component's item view.
+    """Build a component's item view: chain item + only this component's wired fields.
 
-    The fields to overlay are the keys in ``ctx.fact_renames`` (set at compile
-    time by ``_insert_item_view_ops``; the node has ``provenance=None`` so
-    ``_add_intra_component_reads`` does not add more).
+    Reads ``current_item.json`` (the chain task's item, written by the data
+    node), overlays the wired upstream facts, and writes the result to the
+    component's own path (declared in the node's ``writes``).  The component's
+    entry reads that path through ``read_renames``, so it never sees another
+    component's overlaid fields.
     """
     import json as _json
     item = _json.loads(ctx.path("current_item.json").read_text())
@@ -52,7 +54,8 @@ def _item_view_op(ctx):
         val = ctx.facts.get(field)
         if val is not None:
             item[field] = val
-    ctx.write_text("current_item.json", _json.dumps(item))
+    out_name = ctx._declared[0]
+    ctx.write_text(out_name, _json.dumps(item))
     return "done"
 
 
@@ -778,24 +781,18 @@ def _apply_between_placements(
 
 
 def _validate_no_duplicate_writers(graph: Graph) -> None:
-    data_body_ids: set[str] = set()
-    for nid, node in graph.nodes.items():
-        if node.kind == "data":
-            data_body_ids.update(graph.data_body(nid))
     writers: dict[str, list[str]] = {}
     for node in graph.nodes.values():
         for name in node.writes:
             writers.setdefault(name, []).append(node.id)
         for name in node.produces:
             writers.setdefault(name, []).append(node.id)
-    for name, nodes in writers.items():
-        if len(nodes) <= 1:
-            continue
-        outside = [n for n in nodes if n not in data_body_ids and graph.nodes[n].kind != "data"]
-        if outside == nodes:
-            raise ChainError(
-                f"duplicate writers for {name!r}: {nodes}"
-            )
+    dupes = {name: nodes for name, nodes in writers.items() if len(nodes) > 1}
+    if dupes:
+        first = next(iter(dupes))
+        raise ChainError(
+            f"duplicate writers for {first!r}: {dupes[first]}"
+        )
 
 
 # ── data-node fusion ──────────────────────────────────────────────────────
@@ -1030,13 +1027,12 @@ def _insert_item_view_ops(
     """Insert overlay ops for item-field wires.
 
     For each component with item-field wires, an op node is added before the
-    component's subgraph entry that reads ``current_item.json``, overlays the
-    wired upstream facts as item fields, and writes it back.  The component's
-    prepare op then reads the overlaid version unchanged.
-
-    The overlay node has ``provenance=None`` so ``_add_intra_component_reads``
-    does not pollute its ``fact_renames`` — the op uses the renames to know
-    which fields to overlay.
+    component's subgraph entry.  It reads the shared ``current_item.json``
+    (written once per item by the data node), overlays the wired upstream facts,
+    and writes the result to ``<component>/current_item.json`` — the component's
+    own view.  The component's entry node is then remapped to read that path
+    through ``read_renames``, so it never sees another component's overlaid
+    fields and nothing else writes to the shared ``current_item.json``.
     """
     from .executor import CURRENT_ITEM
 
@@ -1046,6 +1042,7 @@ def _insert_item_view_ops(
 
     for comp_name, field_map in item_field_wires.items():
         overlay_id = _prefixed_id(comp_name, "_item_view")
+        comp_item = _prefix_file(comp_name, CURRENT_ITEM)
         inputs_list: list[str] = []
         fact_renames: dict[str, str] = {}
         for field, (src_comp, src_port) in field_map.items():
@@ -1065,7 +1062,7 @@ def _insert_item_view_ops(
             kind="op",
             call="refactory_dsh.nn.chain:_item_view_op",
             reads=(CURRENT_ITEM,),
-            writes=(CURRENT_ITEM,),
+            writes=(comp_item,),
             inputs=tuple(inputs_list),
             renames={"fact_reads": fact_renames},
         )
@@ -1077,6 +1074,23 @@ def _insert_item_view_ops(
             comp_entry = _prefixed_id(comp_name, cg.nodes[data_ids[0]].subgraph_entry)
         else:
             comp_entry = _prefixed_id(comp_name, cg.start)
+
+        entry_node = graph.nodes[comp_entry]
+        if CURRENT_ITEM in entry_node.reads:
+            new_reads = tuple(
+                comp_item if r == CURRENT_ITEM else r for r in entry_node.reads
+            )
+            new_rr = tuple(
+                comp_item if r == CURRENT_ITEM else r for r in entry_node.required_reads
+            )
+            renames = dict(entry_node.renames or {})
+            read_renames = dict(renames.get("reads") or {})
+            read_renames[CURRENT_ITEM] = comp_item
+            renames["reads"] = read_renames
+            graph.nodes[comp_entry] = replace(
+                entry_node, reads=new_reads, required_reads=new_rr, renames=renames,
+            )
+
         for edge in list(graph.edges):
             if edge.target == comp_entry:
                 graph.edges.remove(edge)

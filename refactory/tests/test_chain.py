@@ -2388,20 +2388,78 @@ class TestItemFieldWires:
             })
 
 
+    def test_later_component_does_not_see_earlier_overlay(self, tmp_path):
+        """Each component's view is isolated: report sees effect_json but
+        NOT clean_orders_json (which was overlaid for find_effect only)."""
+        mode = _SalesChainMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        for rec in result.item_records:
+            for step in rec["steps"]:
+                if step["node"] == "report___item_view":
+                    overlay_output = step.get("output", "")
+                    item = json.loads(overlay_output.split(": ", 1)[1])
+                    assert "effect_json" in item
+                    assert "clean_orders_json" not in item
+
+    def test_overlay_writes_component_path(self):
+        """Overlay op writes <component>/current_item.json, not the shared one."""
+        mode = _SalesChainMode()
+        graph = mode.build()
+        overlay = graph.nodes["find_effect___item_view"]
+        assert overlay.writes == ("find_effect/current_item.json",)
+        assert "current_item.json" not in overlay.writes
+
+    def test_duplicate_writer_check_still_catches_real_duplicates(self):
+        """The duplicate-writer check is not weakened: a plain mode with two
+        nodes writing the same file is still refused."""
+        chain = Chain(_owner())
+        class _DupeMode(nn.Mode):
+            name = "dupe"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("a", "op", call="json:dumps",
+                               writes=("out.json",)))
+                g.add(nn.Node("b", "op", call="json:dumps",
+                               writes=("out.json",)))
+                g.connect("a", "b")
+                g.start = "a"
+                return g
+        chain.add(Component("x", "pkg/dupe"))
+        chain.add(Component("y", "pkg/dupe"))
+        with pytest.raises(ChainError, match="duplicate writers"):
+            chain.compile(component_modes={
+                "x": _DupeMode(),
+                "y": _DupeMode(),
+            })
+
+
 class TestItemFieldWireReverts:
 
-    def test_revert_overlay_nodes(self):
-        """Without item-view overlay ops, item-field wires would not exist
-        in the graph — there would be nothing to overlay upstream facts."""
+    def test_revert_overlay_write(self, tmp_path):
+        """Without the overlay writing component-scoped current_item.json,
+        the downstream stage reads the chain item (no wired fields) and
+        produces wrong output — no nested function calls."""
         from refactory_dsh.nn.chain import FUSED_DATA_ID
         mode = _SalesChainMode()
         graph = mode.build()
-        overlay_nodes = [nid for nid in graph.nodes if "_item_view" in nid]
-        assert len(overlay_nodes) == 2
+        assert "find_effect___item_view" in graph.nodes
+        overlay = graph.nodes["find_effect___item_view"]
+        assert overlay.writes[0] == "find_effect/current_item.json"
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        for rec in result.item_records:
+            outputs = {s["node"]: s.get("output", "") for s in rec["steps"]}
+            assert "effect(clean(" in outputs.get("find_effect__prepare", ""), \
+                "without the overlay, find_effect would read the chain item " \
+                "which has no clean_orders_json"
 
-    def test_revert_wire_acceptance(self):
-        """Without item-field wire acceptance, wiring a task item field
-        would raise 'not a declared input'."""
+    def test_revert_read_remap(self):
+        """Without the entry read remap, the component's prepare op would
+        read the shared current_item.json (no overlaid fields) instead of
+        its component-scoped view."""
         mode = _SalesChainMode()
         graph = mode.build()
-        assert "find_effect___item_view" in graph.nodes
+        entry = graph.nodes["find_effect__prepare"]
+        assert "find_effect/current_item.json" in entry.reads, \
+            "without the remap, entry would still read current_item.json"
