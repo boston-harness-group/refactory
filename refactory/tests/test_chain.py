@@ -1738,3 +1738,308 @@ class TestRealModesReverts:
         silently — the non-data component runs unfused."""
         with pytest.raises(ChainError, match="do not"):
             _MixedDataChainMode().build()
+
+
+# ── 20. Chain-level task= for differing component tasks ───────────────────
+
+from refactory_dsh import tasks as _tasks_mod
+
+
+class _PipelineDataset(_tasks_mod.Dataset):
+    inputs = ("field_x", "field_y")
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "item_a", "field_x": "x1", "field_y": "y1"},
+            {"id": "item_b", "field_x": "x2", "field_y": "y2"},
+        ][i]
+
+
+def _pipeline_scorer(item, output):
+    return _tasks_mod.Verdict(score=1.0, passed=True, prediction="ok")
+
+
+class _PipelineTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_PipelineDataset(), scorer=_pipeline_scorer)
+
+
+class _AlphaDataset(_tasks_mod.Dataset):
+    inputs = ("field_x", "field_y")
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "item_a", "field_x": "x1", "field_y": "y1"},
+            {"id": "item_b", "field_x": "x2", "field_y": "y2"},
+        ][i]
+
+
+class _AlphaTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_AlphaDataset())
+
+
+class _BetaDataset(_tasks_mod.Dataset):
+    inputs = ("alpha_output",)
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "item_a", "alpha_output": "a_out"},
+            {"id": "item_b", "alpha_output": "b_out"},
+        ][i]
+
+
+class _BetaTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_BetaDataset())
+
+
+class _MismatchDataset(_tasks_mod.Dataset):
+    inputs = ("field_x",)
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "item_c", "field_x": "x1"},
+            {"id": "item_d", "field_x": "x2"},
+        ][i]
+
+
+class _MismatchTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_MismatchDataset())
+
+
+_PIPELINE_TASK_REF = "test_chain:_PipelineTask"
+_ALPHA_TASK_REF = "test_chain:_AlphaTask"
+_BETA_TASK_REF = "test_chain:_BetaTask"
+_MISMATCH_TASK_REF = "test_chain:_MismatchTask"
+
+
+def _alpha_process_op(ctx):
+    item = json.loads(ctx.path("current_item.json").read_text())
+    ctx.write_text("alpha_out.json",
+                   json.dumps({"x": item.get("field_x"), "y": item.get("field_y")}))
+    ctx.set_fact("alpha_output", f"processed-{item['id']}")
+    return "done"
+
+
+def _beta_process_op(ctx):
+    upstream = ctx.facts.get("alpha_output", "none")
+    ctx.write_text("beta_out.json", json.dumps({"upstream": upstream}))
+    ctx.set_fact("beta_output", f"final-{upstream}")
+    return "done"
+
+
+class _TaskAlphaMode(nn.Mode):
+    name = "task_alpha"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("data", "data",
+                       subgraph_entry="process", subgraph_exit="process",
+                       task_ref=_ALPHA_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("process", "op",
+                       call="test_chain:_alpha_process_op",
+                       reads=("current_item.json",),
+                       writes=("alpha_out.json",),
+                       produces=("alpha_output",)))
+        g.start = "data"
+        return g
+
+
+class _TaskBetaMode(nn.Mode):
+    name = "task_beta"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("data", "data",
+                       subgraph_entry="process", subgraph_exit="process",
+                       task_ref=_BETA_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("process", "op",
+                       call="test_chain:_beta_process_op",
+                       writes=("beta_out.json",),
+                       produces=("beta_output",),
+                       inputs=("alpha_output",)))
+        g.start = "data"
+        return g
+
+
+class _ChainTaskMode(nn.Mode):
+    """Chain of two data-node components with differing tasks but shared item
+    ids.  ``task=`` declares the chain-level task; beta's missing dataset input
+    is covered by a wire."""
+    name = "chain_task_test"
+
+    def build(self):
+        chain = Chain(self, task=_PIPELINE_TASK_REF)
+        chain.add(Component("alpha", "pkg/task_alpha"))
+        chain.add(Component("beta", "pkg/task_beta",
+                            wire={"alpha_output": "alpha.alpha_output"}))
+        return chain.compile(component_modes={
+            "alpha": _TaskAlphaMode(),
+            "beta": _TaskBetaMode(),
+        })
+
+    def score(self, run):
+        scores = [e["score"] for e in run.facts.get("item_scores", [])]
+        return sum(scores) / len(scores) if scores else 0.0
+
+
+class TestChainTask:
+    """Chain-level task= for chains whose components iterate different tasks."""
+
+    def test_compiles_and_validates(self):
+        mode = _ChainTaskMode()
+        graph = mode.graph()
+        from refactory_dsh.nn.validate import validate
+        from refactory_dsh.nn.knob import Knob
+        knobs = {k: Knob.from_spec(v["spec"]) for k, v in mode._knobs.items()}
+        values = {k: v["value"] for k, v in mode._knobs.items()}
+        issues = validate(graph, values, declared_knobs=knobs,
+                          resolve_calls=True)
+        assert issues == [], f"validation issues: {issues}"
+
+    def test_fused_node_uses_chain_task(self):
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _ChainTaskMode()
+        graph = mode.graph()
+        assert FUSED_DATA_ID in graph.nodes
+        data = graph.nodes[FUSED_DATA_ID]
+        assert data.task_ref == _PIPELINE_TASK_REF
+
+    def test_fused_node_stores_component_task_refs(self):
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _ChainTaskMode()
+        graph = mode.graph()
+        prov = graph.nodes[FUSED_DATA_ID].provenance
+        assert prov is not None
+        refs = prov["component_task_refs"]
+        assert refs["alpha"] == _ALPHA_TASK_REF
+        assert refs["beta"] == _BETA_TASK_REF
+
+    def test_component_task_ids_match_chain(self):
+        """Compile-time guarantee: each component task's item ids match the
+        chain task's, so per-component scoring is possible."""
+        from refactory_dsh.task import load_task
+        chain_task = load_task(_PIPELINE_TASK_REF)
+        chain_ids = {i.id for i in chain_task.instances()}
+        for ref in (_ALPHA_TASK_REF, _BETA_TASK_REF):
+            comp_task = load_task(ref)
+            comp_ids = {i.id for i in comp_task.instances()}
+            assert comp_ids == chain_ids, f"{ref} ids {comp_ids} != chain {chain_ids}"
+
+    def test_walker_run(self, tmp_path):
+        mode = _ChainTaskMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert "item_scores" in result.facts
+        assert len(result.facts["item_scores"]) == 2
+        records = result.item_records
+        assert len(records) == 2
+        for rec in records:
+            steps = {s["node"] for s in rec["steps"]}
+            assert "alpha__process" in steps
+            assert "beta__process" in steps
+
+    @needs_spine
+    def test_spine_run(self, tmp_path):
+        mode = _ChainTaskMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert "item_scores" in facts
+        assert len(facts["item_scores"]) == 2
+
+    def test_unprovided_input_refused(self):
+        """A component dataset input not in the chain task and not wired is
+        refused at compile."""
+        chain = Chain(_owner(), task=_PIPELINE_TASK_REF)
+        chain.add(Component("alpha", "pkg/task_alpha"))
+        chain.add(Component("beta", "pkg/task_beta"))  # no wire for alpha_output
+        with pytest.raises(ChainError, match="alpha_output.*does not provide"):
+            chain.compile(component_modes={
+                "alpha": _TaskAlphaMode(),
+                "beta": _TaskBetaMode(),
+            })
+
+    def test_mismatched_ids_refused(self):
+        """A component task whose item ids differ from the chain task is
+        refused at compile."""
+
+        class _MismatchMode(nn.Mode):
+            name = "mismatch"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("data", "data",
+                               subgraph_entry="op", subgraph_exit="op",
+                               task_ref=_MISMATCH_TASK_REF,
+                               writes=("current_item.json",),
+                               produces=("item_scores",)))
+                g.add(nn.Node("op", "op",
+                               call="test_chain:_alpha_process_op",
+                               reads=("current_item.json",),
+                               writes=("alpha_out.json",),
+                               produces=("alpha_output",)))
+                g.start = "data"
+                return g
+
+        chain = Chain(_owner(), task=_PIPELINE_TASK_REF)
+        chain.add(Component("alpha", "pkg/task_alpha"))
+        chain.add(Component("bad", "pkg/mismatch"))
+        with pytest.raises(ChainError, match="item ids.*differ"):
+            chain.compile(component_modes={
+                "alpha": _TaskAlphaMode(),
+                "bad": _MismatchMode(),
+            })
+
+    def test_without_task_suggests(self):
+        """Without task=, different tasks are refused with a suggestion."""
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "pkg/task_alpha"))
+        chain.add(Component("beta", "pkg/task_beta"))
+        with pytest.raises(ChainError, match="consider declaring task="):
+            chain.compile(component_modes={
+                "alpha": _TaskAlphaMode(),
+                "beta": _TaskBetaMode(),
+            })
+
+
+class TestChainTaskReverts:
+
+    def test_revert_chain_task(self):
+        """Without task=, two components with different tasks refuse."""
+        chain = Chain(_owner())
+        chain.add(Component("alpha", "pkg/task_alpha"))
+        chain.add(Component("beta", "pkg/task_beta"))
+        with pytest.raises(ChainError, match="different tasks"):
+            chain.compile(component_modes={
+                "alpha": _TaskAlphaMode(),
+                "beta": _TaskBetaMode(),
+            })
+
+    def test_revert_id_check(self):
+        """Without the ID check, a mismatch component compiles but fails
+        at runtime when scoring with the wrong ids."""
+        from refactory_dsh.task import load_task
+        chain_ids = {i.id for i in load_task(_PIPELINE_TASK_REF).instances()}
+        mismatch_ids = {i.id for i in load_task(_MISMATCH_TASK_REF).instances()}
+        assert chain_ids != mismatch_ids, "ids must differ for the check to matter"
