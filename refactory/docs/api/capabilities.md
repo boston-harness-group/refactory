@@ -17473,7 +17473,7 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
     {
       "condition": "proceed",
       "source": "check_summary",
-      "target": "find_effect___item_view"
+      "target": "find_effect__prepare"
     },
     {
       "condition": "reloop",
@@ -17483,7 +17483,7 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
     {
       "condition": null,
       "source": "clean__apply",
-      "target": "summarize___item_view"
+      "target": "summarize__prepare"
     },
     {
       "condition": null,
@@ -17504,11 +17504,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       "condition": null,
       "source": "clean__prepare",
       "target": "clean__detect"
-    },
-    {
-      "condition": null,
-      "source": "find_effect___item_view",
-      "target": "find_effect__prepare"
     },
     {
       "condition": null,
@@ -17538,11 +17533,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
     {
       "condition": null,
       "source": "find_effect__write",
-      "target": "report___item_view"
-    },
-    {
-      "condition": null,
-      "source": "report___item_view",
       "target": "report__prepare"
     },
     {
@@ -17554,11 +17544,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       "condition": null,
       "source": "report__write_report",
       "target": "report__write"
-    },
-    {
-      "condition": null,
-      "source": "summarize___item_view",
-      "target": "summarize__prepare"
     },
     {
       "condition": null,
@@ -17658,14 +17643,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.nn.chain:_item_view_op",
-      "id": "find_effect___item_view",
-      "kind": "op",
-      "knobs": [],
-      "notes": "",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_packages.sales_v1.ops:done",
       "id": "find_effect__finish",
       "kind": "op",
@@ -17720,14 +17697,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       "role": "ceo"
     },
     {
-      "call": "refactory_dsh.nn.chain:_item_view_op",
-      "id": "report___item_view",
-      "kind": "op",
-      "knobs": [],
-      "notes": "",
-      "role": "ceo"
-    },
-    {
       "call": "refactory_packages.sales_v1.ops:done",
       "id": "report__finish",
       "kind": "op",
@@ -17761,14 +17730,6 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       ],
       "notes": "",
       "role": "solver"
-    },
-    {
-      "call": "refactory_dsh.nn.chain:_item_view_op",
-      "id": "summarize___item_view",
-      "kind": "op",
-      "knobs": [],
-      "notes": "",
-      "role": "ceo"
     },
     {
       "call": "refactory_packages.sales_v1.ops:summarize_aggregate",
@@ -17989,7 +17950,7 @@ four-step chained sales pipeline (clean, summarize, find_effect, report) with a 
       "panel": "benchmark-only mode; not user-facing"
     },
     "purpose": "four-step chained sales pipeline (clean, summarize, find_effect, report) with a user gate between summarize and find_effect. Bar V2 for cross-runtime chain validation.",
-    "reviewed_schema": "3c61d7e25b0235f35618774359e6ca9ce6c826265f1fa4e3fb56e54ab891a86b"
+    "reviewed_schema": "5274e0c0be637c76fd533525b7393507e4de7d2f158a7353b9505306a01ee614"
   }
 }
 ```
