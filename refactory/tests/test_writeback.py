@@ -12,12 +12,7 @@ from __future__ import annotations
 
 import textwrap
 
-import pytest
-
-from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.writeback import (
-    StateDiff,
-    WritebackResult,
     diff_states,
     verify_round_trip,
     write_back,
@@ -240,6 +235,39 @@ class TestWriteBack:
         added = result_lines - original_lines
         removed = original_lines - result_lines
         assert len(added) + len(removed) < len(original_lines)
+
+    def test_auto_knobs_not_written_for_added_node(self):
+        """Auto-generated knobs (Mode._auto_system_prompt_knobs) are not
+        written — Mode creates them automatically when loading."""
+        seed = _load_state(HELPER_MODE_SOURCE, HELPER_MODE_CLASS)
+        winner = _winner_add_node(seed)
+
+        result = write_back(
+            HELPER_MODE_SOURCE, HELPER_MODE_CLASS,
+            seed, winner,
+        )
+
+        assert "verify__system_prompt" not in result.source
+        assert not any("verify__system_prompt" in c.description
+                       for c in result.changes)
+        err = verify_round_trip(result.source, HELPER_MODE_CLASS, winner)
+        assert err is None, f"round-trip failed: {err}"
+
+    def test_existing_auto_knob_value_change_not_written(self):
+        """When a node's prompt changes, the auto-knob's default tracks it
+        (Mode recomputes it), so the knob change is redundant and not written."""
+        seed = _load_state(HELPER_MODE_SOURCE, HELPER_MODE_CLASS)
+        winner = _winner_change_field(seed)
+
+        result = write_back(
+            HELPER_MODE_SOURCE, HELPER_MODE_CLASS,
+            seed, winner,
+        )
+
+        assert not any("solve__system_prompt" in c.description
+                        for c in result.changes)
+        err = verify_round_trip(result.source, HELPER_MODE_CLASS, winner)
+        assert err is None, f"round-trip failed: {err}"
 
 
 # ── winner factories ─────────────────────────────────────────────────────

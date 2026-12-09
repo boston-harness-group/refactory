@@ -19,7 +19,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from refactory_dsh.nn.graph import Edge, Graph, Node
 
 
 # ── state differ ─────────────────────────────────────────────────────────
@@ -93,6 +92,48 @@ def diff_states(seed_state: dict[str, Any], winner_state: dict[str, Any]) -> Sta
     return result
 
 
+def _auto_generated_knobs(
+    graph_state: dict[str, Any],
+    user_declared_knobs: set[str],
+) -> dict[str, str]:
+    """Knobs that ``Mode._auto_system_prompt_knobs`` would create.
+
+    Replicates the rule in ``nn/mode.py``: for each agent node whose
+    ``system_prompt_template`` is not already bound by a user knob,
+    ``"{node_id}__system_prompt"`` is auto-generated with default =
+    ``system_prompt_template or ""``.  Skipped when the name collides with
+    a user-declared knob.
+    """
+    nodes = graph_state.get("nodes") or {}
+    auto: dict[str, str] = {}
+    for node_id in sorted(nodes):
+        node = nodes[node_id]
+        if node.get("kind") != "agent":
+            continue
+        auto_name = f"{node_id}__system_prompt"
+        if auto_name in user_declared_knobs:
+            continue
+        field_bindings = node.get("field_bindings") or ()
+        if any(f == "system_prompt_template" and k != auto_name
+               for f, k in field_bindings):
+            continue
+        auto[auto_name] = node.get("system_prompt_template") or ""
+    return auto
+
+
+def _strip_auto_fields(node_state: dict[str, Any], auto_name: str) -> dict[str, Any]:
+    """Remove auto-generated knob/binding entries from a node state dict."""
+    result = dict(node_state)
+    if "knobs" in result:
+        result["knobs"] = tuple(k for k in result["knobs"] if k != auto_name)
+    if "field_bindings" in result:
+        result["field_bindings"] = tuple(
+            (f, k) for f, k in result["field_bindings"]
+            if not (f == "system_prompt_template" and k == auto_name)
+        )
+    return result
+
+
 def _edge_key(e: dict[str, Any]) -> tuple[str, str, str | None]:
     return (e.get("source", ""), e.get("target", ""), e.get("condition"))
 
@@ -156,7 +197,6 @@ def write_back(
         add_node,
         connect,
         disconnect,
-        load_mode_from_source,
         remove_knob,
         remove_node,
         set_knob_default,
@@ -167,8 +207,6 @@ def write_back(
         _GRAPH_IMPORT,
         _KNOB_IMPORT,
         _ensure_imports,
-        _render_connect,
-        _render_node_add,
         _render_value,
         add_knob_to_declare,
     )
@@ -176,6 +214,17 @@ def write_back(
     diff = diff_states(seed_state, winner_state)
     if diff.empty:
         return WritebackResult(source=original_source, changes=[])
+
+    # Identify auto-generated knobs so we don't write them (Mode creates them).
+    seed_graph = seed_state.get("graph") or {}
+    seed_agents = {
+        nid for nid, n in (seed_graph.get("nodes") or {}).items()
+        if n.get("kind") == "agent"
+    }
+    seed_auto_names = {f"{nid}__system_prompt" for nid in seed_agents}
+    user_declared = set(seed_state.get("knobs") or {}) - seed_auto_names
+    winner_graph = winner_state.get("graph") or {}
+    auto_knobs = _auto_generated_knobs(winner_graph, user_declared)
 
     source = original_source
     changes: list[WritebackChange] = []
@@ -185,21 +234,20 @@ def write_back(
     source = _ensure_graph_var(source, class_name)
 
     for nid in diff.nodes_removed:
-        tier = _try_anchored(
-            lambda s: remove_node(s, class_name, nid, package=package),
-            source,
-        )
-        if tier is not None:
-            source = tier
-            changes.append(WritebackChange(f"remove node {nid!r}", 1))
-        else:
-            source = _imperative_remove(source, class_name, nid)
-            changes.append(WritebackChange(f"remove node {nid!r}", 2))
+        before = source
+        source = remove_node(source, class_name, nid, package=package)
+        tier = 1 if len(source.splitlines()) <= len(before.splitlines()) else 2
+        changes.append(WritebackChange(f"remove node {nid!r}", tier))
 
     for node_state in diff.nodes_added:
+        nid = node_state["id"]
+        auto_name = auto_knobs.get(f"{nid}__system_prompt")
+        clean_state = node_state
+        if auto_name is not None:
+            clean_state = _strip_auto_fields(node_state, f"{nid}__system_prompt")
         source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
-        source = add_node(source, class_name, node_state)
-        changes.append(WritebackChange(f"add node {node_state['id']!r}", 2))
+        source = add_node(source, class_name, clean_state)
+        changes.append(WritebackChange(f"add node {nid!r}", 2))
 
     for nid, changed_fields in diff.nodes_changed:
         for fname, fval in changed_fields.items():
@@ -220,17 +268,10 @@ def write_back(
 
     for e in diff.edges_removed:
         src, dst, cond = e.get("source", ""), e.get("target", ""), e.get("condition")
-        tier = _try_anchored(
-            lambda s, _src=src, _dst=dst, _cond=cond: disconnect(
-                s, class_name, _src, _dst, _cond, package=package),
-            source,
-        )
-        if tier is not None:
-            source = tier
-            changes.append(WritebackChange(f"disconnect {src!r} -> {dst!r}", 1))
-        else:
-            source = _imperative_disconnect(source, class_name, src, dst, cond)
-            changes.append(WritebackChange(f"disconnect {src!r} -> {dst!r}", 2))
+        before = source
+        source = disconnect(source, class_name, src, dst, cond, package=package)
+        tier = 1 if len(source.splitlines()) <= len(before.splitlines()) else 2
+        changes.append(WritebackChange(f"disconnect {src!r} -> {dst!r}", tier))
 
     for e in diff.edges_added:
         src, dst, cond = e.get("source", ""), e.get("target", ""), e.get("condition")
@@ -254,6 +295,11 @@ def write_back(
             changes.append(WritebackChange(f"remove knob {name!r}", 2))
 
     for name, entry in diff.knobs_added.items():
+        if name in auto_knobs:
+            auto_default = auto_knobs[name]
+            value = entry.get("value")
+            if value == auto_default:
+                continue
         source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
         spec = entry.get("spec") or {}
         value = entry.get("value", spec.get("default"))
@@ -265,6 +311,10 @@ def write_back(
     for name, entry in diff.knobs_changed.items():
         if name in _excluded:
             continue
+        if name in auto_knobs:
+            value = entry.get("value")
+            if value == auto_knobs[name]:
+                continue
         value = entry.get("value")
         if value is not None:
             tier = _try_anchored(
@@ -292,48 +342,6 @@ def _try_anchored(fn, source: str) -> str | None:
         return fn(source)
     except (AnchorError, ValueError):
         return None
-
-
-def _imperative_remove(source: str, class_name: str, node_id: str) -> str:
-    """Insert imperative node-removal statements before ``return graph``."""
-    from refactory_dsh.code_edits import (
-        _find_return_graph,
-        _graph_var_name,
-        _indent_at,
-        _insert_line,
-    )
-    gv = _graph_var_name(source, class_name)
-    insert_pos = _find_return_graph(source, class_name)
-    indent = _indent_at(source, insert_pos)
-    lines = (
-        f"{indent}del {gv}.nodes[{node_id!r}]\n"
-        f"{indent}{gv}.edges = [e for e in {gv}.edges "
-        f"if e.source != {node_id!r} and e.target != {node_id!r}]\n"
-    )
-    return _insert_line(source, insert_pos, lines)
-
-
-def _imperative_disconnect(
-    source: str, class_name: str, src: str, dst: str, condition: str | None,
-) -> str:
-    """Insert an imperative edge-removal statement before ``return graph``."""
-    from refactory_dsh.code_edits import (
-        _find_return_graph,
-        _graph_var_name,
-        _indent_at,
-        _insert_line,
-    )
-    gv = _graph_var_name(source, class_name)
-    insert_pos = _find_return_graph(source, class_name)
-    indent = _indent_at(source, insert_pos)
-    if condition:
-        pred = (f"e.source == {src!r} and e.target == {dst!r} "
-                f"and e.condition == {condition!r}")
-    else:
-        pred = (f"e.source == {src!r} and e.target == {dst!r} "
-                f"and not e.condition")
-    line = f"{indent}{gv}.edges = [e for e in {gv}.edges if not ({pred})]\n"
-    return _insert_line(source, insert_pos, line)
 
 
 def verify_round_trip(

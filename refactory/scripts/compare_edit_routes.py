@@ -20,32 +20,9 @@ reports what real run directories it would need.
 from __future__ import annotations
 
 import difflib
-import json
 import sys
 from pathlib import Path
 from typing import Any
-
-
-def _journal_entries(run_root: Path) -> list[dict[str, Any]]:
-    path = run_root / "journal.jsonl"
-    if not path.exists():
-        return []
-    entries: list[dict[str, Any]] = []
-    for line in path.read_text().splitlines():
-        try:
-            loaded = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(loaded, dict):
-            entries.append(loaded)
-    return entries
-
-
-def _seed_candidate(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for entry in entries:
-        if entry.get("event") == "candidate" and isinstance(entry.get("state"), dict):
-            return entry
-    return None
 
 
 def _diff_line_count(original: str, modified: str) -> int:
@@ -68,7 +45,7 @@ def _count_refusals(entries: list[dict[str, Any]]) -> int:
 def analyze_run(run_root: Path) -> dict[str, Any]:
     """Analyze a single run directory."""
     from refactory_dsh.adopt import _seed_candidate as adopt_seed, best, _journal_entries as adopt_entries
-    from refactory_dsh.writeback import diff_states, verify_round_trip, write_back
+    from refactory_dsh.writeback import verify_round_trip, write_back
 
     entries = adopt_entries(run_root)
     seed = adopt_seed(entries)
@@ -135,10 +112,8 @@ def analyze_fixture():
     import textwrap
 
     from refactory_dsh.code_edits import load_mode_from_source
-    from refactory_dsh.nn.graph import Graph, Node
-    from refactory_dsh.nn.knob import Knob
     from refactory_dsh.render_mode import render_build, render_declare
-    from refactory_dsh.writeback import diff_states, verify_round_trip, write_back
+    from refactory_dsh.writeback import verify_round_trip, write_back
 
     source = textwrap.dedent('''\
         from refactory_dsh.nn.mode import Mode
@@ -216,7 +191,7 @@ def analyze_fixture():
     print("=" * 72)
     print()
     print(f"Seed: HelperMode with {len(seed_state['graph']['nodes'])} nodes")
-    print(f"Winner: +1 node (verify), 1 changed prompt, 2 edge changes")
+    print("Winner: +1 node (verify), 1 changed prompt, 2 edge changes")
     print()
     print("--- Minimal write-back ---")
     print(f"  Round-trip:    {'PASS' if rt_err is None else f'FAIL: {rt_err}'}")
@@ -228,7 +203,7 @@ def analyze_fixture():
     print()
     print("--- Full re-render (today's graph-route adopt) ---")
     print(f"  Lines changed: {full_diff_lines}")
-    print(f"  Preserves loop/helper/comments: no")
+    print("  Preserves loop/helper/comments: no")
     print()
     print("--- Changes applied ---")
     for c in wb.changes:

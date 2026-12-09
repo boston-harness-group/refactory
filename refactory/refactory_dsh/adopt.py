@@ -740,6 +740,7 @@ def adopt(
             else:
                 (destination / MODE_FILE).write_text(
                     _winner_mode_source(winner, package, mode_name, run_root))
+                writeback_report = {"minimal": False, "reason": "write-back unavailable or failed round-trip"}
         else:
             (destination / MODE_FILE).write_text(
                 _mode_source(package, mode_name, winner["state"], project))
@@ -754,6 +755,8 @@ def adopt(
         }
         if writeback_report is not None:
             adopted_data["writeback"] = writeback_report
+        elif winner.get("source"):
+            adopted_data["writeback"] = {"minimal": False, "reason": "no seed source in journal"}
         (destination / ADOPTED).write_text(json.dumps(adopted_data, indent=2))
     except Exception:
         import shutil
@@ -797,7 +800,7 @@ def _try_writeback(
     write-back cannot produce a round-tripping result (the caller falls back to
     ``_winner_mode_source``).
     """
-    from refactory_dsh.writeback import WritebackResult, diff_states, verify_round_trip, write_back
+    from refactory_dsh.writeback import diff_states, verify_round_trip, write_back
 
     entries = _journal_entries(run_root)
     seed = _seed_candidate(entries)
@@ -893,7 +896,7 @@ def _append_adopted_class(
         f'    """The winner of a run of `{package}/{mode_name}`, as a mode of its own.',
         "",
         f"    Candidate {winner['candidate']} of the run at {run_root}. Adopted by",
-        f"    minimal write-back: the author's code with the winner's changes patched",
+        "    minimal write-back: the author's code with the winner's changes patched",
         "    in. Written by `refactory_dsh.adopt`; edit it like any other mode.",
         '    """',
         "",
