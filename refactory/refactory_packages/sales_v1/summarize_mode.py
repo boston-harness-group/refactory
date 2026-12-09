@@ -17,10 +17,9 @@ class Summarize(nn.Mode):
         return {
             "breakdown_instruction": nn.Knob(
                 "You are given clean sales data with orders, stores, and promotions. "
-                "Choose which breakdowns best answer the analysis question. "
-                "Reply with a JSON object: {\"breakdowns\": [...]}. "
-                "Available dimensions: region, month, promo. "
-                "The code will aggregate by your chosen dimensions.",
+                "Choose which breakdowns best answer the analysis question.\n\n"
+                'Reply with ONLY a JSON object: {"breakdowns": [...]}.\n'
+                "Available dimensions: region, month, promo.",
                 "str",
                 description="instruction for the model to choose breakdowns",
             ),
@@ -45,7 +44,8 @@ class Summarize(nn.Mode):
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:summarize_prepare",
             reads=("current_item.json",),
-            produces=("clean_orders_json", "clean_stores_json", "promotions_json", "question"),
+            writes=("clean_orders.json", "clean_stores.json", "promotions.json"),
+            produces=("clean_orders_file", "clean_stores_file", "promotions_file", "question"),
         ))
         graph.add(nn.Node(
             "choose", "agent",

@@ -20,40 +20,49 @@ class PipelineFlat(nn.Mode):
     def declare(cls) -> dict[str, nn.Knob]:
         return {
             "fix_instruction": nn.Knob(
-                "You are given a list of data issues found in a sales dataset. "
-                "For each ambiguous issue, decide whether to fix it and how. "
-                "Reply with a JSON array of fix decisions. For typos, map to the "
-                "closest standard region name. For duplicates, keep the first. "
-                "For price outliers (cents), divide by 100. For missing values, "
-                "use the column median or 'Unknown'.",
+                "You are given detected data-quality issues in a sales dataset.\n\n"
+                "Reply with ONLY a JSON array. Each element must be one of:\n"
+                '- {"order_id": <int>, "action": "remove"}  to remove a duplicate\n'
+                '- {"order_id": <int>, "action": "divide_by_100"}  to fix a cents-for-dollars price\n'
+                '- {"order_id": <int>, "action": "keep"}  to keep an order unchanged\n'
+                '- {"store_row": <int>, "correct_region": "<name>"}  to fix a store region\n\n'
+                "Standard regions: North East, South East, Mid West, West, South.\n"
+                "Include every exact-duplicate order_id with action \"remove\".\n"
+                "For high prices, decide if the price is a cents-for-dollars error "
+                "(e.g. $5790 for Home goods → $57.90) or legitimate.\n"
+                "For region issues, pick the standard region matching the city.",
                 "str",
                 description="instruction for the model to decide ambiguous fixes",
             ),
             "breakdown_instruction": nn.Knob(
                 "You are given clean sales data with orders, stores, and promotions. "
-                "Choose which breakdowns best answer the analysis question. "
-                "Reply with a JSON object: {\"breakdowns\": [...]}. "
-                "Available dimensions: region, month, promo. "
-                "The code will aggregate by your chosen dimensions.",
+                "Choose which breakdowns best answer the analysis question.\n\n"
+                'Reply with ONLY a JSON object: {"breakdowns": [...]}.\n'
+                "Available dimensions: region, month, promo.",
                 "str",
                 description="instruction for the model to choose breakdowns",
             ),
             "propose_instruction": nn.Knob(
                 "You are given a summary of sales by region, month, and promotion. "
                 "Propose which region/month combinations might have a genuine "
-                "promotional effect on revenue. Reply with a JSON array of objects, "
-                "each with 'region' and 'month' keys. Focus on combinations where "
-                "revenue deviates notably from that region's baseline.",
+                "promotional effect on revenue.\n\n"
+                "Reply with ONLY a JSON array of objects, each with "
+                '"region" (string) and "month" (integer) keys. '
+                "Focus on combinations where revenue deviates notably from "
+                "that region's baseline.\n\n"
+                'Example: [{"region": "Mid West", "month": 3}]',
                 "str",
                 description="instruction for the model to propose candidate effects",
             ),
             "select_instruction": nn.Knob(
                 "You are given statistical test results for candidate effects. "
-                "Select the one that is a genuine effect (significant positive CI "
-                "that is not caused by a data error). Reply with a JSON object: "
-                "{\"region\": ..., \"month\": ..., \"effect_pct\": ..., "
-                "\"decoy_reported\": true/false}. Set decoy_reported to whether "
-                "you believe any candidate is a data-error artefact rather than real.",
+                "Select the one genuine effect (significant positive CI, "
+                "not caused by a data error).\n\n"
+                "Reply with ONLY a JSON object:\n"
+                '{"region": "...", "month": N, "effect_pct": 0.XX, '
+                '"decoy_reported": true/false}\n\n'
+                "Set decoy_reported to whether any candidate is a "
+                "data-error artefact rather than a real effect.",
                 "str",
                 description="instruction for the model to select the true effect",
             ),
@@ -95,10 +104,12 @@ class PipelineFlat(nn.Mode):
         graph.add(nn.Node(
             "prepare", "op", call=f"{OPS}:pipeline_prepare",
             reads=("current_item.json",),
-            produces=("dirty_orders_json", "dirty_stores_json", "promotions_json", "question"),
+            writes=("dirty_orders.json", "dirty_stores.json", "promotions.json"),
+            produces=("dirty_orders_file", "dirty_stores_file", "promotions_file", "n_orders", "n_stores", "question"),
         ))
         graph.add(nn.Node(
             "clean_detect", "op", call=f"{OPS}:clean_detect",
+            reads=("dirty_orders.json", "dirty_stores.json"),
             writes=("issues.json",),
             produces=("issues_json", "n_issues"),
         ))
@@ -113,8 +124,9 @@ class PipelineFlat(nn.Mode):
         ))
         graph.add(nn.Node(
             "clean_apply", "op", call=f"{OPS}:clean_apply",
-            writes=("clean.csv",),
-            produces=("clean_rows", "clean_orders_json", "clean_stores_json"),
+            reads=("dirty_orders.json", "dirty_stores.json"),
+            writes=("clean.csv", "clean_orders.json", "clean_stores.json"),
+            produces=("clean_rows", "clean_orders_file", "clean_stores_file"),
         ))
 
         # Stage 2: Summarize
@@ -132,6 +144,7 @@ class PipelineFlat(nn.Mode):
         ))
         graph.add(nn.Node(
             "summarize_aggregate", "op", call=f"{OPS}:summarize_aggregate",
+            reads=("clean_orders.json", "clean_stores.json", "promotions.json"),
             produces=("summary_json", "n_groups"),
         ))
         graph.add(nn.Node(

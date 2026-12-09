@@ -155,15 +155,15 @@
   "start_node": "data",
   "terminal": true,
   "knob_values": {
-    "propose_instruction": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
-    "select_instruction": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+    "propose_instruction": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue.\n\nReply with ONLY a JSON array of objects, each with \"region\" (string) and \"month\" (integer) keys. Focus on combinations where revenue deviates notably from that region's baseline.\n\nExample: [{\"region\": \"Mid West\", \"month\": 3}]",
+    "select_instruction": "You are given statistical test results for candidate effects. Select the one genuine effect (significant positive CI, not caused by a data error).\n\nReply with ONLY a JSON object:\n{\"region\": \"...\", \"month\": N, \"effect_pct\": 0.XX, \"decoy_reported\": true/false}\n\nSet decoy_reported to whether any candidate is a data-error artefact rather than a real effect.",
     "data_parallelism": 4.0,
     "propose__system_prompt": "",
     "select__system_prompt": ""
   },
   "knob_specs": {
     "propose_instruction": {
-      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue.\n\nReply with ONLY a JSON array of objects, each with \"region\" (string) and \"month\" (integer) keys. Focus on combinations where revenue deviates notably from that region's baseline.\n\nExample: [{\"region\": \"Mid West\", \"month\": 3}]",
       "kind": "str",
       "lo": null,
       "hi": null,
@@ -174,7 +174,7 @@
       "required": false
     },
     "select_instruction": {
-      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "default": "You are given statistical test results for candidate effects. Select the one genuine effect (significant positive CI, not caused by a data error).\n\nReply with ONLY a JSON object:\n{\"region\": \"...\", \"month\": N, \"effect_pct\": 0.XX, \"decoy_reported\": true/false}\n\nSet decoy_reported to whether any candidate is a data-error artefact rather than a real effect.",
       "kind": "str",
       "lo": null,
       "hi": null,

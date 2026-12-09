@@ -3,9 +3,14 @@
   "nodes": {
     "apply": {
       "id": "apply",
-      "reads": [],
+      "reads": [
+        "dirty_orders.json",
+        "dirty_stores.json"
+      ],
       "writes": [
-        "clean.csv"
+        "clean.csv",
+        "clean_orders.json",
+        "clean_stores.json"
       ],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:clean_apply",
@@ -62,7 +67,10 @@
     },
     "detect": {
       "id": "detect",
-      "reads": [],
+      "reads": [
+        "dirty_orders.json",
+        "dirty_stores.json"
+      ],
       "writes": [
         "issues.json"
       ],
@@ -91,7 +99,10 @@
       "reads": [
         "current_item.json"
       ],
-      "writes": [],
+      "writes": [
+        "dirty_orders.json",
+        "dirty_stores.json"
+      ],
       "blocking": true,
       "command": "python -m refactory_dsh.run refactory_packages.sales_v1.ops:clean_prepare",
       "callable_name": "refactory_packages.sales_v1.ops:clean_prepare",
@@ -125,13 +136,13 @@
   "start_node": "data",
   "terminal": true,
   "knob_values": {
-    "fix_instruction": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+    "fix_instruction": "You are given detected data-quality issues in a sales dataset.\n\nReply with ONLY a JSON array. Each element must be one of:\n- {\"order_id\": <int>, \"action\": \"remove\"}  to remove a duplicate\n- {\"order_id\": <int>, \"action\": \"divide_by_100\"}  to fix a cents-for-dollars price\n- {\"order_id\": <int>, \"action\": \"keep\"}  to keep an order unchanged\n- {\"store_row\": <int>, \"correct_region\": \"<name>\"}  to fix a store region\n\nStandard regions: North East, South East, Mid West, West, South.\nInclude every exact-duplicate order_id with action \"remove\".\nFor high prices, decide if the price is a cents-for-dollars error (e.g. $5790 for Home goods \u2192 $57.90) or legitimate.\nFor region issues, pick the standard region matching the city.",
     "data_parallelism": 4.0,
     "decide__system_prompt": ""
   },
   "knob_specs": {
     "fix_instruction": {
-      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "default": "You are given detected data-quality issues in a sales dataset.\n\nReply with ONLY a JSON array. Each element must be one of:\n- {\"order_id\": <int>, \"action\": \"remove\"}  to remove a duplicate\n- {\"order_id\": <int>, \"action\": \"divide_by_100\"}  to fix a cents-for-dollars price\n- {\"order_id\": <int>, \"action\": \"keep\"}  to keep an order unchanged\n- {\"store_row\": <int>, \"correct_region\": \"<name>\"}  to fix a store region\n\nStandard regions: North East, South East, Mid West, West, South.\nInclude every exact-duplicate order_id with action \"remove\".\nFor high prices, decide if the price is a cents-for-dollars error (e.g. $5790 for Home goods \u2192 $57.90) or legitimate.\nFor region issues, pick the standard region matching the city.",
       "kind": "str",
       "lo": null,
       "hi": null,
