@@ -121,7 +121,7 @@ HEALTH_DUTIES = (
 PACKAGE_HEALTH_DUTIES = HEALTH_DUTIES.replace(
     "2. The README's run command works as written: run it exactly as the README gives it.\n",
     "2. The README's run command names what the run's own smoke ran: compare its mode and "
-    "each `--knob` name with `mode` and `knobs` in `smoke.json` in the run directory. A "
+    "each `--knob` name with `mode` and `sample_knobs` in `smoke.json` in the run directory. A "
     "mode the smoke did not run, or a knob the mode does not declare, is BLOCKING, with "
     "the command and the smoke's values side by side. Do not run the command: your shell "
     "has no model, and the command is QA's first live run.\n")
