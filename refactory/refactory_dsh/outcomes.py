@@ -328,12 +328,59 @@ def run_script(cmd: str | Sequence[str], cwd: str | os.PathLike[str],
     Never raises on what it does."""
     ran = _run(cmd, cwd, env, inactivity_s)
     error_type, message = _crash_of(ran)
+    invocation: dict[str, Any] = {
+        "kind": "script", "cmd": cmd if isinstance(cmd, str) else [str(c) for c in cmd],
+        "cwd": str(Path(cwd).resolve())}
+    files = _script_files(cmd, cwd)
+    if files:
+        invocation["files"] = files
+    # Which input the folder was copied from, for a re-run once it is gone (`claim_check`).
+    try:
+        invocation["listing"] = sorted(entry.name for entry in Path(cwd).iterdir())[:200]
+    except OSError:
+        pass
     return ScriptOutcome(returncode=ran.returncode, stdout=ran.stdout, stderr=ran.stderr,
                          crashed=bool(error_type), error_type=error_type, message=message,
-                         stopped=ran.stopped, invocation={
-                             "kind": "script",
-                             "cmd": cmd if isinstance(cmd, str) else [str(c) for c in cmd],
-                             "cwd": str(Path(cwd).resolve())})
+                         stopped=ran.stopped, invocation=invocation)
+
+
+#: A script file `run_script` keeps with its invocation, and all of them together.
+_SCRIPT_FILE_MAX = 256 * 1024
+_SCRIPT_FILES_MAX = 512 * 1024
+
+
+def _script_files(cmd: str | Sequence[str], cwd: str | os.PathLike[str]) -> dict[str, str]:
+    """The files a command names by a path relative to ``cwd`` (its script), as text.
+
+    A claim's check is re-run on the person's original input (`claim_check`), where a
+    script the mode wrote in its own folder does not exist; and a mode that works on a
+    throwaway copy, as a brief can ask, removes that copy once done. Kept here, while the
+    script is still there, the re-run can put it beside the original files. Only
+    relative paths inside ``cwd``, only text, within `_SCRIPT_FILES_MAX`."""
+    import shlex
+
+    try:
+        parts = shlex.split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
+    except ValueError:
+        return {}
+    root = Path(cwd).resolve()
+    files: dict[str, str] = {}
+    total = 0
+    for part in parts[1:]:
+        if not part or part.startswith("-") or os.path.isabs(part) or ".." in Path(part).parts:
+            continue
+        path = root / part
+        try:
+            if not path.is_file() or root not in path.resolve().parents:
+                continue
+            size = path.stat().st_size
+            if size > _SCRIPT_FILE_MAX or total + size > _SCRIPT_FILES_MAX:
+                continue
+            files[Path(part).as_posix()] = path.read_text(encoding="utf-8")
+            total += size
+        except (OSError, UnicodeDecodeError):
+            continue
+    return files
 
 
 def script_crash(returncode: int | None, output: str) -> tuple[str, str]:

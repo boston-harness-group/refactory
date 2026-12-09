@@ -8,8 +8,8 @@ acceptance check (`acceptance` `package`, `package_check`) in place of design's 
 command. The builder writes the package in a clone of the run's own scratch
 repository (`package_delivery`: its base commit is the package an edit revises, or
 nothing), so every attempt is a commit. The builder runs `refactory-self-check` before
-it stops (the full package check on one sample: structure, smoke, empty input and
-adversarial cases); the run's self-check is then the whole
+it stops (the import probe and the structural check; it never runs the mode or calls a
+model); the run's self-check is then the whole
 package check on a view of the attempt's commit, before any review: the structure, then
 the smoke on the brief's samples, the empty-input run and the package's adversarial cases
 at once, waiting for the slowest. Nothing is registered while the run works, and a mode
