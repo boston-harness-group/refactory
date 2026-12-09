@@ -1749,13 +1749,14 @@ class DshModelClient:
                         quiet_command_s=int(self._inactivity_limit()),
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None),
-                        tools_cover=getattr(self, "_tools_cover", None))
+                        tools_cover=getattr(self, "_tools_cover", None),
+                        dsh_home=self._dsh_home)
             cmd += ["--patch", str(patch)]
         else:
             from refactory_dsh.workers import write_model_patch
             model_patch = write_model_patch(
                 Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
-                self.route(), getattr(self, "_tools_cover", None))
+                self.route(), getattr(self, "_tools_cover", None), dsh_home=self._dsh_home)
             if model_patch is not None:
                 cmd += ["--patch", str(model_patch)]
         if self._worker_backend == "dsh":

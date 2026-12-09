@@ -138,15 +138,38 @@ try {
       })
       const effortRequest = effortEvents.get('agent/request')
 
-      // Root session gets the requested effort.
+      // DSH 0.2.2 fixes each step's effort before `agent/request` and refuses a request
+      // that changes it, so the hook passes the selected route through unchanged --
+      // the root's included, whatever effort the receipt requested -- and records it.
       const rootAgent = { session: { id: 'root-session' } }
-      const rootRoute = await effortRequest({ agent: rootAgent }, async () => ({ provider: 'p', model: 'm' }))
-      assert.equal(rootRoute.reasoningEffort, 'high', 'root session should get the requested effort')
+      const rootRoute = await effortRequest({ agent: rootAgent }, async () => ({ provider: 'p', model: 'm', reasoningEffort: 'high' }))
+      assert.equal(rootRoute.reasoningEffort, 'high', 'the root keeps its selected effort')
+      let recorded = JSON.parse(readFileSync(effortPath, 'utf8'))
+      assert.equal(recorded.actual_route.effort, 'high', 'the root\'s effort is recorded as the request carried it')
+
+      // A root whose selection carries no effort is not given one on the request.
+      const unselectedPath = join(effortDir, 'unselected.json')
+      writeFileSync(unselectedPath, JSON.stringify({
+        requested_route: { worker_backend: 'dsh', effort: 'high' },
+        worker_id: 'unselected', run_id: effortRoot, node_id: 'test_node',
+        usage: { status: 'unavailable', tokens: null }
+      }))
+      process.env.REFACTORY_WORKER_RECEIPT = unselectedPath
+      const unselectedEvents = new Map()
+      apply({ on: (name, callback) => unselectedEvents.set(name, callback), subagents: { list: () => ['spawn', 'fork'] } })
+      const unselected = await unselectedEvents.get('agent/request')({ agent: { session: { id: 'bare-root' } } },
+        async () => ({ provider: 'p', model: 'm' }))
+      assert.equal(unselected.reasoningEffort, undefined, 'a request is never given an effort its selection lacks')
+      recorded = JSON.parse(readFileSync(unselectedPath, 'utf8'))
+      assert.equal(recorded.actual_route.effort, null, 'the recorded effort is the one the request carried')
+      process.env.REFACTORY_WORKER_RECEIPT = effortPath
 
       // Child session with its own effort keeps it.
       const childWithEffort = { session: { id: 'child-with-effort' } }
       const childRoute = await effortRequest({ agent: childWithEffort }, async () => ({ provider: 'p', model: 'm', reasoningEffort: 'low' }))
       assert.equal(childRoute.reasoningEffort, 'low', 'child with own effort should keep it')
+      recorded = JSON.parse(readFileSync(effortPath, 'utf8'))
+      assert.equal(recorded.sessions['child-with-effort'].effort, 'low', 'a child\'s effort is recorded per session')
 
       // Child session without effort gets none (not the root's).
       const childWithoutEffort = { session: { id: 'child-without-effort' } }

@@ -77,6 +77,12 @@ export interface GraphStartupValues {
   provider: string | undefined
   /** The CEO model id; required with the provider, never taken from the profile's default. */
   model: string | undefined
+  /**
+   * The CEO's reasoning effort, or undefined for the provider's default. It is part of
+   * the CEO's model selection, fixed when the agent is created: DSH refuses an effort a
+   * request proposes after step preparation.
+   */
+  effort?: string
   /** The directory of the Python that has refactory_dsh installed. */
   pythonBin: string
   /** The command that selects a data node's items and opens and closes one pass. */
@@ -111,6 +117,7 @@ function graphCommand(): Command {
     .option('-b, --budget <n>', 'eval budget', '10')
     .option('-p, --provider <provider>', 'provider route for the CEO model (refactory passes the run\'s route; a CEO run without one is refused)')
     .option('--model <model>', 'model id for the CEO (required with --provider; never the profile default)')
+    .option('--effort <effort>', 'reasoning effort for the CEO (refactory passes the run\'s effort; default: the provider\'s)')
     .option('--graphs <dir>', 'directory of <mode>.graph.json', DEFAULT_GRAPHS_DIR)
     .option('--workdir <dir>', 'working directory for the run')
     .option('--python-bin <dir>', 'directory of the python with srf+factory installed', DEFAULT_VENV_BIN)
@@ -251,6 +258,7 @@ export function apply(ctx: Context): void {
       budget,
       provider: options.provider === undefined ? undefined : String(options.provider),
       model: options.model === undefined ? undefined : String(options.model),
+      ...options.effort === undefined || String(options.effort).trim() === '' ? {} : { effort: String(options.effort).trim() },
       pythonBin,
       dataCommand: `${pythonBin}/python -m refactory_dsh.items`,
       agentCommand: `${pythonBin}/python -m refactory_dsh.agent_delivery`,
