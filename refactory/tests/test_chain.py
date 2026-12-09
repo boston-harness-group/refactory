@@ -1551,7 +1551,6 @@ class _RealChainMode(nn.Mode):
                         max_iterations=1,
                         on_exhausted="continue")
         chain.add(gate, between=("summarize", "report"))
-        chain.connect("check_summary", "report", "proceed")
         chain.connect("check_summary", "summarize", "reloop")
 
         return chain.compile(component_modes={
@@ -2432,6 +2431,95 @@ class TestItemFieldWires:
                 "x": _DupeMode(),
                 "y": _DupeMode(),
             })
+
+
+class _SalesChainWithGateMode(nn.Mode):
+    """Sales chain with a gate placed between clean and find_effect."""
+    name = "sales_gate_chain"
+
+    def build(self):
+        chain = Chain(self, task=_SALES_TASK_REF)
+        chain.add(Component("clean", "pkg/clean_stage"))
+        chain.add(Component("find_effect", "pkg/find_effect_stage",
+                            wire={"clean_orders_json": "clean.clean_orders_json"}))
+        chain.add(Component("report", "pkg/report_stage",
+                            wire={"effect_json": "find_effect.effect_json"}))
+        gate = nn.Node("quality_check", "gate",
+                        gate_kind="fn",
+                        evaluator="test_chain:_real_check_gate",
+                        max_iterations=1,
+                        on_exhausted="continue")
+        chain.add(gate, between=("clean", "find_effect"))
+        chain.connect("quality_check", "clean.prepare", "reloop")
+        return chain.compile(component_modes={
+            "clean": _CleanStageMode(),
+            "find_effect": _FindEffectStageMode(),
+            "report": _ReportStageMode(),
+        })
+
+
+class TestBetweenAndConnect:
+    """between= auto-wires proceed for gates, connect accepts component names
+    and 'component.node' syntax."""
+
+    def test_between_gate_no_bypass_with_item_view(self):
+        """A gate placed before a component with _item_view has no bypass:
+        the only path from the gate to find_effect___item_view is via proceed."""
+        mode = _SalesChainWithGateMode()
+        graph = mode.build()
+        gate_out = graph.out_edges("quality_check")
+        targets = {(e.target, e.condition) for e in gate_out}
+        assert ("find_effect___item_view", "proceed") in targets
+        unconditional_to_item_view = [
+            e for e in gate_out
+            if e.target == "find_effect___item_view" and e.condition is None
+        ]
+        assert unconditional_to_item_view == [], \
+            "bypass edge to item_view must not exist"
+
+    def test_between_auto_wires_proceed(self):
+        """between= auto-wires the gate's proceed edge; no manual connect
+        needed."""
+        mode = _SalesChainWithGateMode()
+        graph = mode.build()
+        proceed = [e for e in graph.out_edges("quality_check")
+                   if e.condition == "proceed"]
+        assert len(proceed) == 1
+        assert proceed[0].target == "find_effect___item_view"
+
+    def test_component_name_as_connect_target(self):
+        """chain.connect() accepts a component name, resolving to its entry
+        (including _item_view if present)."""
+        chain = Chain(_owner(), task=_SALES_TASK_REF)
+        chain.add(Component("clean", "pkg/clean_stage"))
+        chain.add(Component("find_effect", "pkg/find_effect_stage",
+                            wire={"clean_orders_json": "clean.clean_orders_json"}))
+        chain.add(nn.Node("g", "gate", evaluator="json:dumps",
+                          max_iterations=1))
+        chain.connect("g", "find_effect", "proceed")
+        g = chain.compile(component_modes={
+            "clean": _CleanStageMode(),
+            "find_effect": _FindEffectStageMode(),
+        })
+        proceed = [e for e in g.out_edges("g") if e.condition == "proceed"]
+        assert proceed[0].target == "find_effect___item_view"
+
+    def test_dotted_syntax_for_reloop(self):
+        """'component.node' syntax resolves to the prefixed node id."""
+        mode = _SalesChainWithGateMode()
+        graph = mode.build()
+        reloop = [e for e in graph.out_edges("quality_check")
+                  if e.condition == "reloop"]
+        assert len(reloop) == 1
+        assert reloop[0].target == "clean__prepare"
+
+    def test_walker_run_with_gate(self, tmp_path):
+        """Full walker run with gate placed before item-view component."""
+        mode = _SalesChainWithGateMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert "item_scores" in result.facts
+        assert len(result.facts["item_scores"]) == 2
 
 
 class TestItemFieldWireReverts:
