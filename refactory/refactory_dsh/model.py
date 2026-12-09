@@ -1599,11 +1599,20 @@ class DshModelClient:
                                      api_key_env=profile_key_env)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
-        elif confine and cwd is not None and seal is None:
-            # Any other agent whose commands DSH runs under its sandbox policy (a
-            # hand-written mode's: create's builder and reviewers, design's): the person's
-            # credentials read empty to its shell, and nothing else changes
-            # (`run_confine.agent_cover`). Refused on Linux where nothing can cover them.
+        elif (seal is None and run_confine.covers_agents(self.route())
+              and not tool_policies.no_effect(getattr(self, "_tool_policy", ""))):
+            # Any other agent with tools on the dsh backend (a hand-written mode's:
+            # create's builder and reviewers, design's): the person's credentials read
+            # empty to its shell, and nothing else changes (`run_confine.agent_cover`).
+            # Refused on Linux where nothing can cover them.
+            if not (confine and cwd is not None):
+                # A direct call with no workspace (the replayed verifier, the outer loop's
+                # proposers, readers and judges) ran with full access, and DSH puts no runner
+                # in front of a full-access command. It works in its own folder under DSH's
+                # workspace-write policy instead: the same tools and prompt, a shell that
+                # writes there (and /tmp) only, and the cover.
+                cwd = cwd if cwd is not None else run_dir
+                confine = in_run = True
             shield = run_confine.agent_cover(self.route(), self._runtime_root, Path(cwd),
                                              dsh_home=self._dsh_home)
         else:

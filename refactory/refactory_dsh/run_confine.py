@@ -929,6 +929,13 @@ def agent_refusal(root: Path, why: str) -> str:
             "account's full access")
 
 
+def covers_agents(route: dict[str, Any]) -> bool:
+    """Whether an agent on ``route`` gets the cover for its commands (`agent_cover`): the
+    dsh backend in ``skip`` mode, on Linux, unless the person opted out."""
+    return (_linux() and not _opted_out() and (route.get("worker_backend") or "dsh") == "dsh"
+            and (route.get("permission_mode") or "skip") == "skip")
+
+
 def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
                 dsh_home: Path | None = None) -> tuple[str, ...] | None:
     """The runner for the commands of an agent that works in ``root`` under DSH's sandbox
@@ -943,9 +950,7 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     None where it does not apply: not Linux, another worker backend or permission mode
     (it brings its own sandbox settings), or the person opted out. Raises
     `ConfinementRefused` when nothing here can cover them."""
-    if not _linux() or _opted_out():
-        return None
-    if (route.get("worker_backend") or "dsh") != "dsh" or (route.get("permission_mode") or "skip") != "skip":
+    if not covers_agents(route):
         return None
     from refactory_dsh import dsh_profile
     from refactory_dsh.workspace import confinement as runner_for

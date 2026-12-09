@@ -565,6 +565,46 @@ def test_an_agents_shell_cannot_list_or_read_a_dsh_home(runtime, built, tmp_path
         outside.unlink(missing_ok=True)
 
 
+def test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover(tmp_path, monkeypatch):
+    """A model call refactory makes itself, with tools and no workspace (the replayed
+    verifier, the outer loop's proposers, readers and judges), used to run with full
+    access, where DSH puts no runner in front of a command. On Linux it now runs under
+    DSH's workspace-write policy rooted at its own folder, with the cover: same prompt,
+    same tools. A call with no tools (``tool_policy: none``), another platform and the
+    opt-out are as before.
+
+    Mutation: drop the forced policy in DshModelClient.complete → full access, no runner."""
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
+
+    def rows_of(client_of, folder: Path, **how) -> list[dict[str, Any]]:
+        dsh = Recording(tmp_path / f"dsh-{folder.name}")
+        folder.mkdir()
+        client_of(dsh.client()).complete("propose", workdir=folder, **how)
+        [call] = dsh.calls()
+        assert Path(call["cwd"]).resolve() == (how.get("cwd") or folder).resolve()
+        return _rows(call)
+
+    def policy(rows): return [row["config"] for row in rows if row.get("id") == "sandbox-policy"]
+    def runners(rows): return [row["config"]["runnerCommand"] for row in rows if row.get("id") == "sandbox"]
+
+    direct = tmp_path / "direct"
+    rows = rows_of(lambda client: client, direct)
+    assert policy(rows) == [{"mode": "workspace-write", "workspaceRoot": str(direct.resolve())}]
+    assert [runner[-2] for runner in runners(rows)] == ["asis"]
+    assert not any(row.get("id") in ("shell-env", "bash-sandbox", "tool-bash") for row in rows)
+    elsewhere = tmp_path / "worktree"
+    elsewhere.mkdir()
+    rows = rows_of(lambda client: client, tmp_path / "replay", cwd=elsewhere)
+    assert policy(rows) == [{"mode": "workspace-write", "workspaceRoot": str(elsewhere.resolve())}]
+    rows = rows_of(lambda client: client.with_tool_policy("none"), tmp_path / "text-only")
+    assert policy(rows) == [{"mode": "danger-full-access"}] and runners(rows) == []
+    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    rows = rows_of(lambda client: client, tmp_path / "elsewhere")
+    assert policy(rows) == [{"mode": "danger-full-access"}] and runners(rows) == []
+
+
 def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monkeypatch):
     """`agent_cover`: the shield with only the credential cover (``asis``), for the dsh
     backend on Linux; nothing for another backend, another platform or the opt-out; and a
