@@ -2076,3 +2076,332 @@ class TestChainTaskReverts:
         assert "alpha__item_scores" in fused.produces
         assert "beta__item_scores" in fused.produces
         assert "item_scores" in fused.produces
+
+
+# ── 21. Item-field wires ────────────────────────────────────────────────────
+#
+# Mirrors sales_v1: each stage reads item fields from current_item.json.
+# The chain task provides the first stage's fields; wires feed the rest.
+
+
+class _SalesDataset(_tasks_mod.Dataset):
+    """Chain-level task: items have orders_json and stores_json."""
+    inputs = ("orders_json", "stores_json")
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "shop_a", "orders_json": '{"n":10}', "stores_json": '{"loc":"A"}'},
+            {"id": "shop_b", "orders_json": '{"n":20}', "stores_json": '{"loc":"B"}'},
+        ][i]
+
+
+def _sales_scorer(item, output):
+    return _tasks_mod.Verdict(score=1.0, passed=True, prediction="ok")
+
+
+class _SalesTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_SalesDataset(), scorer=_sales_scorer)
+
+
+_SALES_TASK_REF = "test_chain:_SalesTask"
+
+
+class _CleanDataset(_tasks_mod.Dataset):
+    """Clean stage reads orders_json and stores_json from item."""
+    inputs = ("orders_json", "stores_json")
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "shop_a", "orders_json": '{"n":10}', "stores_json": '{"loc":"A"}'},
+            {"id": "shop_b", "orders_json": '{"n":20}', "stores_json": '{"loc":"B"}'},
+        ][i]
+
+
+def _clean_scorer(item, output):
+    if "clean_out.json" in output.files:
+        return _tasks_mod.Verdict(score=0.9, passed=True, prediction="cleaned")
+    return _tasks_mod.Verdict(score=0.0, passed=False, prediction="")
+
+
+class _CleanTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_CleanDataset(), scorer=_clean_scorer)
+
+
+_CLEAN_TASK_REF = "test_chain:_CleanTask"
+
+
+class _FindEffectDataset(_tasks_mod.Dataset):
+    """Find-effect stage reads clean_orders_json from item (wired from clean)."""
+    inputs = ("clean_orders_json",)
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "shop_a", "clean_orders_json": "placeholder"},
+            {"id": "shop_b", "clean_orders_json": "placeholder"},
+        ][i]
+
+
+def _find_effect_scorer(item, output):
+    if "effect_out.json" in output.files:
+        return _tasks_mod.Verdict(score=0.7, passed=True, prediction="found")
+    return _tasks_mod.Verdict(score=0.0, passed=False, prediction="")
+
+
+class _FindEffectTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_FindEffectDataset(), scorer=_find_effect_scorer)
+
+
+_FIND_EFFECT_TASK_REF = "test_chain:_FindEffectTask"
+
+
+class _ReportDataset(_tasks_mod.Dataset):
+    """Report stage reads effect_json from item (wired from find_effect)."""
+    inputs = ("effect_json",)
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, i):
+        return [
+            {"id": "shop_a", "effect_json": "placeholder"},
+            {"id": "shop_b", "effect_json": "placeholder"},
+        ][i]
+
+
+def _report_scorer(item, output):
+    if "report_out.json" in output.files:
+        return _tasks_mod.Verdict(score=0.5, passed=True, prediction="reported")
+    return _tasks_mod.Verdict(score=0.0, passed=False, prediction="")
+
+
+class _ReportTask(_tasks_mod.Task):
+    def __init__(self):
+        super().__init__(_ReportDataset(), scorer=_report_scorer)
+
+
+_REPORT_TASK_REF = "test_chain:_ReportTask"
+
+
+def _clean_prepare_op(ctx):
+    """Clean stage: reads orders_json and stores_json from current_item.json."""
+    item = json.loads(ctx.path("current_item.json").read_text())
+    orders = item.get("orders_json", "")
+    stores = item.get("stores_json", "")
+    cleaned = f"clean({orders},{stores})"
+    ctx.write_text("clean_out.json", json.dumps({"cleaned": cleaned}))
+    ctx.set_fact("clean_orders_json", cleaned)
+    return "done"
+
+
+def _find_effect_prepare_op(ctx):
+    """Find-effect stage: reads clean_orders_json from current_item.json."""
+    item = json.loads(ctx.path("current_item.json").read_text())
+    clean_orders = item.get("clean_orders_json", "")
+    effect = f"effect({clean_orders})"
+    ctx.write_text("effect_out.json", json.dumps({"effect": effect}))
+    ctx.set_fact("effect_json", effect)
+    return "done"
+
+
+def _report_prepare_op(ctx):
+    """Report stage: reads effect_json from current_item.json."""
+    item = json.loads(ctx.path("current_item.json").read_text())
+    effect = item.get("effect_json", "")
+    report = f"report({effect})"
+    ctx.write_text("report_out.json", json.dumps({"report": report}))
+    ctx.set_fact("report_text", report)
+    return "done"
+
+
+class _CleanStageMode(nn.Mode):
+    name = "clean_stage"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("data", "data",
+                       subgraph_entry="prepare", subgraph_exit="prepare",
+                       task_ref=_CLEAN_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("prepare", "op",
+                       call="test_chain:_clean_prepare_op",
+                       reads=("current_item.json",),
+                       writes=("clean_out.json",),
+                       produces=("clean_orders_json",)))
+        g.start = "data"
+        return g
+
+
+class _FindEffectStageMode(nn.Mode):
+    name = "find_effect_stage"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("data", "data",
+                       subgraph_entry="prepare", subgraph_exit="prepare",
+                       task_ref=_FIND_EFFECT_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("prepare", "op",
+                       call="test_chain:_find_effect_prepare_op",
+                       reads=("current_item.json",),
+                       writes=("effect_out.json",),
+                       produces=("effect_json",)))
+        g.start = "data"
+        return g
+
+
+class _ReportStageMode(nn.Mode):
+    name = "report_stage"
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("data", "data",
+                       subgraph_entry="prepare", subgraph_exit="prepare",
+                       task_ref=_REPORT_TASK_REF,
+                       writes=("current_item.json",),
+                       produces=("item_scores",)))
+        g.add(nn.Node("prepare", "op",
+                       call="test_chain:_report_prepare_op",
+                       reads=("current_item.json",),
+                       writes=("report_out.json",),
+                       produces=("report_text",)))
+        g.start = "data"
+        return g
+
+
+class _SalesChainMode(nn.Mode):
+    name = "sales_chain"
+
+    def build(self):
+        chain = Chain(self, task=_SALES_TASK_REF)
+        chain.add(Component("clean", "pkg/clean_stage"))
+        chain.add(Component("find_effect", "pkg/find_effect_stage",
+                            wire={"clean_orders_json": "clean.clean_orders_json"}))
+        chain.add(Component("report", "pkg/report_stage",
+                            wire={"effect_json": "find_effect.effect_json"}))
+        return chain.compile(component_modes={
+            "clean": _CleanStageMode(),
+            "find_effect": _FindEffectStageMode(),
+            "report": _ReportStageMode(),
+        })
+
+
+class TestItemFieldWires:
+    """Item-field wires: a component's task item fields can be wired from
+    upstream, giving each component its own item view."""
+
+    def test_compiles(self):
+        """Chains with item-field wires compile without error."""
+        mode = _SalesChainMode()
+        graph = mode.build()
+        assert "_data" in graph.nodes
+
+    def test_overlay_nodes_inserted(self):
+        """An _item_view overlay op is inserted for each component with
+        item-field wires."""
+        mode = _SalesChainMode()
+        graph = mode.build()
+        assert "find_effect___item_view" in graph.nodes
+        assert "report___item_view" in graph.nodes
+        assert "clean___item_view" not in graph.nodes
+
+    def test_walker_run(self, tmp_path):
+        mode = _SalesChainMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert "item_scores" in result.facts
+        assert len(result.facts["item_scores"]) == 2
+        records = result.item_records
+        assert len(records) == 2
+        for rec in records:
+            steps = {s["node"] for s in rec["steps"]}
+            assert "clean__prepare" in steps
+            assert "find_effect__prepare" in steps
+            assert "report__prepare" in steps
+        clean_scores = result.facts["clean__item_scores"]
+        assert all(s["score"] == 0.9 for s in clean_scores)
+        find_scores = result.facts["find_effect__item_scores"]
+        assert all(s["score"] == 0.7 for s in find_scores)
+        report_scores = result.facts["report__item_scores"]
+        assert all(s["score"] == 0.5 for s in report_scores)
+
+    @needs_spine
+    def test_spine_run(self, tmp_path):
+        mode = _SalesChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert "item_scores" in facts
+        assert len(facts["item_scores"]) == 2
+        assert all(s["score"] == 0.9 for s in facts["clean__item_scores"])
+        assert all(s["score"] == 0.7 for s in facts["find_effect__item_scores"])
+        assert all(s["score"] == 0.5 for s in facts["report__item_scores"])
+
+    def test_upstream_values_reach_downstream(self, tmp_path):
+        """Each stage reads the upstream value through its item view."""
+        mode = _SalesChainMode()
+        result = mode.run(tmp_path / "walker")
+        assert result.exit_ok
+        for rec in result.item_records:
+            outputs = {s["node"]: s.get("output", "") for s in rec["steps"]}
+            assert "report(effect(clean(" in outputs.get("report__prepare", "")
+
+    def test_unwired_item_field_refused(self):
+        """A component item field not in the chain task and not wired is
+        refused at compile."""
+        chain = Chain(_owner(), task=_SALES_TASK_REF)
+        chain.add(Component("clean", "pkg/clean_stage"))
+        chain.add(Component("find_effect", "pkg/find_effect_stage"))
+        with pytest.raises(ChainError, match="does not provide"):
+            chain.compile(component_modes={
+                "clean": _CleanStageMode(),
+                "find_effect": _FindEffectStageMode(),
+            })
+
+    def test_invalid_wire_target_refused(self):
+        """A wire targeting neither a node input nor an item field is refused."""
+        chain = Chain(_owner(), task=_SALES_TASK_REF)
+        chain.add(Component("clean", "pkg/clean_stage"))
+        chain.add(Component("find_effect", "pkg/find_effect_stage",
+                            wire={"clean_orders_json": "clean.clean_orders_json",
+                                  "nonexistent_field": "clean.clean_orders_json"}))
+        with pytest.raises(ChainError, match="nor an item field"):
+            chain.compile(component_modes={
+                "clean": _CleanStageMode(),
+                "find_effect": _FindEffectStageMode(),
+            })
+
+
+class TestItemFieldWireReverts:
+
+    def test_revert_overlay_nodes(self):
+        """Without item-view overlay ops, item-field wires would not exist
+        in the graph — there would be nothing to overlay upstream facts."""
+        from refactory_dsh.nn.chain import FUSED_DATA_ID
+        mode = _SalesChainMode()
+        graph = mode.build()
+        overlay_nodes = [nid for nid in graph.nodes if "_item_view" in nid]
+        assert len(overlay_nodes) == 2
+
+    def test_revert_wire_acceptance(self):
+        """Without item-field wire acceptance, wiring a task item field
+        would raise 'not a declared input'."""
+        mode = _SalesChainMode()
+        graph = mode.build()
+        assert "find_effect___item_view" in graph.nodes
