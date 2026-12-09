@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -23,10 +24,14 @@ import pytest
 
 from refactory_dsh import nn, package_env, registry
 from refactory_dsh.nn.chain import Chain, ChainError, Component
+from test_livemath_blocks import DRAIN_AGENT, NODE, PYTHON_BIN, REPO_ROOT, needs_spine
 
 MODULE_NAME = "refactory_chainprobe"
 DIST_A = "refactory-chainprobe-a"
 DIST_B = "refactory-chainprobe-b"
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = HERE.parent
 
 
 def _versioned_wheel(directory: Path, *, dist_name: str, version: str, value: str) -> Path:
@@ -204,23 +209,79 @@ def test_for_run_with_node_id_returns_per_node_environment(project, tmp_path):
     assert package_env.for_run(run, node_id="unknown") is None  # falls back to run-level
 
 
-# ── walker: each stage's op gets its own library ────────────────────────
+# ── each stage's op gets its own library (walker + spine) ────────────────
 
 
-def test_chain_each_stage_sees_own_library_on_walker(project, tmp_path):
-    """A chain of two packages with different libraries: each op sees its own
-    package's library value, not the other's."""
-    _make_package(project, tmp_path, "cenv_wa",
+@pytest.mark.parametrize("runtime", ["walker", pytest.param("spine", marks=needs_spine)])
+def test_chain_each_stage_sees_own_library(project, tmp_path, runtime):
+    """[walker] / [spine] A chain of two packages with different libraries: each op
+    sees its own package's library value, not the other's."""
+    _make_package(project, tmp_path, f"cenv_{runtime[0]}a",
                   dist_name=DIST_A, version="1.0", value="value_a")
-    _make_package(project, tmp_path, "cenv_wb",
+    _make_package(project, tmp_path, f"cenv_{runtime[0]}b",
                   dist_name=DIST_B, version="2.0", value="value_b")
-    _make_chain_package(project, "cenv_wa", "cenv_wb")
+    _make_chain_package(project, f"cenv_{runtime[0]}a", f"cenv_{runtime[0]}b")
     mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
     run = tmp_path / "run"
-    result = mode.run(run)
-    assert result.exit_ok, result.error
-    assert result.facts.get("first__cenv_wa_lib_value") == "value_a"
-    assert result.facts.get("second__cenv_wb_lib_value") == "value_b"
+    if runtime == "walker":
+        result = mode.run(run)
+        assert result.exit_ok, result.error
+        facts = result.facts
+    else:
+        from refactory_dsh import lowering, run_confine
+        state = mode.state_dict()
+        run.mkdir(parents=True, exist_ok=True)
+        run_confine.mark_run(run, mode, graph=mode.graph())
+        lowering.write_declarations(state, run)
+        graph_path, _ = lowering.write_mode_graph(
+            state, tmp_path / "graphs", name="chain-env")
+        env = {
+            **os.environ,
+            "REFACTORY_WORKDIR": str(run),
+            "PYTHONPATH": f"{SOURCE_ROOT}:{HERE}",
+            "PATH": f"{PYTHON_BIN}:{os.environ.get('PATH', '')}",
+        }
+        done = subprocess.run(
+            [str(NODE), "--import", "tsx/esm", str(DRAIN_AGENT),
+             str(graph_path), str(run), f"{PYTHON_BIN}/python", "60000"],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=180,
+            env=env)
+        assert done.returncode == 0, done.stderr[-2000:]
+        facts = json.loads((run / "facts.json").read_text())
+    pkg_a = f"cenv_{runtime[0]}a"
+    pkg_b = f"cenv_{runtime[0]}b"
+    assert facts.get(f"first__{pkg_a}_lib_value") == "value_a"
+    assert facts.get(f"second__{pkg_b}_lib_value") == "value_b"
+
+
+# ── spine: evaluate_on_dsh writes per-node map ──────────────────────────
+
+
+def test_evaluate_on_dsh_records_per_node_environments(project, tmp_path, monkeypatch):
+    """The spine entry point (evaluate_on_dsh) calls mark_run with the chain graph,
+    so the run record contains per-node environment entries."""
+    from refactory_dsh import dsh_runtime
+
+    root_a = _make_package(project, tmp_path, "cenv_da",
+                           dist_name=DIST_A, version="1.0", value="A")
+    root_b = _make_package(project, tmp_path, "cenv_db",
+                           dist_name=DIST_B, version="2.0", value="B")
+    _make_chain_package(project, "cenv_da", "cenv_db")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    run = tmp_path / "run"
+
+    def started(state, workdir, **kwargs):
+        raise RuntimeError("stopped before DSH")
+
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", started)
+    with pytest.raises(RuntimeError, match="stopped before DSH"):
+        dsh_runtime.evaluate_on_dsh(mode, mode.state_dict(), run)
+    record = json.loads((run / package_env.RUN_RECORD).read_text())
+    assert "nodes" in record
+    env_a = package_env.environment_for(root_a)
+    env_b = package_env.environment_for(root_b)
+    assert record["nodes"]["first__run"]["env"] == str(env_a)
+    assert record["nodes"]["second__run"]["env"] == str(env_b)
 
 
 # ── single-mode run is unchanged ────────────────────────────────────────

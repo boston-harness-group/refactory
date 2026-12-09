@@ -251,8 +251,7 @@ def prepare(
         try:
             if _secret_names:
                 _secrets.record_names(workdir, _secret_names)
-            _graph = mode.graph() if hasattr(mode, 'graph') else None
-            if mark_run(workdir, mode, granted_secrets=_secret_names, graph=_graph):
+            if mark_run(workdir, mode, granted_secrets=_secret_names, graph=mode.graph()):
                 from refactory_dsh.run_confine import copy_inputs_state
                 state = copy_inputs_state(workdir, mode, state, project=project)
             from refactory_dsh.run_preparation import prepare_run

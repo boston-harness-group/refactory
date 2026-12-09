@@ -360,7 +360,7 @@ def mark_run(workdir: Path, package_dir: Path | None, *,
 
 def _node_envs_from_graph(graph: "Any") -> dict[str, dict[str, str | None]]:
     """Build a ``{node_id: {"package": ..., "env": ...}}`` map for every node whose
-    provenance names a component mode from a package different from the run's own."""
+    provenance names a component mode from a package."""
     nodes_record: dict[str, dict[str, str | None]] = {}
     seen_pkgs: dict[str, Path | None] = {}
     for node_id, node in getattr(graph, "nodes", {}).items():
