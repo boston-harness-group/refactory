@@ -99,6 +99,24 @@ def _with_reproducer(ctx, reproducer: Path, *, declared: bool = True) -> None:
         ctx.knobs["sample_knobs"] = json.dumps([f"repro={reproducer}"])
 
 
+def _shielded(monkeypatch, kind: str = "bwrap") -> None:
+    """The platform's shield for a mode's code (`run_confine.code_runner`, which #960
+    adds) puts ``kind`` in front of the probe's ops. On a build without it, injected: the
+    claim check asks the platform, never the run, whether the code was shielded."""
+    from refactory_dsh import run_confine
+
+    monkeypatch.setattr(run_confine, "code_runner", lambda workdir, **kw: (
+        ("/bin/bash", "run_shield.sh", "refactory-shield", kind, "launcher"), {}),
+        raising=False)
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def shielded(monkeypatch):
+    """Every test here runs with the mode's code shielded, unless it says otherwise."""
+    _shielded(monkeypatch)
+
+
 @pytest.fixture
 def reproducer(tmp_path) -> Path:
     path = tmp_path / "given" / "r1_overlap.py"

@@ -14,12 +14,18 @@ import pytest
 
 from refactory_dsh import claim_check
 from test_claim_evidence import KEEPS
-from test_claim_reproduction import (CHECK, _agent_delivers, _claim_run, _probe,
+from test_claim_reproduction import (_shielded, CHECK, _agent_delivers, _claim_run, _probe,
                                      _run_and_stop, _satisfied, _worktree)
 from test_package_check import plates, project  # noqa: F401  (fixtures)
 
 CALLS = 3
 
+
+
+@pytest.fixture(autouse=True)
+def shielded(monkeypatch):
+    """The mode's code ran shielded: what refuses each case here is the case itself."""
+    _shielded(monkeypatch)
 
 def _given_in_repo(plates):
     (plates / "repro").mkdir()

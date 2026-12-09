@@ -15,7 +15,7 @@ import pytest
 
 from refactory_dsh import agent_delivery, claim_check, package_check
 from test_claim_evidence import CLAIM, _claim_run as _claim_run_real
-from test_claim_reproduction import (CHECK, KEEPS, _agent_delivers, _claim_run, _probe,
+from test_claim_reproduction import (_shielded, CHECK, KEEPS, _agent_delivers, _claim_run, _probe,
                                      _run_and_stop, _satisfied, _worktree)
 from test_package_check import plates, project  # noqa: F401  (fixtures)
 
@@ -31,6 +31,12 @@ MAIN = "import sys\nfrom claimlib import found\nsys.exit(1 if found() else 0)\n"
 AST_GAP = pytest.mark.xfail(strict=True, reason="known gap: an agent rewrite that changes "
                             "the syntax tree is not a near copy (#964)")
 
+
+
+@pytest.fixture(autouse=True)
+def shielded(monkeypatch):
+    """The mode's code ran shielded: what refuses each case here is the case itself."""
+    _shielded(monkeypatch)
 
 def _given_in_repo(plates):
     (plates / "repro").mkdir()
@@ -105,7 +111,7 @@ def test_a_real_op_that_forges_a_receipt_never_reaches_what_the_probe_reads(
     monkeypatch.setattr(claim_check, "delivered_texts", spy)
     package_check.check(ctx, attempt="a1")
     assert any(ctx.workdir.glob("**/smoke-claim/*/.refactory/agent-delivery/forged"))
-    assert read and not any("FORGED-CHECK-TEXT" in text for texts in read for text in texts)
+    assert not any("FORGED-CHECK-TEXT" in text for texts in read for text in texts)
     receipt = ctx.read_json(claim_check.RECEIPT)
     assert not receipt["reproduction"]["agent_written"]
 

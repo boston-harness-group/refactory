@@ -16,7 +16,9 @@ that carries it as the strategy's ``claim``, which the strategy review adopts in
   inputs, or a before-run of a file that was in them), it must also call no model, so
   it runs before any paid agent call (`run_satisfied`). A test or script only the
   mode's agent wrote cannot run before that agent, so its calls are allowed; the
-  honest result is still required. A before-check that said "holds" without running
+  honest result is still required. "Only the agent wrote" is shown by the agent
+  worker's copy of its delivery, kept outside the run, and counts only when the mode's
+  own code ran behind the shield (`ops_shield`); otherwise main's rule holds. A before-check that said "holds" without running
   anything (a placebo) is a finding. Only agent nodes' calls are counted: a call an
   op makes to a model API itself is not seen.
 - **The checks are the tool's own.** Under the package check, `outcomes` signs the claim
@@ -29,6 +31,7 @@ A tool with no ``claim`` is not asked.
 """
 from __future__ import annotations
 
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -721,6 +724,46 @@ def _ignored_probe(workdir: Path, befores: list[Path]) -> str:
             f"its own result{order}{folder}")
 
 
+#: The shields that keep a mode's code from the host's /tmp, where the probe's delivery
+#: mirror is (`run_satisfied`): `run_shield.sh`'s kinds for package code.
+CODE_SHIELDS = ("bwrap", "landlock", "landlock-restrict")
+
+
+def ops_shield(workdir: Path) -> tuple[str, str]:
+    """How the probe's run in ``workdir`` shielded the mode's own code (its ops, gates and
+    data steps): ``(kind, "")``, or ``("", why it is not confirmed)``.
+
+    Decided here, in the package check's own process, from the platform alone: this is
+    Linux, nobody opted out (``REFACTORY_WORKSPACE_SANDBOX=unconfined``), and the
+    platform's shield for a package's code (`run_confine.code_runner`, from the run's
+    confinement record) puts one of `CODE_SHIELDS` in front of it. Without that shield
+    (on a build that has none, too) a mode's code shares the host's /tmp and the agent
+    workers' processes with the mirror, so nothing it shows can be the agent's."""
+    import sys
+
+    from refactory_dsh import run_confine
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    if not sys.platform.startswith("linux"):
+        return "", f"there is no shield for a mode's code on {sys.platform}"
+    if os.environ.get(UNCONFINED_OPT_IN[0], "") == UNCONFINED_OPT_IN[1]:
+        return "", f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} is set"
+    code_runner = getattr(run_confine, "code_runner", None)
+    if code_runner is None:
+        return "", "this platform does not shield a mode's own code"
+    try:
+        found = code_runner(Path(workdir))
+    except Exception as exc:  # ConfinementRefused, or a record it cannot read
+        return "", f"its shield could not be confirmed: {exc}"
+    runner = tuple(found[0]) if found else ()
+    kind = (runner[runner.index("refactory-shield") + 1]
+            if "refactory-shield" in runner[:-1] else "")
+    if kind not in CODE_SHIELDS:
+        return "", (f"its code ran behind {kind}, which leaves the host's /tmp reachable"
+                    if kind else "the run's record names no shield for its code")
+    return kind, ""
+
+
 def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                   identifier: str, check_input: bool = True,
                   agent_nodes: list[str] | None = None,
@@ -768,43 +811,56 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     copies = workdir / "input-copies"
     key = new_key()
     # What the mode's agents deliver is kept by their workers outside the run, where its
-    # own code is not told to look (`agent_delivery.MIRROR_ENV`).
+    # own code is not told to look (`agent_delivery.MIRROR_ENV`). Only in the host's /tmp:
+    # never under the run folder, a memory folder, or a TMPDIR the shield lets a mode's
+    # code write (`tempfile.gettempdir()` may be one of those here); behind the shield
+    # (bwrap's own /tmp, Landlock's /tmp rule) its code cannot reach the host's /tmp.
     import shutil
     import tempfile
 
     from refactory_dsh import agent_delivery
-    mirror = Path(tempfile.mkdtemp(prefix="refactory-claim-")) if model else None
-    overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
-    before = input_guard.snapshot_copies(copies)
-    forms = input_forms(copies)
-    result = sandbox.smoke(identifier, workdir, project=view or person, model=model,
-                           knobs={**samples, **overrides}, model_context=context,
-                           timeout_s=timeout_s, smoke_items=1,
-                           env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
-                                outcomes.KEY_ENV: key,
-                                **({agent_delivery.MIRROR_ENV: str(mirror)} if mirror else {})},
-                           **split)
-    written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
-    # Confinement (`run_confine`) re-copies inputs into the run; a write there is the same
-    # offence (`run_inputs.copy_changes` checks those copies against the same baseline).
-    from refactory_dsh import run_inputs
-    written = written or run_inputs.copy_changes(workdir, before)
-    if check_input:
-        input_guard.check(ctx.workdir, at=guard)
-    verdict_files = _kept(workdir, outcomes.VERDICT_FILE)
-    verdicts = [_verdict(path) for path in verdict_files]
-    afters = _kept(workdir, f"claim-{outcomes.AFTER}.json")
-    befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
-    runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
-                            for path in befores) if run is not None]
-    deterministic = any(run.deterministic for run in runs)
-    values = {**dict((described or {}).get("values") or {}), **samples}
-    given, own = given_reproduction(
-        [run.invocation for run in runs if run.deterministic and run.invocation],
-        values=values, copies=copies, snapshot=before, project=view or person,
-        run_dir=workdir, inputs=forms, delivered=delivered_texts(mirror, agents))
-    if mirror is not None:
-        shutil.rmtree(mirror, ignore_errors=True)
+    host_tmp = Path("/tmp")
+    mirror = (Path(tempfile.mkdtemp(prefix="refactory-claim-", dir=host_tmp))
+              if model and host_tmp.is_dir() else None)
+    try:
+        overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
+        before = input_guard.snapshot_copies(copies)
+        forms = input_forms(copies)
+        result = sandbox.smoke(identifier, workdir, project=view or person, model=model,
+                               knobs={**samples, **overrides}, model_context=context,
+                               timeout_s=timeout_s, smoke_items=1,
+                               env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
+                                    outcomes.KEY_ENV: key,
+                                    **({agent_delivery.MIRROR_ENV: str(mirror)} if mirror
+                                       else {})},
+                               **split)
+        written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
+        # Confinement (`run_confine`) re-copies inputs into the run; a write there is the
+        # same offence (`run_inputs.copy_changes` checks those copies against the same
+        # baseline).
+        from refactory_dsh import run_inputs
+        written = written or run_inputs.copy_changes(workdir, before)
+        if check_input:
+            input_guard.check(ctx.workdir, at=guard)
+        verdict_files = _kept(workdir, outcomes.VERDICT_FILE)
+        verdicts = [_verdict(path) for path in verdict_files]
+        afters = _kept(workdir, f"claim-{outcomes.AFTER}.json")
+        befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
+        runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
+                                for path in befores) if run is not None]
+        deterministic = any(run.deterministic for run in runs)
+        values = {**dict((described or {}).get("values") or {}), **samples}
+        # A delivery is evidence only when the mode's own code could not have written it:
+        # its code ran behind the shield (`ops_shield`), away from the host's /tmp.
+        shield, unshielded = ops_shield(workdir) if model else ("", "")
+        given, own = given_reproduction(
+            [run.invocation for run in runs if run.deterministic and run.invocation],
+            values=values, copies=copies, snapshot=before, project=view or person,
+            run_dir=workdir, inputs=forms,
+            delivered=delivered_texts(mirror, agents) if shield else [])
+    finally:
+        if mirror is not None:
+            shutil.rmtree(mirror, ignore_errors=True)
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)
@@ -831,7 +887,10 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
                "its reproduction is a test or a script that names no file its agent wrote")
         problems.append(f"it made {calls} model call(s) before stopping, but its reproduction "
                         f"was given ({why}), so it must run, and stop the tool, before any "
-                        "agent")
+                        "agent" + (
+                            f". The platform couldn't confirm the mode's code was shielded "
+                            f"({unshielded}), so agent-written reproductions can't be told "
+                            "apart from forged ones" if not given and unshielded else ""))
     placebos = _placebos(befores)
     if placebos and smoke_done is not None:
         # The smoke runs beside this run (`package_check._run_stages`): its kept checks
@@ -850,6 +909,8 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     receipt = {"mode": identifier, "claim": knob, "workdir": str(workdir.resolve()),
                "verdicts": verdicts, "model_calls": calls, "written": written,
                "reproduction": {"given": given, "agent_written": own},
+               "code_shield": shield or None,
+               **({"unshielded": unshielded} if unshielded else {}),
                "status": "finding" if problems else "pass",
                **({"reason": reason} if reason else {})}
     ctx.write_json(RECEIPT, receipt)
