@@ -1429,6 +1429,7 @@ The per-item half of a data node, from the command line.
 | function | `refused_at_cap` | `(earlier: 'Sequence[Mapping[str, Any]]', visit: 'Mapping[str, Any]', reloop: 'Mapping[str, Any] \| None') -> 'bool'` |
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
+| function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
@@ -1471,6 +1472,7 @@ The per-item half of a data node, from the command line.
 - **`refused_at_cap`** — Whether a gate visit's verdict is a reloop its cap refuses: one of the gate's
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
+- **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`source_override`** — What this run says the data node should read, or an empty answer.
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.
