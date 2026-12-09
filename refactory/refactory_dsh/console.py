@@ -113,6 +113,13 @@ def catalogue(*, project: Path | None = None) -> list[dict[str, Any]]:
             # that reshaped it would be a second answer to the same question.
             mode = klass()
             described = mode.describe()
+            from refactory_dsh.nn.contract import Contract
+            pkg_root = registry.where(package_name, project)
+            try:
+                contract = Contract.from_mode(klass, package_name, package_root=pkg_root)
+                card = contract.to_dict()
+            except Exception:
+                card = None
             found.append({
                 "id": identifier,
                 "package": package_name,
@@ -123,6 +130,7 @@ def catalogue(*, project: Path | None = None) -> list[dict[str, Any]]:
                 "trust": package.trust,
                 "smoke": smoke,
                 "scored": mode.is_scored(),
+                "contract": card,
                 # Which verb runs this mode. An unscored mode is an authoring mode:
                 # `start` refuses it, and a caller that has to fail to find that out
                 # is a caller that picked the wrong tool from the catalogue. The

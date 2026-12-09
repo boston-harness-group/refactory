@@ -806,6 +806,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="the registry verb; its own arguments pass through",
     )
 
+    # ── mode utilities ──
+    mode_group = sub.add_parser(
+        "mode", help="mode utilities: inspect a mode's contract card",
+    )
+    mode_sub = mode_group.add_subparsers(dest="mode_action", required=True)
+    mode_card = mode_sub.add_parser(
+        "card", help="print the contract card for a mode",
+    )
+    mode_card.add_argument("mode_ref", help="<package>/<name>, or a path to a package directory")
+    mode_card.add_argument("--json", action="store_true", help="JSON output")
+
     # ── the run model ──
     model_group = sub.add_parser(
         "model", help="the model every run uses: one choice, shared with Settings → Models",
@@ -1038,6 +1049,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_graph(args)
     if args.verb == "task":
         return _cmd_task(args)
+    if args.verb == "mode":
+        return _cmd_mode(args)
     if args.verb == "model":
         return _cmd_model(args)
     if args.verb == "pin":
@@ -1050,6 +1063,109 @@ def main(argv: list[str] | None = None) -> int:
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
     return 2
+
+
+def _cmd_mode(args: argparse.Namespace) -> int:
+    """Mode utilities: card."""
+    if args.mode_action == "card":
+        from refactory_dsh.nn.contract import Contract
+
+        mode_ref = args.mode_ref
+        pkg_dir = Path(mode_ref)
+        if pkg_dir.is_dir():
+            return _cmd_mode_card_from_path(pkg_dir, args.json)
+        return _cmd_mode_card_from_ref(mode_ref, args.json)
+    return 2
+
+
+def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
+    """Generate contract cards for a package directory that may not be installed."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.nn.package import Package
+
+    pkg_dir = pkg_dir.resolve()
+    init = pkg_dir / "__init__.py"
+    if not init.exists():
+        print(
+            f"refactory: {pkg_dir} has no __init__.py — not a package directory.",
+            file=sys.stderr,
+        )
+        return 2
+
+    import importlib
+
+    pkg_name = pkg_dir.name
+    parent = str(pkg_dir.parent)
+
+    import refactory_packages
+    old_path = list(refactory_packages.__path__)
+    try:
+        refactory_packages.__path__.insert(0, parent)
+        mod_name = f"refactory_packages.{pkg_name}"
+        for key in list(sys.modules):
+            if key == mod_name or key.startswith(mod_name + "."):
+                del sys.modules[key]
+        module = importlib.import_module(mod_name)
+    except Exception as exc:
+        print(f"refactory: cannot load package at {pkg_dir}: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        refactory_packages.__path__[:] = old_path
+
+    package = getattr(module, "PACKAGE", None)
+    if not isinstance(package, Package):
+        print(
+            f"refactory: {pkg_dir} does not declare PACKAGE = Package(...)",
+            file=sys.stderr,
+        )
+        return 2
+
+    cards = []
+    for mode_cls in package.modes:
+        cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+    if as_json:
+        print(json.dumps([c.to_dict() for c in cards], indent=2))
+    else:
+        print("\n\n".join(c.to_plain() for c in cards))
+    return 0
+
+
+def _cmd_mode_card_from_ref(mode_ref: str, as_json: bool) -> int:
+    """Generate a contract card from a <package>/<name> reference."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.nn.package import split
+    from refactory_dsh import registry
+
+    try:
+        package_name, mode_name = split(mode_ref)
+    except Exception:
+        print(
+            f"refactory: {mode_ref!r} is not a valid mode identifier.\n"
+            f"A mode is <package>/<name>, e.g. game24/solve.\n"
+            f"Run `refactory list` to see available modes.",
+            file=sys.stderr,
+        )
+        return 2
+    from refactory_dsh.paths import project_root
+    project = project_root()
+    try:
+        package = registry.load(package_name, project)
+        mode_cls = package.mode(mode_name)
+    except Exception as exc:
+        print(
+            f"refactory: cannot load mode {mode_ref!r}: {exc}\n"
+            f"Check that the package is installed and the mode name is correct.\n"
+            f"Run `refactory list` to see available modes.",
+            file=sys.stderr,
+        )
+        return 2
+    pkg_root = registry.where(package_name, project)
+    contract = Contract.from_mode(mode_cls, package_name, package_root=pkg_root)
+    if as_json:
+        print(contract.to_json())
+    else:
+        print(contract.to_plain())
+    return 0
 
 
 def _cmd_task(args: argparse.Namespace) -> int:
