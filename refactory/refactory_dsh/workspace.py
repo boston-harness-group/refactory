@@ -669,7 +669,7 @@ def _tool_path(workspace: Workspace, workdir: Path) -> Any:
     from refactory_dsh.task import TaskError
 
     try:
-        found = seal.step_environment(workdir)
+        found = seal.step_environment(workdir, node_id=workspace.node or '')
     except (TaskError, ImportError, PackageEnvError) as exc:
         raise WorkspaceError(f"agent node {workspace.node!r}: the Task's tool environment "
                              f"cannot be read: {exc}") from exc

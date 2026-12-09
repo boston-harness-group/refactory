@@ -47,7 +47,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 if TYPE_CHECKING:
     from refactory_dsh.task import ToolEnvironment
@@ -317,7 +317,20 @@ def activate_for(target: str) -> Path | None:
 # ── a run's agents (read only) ───────────────────────────────────────────
 
 
-def mark_run(workdir: Path, package_dir: Path | None) -> Path | None:
+def _package_dir_for_mode_id(mode_id: str) -> Path | None:
+    """The package directory for a chain component's ``mode_id`` (``"pkg/mode"``)."""
+    pkg_name = mode_id.split("/", 1)[0] if "/" in mode_id else mode_id
+    try:
+        spec = importlib.util.find_spec(f"{ROOT_PACKAGE}.{pkg_name}")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(list(spec.submodule_search_locations)[0])
+
+
+def mark_run(workdir: Path, package_dir: Path | None, *,
+             graph: "Any | None" = None) -> Path | None:
     """At a run's start, on either runtime (`run_confine.mark_run`): record in the run the
     environment of the package its mode comes from (``package_dir``), for its agents
     (`for_run`). Every run writes its record, ``"env": null`` when its package declares no
@@ -325,21 +338,60 @@ def mark_run(workdir: Path, package_dir: Path | None) -> Path | None:
     always its own run's: a run nested in another never takes the outer one's environment,
     and a folder that once held such a run does not hand the next one its environment.
     Builds nothing: raises `PackageEnvError` when the package declares libraries and none
-    is built."""
+    is built.
+
+    When ``graph`` is given and has nodes with provenance (a chain), the record also maps
+    each provenance-bearing node to the environment of its source package, so ``for_run``
+    with a ``node_id`` returns the right one."""
     path = Path(workdir) / RUN_RECORD
     env = environment_for(package_dir) if package_dir is not None else None
+    record: dict[str, Any] = {
+        "package": Path(package_dir).name if package_dir else "",
+        "env": str(env) if env is not None else None,
+    }
+    if graph is not None:
+        nodes_map = _node_envs_from_graph(graph)
+        if nodes_map:
+            record["nodes"] = nodes_map
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"package": Path(package_dir).name if package_dir else "",
-                                "env": str(env) if env is not None else None},
-                               indent=1) + "\n")
+    path.write_text(json.dumps(record, indent=1) + "\n")
     return env
 
 
-def for_run(workdir: Path | str | None) -> Path | None:
+def _node_envs_from_graph(graph: "Any") -> dict[str, dict[str, str | None]]:
+    """Build a ``{node_id: {"package": ..., "env": ...}}`` map for every node whose
+    provenance names a component mode from a package different from the run's own."""
+    nodes_record: dict[str, dict[str, str | None]] = {}
+    seen_pkgs: dict[str, Path | None] = {}
+    for node_id, node in getattr(graph, "nodes", {}).items():
+        prov = getattr(node, "provenance", None)
+        if not prov or "mode_id" not in prov:
+            continue
+        mode_id = prov["mode_id"]
+        pkg_name = mode_id.split("/", 1)[0] if "/" in mode_id else mode_id
+        if pkg_name not in seen_pkgs:
+            seen_pkgs[pkg_name] = _package_dir_for_mode_id(mode_id)
+        pkg_dir = seen_pkgs[pkg_name]
+        if pkg_dir is None:
+            continue
+        node_env = environment_for(pkg_dir) if requirements_file(pkg_dir) else None
+        nodes_record[node_id] = {
+            "package": pkg_name,
+            "env": str(node_env) if node_env is not None else None,
+        }
+    return nodes_record
+
+
+def for_run(workdir: Path | str | None, *, node_id: str = "") -> Path | None:
     """The environment recorded for the run ``workdir`` is (or lies in: an item's pass, a
     workspace), from the nearest record above it; None when that record names none or there
-    is none. Raises
-    `PackageEnvError` when the recorded environment is no longer built."""
+    is none.
+
+    When ``node_id`` is given and the run record has a per-node entry for it (a chain whose
+    stages come from different packages), that entry's environment is returned instead of
+    the run-level one.
+
+    Raises `PackageEnvError` when the recorded environment is no longer built."""
     if not workdir:
         return None
     here = Path(workdir).expanduser().resolve()
@@ -348,12 +400,31 @@ def for_run(workdir: Path | str | None) -> Path | None:
         if not path.is_file():
             continue
         try:
-            recorded = json.loads(path.read_text())["env"]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError, TypeError) as exc:
+            raise PackageEnvError(f"the run's record of its package's environment {path} "
+                                  f"cannot be read: {exc}") from exc
+        recorded = None
+        if node_id:
+            node_entry = (data.get("nodes") or {}).get(node_id)
+            if node_entry is not None:
+                recorded = node_entry.get("env")
+                if recorded is None:
+                    return None
+                env = Path(recorded)
+                if not (env / MARKER).is_file():
+                    raise PackageEnvError(
+                        f"node {node_id}'s package environment {env} (recorded in {path}) "
+                        "is not built; it is built when the package is loaded outside a "
+                        "sandbox (`refactory package verify`, or the start of a run)")
+                return env
+        try:
+            recorded = data["env"]
+        except KeyError as exc:
             raise PackageEnvError(f"the run's record of its package's environment {path} "
                                   f"cannot be read: {exc}") from exc
         if recorded is None:
-            return None  # this run's package declares no libraries
+            return None
         env = Path(recorded)
         if not (env / MARKER).is_file():
             raise PackageEnvError(

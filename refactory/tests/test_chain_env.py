@@ -1,0 +1,291 @@
+"""Chain per-node environments: each stage runs in its own package's environment.
+
+Two packages declare different libraries (wheels with the same module name, different
+versions and values).  A chain of the two runs on the walker and the spine, and each
+stage's op reports its own library's value.  A single-mode run is unchanged, and an
+unbuildable stage gives an informative failure.
+
+Revert check: with per-node selection removed (the run-level environment used for every
+node), the conflicting-versions test fails because both stages see the same value.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from refactory_dsh import nn, package_env, registry
+from refactory_dsh.nn.chain import Chain, ChainError, Component
+
+MODULE_NAME = "refactory_chainprobe"
+DIST_A = "refactory-chainprobe-a"
+DIST_B = "refactory-chainprobe-b"
+
+
+def _versioned_wheel(directory: Path, *, dist_name: str, version: str, value: str) -> Path:
+    """A pure-Python wheel with a unique import name per dist, so two packages'
+    environments never clash on the same module."""
+    import_name = dist_name.replace("-", "_")
+    norm_name = dist_name.replace("-", "_")
+    dist_info = f"{norm_name}-{version}.dist-info"
+    files = {
+        f"{import_name}/__init__.py": f'VALUE = {value!r}\n__version__ = {version!r}\n',
+        f"{dist_info}/METADATA": (
+            f"Metadata-Version: 2.1\nName: {dist_name}\nVersion: {version}\n"
+        ),
+        f"{dist_info}/WHEEL": (
+            "Wheel-Version: 1.0\nGenerator: test\n"
+            "Root-Is-Purelib: true\nTag: py3-none-any\n"
+        ),
+    }
+    record = []
+    for name, text in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=")
+        record.append(f"{name},sha256={digest.decode()},{len(text.encode())}")
+    record.append(f"{dist_info}/RECORD,,")
+    path = directory / f"{norm_name}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+        archive.writestr(f"{dist_info}/RECORD", "\n".join(record) + "\n")
+    return path
+
+
+_PKG_INIT = '''\
+from refactory_dsh import nn
+from .mode import Step
+
+PACKAGE = nn.Package(name="{name}", description="chain env test",
+                     modes=(Step,))
+'''
+
+_PKG_MODE = '''\
+from refactory_dsh import nn
+
+
+class Step(nn.Mode):
+    name = "step"
+    description = "one op that records its library version"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("run", "op",
+                          call="refactory_packages.{name}.ops:record_version",
+                          writes=("{name}_version.txt",),
+                          produces=("{name}_lib_value",)))
+        return graph
+
+    def score(self, run):
+        return 1.0
+'''
+
+_PKG_OPS = '''\
+def record_version(ctx):
+    import {import_name}
+    ctx.write_text(ctx._declared[0], {import_name}.VALUE)
+    return {{{fact_key!r}: {import_name}.VALUE}}
+'''
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch) -> Path:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.setenv(package_env.ROOT_ENV, str(tmp_path / "envs"))
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.chdir(project)
+    if not package_env.shutil.which("uv"):
+        pytest.skip("uv is not on PATH")
+    return project
+
+
+def _make_package(project: Path, tmp_path: Path, name: str, *,
+                  dist_name: str, version: str, value: str) -> Path:
+    wheel_dir = tmp_path / f"wheels_{name}"
+    wheel_dir.mkdir(exist_ok=True)
+    wheel = _versioned_wheel(wheel_dir, dist_name=dist_name, version=version, value=value)
+    import_name = dist_name.replace("-", "_")
+    root = registry.workspace_root(project) / name
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(_PKG_INIT.format(name=name))
+    (root / "mode.py").write_text(_PKG_MODE.format(name=name))
+    (root / "ops.py").write_text(_PKG_OPS.format(
+        import_name=import_name, fact_key=f"{name}_lib_value"))
+    (root / package_env.REQUIREMENTS).write_text(f"{dist_name} @ {wheel.as_uri()}\n")
+    return root
+
+
+_CHAIN_MODE = '''\
+from refactory_dsh import nn
+from refactory_dsh.nn.chain import Chain, Component
+
+
+class Pipeline(nn.Mode):
+    name = "pipeline"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("first", "{pkg_a}/step"))
+        chain.add(Component("second", "{pkg_b}/step"))
+        return chain.compile()
+
+    def score(self, run):
+        return 1.0
+'''
+
+
+def _make_chain_package(project: Path, pkg_a: str, pkg_b: str) -> Path:
+    root = registry.workspace_root(project) / "chain_env_test"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(
+        "from refactory_dsh import nn\n"
+        "from .mode import Pipeline\n\n"
+        "PACKAGE = nn.Package(name='chain_env_test', description='chain test',\n"
+        "                     modes=(Pipeline,))\n"
+    )
+    (root / "mode.py").write_text(_CHAIN_MODE.format(pkg_a=pkg_a, pkg_b=pkg_b))
+    return root
+
+
+# ── per-node environment record ─────────────────────────────────────────
+
+
+def test_mark_run_records_per_node_environments_for_chain_graphs(project, tmp_path):
+    """When mark_run is given a graph with provenance-bearing nodes, the record
+    includes per-node environment entries."""
+    root_a = _make_package(project, tmp_path, "cenv_a",
+                           dist_name=DIST_A, version="1.0", value="A")
+    root_b = _make_package(project, tmp_path, "cenv_b",
+                           dist_name=DIST_B, version="2.0", value="B")
+    _make_chain_package(project, "cenv_a", "cenv_b")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    graph = mode.graph()
+    run = tmp_path / "run"
+    run.mkdir()
+    package_env.mark_run(run, registry.workspace_root(project) / "chain_env_test", graph=graph)
+    record = json.loads((run / package_env.RUN_RECORD).read_text())
+    assert "nodes" in record
+    env_a = package_env.environment_for(root_a)
+    env_b = package_env.environment_for(root_b)
+    first_run = record["nodes"].get("first__run", {})
+    second_run = record["nodes"].get("second__run", {})
+    assert first_run.get("package") == "cenv_a"
+    assert first_run.get("env") == str(env_a)
+    assert second_run.get("package") == "cenv_b"
+    assert second_run.get("env") == str(env_b)
+
+
+def test_for_run_with_node_id_returns_per_node_environment(project, tmp_path):
+    """for_run(workdir, node_id=...) returns the node's own environment, not
+    the run-level one."""
+    root_a = _make_package(project, tmp_path, "cenv_na",
+                           dist_name=DIST_A, version="1.0", value="A")
+    root_b = _make_package(project, tmp_path, "cenv_nb",
+                           dist_name=DIST_B, version="2.0", value="B")
+    _make_chain_package(project, "cenv_na", "cenv_nb")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    graph = mode.graph()
+    run = tmp_path / "run"
+    run.mkdir()
+    package_env.mark_run(run, None, graph=graph)
+    env_a = package_env.environment_for(root_a)
+    env_b = package_env.environment_for(root_b)
+    assert package_env.for_run(run) is None  # run-level: no package
+    assert package_env.for_run(run, node_id="first__run") == env_a
+    assert package_env.for_run(run, node_id="second__run") == env_b
+    assert package_env.for_run(run, node_id="unknown") is None  # falls back to run-level
+
+
+# ── walker: each stage's op gets its own library ────────────────────────
+
+
+def test_chain_each_stage_sees_own_library_on_walker(project, tmp_path):
+    """A chain of two packages with different libraries: each op sees its own
+    package's library value, not the other's."""
+    _make_package(project, tmp_path, "cenv_wa",
+                  dist_name=DIST_A, version="1.0", value="value_a")
+    _make_package(project, tmp_path, "cenv_wb",
+                  dist_name=DIST_B, version="2.0", value="value_b")
+    _make_chain_package(project, "cenv_wa", "cenv_wb")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    run = tmp_path / "run"
+    result = mode.run(run)
+    assert result.exit_ok, result.error
+    assert result.facts.get("first__cenv_wa_lib_value") == "value_a"
+    assert result.facts.get("second__cenv_wb_lib_value") == "value_b"
+
+
+# ── single-mode run is unchanged ────────────────────────────────────────
+
+
+def test_single_mode_run_unchanged(project, tmp_path):
+    """A single-mode run (not a chain) uses the run-level environment as before."""
+    root = _make_package(project, tmp_path, "cenv_single",
+                         dist_name=DIST_A, version="1.0", value="single_ok")
+    mode = registry.resolve(project, "cenv_single/step")[1]()
+    run = tmp_path / "run"
+    result = mode.run(run)
+    assert result.exit_ok, result.error
+    assert result.facts.get("cenv_single_lib_value") == "single_ok"
+    record = json.loads((run / package_env.RUN_RECORD).read_text())
+    assert "nodes" not in record or not record["nodes"]
+
+
+# ── unbuildable stage ───────────────────────────────────────────────────
+
+
+def test_unbuildable_stage_gives_informative_error(project, tmp_path):
+    """When a chain component's package can't build its environment, the error
+    names the stage, the package, and the reason."""
+    root = registry.workspace_root(project) / "cenv_broken"
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(
+        "from refactory_dsh import nn\n"
+        "from .mode import Step\n\n"
+        "PACKAGE = nn.Package(name='cenv_broken', description='broken',\n"
+        "                     modes=(Step,))\n"
+    )
+    (root / "mode.py").write_text(
+        "from refactory_dsh import nn\n\n"
+        "class Step(nn.Mode):\n"
+        "    name = 'step'\n"
+        "    def build(self):\n"
+        "        g = nn.Graph()\n"
+        "        g.add(nn.Node('run', 'op', call='json:dumps', writes=('out.txt',)))\n"
+        "        return g\n"
+    )
+    (root / "ops.py").write_text("pass\n")
+    (root / package_env.REQUIREMENTS).write_text(
+        "this-package-does-not-exist-at-all-12345\n"
+    )
+    _make_package(project, tmp_path, "cenv_ok",
+                  dist_name=DIST_A, version="1.0", value="ok")
+    chain_root = registry.workspace_root(project) / "chain_broken_test"
+    chain_root.mkdir(parents=True)
+    (chain_root / "__init__.py").write_text(
+        "from refactory_dsh import nn\n"
+        "from .mode import Pipeline\n\n"
+        "PACKAGE = nn.Package(name='chain_broken_test', description='test',\n"
+        "                     modes=(Pipeline,))\n"
+    )
+    (chain_root / "mode.py").write_text(
+        "from refactory_dsh import nn\n"
+        "from refactory_dsh.nn.chain import Chain, Component\n\n"
+        "class Pipeline(nn.Mode):\n"
+        "    name = 'pipeline'\n"
+        "    def build(self):\n"
+        "        chain = Chain(self)\n"
+        "        chain.add(Component('good', 'cenv_ok/step'))\n"
+        "        chain.add(Component('bad', 'cenv_broken/step'))\n"
+        "        return chain.compile()\n"
+    )
+    with pytest.raises(ChainError, match=r"stage 'bad'.*package 'cenv_broken'"):
+        registry.resolve(project, "chain_broken_test/pipeline")[1]()

@@ -97,13 +97,23 @@ class Component:
         self.wire = dict(wire or {})
 
 
-def _load_component_mode(mode_id: str) -> "Mode":
+def _load_component_mode(mode_id: str, component_name: str = "") -> "Mode":
     """Load a component's mode class from the registry and instantiate it."""
     from .package import split
     from ..registry import load
 
     pkg_name, mode_name = split(mode_id)
-    package = load(pkg_name)
+    try:
+        package = load(pkg_name)
+    except Exception as exc:
+        from refactory_dsh.package_env import PackageEnvError
+        if isinstance(exc, PackageEnvError):
+            raise ChainError(
+                f"stage {component_name!r} (package {pkg_name!r}): environment "
+                f"cannot be built: {exc}; check that the package's requirements.txt "
+                f"is valid and its dependencies are available"
+            ) from exc
+        raise
     mode_cls = package.mode(mode_name)
     return mode_cls()
 
@@ -185,7 +195,7 @@ class Chain:
         for comp in self._components:
             mode = component_modes_.get(comp.name)
             if mode is None:
-                mode = _load_component_mode(comp.mode_id)
+                mode = _load_component_mode(comp.mode_id, comp.name)
             self._compiled_modes[comp.name] = mode
             comp_graph = mode.graph()
             component_graphs[comp.name] = comp_graph
