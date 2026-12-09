@@ -284,6 +284,79 @@ def test_evaluate_on_dsh_records_per_node_environments(project, tmp_path, monkey
     assert record["nodes"]["second__run"]["env"] == str(env_b)
 
 
+# ── agent: each stage's model client gets its own PATH (model.py:1455) ──
+
+
+def test_chain_agent_node_gets_per_node_path(project, tmp_path):
+    """An agent in a chain stage gets its own package's environment on PATH:
+    python from that PATH imports the stage's library, not another's.
+    Exercises the node_id= addition at model.py:1455."""
+    from refactory_dsh.model import DshModelClient
+
+    _make_package(project, tmp_path, "cenv_ma",
+                  dist_name=DIST_A, version="1.0", value="agent_a")
+    _make_package(project, tmp_path, "cenv_mb",
+                  dist_name=DIST_B, version="2.0", value="agent_b")
+    _make_chain_package(project, "cenv_ma", "cenv_mb")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    run = tmp_path / "run"
+    run.mkdir()
+    package_env.mark_run(run, None, graph=mode.graph())
+    client = DshModelClient(worker_backend="dsh", provider="p", model="m",
+                            dsh_cli=str(tmp_path / "dsh"), attempts=1, timeout_s=60)
+    import_a = DIST_A.replace("-", "_")
+    import_b = DIST_B.replace("-", "_")
+    for node_id, import_name, expected in [
+        ("first__run", import_a, "agent_a"),
+        ("second__run", import_b, "agent_b"),
+    ]:
+        agent_env = client.for_node(node_id)._environment(target_workdir=run)
+        result = subprocess.run(
+            ["python", "-c", f"import {import_name}; print({import_name}.VALUE)"],
+            capture_output=True, text=True, env=agent_env)
+        assert result.stdout.strip() == expected, (
+            f"node {node_id}: expected {expected!r}, got stdout={result.stdout!r} "
+            f"stderr={result.stderr[:200]}")
+
+
+# ── sealed step: each stage's step_environment resolves its own env (seal.py:455) ──
+
+
+def test_chain_sealed_step_gets_per_node_env(project, tmp_path):
+    """A sealed step in a chain stage gets its own package's tool environment.
+    Exercises the node_id= addition at seal.py:455."""
+    from refactory_dsh import seal
+
+    root_a = _make_package(project, tmp_path, "cenv_la",
+                           dist_name=DIST_A, version="1.0", value="sealed_a")
+    root_b = _make_package(project, tmp_path, "cenv_lb",
+                           dist_name=DIST_B, version="2.0", value="sealed_b")
+    _make_chain_package(project, "cenv_la", "cenv_lb")
+    mode = registry.resolve(project, "chain_env_test/pipeline")[1]()
+    run = tmp_path / "run"
+    run.mkdir()
+    package_env.mark_run(run, None, graph=mode.graph())
+    env_a = package_env.environment_for(root_a)
+    env_b = package_env.environment_for(root_b)
+    import_a = DIST_A.replace("-", "_")
+    import_b = DIST_B.replace("-", "_")
+    for node_id, expected_env, import_name, expected in [
+        ("first__run", env_a, import_a, "sealed_a"),
+        ("second__run", env_b, import_b, "sealed_b"),
+    ]:
+        found = seal.step_environment(run, node_id=node_id)
+        assert found is not None, f"step_environment returned None for {node_id}"
+        who, environment, own_env = found
+        assert own_env == str(expected_env)
+        result = subprocess.run(
+            [environment.python(), "-c",
+             f"import {import_name}; print({import_name}.VALUE)"],
+            capture_output=True, text=True)
+        assert result.stdout.strip() == expected, (
+            f"node {node_id}: expected {expected!r}, got stdout={result.stdout!r} "
+            f"stderr={result.stderr[:200]}")
+
+
 # ── single-mode run is unchanged ────────────────────────────────────────
 
 
