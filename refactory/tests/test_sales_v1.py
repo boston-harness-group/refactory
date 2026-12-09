@@ -1,6 +1,7 @@
 """Tests for the sales_v1 benchmark package."""
 from __future__ import annotations
 
+import copy
 import csv
 import io
 import json
@@ -544,7 +545,7 @@ class _FakeCtx:
 
     def read_json(self, path: str, default: Any = None) -> Any:
         if path in self.written_json:
-            return self.written_json[path]
+            return copy.deepcopy(self.written_json[path])
         return self._item
 
     def write_text(self, path: str, content: str) -> None:
@@ -559,10 +560,9 @@ def test_clean_detect_finds_issues():
     from refactory_packages.sales_v1.ops import clean_detect
 
     ds = generate_one(1000, "ops_test")
-    ctx = _FakeCtx(facts={
-        "dirty_orders_file": json.dumps(ds.dirty_orders),
-        "dirty_stores_file": json.dumps(ds.dirty_stores),
-    })
+    ctx = _FakeCtx()
+    ctx.written_json["dirty_orders.json"] = ds.dirty_orders
+    ctx.written_json["dirty_stores.json"] = ds.dirty_stores
     result = clean_detect(ctx)
     assert result["n_issues"] > 0
     compact = json.loads(result["issues_json"])
@@ -601,10 +601,10 @@ def test_clean_apply_uses_model_decisions():
         })
 
     ctx = _FakeCtx(facts={
-        "dirty_orders_file": json.dumps(ds.dirty_orders),
-        "dirty_stores_file": json.dumps(ds.dirty_stores),
         "fix_decisions": json.dumps(model_decisions),
     })
+    ctx.written_json["dirty_orders.json"] = ds.dirty_orders
+    ctx.written_json["dirty_stores.json"] = ds.dirty_stores
     result = clean_apply(ctx)
     assert result["clean_rows"] > 0
     assert "clean.csv" in ctx.written_files
@@ -616,11 +616,9 @@ def test_clean_apply_empty_decisions_degrades():
     from refactory_packages.sales_v1.ops import clean_apply
 
     ds = generate_one(1000, "ops_empty")
-    ctx = _FakeCtx(facts={
-        "dirty_orders_file": json.dumps(ds.dirty_orders),
-        "dirty_stores_file": json.dumps(ds.dirty_stores),
-        "fix_decisions": "[]",
-    })
+    ctx = _FakeCtx(facts={"fix_decisions": "[]"})
+    ctx.written_json["dirty_orders.json"] = ds.dirty_orders
+    ctx.written_json["dirty_stores.json"] = ds.dirty_stores
     result = clean_apply(ctx)
     # With no decisions: no duplicates removed, no prices fixed
     assert result["clean_rows"] > len(ds.clean_orders)
@@ -633,13 +631,13 @@ def test_summarize_aggregate_uses_model_choice():
 
     ds = generate_one(1000, "ops_test")
     ctx = _FakeCtx(facts={
-        "clean_orders_file": json.dumps(ds.clean_orders),
-        "clean_stores_file": json.dumps(ds.clean_stores),
-        "promotions_file": json.dumps(ds.promotions),
         "breakdown_choice": json.dumps({
             "breakdowns": ["region_month_promo"],
         }),
     })
+    ctx.written_json["clean_orders.json"] = ds.clean_orders
+    ctx.written_json["clean_stores.json"] = ds.clean_stores
+    ctx.written_json["promotions.json"] = ds.promotions
     result = summarize_aggregate(ctx)
     rows = json.loads(result["summary_json"])
     assert all(
@@ -654,12 +652,10 @@ def test_summarize_aggregate_empty_choice_degrades():
     from refactory_packages.sales_v1.ops import summarize_aggregate
 
     ds = generate_one(1000, "ops_empty")
-    ctx = _FakeCtx(facts={
-        "clean_orders_file": json.dumps(ds.clean_orders),
-        "clean_stores_file": json.dumps(ds.clean_stores),
-        "promotions_file": json.dumps(ds.promotions),
-        "breakdown_choice": "{}",
-    })
+    ctx = _FakeCtx(facts={"breakdown_choice": "{}"})
+    ctx.written_json["clean_orders.json"] = ds.clean_orders
+    ctx.written_json["clean_stores.json"] = ds.clean_stores
+    ctx.written_json["promotions.json"] = ds.promotions
     result = summarize_aggregate(ctx)
     assert result["n_groups"] == 1
 
@@ -748,15 +744,11 @@ def test_clean_model_matters(tmp_path: Path):
     ds = generate_one(1000, "train_000")
     decisions = compute_correct_decisions(ds)["clean"]
     item = {"id": ds.dataset_id, "answer": "{}"}
-    base = {
-        "dirty_orders_file": json.dumps(ds.dirty_orders),
-        "dirty_stores_file": json.dumps(ds.dirty_stores),
-    }
 
     def _score(decs: list) -> float:
-        ctx = _FakeCtx(facts={
-            **base, "fix_decisions": json.dumps(decs),
-        })
+        ctx = _FakeCtx(facts={"fix_decisions": json.dumps(decs)})
+        ctx.written_json["dirty_orders.json"] = ds.dirty_orders
+        ctx.written_json["dirty_stores.json"] = ds.dirty_stores
         clean_apply(ctx)
         p = tmp_path / f"clean_{id(decs)}.csv"
         p.write_text(ctx.written_files["clean.csv"])
@@ -799,7 +791,6 @@ def test_summarize_model_matters(tmp_path: Path):
         "id": ds.dataset_id,
         "clean_orders_json": json.dumps(ds.clean_orders),
         "clean_stores_json": json.dumps(ds.clean_stores),
-        "promotions_json": json.dumps(ds.promotions),
         "answer": json.dumps({
             "effect_region": ds.true_effect["region"],
             "effect_month": ds.true_effect["month"],
@@ -810,12 +801,10 @@ def test_summarize_model_matters(tmp_path: Path):
     })
 
     def _score(stores: list, choice: str) -> float:
-        ctx = _FakeCtx(facts={
-            "clean_orders_file": json.dumps(ds.clean_orders),
-            "clean_stores_file": json.dumps(stores),
-            "promotions_file": json.dumps(ds.promotions),
-            "breakdown_choice": choice,
-        })
+        ctx = _FakeCtx(facts={"breakdown_choice": choice})
+        ctx.written_json["clean_orders.json"] = ds.clean_orders
+        ctx.written_json["clean_stores.json"] = stores
+        ctx.written_json["promotions.json"] = ds.promotions
         agg = summarize_aggregate(ctx)
         ctx.facts["summary_json"] = agg["summary_json"]
         summarize_write(ctx)
@@ -977,10 +966,10 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
     )
 
     ctx = _FakeCtx(facts={
-        "dirty_orders_file": json.dumps(ds.dirty_orders),
-        "dirty_stores_file": json.dumps(ds.dirty_stores),
         "fix_decisions": json.dumps(sabotaged_decs),
     })
+    ctx.written_json["dirty_orders.json"] = ds.dirty_orders
+    ctx.written_json["dirty_stores.json"] = ds.dirty_stores
     clean_apply(ctx)
     clean_csv = ctx.written_files["clean.csv"]
 
@@ -1015,17 +1004,16 @@ def test_chain_summarize_local_isolates_error(tmp_path: Path):
         "id": ds.dataset_id,
         "clean_orders_json": json.dumps(sabotaged_orders),
         "clean_stores_json": json.dumps(sabotaged_stores),
-        "promotions_json": json.dumps(ds.promotions),
         "answer": "{}",
     }
     sum_ctx = _FakeCtx(facts={
-        "clean_orders_file": json.dumps(sabotaged_orders),
-        "clean_stores_file": json.dumps(sabotaged_stores),
-        "promotions_file": json.dumps(ds.promotions),
         "breakdown_choice": json.dumps({
             "breakdowns": ["region_month_promo"],
         }),
     })
+    sum_ctx.written_json["clean_orders.json"] = sabotaged_orders
+    sum_ctx.written_json["clean_stores.json"] = sabotaged_stores
+    sum_ctx.written_json["promotions.json"] = ds.promotions
     agg = summarize_aggregate(sum_ctx)
     sum_ctx.facts["summary_json"] = agg["summary_json"]
     summarize_write(sum_ctx)
@@ -1392,3 +1380,55 @@ def test_find_effect_recorded_north_east_10():
     assert north_east[0]["effect_pct"] > 0, (
         f"North East/10 should have positive effect: {north_east[0]}"
     )
+
+
+# ── file declaration enforcement ───────────────────────────────────────
+
+
+def test_walker_enforces_declared_files(tmp_path: Path):
+    """All modes run with enforce_writes on; ops only touch declared files."""
+    from refactory_packages.sales_v1.clean_mode import Clean
+    from refactory_packages.sales_v1.find_effect_mode import FindEffect
+    from refactory_packages.sales_v1.pipeline_flat_mode import PipelineFlat
+    from refactory_packages.sales_v1.summarize_mode import Summarize
+
+    _all_answers = {
+        "Issues found:": "[]",
+        "Question:": '{"breakdowns": ["region_month_promo"]}',
+        "Summary data:": '[{"region": "North East", "month": 10}]',
+        "Test results:": (
+            '{"region": "North East", "month": 10,'
+            ' "effect_pct": 0.2, "decoy_reported": false}'
+        ),
+        "Effect analysis": "# Report\n\nNo findings.",
+    }
+    for cls in [Clean, Summarize, FindEffect, PipelineFlat]:
+        mode = cls()
+        model = _FakeModel(answers=_all_answers)
+        d = tmp_path / cls.name
+        result = mode.evaluate(d, model=model)
+        assert result.exit_ok, f"{cls.name}: {result.error}"
+
+
+# ── item sizes ─────────────────────────────────────────────────────────
+
+
+def test_item_sizes_small():
+    """Task items carry only id/seed/dataset_id/question, not full datasets."""
+    from refactory_dsh.task import node_item, record_metadata
+    from refactory_packages.sales_v1.tasks import PipelineFlatTask
+
+    task = PipelineFlatTask()
+    items = list(task.instances())
+    item = {"id": items[0].id, **items[0].metadata}
+    visible = node_item(item, task)
+    assert "dirty_orders_json" not in visible
+    assert len(json.dumps(visible)) < 1000, "node-visible item should be < 1 KB"
+    meta = record_metadata(item, task)
+    assert "dirty_orders_json" not in meta
+    total = len(json.dumps([
+        {"id": it.id, "score": 0.5, "metadata": record_metadata(
+            {"id": it.id, **it.metadata}, task)}
+        for it in items[:12]
+    ]))
+    assert total < 10_000, f"12 item_scores records = {total} bytes, should be < 10 KB"

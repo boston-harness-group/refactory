@@ -78,9 +78,7 @@ def _get_dataset(dataset_id: str) -> generate.GeneratedDataset:
 # -- Clean task --------------------------------------------------------------
 
 class CleanDataset(Dataset):
-    inputs = (
-        "dirty_orders_json", "dirty_stores_json", "question",
-    )
+    inputs = ("seed", "dataset_id", "question")
     answer = "answer"
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
@@ -95,9 +93,8 @@ class CleanDataset(Dataset):
         ds = generate.generate_one(seed, dataset_id)
         return {
             "id": ds.dataset_id,
-            "dirty_orders_json": json.dumps(ds.dirty_orders),
-            "dirty_stores_json": json.dumps(ds.dirty_stores),
-            "promotions_json": json.dumps(ds.promotions),
+            "seed": seed,
+            "dataset_id": dataset_id,
             "question": (
                 "Analyze sales data to find any promotional effects "
                 "on revenue. Clean the data, aggregate by "
@@ -246,10 +243,7 @@ class CleanTask(Task):
 # -- Summarize task ----------------------------------------------------------
 
 class SummarizeDataset(Dataset):
-    inputs = (
-        "clean_orders_json", "clean_stores_json",
-        "promotions_json", "question",
-    )
+    inputs = ("seed", "dataset_id", "question")
     answer = "answer"
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
@@ -264,9 +258,8 @@ class SummarizeDataset(Dataset):
         ds = generate.generate_one(seed, dataset_id)
         return {
             "id": ds.dataset_id,
-            "clean_orders_json": json.dumps(ds.clean_orders),
-            "clean_stores_json": json.dumps(ds.clean_stores),
-            "promotions_json": json.dumps(ds.promotions),
+            "seed": seed,
+            "dataset_id": dataset_id,
             "question": (
                 "Aggregate the clean sales data by region, "
                 "month, and promotion status."
@@ -280,8 +273,9 @@ class SummarizeDataset(Dataset):
     def reference_output(
         self, item: dict[str, Any],
     ) -> Mapping[str, Path] | None:
-        orders = json.loads(item["clean_orders_json"])
-        stores = json.loads(item["clean_stores_json"])
+        ds = _get_dataset(item["id"])
+        orders = ds.clean_orders
+        stores = ds.clean_stores
         store_region = {s["store_id"]: s["region"] for s in stores}
         agg: dict[tuple[str, int], dict[str, float]] = {}
         for o in orders:
@@ -313,8 +307,13 @@ def summarize_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
     """Local: truth is the correct aggregation of the clean data this stage received."""
-    orders = json.loads(item.get("clean_orders_json", "[]"))
-    stores = json.loads(item.get("clean_stores_json", "[]"))
+    if "clean_orders_json" in item:
+        orders = json.loads(item["clean_orders_json"])
+        stores = json.loads(item.get("clean_stores_json", "[]"))
+    else:
+        ds = _get_dataset(item["id"])
+        orders = ds.clean_orders
+        stores = ds.clean_stores
 
     store_region = {s["store_id"]: s["region"] for s in stores}
 
@@ -405,7 +404,7 @@ class SummarizeTask(Task):
 # -- FindEffect task ---------------------------------------------------------
 
 class FindEffectDataset(Dataset):
-    inputs = ("summary_json", "question")
+    inputs = ("seed", "dataset_id", "question")
     answer = "answer"
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
@@ -418,10 +417,10 @@ class FindEffectDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         seed, dataset_id = self._seed_ids[index]
         ds = generate.generate_one(seed, dataset_id)
-        true_summary = generate.compute_true_summary(ds)
         return {
             "id": ds.dataset_id,
-            "summary_json": json.dumps(true_summary),
+            "seed": seed,
+            "dataset_id": dataset_id,
             "question": (
                 "From the summary data, identify which region "
                 "and month had a genuine promotional effect on "
@@ -440,7 +439,11 @@ class FindEffectDataset(Dataset):
     def reference_output(
         self, item: dict[str, Any],
     ) -> Mapping[str, Path] | None:
-        summary = json.loads(item["summary_json"])
+        if "summary_json" in item:
+            summary = json.loads(item["summary_json"])
+        else:
+            ds = _get_dataset(item["id"])
+            summary = generate.compute_true_summary(ds)
         local = generate.find_strongest_effect(summary)
         effect: dict[str, Any] = {
             "region": local["region"] if local else "",
@@ -457,7 +460,11 @@ def find_effect_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
     """Local: truth is the effect a correct analysis of the input summary finds."""
-    summary = json.loads(item.get("summary_json", "[]"))
+    if "summary_json" in item:
+        summary = json.loads(item["summary_json"])
+    else:
+        ds = _get_dataset(item["id"])
+        summary = generate.compute_true_summary(ds)
     local = generate.find_strongest_effect(summary)
 
     try:
@@ -534,7 +541,7 @@ class FindEffectTask(Task):
 # -- Report task -------------------------------------------------------------
 
 class ReportDataset(Dataset):
-    inputs = ("effect_json", "question")
+    inputs = ("seed", "dataset_id", "question")
     answer = "answer"
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
@@ -550,7 +557,8 @@ class ReportDataset(Dataset):
         effect_info = generate.compute_true_effect(ds)
         return {
             "id": ds.dataset_id,
-            "effect_json": json.dumps(effect_info),
+            "seed": seed,
+            "dataset_id": dataset_id,
             "question": (
                 "Write a brief report describing the findings "
                 "from the sales analysis. Include a table of "
@@ -563,7 +571,11 @@ class ReportDataset(Dataset):
     def reference_output(
         self, item: dict[str, Any],
     ) -> Mapping[str, Path] | None:
-        answer = json.loads(item.get("effect_json", item["answer"]))
+        if "effect_json" in item:
+            answer = json.loads(item["effect_json"])
+        else:
+            ds = _get_dataset(item["id"])
+            answer = generate.compute_true_effect(ds)
         lines = [
             "# Sales Analysis Report",
             "",
@@ -585,7 +597,11 @@ class ReportDataset(Dataset):
 def report_scorer(
     item: dict[str, Any], output: ScorerOutput,
 ) -> Verdict:
-    answer = json.loads(item.get("effect_json", item["answer"]))
+    if "effect_json" in item:
+        answer = json.loads(item["effect_json"])
+    else:
+        ds = _get_dataset(item["id"])
+        answer = generate.compute_true_effect(ds)
     try:
         report_text = Path(output.files["report.md"]).read_text()
     except (KeyError, Exception):
@@ -652,10 +668,7 @@ class ReportTask(Task):
 # -- Pipeline flat task (all stages in one) ----------------------------------
 
 class PipelineFlatDataset(Dataset):
-    inputs = (
-        "dirty_orders_json", "dirty_stores_json",
-        "promotions_json", "question",
-    )
+    inputs = ("seed", "dataset_id", "question")
     answer = "answer"
     split = {"val": 0.25, "test": 0.25, "seed": 42}
 
@@ -670,9 +683,8 @@ class PipelineFlatDataset(Dataset):
         ds = generate.generate_one(seed, dataset_id)
         return {
             "id": ds.dataset_id,
-            "dirty_orders_json": json.dumps(ds.dirty_orders),
-            "dirty_stores_json": json.dumps(ds.dirty_stores),
-            "promotions_json": json.dumps(ds.promotions),
+            "seed": seed,
+            "dataset_id": dataset_id,
             "question": (
                 "Analyze sales data to find any promotional effects "
                 "on revenue. Clean the data, aggregate by "

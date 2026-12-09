@@ -13,6 +13,7 @@ import random
 import re
 from typing import Any
 
+from . import generate
 
 KNOWN_REGIONS = ["North East", "South East", "Mid West", "West", "South"]
 
@@ -107,14 +108,6 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     )
 
 
-def _load_json_fact(ctx: Any, key: str) -> Any:
-    """Load data from a file fact (filename) or inline JSON string."""
-    val = ctx.facts[key]
-    if val.endswith(".json"):
-        return ctx.read_json(val)
-    return json.loads(val) if isinstance(val, str) else val
-
-
 def _edit_distance(a: str, b: str) -> int:
     if len(a) < len(b):
         return _edit_distance(b, a)
@@ -195,27 +188,30 @@ def _compact_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 # -- Clean ops ---------------------------------------------------------------
 
+def _generate_item(ctx: Any) -> generate.GeneratedDataset:
+    """Load seed + dataset_id from current_item.json and generate the dataset."""
+    item = ctx.read_json("current_item.json", {}) or {}
+    seed = item.get("seed", 1000)
+    dataset_id = item.get("dataset_id", item.get("id", "unknown"))
+    return generate.generate_one(seed, dataset_id)
+
+
 def clean_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
-    orders_str = item.get("dirty_orders_json", "[]")
-    stores_str = item.get("dirty_stores_json", "[]")
-    orders = json.loads(orders_str) if isinstance(orders_str, str) else orders_str
-    stores = json.loads(stores_str) if isinstance(stores_str, str) else stores_str
-    ctx.write_json("dirty_orders.json", orders)
-    ctx.write_json("dirty_stores.json", stores)
+    ds = _generate_item(ctx)
+    ctx.write_json("dirty_orders.json", ds.dirty_orders)
+    ctx.write_json("dirty_stores.json", ds.dirty_stores)
     return {
-        "dirty_orders_file": "dirty_orders.json",
-        "dirty_stores_file": "dirty_stores.json",
-        "n_orders": len(orders),
-        "n_stores": len(stores),
+        "n_orders": len(ds.dirty_orders),
+        "n_stores": len(ds.dirty_stores),
         "question": item.get("question", ""),
     }
 
 
 def clean_detect(ctx: Any) -> dict[str, Any]:
     """Detect issues and flag ambiguous cases for the model."""
-    orders = _load_json_fact(ctx, "dirty_orders_file")
-    stores = _load_json_fact(ctx, "dirty_stores_file")
+    orders = ctx.read_json("dirty_orders.json", [])
+    stores = ctx.read_json("dirty_stores.json", [])
 
     issues: list[dict[str, Any]] = []
 
@@ -342,8 +338,8 @@ def clean_detect(ctx: Any) -> dict[str, Any]:
 
 def clean_apply(ctx: Any) -> dict[str, Any]:
     """Apply fixes based on model decisions."""
-    orders = _load_json_fact(ctx, "dirty_orders_file")
-    stores = _load_json_fact(ctx, "dirty_stores_file")
+    orders = ctx.read_json("dirty_orders.json", [])
+    stores = ctx.read_json("dirty_stores.json", [])
     decisions_text = ctx.facts.get("fix_decisions", "[]")
 
     decisions = _extract_json_array(decisions_text)
@@ -419,38 +415,25 @@ def clean_apply(ctx: Any) -> dict[str, Any]:
     ]
     ctx.write_json("clean_orders.json", orders_out)
     ctx.write_json("clean_stores.json", stores)
-    return {
-        "clean_rows": len(cleaned),
-        "clean_orders_file": "clean_orders.json",
-        "clean_stores_file": "clean_stores.json",
-    }
+    return {"clean_rows": len(cleaned)}
 
 
 # -- Summarize ops -----------------------------------------------------------
 
 def summarize_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
-    for key, fname in (
-        ("clean_orders_json", "clean_orders.json"),
-        ("clean_stores_json", "clean_stores.json"),
-        ("promotions_json", "promotions.json"),
-    ):
-        raw = item.get(key, "[]")
-        data = json.loads(raw) if isinstance(raw, str) else raw
-        ctx.write_json(fname, data)
-    return {
-        "clean_orders_file": "clean_orders.json",
-        "clean_stores_file": "clean_stores.json",
-        "promotions_file": "promotions.json",
-        "question": item.get("question", ""),
-    }
+    ds = _generate_item(ctx)
+    ctx.write_json("clean_orders.json", ds.clean_orders)
+    ctx.write_json("clean_stores.json", ds.clean_stores)
+    ctx.write_json("promotions.json", ds.promotions)
+    return {"question": item.get("question", "")}
 
 
 def summarize_aggregate(ctx: Any) -> dict[str, Any]:
     """Aggregate by dimensions the model chose."""
-    orders = _load_json_fact(ctx, "clean_orders_file")
-    stores = _load_json_fact(ctx, "clean_stores_file")
-    promos = _load_json_fact(ctx, "promotions_file")
+    orders = ctx.read_json("clean_orders.json", [])
+    stores = ctx.read_json("clean_stores.json", [])
+    promos = ctx.read_json("promotions.json", [])
     choice_text = ctx.facts.get("breakdown_choice", "{}")
 
     choice = _extract_json_object(choice_text)
@@ -524,8 +507,10 @@ def summarize_write(ctx: Any) -> dict[str, Any]:
 
 def find_effect_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
+    ds = _generate_item(ctx)
+    summary = generate.compute_true_summary(ds)
     return {
-        "summary_json": item.get("summary_json", "[]"),
+        "summary_json": json.dumps(summary),
         "question": item.get("question", ""),
     }
 
@@ -613,8 +598,10 @@ def find_effect_write(ctx: Any) -> dict[str, Any]:
 
 def report_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
+    ds = _generate_item(ctx)
+    effect = generate.compute_true_effect(ds)
     return {
-        "effect_json": item.get("effect_json", "{}"),
+        "effect_json": json.dumps(effect),
         "question": item.get("question", ""),
     }
 
@@ -630,20 +617,13 @@ def report_write(ctx: Any) -> dict[str, Any]:
 
 def pipeline_prepare(ctx: Any) -> dict[str, Any]:
     item = ctx.read_json("current_item.json", {}) or {}
-    for key, fname in (
-        ("dirty_orders_json", "dirty_orders.json"),
-        ("dirty_stores_json", "dirty_stores.json"),
-        ("promotions_json", "promotions.json"),
-    ):
-        raw = item.get(key, "[]")
-        data = json.loads(raw) if isinstance(raw, str) else raw
-        ctx.write_json(fname, data)
+    ds = _generate_item(ctx)
+    ctx.write_json("dirty_orders.json", ds.dirty_orders)
+    ctx.write_json("dirty_stores.json", ds.dirty_stores)
+    ctx.write_json("promotions.json", ds.promotions)
     return {
-        "dirty_orders_file": "dirty_orders.json",
-        "dirty_stores_file": "dirty_stores.json",
-        "promotions_file": "promotions.json",
-        "n_orders": len(json.loads(item.get("dirty_orders_json", "[]"))),
-        "n_stores": len(json.loads(item.get("dirty_stores_json", "[]"))),
+        "n_orders": len(ds.dirty_orders),
+        "n_stores": len(ds.dirty_stores),
         "question": item.get("question", ""),
     }
 

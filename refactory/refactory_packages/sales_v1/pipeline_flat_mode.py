@@ -105,7 +105,7 @@ class PipelineFlat(nn.Mode):
             "prepare", "op", call=f"{OPS}:pipeline_prepare",
             reads=("current_item.json",),
             writes=("dirty_orders.json", "dirty_stores.json", "promotions.json"),
-            produces=("dirty_orders_file", "dirty_stores_file", "promotions_file", "n_orders", "n_stores", "question"),
+            produces=("n_orders", "n_stores", "question"),
         ))
         graph.add(nn.Node(
             "clean_detect", "op", call=f"{OPS}:clean_detect",
@@ -126,7 +126,7 @@ class PipelineFlat(nn.Mode):
             "clean_apply", "op", call=f"{OPS}:clean_apply",
             reads=("dirty_orders.json", "dirty_stores.json"),
             writes=("clean.csv", "clean_orders.json", "clean_stores.json"),
-            produces=("clean_rows", "clean_orders_file", "clean_stores_file"),
+            produces=("clean_rows",),
         ))
 
         # Stage 2: Summarize
