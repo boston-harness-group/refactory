@@ -3501,7 +3501,7 @@ def archive_receipts(ctx: Any) -> None:
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
                  "probe.json", "claim-check.json", "platform-cases.json",
-                 "authored-cases.json"):
+                 "authored-cases.json", "qa-live-runs.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3935,7 +3935,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         receipt["reach_notes"] = all_notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
-        ctx.write_json(adversarial.RECEIPT, receipt)
+        ctx.write_json(receipt_name, receipt)
         raise reach_scan.ReachedOutside(reached)
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}

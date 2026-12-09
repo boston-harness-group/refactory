@@ -730,6 +730,44 @@ def tool_dsh_home(cwd: Path) -> Path:
     return Path(cwd) / OWN / "dsh-home"
 
 
+#: What a mode run says in a workspace's shell (`in_tool_shell`): one line, with no profile
+#: path and no command that makes one (X29: the old error taught an agent to build a DSH
+#: profile, and one then read the person's).
+TOOL_SHELL_REFUSAL = ("This shell cannot run a mode: it has no model. Write your inputs to "
+                      "`qa-cases/` and the run executes them; results land in "
+                      "`qa-live-runs.json`.")
+
+
+class ToolShellRefused(SystemExit):
+    """A mode run asked for in a workspace's shell: exits non-zero with `TOOL_SHELL_REFUSAL`
+    alone, past any ``except Exception`` on the way out."""
+
+    def __init__(self) -> None:
+        super().__init__(TOOL_SHELL_REFUSAL)
+
+
+def in_tool_shell(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether this process runs in a workspace's shell: its ``DSH_HOME`` is a workspace's
+    own (`tool_dsh_home`, ``<workspace>/.refactory/dsh-home``), which holds no profile and
+    no key. Not the person's home, and not a confined run's (``<run>/.agent/dsh-home``,
+    `run_confine.prepare_dsh_home`), whose agents have the run's model."""
+    value = ((os.environ if environ is None else environ).get("DSH_HOME") or "").strip()
+    if not value:
+        return False
+    path = Path(value).expanduser()
+    try:
+        path = path.resolve()
+    except OSError:
+        pass
+    return path.name == "dsh-home" and path.parent.name == OWN
+
+
+def refuse_in_tool_shell() -> None:
+    """Raise `ToolShellRefused` in a workspace's shell (`in_tool_shell`); return elsewhere."""
+    if in_tool_shell():
+        raise ToolShellRefused()
+
+
 def ensure_tool_profiles() -> None:
     """Fill the tool shell's DSH home with profiles on first use.
 

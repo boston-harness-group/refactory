@@ -50,6 +50,38 @@ UNAVAILABLE = "UNAVAILABLE:"
 #: or instead of the JSON can.
 UNAVAILABLE_LINE = re.compile(r"(?im)^\s*UNAVAILABLE:.*$")
 
+#: An ``UNAVAILABLE:`` that names refactory's own runner, not a dependency of the artifact
+#: (X29): an agent's shell has no model, so a mode run there refuses
+#: (`workspace.TOOL_SHELL_REFUSAL`), or failed with a ProfileError before it did. The run
+#: itself has the model and runs QA's cases (`qa_cases`), so such a line never stops the
+#: run (d1_g1_1209_1710 halted on one): it is said as "QA's live run did not happen".
+RUNNER_UNAVAILABLE = re.compile(
+    r"ProfileError|DSH (?:graph )?profile|profile ['\"`]?graph\b|dsh plugin|"
+    r"refactory run\b|sandbox\.smoke|cannot run a mode|qa-live-runs", re.IGNORECASE)
+
+#: How a runner ``UNAVAILABLE:`` is recorded instead of stopping the run.
+LIVE_RUN_DID_NOT_HAPPEN = "QA's live run did not happen"
+
+
+def runner_unavailable(text: str) -> bool:
+    """Whether an ``UNAVAILABLE:`` text names refactory's own runner (`RUNNER_UNAVAILABLE`)."""
+    return bool(RUNNER_UNAVAILABLE.search(text or ""))
+
+
+def stopping_unavailable(text: str) -> str:
+    """The first ``UNAVAILABLE:`` line of ``text`` that stops the run: one naming a
+    dependency outside refactory's own runner (`runner_unavailable`); "" when none."""
+    for line in UNAVAILABLE_LINE.finditer(text or ""):
+        if not runner_unavailable(line[0]):
+            return line[0].strip()
+    return ""
+
+
+def runner_unavailable_lines(text: str) -> list[str]:
+    """Every ``UNAVAILABLE:`` line of ``text`` that names refactory's own runner."""
+    return [line[0].strip() for line in UNAVAILABLE_LINE.finditer(text or "")
+            if runner_unavailable(line[0])]
+
 #: The severities a must-fix item may carry, and those that block on their own.
 SEVERITIES = ("critical", "high", "medium", "low")
 BLOCKING_SEVERITIES = ("critical", "high")
@@ -258,9 +290,11 @@ def excerpt(ctx: Any, name: str, limit: int = 300) -> str:
 
 
 def unavailable(judgment: Judgment) -> str:
-    """The first must-fix item saying a dependency is unavailable, or ``""``."""
+    """The first must-fix item saying a dependency is unavailable, or ``""``; one naming
+    refactory's own runner (`runner_unavailable`) never stops the run."""
     for item in judgment.must_fix:
-        if item.get("what", "").startswith(UNAVAILABLE):
+        what = item.get("what", "")
+        if what.startswith(UNAVAILABLE) and not runner_unavailable(what):
             return item["what"]
     return ""
 

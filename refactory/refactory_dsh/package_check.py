@@ -480,7 +480,7 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
             ctx.knobs.pop("smoke_items", None)
 
 
-def check(ctx: Any, *, attempt: str = "") -> Any:
+def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
     The structural check first; then, for a self-check, a fail-fast prepass: the smoke on
@@ -492,6 +492,9 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     self-check of the same tree stands for them (`_reusable`), and only a case it did not
     judge runs. See the module's docstring for what passes, what goes back to the builder,
     and what is raised.
+
+    ``beside_reviews`` (the check in the review fork, `design_ops.check_beside_reviews`):
+    the QA director's own live runs run here too (`qa_cases`), as QA runs beside it.
     """
     from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
@@ -556,7 +559,8 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
         os.environ[_secrets.DUMMY_ENV] = "1"
     try:
         stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                      kept=kept, advice=True)
+                                      kept=kept, advice=True,
+                                      qa=beside_reviews and not self_check)
     finally:
         if _had_dummy is None:
             os.environ.pop(_secrets.DUMMY_ENV, None)
@@ -603,14 +607,16 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
 
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
-#: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform", "authored")
+#: their failures are reported. ``qa``: the QA director's own live runs, beside the
+#: reviews only (`qa_cases`).
+STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform", "authored",
+          "qa")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
              "adversarial": "adversarial.json", "probe": "probe.json",
              "claim": "claim-check.json", "platform": "platform-cases.json",
-             "authored": "authored-cases.json"}
+             "authored": "authored-cases.json", "qa": "qa-live-runs.json"}
 
 #: Each stage's input-guard windows under the guard folder: its own name, except the
 #: platform's cases, which run in two groups (`platform_cases.WINDOWS`).
@@ -638,7 +644,7 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 
 
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
-                kept: list[dict[str, Any]], advice: bool = False
+                kept: list[dict[str, Any]], advice: bool = False, qa: bool = False
                 ) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
     own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
@@ -655,14 +661,17 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     with more than one run going is named as any of the runs' (`WINDOWS` ``runs``).
 
     ``smoke`` False (a reused self-check's smoke and empty-input run, restored) runs only
-    the cases named in ``only`` and keeps the reused verdicts ``kept``. Returns the stage
+    the cases named in ``only`` and keeps the reused verdicts ``kept``. ``qa`` (the check
+    beside the reviews, never a self-check: QA does not exist yet) also runs the QA
+    director's own cases (`qa_cases.run`). Returns the stage
     whose failure the builder is told, its exception and who the failure names (empty for
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
     in `STAGES` order."""
     import threading
 
-    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, platform_cases, sandbox, success_author
+    from refactory_dsh import (claim_check, create_ops, hygiene, input_guard, platform_cases,
+                               qa_cases, sandbox, success_author)
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
@@ -735,6 +744,12 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["platform"] = lambda: platform_cases.run(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes, smoke_done=smoke_done)
+        if qa:
+            # The QA director's own live runs (C62): its inputs, run here behind the
+            # shield, beside it; advisory, judged by QA (`qa_cases`).
+            jobs["qa"] = lambda: qa_cases.run(
+                ctx, project=view, guard=guard, identifier=mode, described=about,
+                agent_nodes=agent_nodes)
         return jobs
 
     ran: list[str] = []

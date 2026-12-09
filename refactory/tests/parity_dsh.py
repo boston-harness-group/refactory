@@ -23,6 +23,8 @@ completion, or an object:
   (`tests_support.apply_in_workspace`), and the runtime derives its output from them;
 - ``files``: ``{path: text}`` written relative to the completion's working directory
   first, as an agent with tools writes beside its answer;
+- ``run_files``: the same, relative to the run directory (the QA director's live-run
+  cases, `qa_cases.FOLDER`), whatever the working directory;
 - ``correction_sites``: the code reviewer's report ends with where each correction is
   built (C52), for the correction audit.
 - ``judge``: a judgment built from what the run holds — ``early_asks`` (every ask built,
@@ -261,10 +263,11 @@ def main(argv: list[str]) -> int:
     answer = answers[min(visit, len(answers) - 1)]
     if isinstance(answer, str):
         answer = {"text": answer}
-    for name, text in (answer.get("files") or {}).items():
-        path = cwd / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+    for base, key in ((cwd, "files"), (_run_dir(cwd), "run_files")):
+        for name, text in (answer.get(key) or {}).items():
+            path = base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
     text = answer.get("text", "")
     workspace = _contract(prompt).get("workspace") or {}
     if workspace.get("collect") == "diff" and _is_emission(text):

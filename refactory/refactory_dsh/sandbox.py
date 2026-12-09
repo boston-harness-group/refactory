@@ -1452,6 +1452,9 @@ def smoke(
     no longer ends a working one before the backstop, and only catches a run that keeps
     every core busy for the whole of it.
     """
+    # An agent's shell has no model (X29): QA's live runs are the check's (`qa_cases`).
+    from refactory_dsh.workspace import refuse_in_tool_shell
+    refuse_in_tool_shell()
     project = Path(project or project_for_nodes())
     # The package a smoke runs is one a model wrote: its agents work in the run folder
     # and nowhere else (`run_confine`), before it has the `.origin.json` that says so.

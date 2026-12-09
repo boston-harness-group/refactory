@@ -420,6 +420,10 @@ def run(
     typed between them reaches it. ``headless`` asks for the older one-shot run, which
     is what a script or CI wants.
     """
+    # An agent's shell has no model and no profile (X29): one plain line, before anything
+    # that would name a profile or how to make one.
+    from refactory_dsh.workspace import refuse_in_tool_shell
+    refuse_in_tool_shell()
     if workdir is None:
         workdir = default_workdir(identifier)
     workdir = Path(workdir).expanduser().resolve()
