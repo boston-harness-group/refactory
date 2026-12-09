@@ -457,6 +457,36 @@ def test_check_from_a_removed_throwaway_copy_reruns_on_the_original(tmp_path):
     assert again.returncode == 0 and not again.crashed, again
 
 
+def test_check_reruns_on_the_input_its_folder_was_copied_from(tmp_path):
+    """D2: the claim names the defect report, but the check ran in a copy of the
+    repository and imports the repository's package. The re-run must use the original
+    repository, not the defect report (wave-18 repro: ModuleNotFoundError 'filekit').
+    Mutation: always using the claim's own input copy fails this."""
+    import shutil
+    import sys
+
+    smoke = tmp_path / "smoke"
+    repo = smoke / "input-copies" / "knob-target"
+    (repo / "filekit").mkdir(parents=True)
+    (repo / "filekit" / "__init__.py").write_text("STATE = 'original'\n")
+    (repo / "README.md").write_text("repo\n")
+    report = smoke / "input-copies" / "knob-defect_report"
+    report.mkdir(parents=True)
+    (report / "description.md").write_text("the defect\n")
+    copy = smoke / "throwaway-copy"
+    shutil.copytree(repo, copy)
+    (copy / "filekit" / "__init__.py").write_text("STATE = 'patched'\n")
+    (copy / "check.py").write_text(
+        "import sys, filekit\nsys.exit(0 if filekit.STATE == 'original' else 1)\n")
+
+    ran = outcomes.run_script([sys.executable, "check.py"], copy)
+    shutil.rmtree(copy)
+    result = claim_check._redirect_to_immutable(ran.invocation, smoke, "defect_report")
+    assert (Path(result["cwd"]) / "filekit").is_dir(), result["cwd"]
+    again = outcomes.run_script(result["cmd"], result["cwd"])
+    assert again.returncode == 0 and not again.crashed, (again.returncode, again.message)
+
+
 def test_run_script_keeps_only_relative_files_inside_its_folder(tmp_path):
     """Absolute paths, paths leaving the folder, flags and big files are not kept."""
     import sys

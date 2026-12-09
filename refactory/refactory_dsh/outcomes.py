@@ -334,6 +334,11 @@ def run_script(cmd: str | Sequence[str], cwd: str | os.PathLike[str],
     files = _script_files(cmd, cwd)
     if files:
         invocation["files"] = files
+    # Which input the folder was copied from, for a re-run once it is gone (`claim_check`).
+    try:
+        invocation["listing"] = sorted(entry.name for entry in Path(cwd).iterdir())[:200]
+    except OSError:
+        pass
     return ScriptOutcome(returncode=ran.returncode, stdout=ran.stdout, stderr=ran.stderr,
                          crashed=bool(error_type), error_type=error_type, message=message,
                          stopped=ran.stopped, invocation=invocation)
