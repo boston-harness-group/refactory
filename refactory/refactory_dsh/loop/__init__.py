@@ -396,6 +396,10 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             raise LoopError(str(exc)) from exc
         self.package = package
         self.mode = self.mode_class()
+        from refactory_dsh.nn.chain import chain_stages, refuse_chain
+        stages = chain_stages(self.mode.graph())
+        if stages:
+            raise LoopError(refuse_chain(mode_id, stages))
         from refactory_dsh import secrets as _secrets
         _pkg_root = registry.where(package.name, self.project)
         if _secrets.declared(_pkg_root):

@@ -16,6 +16,8 @@ reference](cli.md#optimization); every other setting lives in a profile. A run w
 its full resolved configuration to `config.json` and `resolved-profile.json` in the
 run directory.
 
+Chains are not yet supported: optimize a stage's own mode and re-run the chain.
+
 Key flags:
 
 | flag | what it sets |

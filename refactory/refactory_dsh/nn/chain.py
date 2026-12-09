@@ -39,6 +39,39 @@ if TYPE_CHECKING:
 SEP = "__"
 
 
+CHAIN_REFUSE_MESSAGE = (
+    "{mode_id} is a chain of {stages}. "
+    "In this release the outer loop and edit mode work on single modes, not chains. "
+    "Optimize or edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`, "
+    "then run the chain again."
+)
+
+
+def chain_stages(graph: "Graph") -> list[str]:
+    """The component mode_ids in chain order, or an empty list for a non-chain graph.
+
+    A graph is a chain when at least one node carries ``provenance`` with a
+    ``"component"`` key set during ``Chain.compile()``.
+    """
+    seen: dict[str, str] = {}
+    for node in graph.nodes.values():
+        prov = node.provenance
+        if prov and "component" in prov and "mode_id" in prov:
+            comp = prov["component"].split(".")[0]
+            if comp not in seen:
+                seen[comp] = prov["mode_id"]
+    return list(seen.values())
+
+
+def refuse_chain(mode_id: str, stages: list[str]) -> str:
+    """Format the refusal message for a chain mode."""
+    return CHAIN_REFUSE_MESSAGE.format(
+        mode_id=mode_id,
+        stages=", ".join(stages),
+        first_stage=stages[0],
+    )
+
+
 def _item_view_op(ctx):
     """Build a component's item view: chain item + only this component's wired fields.
 
