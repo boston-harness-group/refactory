@@ -495,21 +495,13 @@ def _composition_lines(mode) -> list[str]:
     from refactory_dsh.optim import base
     from refactory_dsh.optim.memory import state_view
 
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
     view = state_view(mode.state_dict())
-    code = seed_candidate(mode)
-    # The examples are tried as patches of the mode's own code, as a request does while
-    # it renders (`ProposalContext.render` sets this).
-    token = EXAMPLE_CODE.set((code.source, code.class_name, code.package, {}))
-    try:
-        return base.composition_section(
-            nn_edits.catalogue("broad"), view.node_states, view.edges, code_nodes=True,
-            tools=True, protected=mode.edit_protected(),
-            knob_values={k["name"]: k["value"] for k in view.knobs},
-            frozen=[k["name"] for k in view.knobs if k.get("frozen")])
-    finally:
-        EXAMPLE_CODE.reset(token)
+    return base.composition_section(
+        nn_edits.catalogue("broad"), view.node_states, view.edges, code_nodes=True,
+        tools=True, protected=mode.edit_protected(),
+        knob_values={k["name"]: k["value"] for k in view.knobs},
+        frozen=[k["name"] for k in view.knobs if k.get("frozen")])
 
 
 def _shown_and_refused(lines: list[str]) -> tuple[list[str], list[str]]:

@@ -34,10 +34,6 @@ from test_gate_aware_context import Recording, _passes_by_level, _val
 from test_skillopt import TRAIN_IDS, _patch_mode
 from test_val_gate import LevelProbe, _level, _loop
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _bare(text: str) -> str:
     """``text`` without its steps' ``Ran as:`` lines (said once a request)."""
@@ -870,30 +866,17 @@ def test_the_loop_hands_the_analysts_records_with_their_declared_fields(tmp_path
 
 
 def _count(edits: list[dict[str, Any]]) -> dict[str, Any]:
-    """``edit_count.count`` of ``edits`` on ``_graph()`` adopted as a mode's code (edits
-    are counted as patches of that code, from the state it builds)."""
+    """``edit_count.count`` of ``edits`` on ``_graph()`` as adopted."""
     from refactory_dsh.optim.edit_count import count
 
-    state, source, class_name = _ADOPT()
-    return count(edits, state, source=source, class_name=class_name)
+    return count(edits, _adopted()[0])
 
 
 def _adopted() -> tuple[dict[str, Any]]:
-    """``(the state _graph()'s adopted code builds,)``."""
-    return (_ADOPT()[0],)
+    """``(the state _graph() adopted builds,)``."""
+    from conftest import adopted_candidate
 
-
-def _adopted_code() -> dict[str, Any]:
-    """``proposal_refusal``'s code arguments for the adopted ``_graph()``."""
-    state, source, class_name = _ADOPT()
-    return {"parent_source": source, "parent_class_name": class_name}
-
-
-def _ADOPT() -> tuple[dict[str, Any], str, str]:
-    from conftest import candidate_with_source
-
-    candidate = candidate_with_source(_graph())
-    return candidate.state, candidate.source, candidate.class_name
+    return (adopted_candidate(_graph()).state,)
 
 
 def _graph() -> dict[str, Any]:
@@ -961,17 +944,17 @@ def test_the_cap_counts_logical_changes_and_its_refusal_says_how():
            {"op": "set_knob", "name": "final__task", "value": "Use draft.txt.\nSee check.txt.\nAnswer."},
            {"op": "set_knob", "name": "draft__task", "value": "Draft carefully."},
            {"op": "set_knob", "name": "report__task", "value": "Report briefly."}]
-    assert proposal_refusal(Proposal(edits=tuple(six)), max_edits=4, parent_state=_adopted()[0], **_adopted_code()) == []
+    assert proposal_refusal(Proposal(edits=tuple(six)), max_edits=4, parent_state=_adopted()[0]) == []
     knobs = [{"op": "set_knob", "name": name, "value": f"{name} {n}"}
              for n, name in enumerate(["draft__task", "final__task", "report__task",
                                        "draft__task", "final__task"])]
-    refused = proposal_refusal(Proposal(edits=tuple(knobs)), max_edits=4, parent_state=_adopted()[0], **_adopted_code())
+    refused = proposal_refusal(Proposal(edits=tuple(knobs)), max_edits=4, parent_state=_adopted()[0])
     assert refused[0].startswith("E-too-many-edits: the proposal makes 5 changes (5 edits)")
     assert "count as one change" in refused[0]
     raw = proposal_refusal(Proposal(edits=tuple(six)), max_edits=4)
     assert raw[0].startswith("E-too-many-edits: the proposal bundles 6 edits"), "no state: raw"
     single = proposal_refusal(Proposal(edits=tuple(_insert()[:2])), max_edits=1,
-                              parent_state=_adopted()[0], **_adopted_code())
+                              parent_state=_adopted()[0])
     assert single[0].startswith("E-too-many-edits"), "a limit of one is single edits"
 
 

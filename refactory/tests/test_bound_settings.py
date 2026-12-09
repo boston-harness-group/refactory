@@ -22,10 +22,6 @@ from refactory_dsh.optim import Candidate
 from test_core_operators import _ok, needs_code
 from test_livemath_blocks import needs_spine
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _knobs(state: dict) -> dict:
     return {name: entry["value"] for name, entry in state["knobs"].items()}

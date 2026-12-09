@@ -991,13 +991,22 @@ class Node:
 
     def with_field(self, field_name: str, value: Any) -> "Node":
         """A copy with one field replaced, refusing an unknown field."""
-        if field_name not in _NODE_FIELDS:
-            raise GraphError(f"node {self.id!r} has no field {field_name!r}")
-        if field_name in ("knobs", "reads", "required_reads", "writes", "produces", "tools", "targets",
-                          "optional_targets", "sources", "inline_items", "feedback_keys",
-                          "field_bindings", "inputs") and isinstance(value, list) and field_name != "tool_policy":
-            value = tuple(value)
-        return replace(self, **{field_name: value})
+        return self.with_fields(**{field_name: value})
+
+    def with_fields(self, **fields: Any) -> "Node":
+        """A copy with these fields replaced at once, refusing an unknown field. The node
+        is checked once, with every field new, so fields that must agree (a binding and
+        the knob it names, a rename and the file it records) can change together."""
+        values: dict[str, Any] = {}
+        for field_name, value in fields.items():
+            if field_name not in _NODE_FIELDS:
+                raise GraphError(f"node {self.id!r} has no field {field_name!r}")
+            if field_name in ("knobs", "reads", "required_reads", "writes", "produces", "tools",
+                              "targets", "optional_targets", "sources", "inline_items",
+                              "feedback_keys", "field_bindings", "inputs") and isinstance(value, list):
+                value = tuple(value)
+            values[field_name] = value
+        return replace(self, **values)
 
 
 @dataclass(frozen=True)

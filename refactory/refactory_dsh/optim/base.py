@@ -319,8 +319,6 @@ from .request.objective import (  # noqa: F401, E402
     objective_with_policy,
     time_lines,
 )
-from refactory_dsh.code_edits import apply_edit_via_code as _apply_via_code  # noqa: F401, E402
-
 from .types import (  # noqa: F401, E402
     COUNTING_RULE,
     MAX_EDITS_PER_PROPOSAL,
@@ -350,17 +348,6 @@ class Optimizer:
     #: The most edits one proposal may bundle (``Proposal.edits``); more is refused
     #: with ``E-too-many-edits``.
     max_edits: int = MAX_EDITS_PER_PROPOSAL
-
-    #: Which edit route this run uses (`loop.edit_route.EditRoute`). The loop sets it;
-    #: unset optimizers get ``EditRoute("code")`` at first use (lazy to avoid a
-    #: circular import with ``loop/__init__``).
-    edit_route: Any = None
-
-    def _ensure_route(self) -> Any:
-        if self.edit_route is None:
-            from refactory_dsh.loop.edit_route import EditRoute
-            self.edit_route = EditRoute("code")
-        return self.edit_route
 
     #: Whether an edit may add a code node (`refactory_dsh.snippet`); one that does
     #: otherwise is refused with ``E-code-nodes``. The loop sets it from
@@ -749,11 +736,7 @@ class Optimizer:
                 seed_state=seed_state, protected=protected,
                 graders=graders, record=False,
                 check_hints=False, dry_run_code=False))
-        route = self._ensure_route()
-        refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state,
-                                   parent_source=parent.source, parent_class_name=parent.class_name,
-                                   parent_package=parent.package,
-                                   edit_route=route)
+        refusal = proposal_refusal(proposal, max_edits=self.max_edits, parent_state=parent.state)
         if refusal:
             return refusal
         frozen = set(frozen or ())
@@ -767,7 +750,6 @@ class Optimizer:
         # combined state too: "remove a step, then add one in its place" passes through
         # a state where the run skips a protected node, and only the end state runs.
         state = parent.state
-        source = parent.source
         edit_reports: list[dict[str, Any] | None] = []
         prefixes: list[dict[str, Any]] = []  # the state after each edit, for E-protected
         # The edits as applied: each with the fixes whose meaning is unambiguous
@@ -779,9 +761,6 @@ class Optimizer:
         wired: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
         from refactory_dsh.nn import core_ops
 
-        # The launch values that still apply: one whose knob an edit changes gives way to
-        # the edit (`code_edits.apply_code_op`), for the later edits and the child.
-        run_inputs: dict[str, Any] = dict(parent.run_inputs or {})
         for index, edit in enumerate(steps):
             edit, fixed, ambiguous = repair.fix_edit(edit, state, steps, index)
             if ambiguous:
@@ -801,34 +780,19 @@ class Optimizer:
             # An operation that is not in the catalogue is not a failed precondition
             # (`proposal_refusal` refuses it): the two point at different fixes.
             before_step = state
-            before_source = source
-            reason = route.precheck_edit(edit, state, source, parent.class_name,
-                                         parent.package, knob_values=run_inputs or None)
+            reason = nn_edits.precheck(edit, state)
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
                 return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
-                if route.is_code and not source:
-                    refused = route.refuse_no_source(index, steps)
-                    if refused:
-                        return refused
-                before_inputs = run_inputs
-                _apply = _apply_via_code if route.is_code else route.apply_edit
-                state, source, reports, run_inputs = _apply(
-                    edit, state, source, parent.class_name, parent.package,
-                    knob_values=run_inputs or None,
-                    source_file=parent.source_file)
+                state = nn_edits.apply(edit, state, edit_reports=reports)
                 defaulted = (core_ops.default_item_inputs(edit, before_step, state)
                              if getattr(self, "new_step_tools", True) else None)
                 if defaulted is not None:
                     first_reports = reports
                     edit, reports = defaulted, []
-                    state, source, reports, run_inputs = _apply(
-                        edit, before_step, before_source,
-                        parent.class_name, parent.package,
-                        knob_values=before_inputs or None,
-                        source_file=parent.source_file)
+                    state = nn_edits.apply(edit, before_step, edit_reports=reports)
                     reports = first_reports + reports
             except nn_edits.EditError as exc:
                 cause = _compound_cause(index, edit, steps, parent.state)
@@ -860,10 +824,7 @@ class Optimizer:
                 return [f"E-protected: node {grader!r} grades, and the edit changes its "
                         "declaration"]
         # A bundle that changes nothing at all is refused below as one no-op.
-        dead = (_dead_edit(applied, parent.state, state, source=parent.source,
-                          class_name=parent.class_name, package=parent.package,
-                          knob_values=parent.run_inputs or None,
-                          edit_route=route)
+        dead = (_dead_edit(applied, parent.state, state)
                 if candidate_id(state) != parent.id else None)
         if dead is not None:
             return [_at(f"E-noop: {applied[dead].get('op')} has no effect on the result: the "
@@ -873,14 +834,9 @@ class Optimizer:
         # The wired state is held to the protected nodes again: a file_text op put in front
         # of a step must not rewire a protected one (as the same edit written by hand
         # would be refused). Then it is not made, and the validator says why (V15).
-        wired_state, wiring, wired_fixes, wired_source = repair.wire_file_slots(
-            parent.state, state, source=source, class_name=parent.class_name,
-            package=parent.package, knob_values=run_inputs or None,
-            edit_route=route)
+        wired_state, wiring, wired_fixes = repair.wire_file_slots(parent.state, state)
         if wiring and not nn_edits.protected_violation(parent.state, wired_state, protected):
             state = wired_state
-            if wired_source:
-                source = wired_source
             applied += wiring
             edit_reports += [None] * len(wiring)
             repairs += wired_fixes
@@ -994,11 +950,6 @@ class Optimizer:
             edit_reports=[*parent_reports, *edit_reports],
             step_edits=len(applied),
         )
-        candidate.source = source
-        candidate.source_file = parent.source_file
-        candidate.class_name = parent.class_name
-        candidate.package = parent.package
-        candidate.run_inputs = run_inputs
         # What a core operator wired beside the steps it names, said with the candidate: what
         # each edit did, and what is true of the candidate judged on its own state, after
         # every edit (a reader a later edit adds is a reader).

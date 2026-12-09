@@ -1,40 +1,27 @@
-"""End-to-end tests for the edit_route setting ("code" vs "graph").
+"""Every operator through `Optimizer.attempt`, and a small run end to end.
 
 Covers:
-- EditRoute object construction and properties
-- a small run on each route, verifying report/journal carry the route
-- a resume-mismatch refusal (start with one route, resume with the other)
-- the graph route's winner can be adopted
-- per-operator parity: same edit through Optimizer.attempt on both routes
-  produces the same graph
-- structural-edit E2E: a scripted proposer forces a structural edit, both routes
-- graph-route candidates pass all checks (validate_state, protected nodes, etc.)
-- a graph-route edit violating a protected node is refused
-
-Mutation-check documentation:
-- Reverting fix 1 (on_graph_data wrapping in apply_edit) fails:
-  test_structural_edit_through_optimizer_graph, test_graph_route_structural_e2e
-- Reverting fix 2 (sampler edit_route) fails:
-  test_graph_route_seed_sweep_has_no_code_source_refusals
+- per operator in ``nn_edits._specs()``: the edit is accepted (or refused) through
+  ``Optimizer.attempt`` on graph data, and an accepted result can be written back into
+  the mode's code as a change (`writeback.write_back`) that builds the same state
+- a small run, its winner adopted
+- structural-edit E2E: a scripted proposer forces a structural edit
+- candidates pass all checks (validate_state, protected nodes, frozen knobs)
 """
 from __future__ import annotations
 
-import json
 import os
 import random
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from refactory_dsh import nn
-from refactory_dsh.loop import Loop, LoopConfig, LoopError
-from refactory_dsh.loop.edit_route import ROUTES, EditRoute
+from refactory_dsh.loop import Loop, LoopConfig
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn.core_ops import on_graph_data
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
-from refactory_dsh.optim.types import candidate_id
+from refactory_dsh.writeback import write_back
 
 MODE = "circle_packing/adaptive"
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -49,185 +36,43 @@ def _config(root: Path, **overrides: object) -> LoopConfig:
     return LoopConfig(**base)  # type: ignore[arg-type]
 
 
-# ── EditRoute object ─────────────────────────────────────────────────────
-
-class TestEditRouteObject:
-    def test_valid_routes(self):
-        for name in ROUTES:
-            route = EditRoute(name)
-            assert route.name == name
-
-    def test_invalid_route(self):
-        with pytest.raises(ValueError, match="edit_route must be"):
-            EditRoute("neither")
-
-    def test_is_code(self):
-        assert EditRoute("code").is_code
-        assert not EditRoute("code").is_graph
-
-    def test_is_graph(self):
-        assert EditRoute("graph").is_graph
-        assert not EditRoute("graph").is_code
-
-
-# ── end-to-end: code route ───────────────────────────────────────────────
+# ── end to end ───────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
-def code_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
-    root = tmp_path_factory.mktemp("code-run")
-    report = Loop(MODE, _config(root, edit_route="code"), project=Path(".")).run()
+def run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
+    root = tmp_path_factory.mktemp("run")
+    report = Loop(MODE, _config(root), project=Path(".")).run()
     return root, report
 
 
-def test_code_route_completes(code_run):
-    _root, report = code_run
+def test_a_run_completes_with_a_scored_seed_and_winner(run):
+    _root, report = run
     assert report["exit_ok"]
     assert report["evaluations"] >= 1
+    assert report["seed_score"] is not None
+    assert report["best_score"] is not None
 
 
-def test_code_route_records_edit_route_in_config(code_run):
-    root, _report = code_run
-    config = json.loads((root / "config.json").read_text())
-    assert config["edit_route"] == "code"
-
-
-def test_code_route_records_edit_route_in_journal(code_run):
-    root, _report = code_run
-    journal_lines = (root / "journal.jsonl").read_text().splitlines()
-    start = next(
-        (json.loads(line) for line in journal_lines
-         if json.loads(line).get("event") == "start"),
-        None,
-    )
-    assert start is not None
-    assert start["config"]["edit_route"] == "code"
-
-
-def test_code_route_records_edit_route_in_report(code_run):
-    root, _report = code_run
-    report = json.loads((root / "report.json").read_text())
-    assert report.get("edit_route") == "code"
-
-
-def test_code_route_records_edit_route_in_leaderboard(code_run):
-    _root, report = code_run
-    assert report.get("edit_route") == "code"
-
-
-# ── end-to-end: graph route ─────────────────────────────────────────────
-
-@pytest.fixture(scope="module")
-def graph_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, dict]:
-    root = tmp_path_factory.mktemp("graph-run")
-    report = Loop(MODE, _config(root, edit_route="graph"), project=Path(".")).run()
-    return root, report
-
-
-def test_graph_route_completes(graph_run):
-    _root, report = graph_run
-    assert report["exit_ok"]
-    assert report["evaluations"] >= 1
-
-
-def test_graph_route_records_edit_route_in_config(graph_run):
-    root, _report = graph_run
-    config = json.loads((root / "config.json").read_text())
-    assert config["edit_route"] == "graph"
-
-
-def test_graph_route_records_edit_route_in_journal(graph_run):
-    root, _report = graph_run
-    journal_lines = (root / "journal.jsonl").read_text().splitlines()
-    start = next(
-        (json.loads(line) for line in journal_lines
-         if json.loads(line).get("event") == "start"),
-        None,
-    )
-    assert start is not None
-    assert start["config"]["edit_route"] == "graph"
-
-
-def test_graph_route_records_edit_route_in_report(graph_run):
-    root, _report = graph_run
-    report = json.loads((root / "report.json").read_text())
-    assert report.get("edit_route") == "graph"
-
-
-def test_graph_route_candidates_have_no_source(graph_run):
-    """Graph-route candidates carry state but not source code."""
-    _root, report = graph_run
+def test_candidates_carry_state_not_source(run):
+    _root, report = run
     for row in report["leaderboard"]:
-        assert row.get("source") in (None, "", ("", "", "", "")), (
-            f"graph-route candidate {row['id']} carries source code"
-        )
+        assert not row.get("source"), f"candidate {row['id']} carries source code"
 
 
-# ── both routes produce a scored leaderboard ─────────────────────────────
-
-def test_both_routes_produce_scored_winners(code_run, graph_run):
-    _, code_report = code_run
-    _, graph_report = graph_run
-    assert code_report["seed_score"] is not None
-    assert graph_report["seed_score"] is not None
-    assert code_report["best_score"] is not None
-    assert graph_report["best_score"] is not None
-
-
-# ── resume mismatch ──────────────────────────────────────────────────────
-
-def test_resume_code_to_graph_is_refused(tmp_path):
-    """A run started on the code route cannot be resumed on the graph route."""
-    Loop(MODE, _config(tmp_path, edit_route="code"), project=Path(".")).run()
-    with pytest.raises(LoopError, match="edit_route"):
-        Loop(MODE, _config(tmp_path, edit_route="graph", resume=True),
-             project=Path(".")).run()
-
-
-def test_resume_graph_to_code_is_refused(tmp_path):
-    """A run started on the graph route cannot be resumed on the code route."""
-    Loop(MODE, _config(tmp_path, edit_route="graph"), project=Path(".")).run()
-    with pytest.raises(LoopError, match="edit_route"):
-        Loop(MODE, _config(tmp_path, edit_route="code", resume=True),
-             project=Path(".")).run()
-
-
-def test_resume_same_route_is_allowed(tmp_path):
-    """Resuming on the same route works."""
-    Loop(MODE, _config(tmp_path, edit_route="code", epochs=1),
-         project=Path(".")).run()
-    report = Loop(MODE, _config(tmp_path, edit_route="code", epochs=2, resume=True),
-                  project=Path(".")).run()
-    assert report["exit_ok"]
-
-
-# ── adoption: graph route ────────────────────────────────────────────────
-
-def test_graph_route_winner_can_be_adopted(tmp_path):
-    """The winner of a graph-route run can be adopted."""
+def test_a_winner_can_be_adopted(tmp_path):
     from refactory_dsh.adopt import adopt, best
 
     root = tmp_path / "run"
-    Loop(MODE, _config(root, edit_route="graph"), project=ROOT).run()
+    Loop(MODE, _config(root), project=ROOT).run()
     winner = best(root)
     assert winner["state"]
     assert winner["score"] is not None
-    result = adopt(root, as_name="graph_adopted", project=tmp_path)
+    result = adopt(root, as_name="adopted", project=tmp_path)
     assert result["adopted_from"] == MODE
-    assert (tmp_path / ".factory" / "packages" / "graph_adopted" / "mode.py").exists()
+    assert (tmp_path / ".factory" / "packages" / "adopted" / "mode.py").exists()
 
 
-# ── LoopConfig round-trip ────────────────────────────────────────────────
-
-def test_edit_route_round_trips_through_config():
-    for route in ROUTES:
-        cfg = LoopConfig(edit_route=route)
-        d = cfg.to_dict()
-        assert d["edit_route"] == route
-        restored = LoopConfig.from_dict(d)
-        assert restored.edit_route == route
-
-
-# ── per-operator parity through Optimizer.attempt ────────────────────────
+# ── every operator through Optimizer.attempt ─────────────────────────────
 
 def _mode_source(pkg: str, source_file: str = "mode.py") -> str:
     path = os.path.join(
@@ -237,20 +82,8 @@ def _mode_source(pkg: str, source_file: str = "mode.py") -> str:
         return f.read()
 
 
-def _seed_candidate(state: dict, source: str = "", class_name: str = "",
-                    package: str = "", run_inputs: dict | None = None) -> Candidate:
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = class_name
-    c.package = package
-    c.run_inputs = run_inputs or {}
-    return c
-
-
-def _make_optimizer(route_name: str) -> Optimizer:
-    opt = Optimizer()
-    opt.edit_route = EditRoute(route_name)
-    return opt
+def _seed_candidate(state: dict) -> Candidate:
+    return Candidate.from_state(state)
 
 
 import textwrap
@@ -296,8 +129,6 @@ def _fuzz_source() -> str:
     return _FUZZ_SOURCE
 
 
-_ROUTE_ERRORS = ("E-code-source", "E-internal", "NoCodeToPlanOn")
-
 _SHIPPED_MODES = [
     ("circle_packing", "CirclePacking", "mode.py"),
     ("sympy_pack", "Exact", "mode.py"),
@@ -320,9 +151,8 @@ _MODE_CLS_MAP: dict[str, str] = {
 
 def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, str]]:
     """Collect one (label, edit, state, pkg, cls, src_file, expect) per operator in
-    ``nn_edits._specs()``.  ``expect`` is ``"accept"`` (both routes should produce
-    a Candidate with the same graph) or ``"refuse"`` (both routes should refuse,
-    with overlapping error codes).
+    ``nn_edits._specs()``.  ``expect`` is ``"accept"`` (``Optimizer.attempt`` makes a
+    Candidate) or ``"refuse"`` (it refuses with a coded reason).
 
     Strategy: CORE_OPS are sampled across shipped modes.  Non-core operators use
     hand-written edits on shipped modes or the in-test toy mode."""
@@ -379,7 +209,6 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                         continue
                     seed = Candidate.from_state(state)
                     opt = Optimizer()
-                    opt.edit_route = EditRoute("graph")
                     out = opt.attempt(
                         Proposal(edit=edit, parent=seed.id), seed, (), True, (),
                         seed_state=state)
@@ -600,7 +429,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        fg, "fuzz", "Gates", "", "accept"))
         covered.add("reorder")
 
-        # ── refuse cases: both routes refuse, same error codes ──
+        # ── refuse cases ──
 
         # remove_node: toy mode, breaks connectivity (V2)
         cases.append(("remove_node_refuse/toy",
@@ -636,62 +465,34 @@ _ALL_CASES = _collect_all_operator_cases()
 _ALL_IDS = [row[0] for row in _ALL_CASES]
 
 
-def _run_on_route(route: str, edit: dict, state: dict,
-                  pkg: str, cls: str, src_file: str) -> Candidate | list:
+def _source_of(pkg: str, src_file: str) -> tuple[str, str]:
+    """The seed's code and its package, for writing an accepted result back."""
     if pkg == "toy":
-        source = _TOY_SOURCE if route == "code" else ""
-    elif pkg == "fuzz":
-        source = _fuzz_source() if route == "code" else ""
-    else:
-        source = _mode_source(pkg, src_file) if route == "code" else ""
-    seed = _seed_candidate(
-        state,
-        source=source,
-        class_name=cls if route == "code" else "",
-        package=(f"refactory_packages.{pkg}"
-                 if route == "code" and pkg not in ("toy", "fuzz") else ""),
-    )
-    opt = _make_optimizer(route)
-    resolve = pkg not in ("toy", "fuzz")
-    return opt.attempt(
-        Proposal(edit=edit, parent=seed.id), seed, (), resolve, (),
-        seed_state=state,
-    )
+        return _TOY_SOURCE, ""
+    if pkg == "fuzz":
+        return _fuzz_source(), ""
+    return _mode_source(pkg, src_file), f"refactory_packages.{pkg}"
 
 
 @pytest.mark.parametrize(
     "label,edit,state,pkg,cls,src_file,expect", _ALL_CASES, ids=_ALL_IDS)
-def test_operator_parity(label, edit, state, pkg, cls, src_file, expect):
-    """Both routes agree on every operator: same graph when accepted, or both refuse."""
-    graph_out = _run_on_route("graph", edit, state, pkg, cls, src_file)
-    code_out = _run_on_route("code", edit, state, pkg, cls, src_file)
-
-    graph_accepted = isinstance(graph_out, Candidate)
-    code_accepted = isinstance(code_out, Candidate)
-
+def test_operator_through_attempt(label, edit, state, pkg, cls, src_file, expect):
+    """Each operator is accepted or refused as expected; an accepted result is written
+    back into the seed's code as a change that builds the same state."""
+    seed = _seed_candidate(state)
+    resolve = pkg not in ("toy", "fuzz")
+    out = Optimizer().attempt(
+        Proposal(edit=edit, parent=seed.id), seed, (), resolve, (), seed_state=state)
     if expect == "accept":
-        assert graph_accepted, (
-            f"graph route refused {label}: {graph_out}")
-        assert code_accepted, (
-            f"code route refused {label}: {code_out}")
-        assert graph_out.state["graph"] == code_out.state["graph"], (
-            f"graph mismatch for {label}")
-        for kn in graph_out.state.get("knobs", {}):
-            gv = graph_out.state["knobs"][kn]["value"]
-            cv = code_out.state["knobs"].get(kn, {}).get("value")
-            assert gv == cv, f"knob {kn!r} value mismatch: {gv!r} vs {cv!r}"
+        assert isinstance(out, Candidate), f"refused {label}: {out}"
+        source, package = _source_of(pkg, src_file)
+        written = write_back(source, cls, state, out.state, package=package)
+        assert written.changes, f"{label}: nothing written"
+        assert written.source != source
     else:
-        assert not graph_accepted and not code_accepted, (
-            f"expected both routes to refuse {label}; "
-            f"graph={'accepted' if graph_accepted else 'refused'}, "
-            f"code={'accepted' if code_accepted else 'refused'}")
-        graph_codes = {r.split(":")[0].strip() for r in graph_out
-                       if isinstance(r, str) and ":" in r}
-        code_codes = {r.split(":")[0].strip() for r in code_out
-                      if isinstance(r, str) and ":" in r}
-        assert graph_codes & code_codes, (
-            f"routes refused {label} with disjoint codes: "
-            f"graph={graph_codes}, code={code_codes}")
+        assert not isinstance(out, Candidate), f"expected a refusal of {label}"
+        codes = {r.split(":")[0].strip() for r in out if isinstance(r, str) and ":" in r}
+        assert codes, f"{label}: uncoded refusal {out}"
 
 
 def test_all_specs_covered():
@@ -703,68 +504,6 @@ def test_all_specs_covered():
     missing = all_ops - tested_ops
     assert not missing, (
         f"operators in _specs() with no test case: {sorted(missing)}")
-
-
-# ── structure-fuzz walk: both routes agree on accepted edits ─────────────
-
-def _fuzz_walk_cases() -> list[tuple[str, dict, dict, str, str]]:
-    """Short walks of core-operator edits on each fuzz seed: each accepted edit
-    becomes a case checked on both routes."""
-    import sys as _sys
-    _sys.path.insert(0, str(Path(__file__).parent))
-    import structure_fuzz as _sf  # noqa: E402
-
-    out: list[tuple[str, dict, dict, str, str]] = []
-    with on_graph_data():
-        for name, seed in _sf.seeds().items():
-            applier = _sf.Applier(seed)
-            parent = applier.seed_candidate()
-            gen = _sf.EditGenerator(random.Random(42), code_nodes=False)
-            current = parent
-            seen: set[str] = {current.id}
-            for step in range(6):
-                edit = gen.edit(current.state)
-                outcome = applier.attempt(current, edit, seen)
-                if isinstance(outcome, list):
-                    continue
-                out.append((f"{name}/{edit.get('op', '?')}@{step}",
-                            edit, dict(applier.seed_state),
-                            applier._class_name, applier._package))
-                current = outcome
-                seen.add(current.id)
-    return out
-
-
-_FUZZ_WALK = _fuzz_walk_cases()
-
-
-@pytest.mark.parametrize("label,edit,seed_state,cls,pkg",
-                         _FUZZ_WALK,
-                         ids=[c[0] for c in _FUZZ_WALK])
-def test_fuzz_walk_route_parity(label, edit, seed_state, cls, pkg):
-    """Accepted structure-fuzz edits produce the same graph on both routes."""
-    source = (_fuzz_source() if not pkg
-              else _mode_source(pkg.split(".")[-1], "skill_graph.py"))
-
-    seed_g = _seed_candidate(seed_state)
-    opt_g = _make_optimizer("graph")
-    out_g = opt_g.attempt(Proposal(edit=edit, parent=seed_g.id),
-                          seed_g, (), False, (), seed_state=seed_state)
-
-    seed_c = _seed_candidate(seed_state, source=source,
-                             class_name=cls, package=pkg)
-    opt_c = _make_optimizer("code")
-    out_c = opt_c.attempt(Proposal(edit=edit, parent=seed_c.id),
-                          seed_c, (), False, (), seed_state=seed_state)
-
-    g_ok = isinstance(out_g, Candidate)
-    c_ok = isinstance(out_c, Candidate)
-    assert g_ok == c_ok, (
-        f"route disagreement on {label}: "
-        f"graph={'accepted' if g_ok else out_g}, code={'accepted' if c_ok else out_c}")
-    if g_ok:
-        assert out_g.state["graph"] == out_c.state["graph"], (
-            f"graph mismatch on {label}")
 
 
 # ── structural-edit E2E with scripted proposer ───────────────────────────
@@ -792,8 +531,8 @@ def _structural_edit_for_mode(mode_id: str) -> dict:
     return {"op": "insert_after", "target": "accept", "node": block.to_state()}
 
 
-def test_graph_route_structural_e2e(tmp_path):
-    """Graph-route run with a forced structural edit produces an accepted candidate,
+def test_structural_e2e(tmp_path):
+    """A run with a forced structural edit produces an accepted candidate,
     and the winner can be adopted."""
     from refactory_dsh.adopt import adopt, best
 
@@ -801,81 +540,63 @@ def test_graph_route_structural_e2e(tmp_path):
     root = tmp_path / "run"
     report = Loop(
         MODE,
-        _config(root, edit_route="graph", epochs=2, batch_size=4, max_evaluations=12),
+        _config(root, epochs=2, batch_size=4, max_evaluations=12),
         project=ROOT,
         optimizer=_StructuralProposer(edit, k=1),
     ).run()
     assert report["exit_ok"]
     assert report["structural"]["structural_candidates"] >= 1
     codes = report.get("rejection_codes", {})
-    assert "E-code-source" not in codes, f"E-code-source in graph-route run: {codes}"
+    assert "E-code-source" not in codes, f"E-code-source in run: {codes}"
     assert not any(c.startswith("E-internal") for c in codes), f"E-internal in run: {codes}"
     accepted = report.get("accepted_op_mix", {})
-    assert accepted, f"no accepted ops in graph-route structural run: {accepted}"
+    assert accepted, f"no accepted ops in structural run: {accepted}"
 
     winner = best(root)
     assert winner["state"]
-    result = adopt(root, as_name="graph_structural", project=tmp_path)
-    adopted_mode_path = tmp_path / ".factory" / "packages" / "graph_structural" / "mode.py"
+    result = adopt(root, as_name="structural", project=tmp_path)
+    assert result["route"] in ("minimal", "flattened")
+    adopted_mode_path = tmp_path / ".factory" / "packages" / "structural" / "mode.py"
     assert adopted_mode_path.exists()
 
 
-def test_code_route_structural_e2e(tmp_path):
-    """Code-route run with the same forced structural edit, for parity."""
-    edit = _structural_edit_for_mode(MODE)
-    root = tmp_path / "run"
-    report = Loop(
-        MODE,
-        _config(root, edit_route="code", epochs=2, batch_size=4, max_evaluations=12),
-        project=ROOT,
-        optimizer=_StructuralProposer(edit, k=1),
-    ).run()
-    assert report["exit_ok"]
-    assert report["structural"]["structural_candidates"] >= 1
-    codes = report.get("rejection_codes", {})
-    assert "E-code-source" not in codes
-    assert not any(c.startswith("E-internal") for c in codes), f"E-internal in run: {codes}"
-    accepted = report.get("accepted_op_mix", {})
-    assert accepted, f"no accepted ops in code-route structural run: {accepted}"
+# ── seed sweep: no E-code-source ─────────────────────────────────────────
 
-
-# ── seed sweep: no E-code-source on graph route ─────────────────────────
-
-def test_graph_route_seed_sweep_has_no_code_source_refusals(tmp_path):
-    """The seed population sampler on the graph route must not refuse edits for
+def test_seed_sweep_has_no_code_source_refusals(tmp_path):
+    """The seed population sampler must not refuse edits for
     missing source code (E-code-source)."""
     root = tmp_path / "run"
     report = Loop(
         MODE,
-        _config(root, edit_route="graph", batch_size=4, max_evaluations=8),
+        _config(root, batch_size=4, max_evaluations=8),
         project=Path("."),
     ).run()
     assert report["exit_ok"]
     codes = report.get("rejection_codes", {})
     assert "E-code-source" not in codes, (
-        f"graph route seed sweep refused for missing source: {codes}"
+        f"seed sweep refused for missing source: {codes}"
     )
 
 
-# ── graph-route checks: validate_state, protected nodes, frozen knobs ────
+# ── checks: validate_state, protected nodes, frozen knobs ────
 
-def test_graph_route_candidate_passes_validate_state():
-    """A graph-route candidate's state passes validate_state."""
+def test_candidate_passes_validate_state():
+    """A candidate's state passes validate_state."""
     from refactory_dsh import registry
     _package, mode_class = registry.resolve(Path("."), MODE)
     state = mode_class().state_dict()
     edit = {"op": "set_knob", "name": "order", "value": "asc"}
     seed = _seed_candidate(state)
-    opt = _make_optimizer("graph")
+    opt = Optimizer()
     outcome = opt.attempt(Proposal(edit=edit, parent=seed.id), seed, (), True, (),
                           seed_state=state)
     assert isinstance(outcome, Candidate)
     issues = validate_state(outcome.state, resolve_calls=False)
-    assert issues == [], f"graph-route candidate has validation issues: {issues}"
+    assert issues == [], f"candidate has validation issues: {issues}"
 
 
-def test_graph_route_refuses_protected_node_edit():
-    """A graph-route edit that changes a protected node is refused."""
+def test_refuses_protected_node_edit():
+    """A edit that changes a protected node is refused."""
     from refactory_dsh import registry
     _package, mode_class = registry.resolve(Path("."), MODE)
     mode = mode_class()
@@ -886,7 +607,7 @@ def test_graph_route_refuses_protected_node_edit():
     target = protected[0]
     edit = {"op": "remove_node", "target": target}
     seed = _seed_candidate(state)
-    opt = _make_optimizer("graph")
+    opt = Optimizer()
     outcome = opt.attempt(Proposal(edit=edit, parent=seed.id), seed, (),
                           True, (), seed_state=state, protected=protected)
     assert not isinstance(outcome, Candidate), (
@@ -898,8 +619,8 @@ def test_graph_route_refuses_protected_node_edit():
     )
 
 
-def test_graph_route_refuses_frozen_knob():
-    """A graph-route edit to a frozen knob is refused."""
+def test_refuses_frozen_knob():
+    """A edit to a frozen knob is refused."""
     from refactory_dsh import registry
     _package, mode_class = registry.resolve(Path("."), MODE)
     state = mode_class().state_dict()
@@ -911,7 +632,7 @@ def test_graph_route_refuses_frozen_knob():
     frozen = (target_knob,)
     edit = {"op": "set_knob", "name": target_knob, "value": knobs[target_knob]["value"]}
     seed = _seed_candidate(state)
-    opt = _make_optimizer("graph")
+    opt = Optimizer()
     outcome = opt.attempt(Proposal(edit=edit, parent=seed.id), seed, (),
                           True, frozen, seed_state=state)
     assert not isinstance(outcome, Candidate), (

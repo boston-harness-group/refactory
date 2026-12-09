@@ -38,7 +38,6 @@ RUN_RECORD_FIELDS = {
     "seed",
     "strategy",
     "dataset",
-    "edit_route",
     "parts_manifest_hash",
     "start_time",
     "end_time",

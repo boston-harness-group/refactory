@@ -55,39 +55,21 @@ def _seed_state() -> dict[str, Any]:
 
 
 def _candidate(state: dict[str, Any]) -> Candidate:
-    """A candidate with no code: what the proposer reads, never what it patches."""
+    """A candidate holding ``state``."""
     return Candidate.from_state(state, parent=None, edits=[])
 
 
 def _seed() -> Candidate:
-    """SkillGraph's seed as the loop holds it: its code, and the state that code builds."""
-    import inspect
-
-    from refactory_dsh.code_edits import load_mode_from_source
-    from refactory_packages.livemath.skill_graph import SkillGraph
-
-    path = inspect.getfile(SkillGraph)
-    source = Path(path).read_text()
-    package = SkillGraph.__module__.rsplit(".", 1)[0]
-    _, state = load_mode_from_source(source, "SkillGraph", package=package, source_file=path)
-    seed = Candidate.from_state(state, parent=None, edits=[])
-    seed.source, seed.source_file, seed.class_name, seed.package = (
-        source, path, "SkillGraph", package)
-    return seed
+    """SkillGraph's seed as the loop holds it: the state its code builds."""
+    return Candidate.from_state(_seed_state(), parent=None, edits=[])
 
 
 def _child(parent: Candidate, edit: dict[str, Any]) -> Candidate:
-    """``edit`` applied to ``parent``'s code, as ``Run.attempt`` applies it."""
-    from refactory_dsh.optim.base import _apply_via_code
+    """``edit`` applied to ``parent``'s state, as ``Optimizer.attempt`` applies it."""
+    from refactory_dsh.nn import edits as nn_edits
 
-    state, source, _, run_inputs = _apply_via_code(
-        edit, parent.state, parent.source, parent.class_name, parent.package,
-        knob_values=parent.run_inputs or None, source_file=parent.source_file)
-    child = Candidate.from_state(state, parent=parent.id, edits=[*parent.edits, edit])
-    child.source, child.source_file = source, parent.source_file
-    child.class_name, child.package = parent.class_name, parent.package
-    child.run_inputs = dict(run_inputs)
-    return child
+    state = nn_edits.apply(edit, parent.state)
+    return Candidate.from_state(state, parent=parent.id, edits=[*parent.edits, edit])
 
 
 def _proposer(knobs: tuple[str, ...] = KNOBS) -> SkillOptProposer:
@@ -95,8 +77,8 @@ def _proposer(knobs: tuple[str, ...] = KNOBS) -> SkillOptProposer:
 
 
 def _apply(per_knob, ranked, state):  # type: ignore[no-untyped-def]
-    """Each knob's routed edits applied to the seed's code as that knob's own set_knob
-    patch; the state the patched code builds."""
+    """Each knob's routed edits applied to the seed as that knob's own set_knob patch;
+    the resulting state."""
     proposer = _proposer()
     current = _seed()
     assert current.state == state
@@ -430,27 +412,6 @@ def test_a_step_whose_knob_patches_all_change_nothing_records_one_refusal():
     outcome, report = _proposer().attempt_patch(run, ranked, parent, "r")
     assert outcome == ["E-noop: unchanged"] and report["noop"]
     assert run.rejections == [["E-noop: unchanged"]]
-
-
-@pytest.mark.parametrize("knobs", [KNOBS, ("decide__system_prompt",)])
-def test_a_candidate_without_code_is_refused_not_planned_on_its_state(knobs):
-    """A candidate that carries no code (a run journaled before code edits) has
-    nothing to patch: routing refuses every edit and the step is refused
-    E-code-source without an attempt. Fails when the proposer plans or patches on
-    the candidate's graph data instead."""
-    from refactory_packages.skillopt.proposer import CODE_SOURCE
-
-    parent = _candidate(_seed_state())
-    ranked = [{"op": "replace", "target": "## Final Answer", "content": "## Final Answer (X)"}]
-    proposer = _proposer(knobs)
-    if proposer.multi:
-        per_knob, refused = proposer.route(ranked, parent)
-        assert per_knob == [] and [r["status"] for r in refused] == [CODE_SOURCE]
-        assert "no source code" in refused[0]["message"]
-    run = _AttemptRun()
-    outcome, report = proposer.attempt_patch(run, ranked, parent, "r")
-    assert isinstance(outcome, list) and outcome[0].startswith("E-code-source: ")
-    assert report is None and run.attempts == []
 
 
 def test_a_knob_patch_reaching_a_held_state_continues_from_it():

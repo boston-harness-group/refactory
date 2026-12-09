@@ -30,10 +30,6 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.executor import Executor, RunContext
 from refactory_dsh.optim import base as base_mod
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 #: CI runs the seal on both platforms (Linux with user namespaces allowed, macOS with
 #: Seatbelt): there a seal that cannot run fails these tests instead of skipping them.
 REQUIRED = (os.environ.get("REFACTORY_REQUIRE_CODE_SANDBOX") == "1"

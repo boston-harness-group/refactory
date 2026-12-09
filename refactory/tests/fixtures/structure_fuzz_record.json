@@ -631,10 +631,10 @@
         "target": "intake"
       },
       "reason_codes": [
-        "E-noop"
+        "E-edge"
       ],
       "reasons": [
-        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
+        "E-edge: no edge 'describe_check_judge' -> 'intake' to remove"
       ],
       "seed_name": "fuzz_file_output",
       "step": 7
@@ -1320,10 +1320,12 @@
         "op": "remove_knob"
       },
       "reason_codes": [
-        "E-noop"
+        "V14",
+        "V7"
       ],
       "reasons": [
-        "E-noop: remove_knob leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
+        "V14 [deep_b]: field binding references undeclared knob 'deep_b__system_prompt'",
+        "V7 [deep_b]: consumes undeclared knob 'deep_b__system_prompt'"
       ],
       "seed_name": "fuzz_nested_fork",
       "step": 6
@@ -1497,10 +1499,10 @@
         "target": "finalize"
       },
       "reason_codes": [
-        "E-noop"
+        "V5"
       ],
       "reasons": [
-        "E-noop: remove_edge leaves the state identical to its parent, so it would re-evaluate a candidate already scored"
+        "V5 [has_case]: a gate needs at least two conditioned out-edges, has 1"
       ],
       "seed_name": "fuzz_skip_path",
       "step": 7
@@ -1595,10 +1597,10 @@
         "target": "reason"
       },
       "reason_codes": [
-        "E-load"
+        "E-shape"
       ],
       "reasons": [
-        "E-load: patched source cannot be loaded: edge ('gather_next', 'reason', '') already exists"
+        "E-shape: edge ('gather_next', 'reason', '') already exists"
       ],
       "seed_name": "fuzz_tool_step",
       "step": 4

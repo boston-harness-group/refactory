@@ -71,7 +71,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-Use another package name if `first_tuned` already exists. Adoption preserves the original package.
+Use another package name if `first_tuned` already exists. Adoption preserves the original package; in the new one, the winner's knob values are the defaults, so `first_tuned/adaptive` runs as the winner did without any `--knob` flags.
 
 ## 3. Open the GUI and configure a model
 

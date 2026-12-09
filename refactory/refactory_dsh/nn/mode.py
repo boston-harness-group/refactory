@@ -2,16 +2,15 @@
 
 The class plays the role ``nn.Module`` plays: it declares the parameters, builds
 the structure, and scores a run. The state dict records a snapshot of values and
-structure, but the **code is the authority** (the owner's 2026-12-03 rule):
-``build()`` defines the graph, ``declare()`` defines the knob specs and their
-defaults, and a knob value is set via ``Mode(knobs={…})``.  A graph exists only
-as what loading the code builds; every check runs on it.
+structure, but the **code is the authority**: ``build()`` defines the graph,
+``declare()`` defines the knob specs and their defaults, and a knob value is set
+via ``Mode(knobs={…})``.
 
 ``Mode(state=…)`` and ``load_state_dict`` load a recorded snapshot (a candidate's
 journaled state, a run resumed or sandboxed from its state file, the state the
-design, create and edit walkers hold). They never change what a harness is: the
-outer loop's edits are patches to the code (``refactory_dsh.code_edits``), and a
-candidate's state is what its code builds.
+design, create and edit walkers hold). The outer loop searches on such states
+(``nn.edits``); they change what a harness is only when an adopted winner is
+written back into its code (``refactory_dsh.writeback``).
 
 ``score()`` and ``invariants()`` are methods. They are never part of the state,
 so no proposal can reach them: protecting the score is structural, not defensive.
@@ -271,10 +270,14 @@ class Mode:
             self._knobs[auto_name] = {"value": knob.default, "spec": knob.spec()}
             node_id = auto_name.rsplit("__system_prompt", 1)[0]
             node = graph.nodes[node_id]
+            # Code that already names the knob on the node (as written-back code does, to
+            # keep the order a search left) is not given it twice.
+            binding = ("system_prompt_template", auto_name)
             graph.nodes[node_id] = _replace(
                 node,
-                knobs=(*node.knobs, auto_name),
-                field_bindings=(*node.field_bindings, ("system_prompt_template", auto_name)),
+                knobs=node.knobs if auto_name in node.knobs else (*node.knobs, auto_name),
+                field_bindings=(node.field_bindings if binding in node.field_bindings
+                                else (*node.field_bindings, binding)),
             )
         self._graph_state = graph.to_state()
 

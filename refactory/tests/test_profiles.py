@@ -389,3 +389,41 @@ def test_supplied_client_context_is_recorded_and_changed_context_refuses_reuse(t
     with pytest.raises(LoopError, match="evaluation context changed"):
         Loop("circle_packing/adaptive", config, project=tmp_path, model=DshModelClient(**client_args)).init()
     assert (config.runs_root / profiles.SNAPSHOT).read_bytes() == before
+
+
+def _as_main_wrote_it(root: Path, route: str) -> None:
+    """Rewrite a run's launch snapshot and ``config.json`` as main writes them: with the
+    ``edit_route`` setting, digested into the evaluation context's settings."""
+    path = root / profiles.SNAPSHOT
+    snapshot = json.loads(path.read_text())
+    snapshot["settings"]["edit_route"] = route
+    context = snapshot["evaluation_context"]
+    fields = profiles._evaluation_fields({k: v for k, v in snapshot["settings"].items()
+                                          if k != "edit_route"})
+    context["settings"] = profiles.digest({**fields, "edit_route": route})
+    snapshot["context_hash"] = profiles.digest(context)
+    path.write_text(json.dumps(snapshot, indent=2, default=str))
+    config = root / "config.json"
+    if config.exists():
+        config.write_text(json.dumps({**json.loads(config.read_text()), "edit_route": route}))
+
+
+def test_a_run_main_started_on_the_code_route_resumes(tmp_path):
+    """main records ``edit_route: "code"`` (its default) in the settings its evidence is
+    bound to; the setting is gone here, and a code-route run's evidence carries over."""
+    config = LoopConfig(epochs=1, batch_size=1, optimizer="random", runs_root=tmp_path)
+    Loop("circle_packing/adaptive", config, project=Path(".")).run()
+    _as_main_wrote_it(tmp_path, "code")
+    config.resume = True
+    config.epochs = 2
+    Loop("circle_packing/adaptive", config, project=Path(".")).run()
+    assert 'resume_configuration' in (tmp_path / "journal.jsonl").read_text()
+
+
+def test_a_run_main_started_on_the_graph_route_is_not_resumed(tmp_path):
+    config = LoopConfig(epochs=1, batch_size=1, optimizer="random", runs_root=tmp_path)
+    Loop("circle_packing/adaptive", config, project=Path(".")).run()
+    _as_main_wrote_it(tmp_path, "graph")
+    config.resume = True
+    with pytest.raises(LoopError, match="evaluation context changed"):
+        Loop("circle_packing/adaptive", config, project=Path(".")).init()

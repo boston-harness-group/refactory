@@ -30,7 +30,7 @@ def _replace_hint(node: Node, state: dict, sees: Any = None) -> str:
         step["sees"] = sees
     edit = {"op": "split", "step": node.id, "into": [step]}
     # Its precondition only: an attempt holds the named edit to every other check, on
-    # the candidate's code (`optim.request.composition.checked_hint`).
+    # the candidate (`optim.request.composition.checked_hint`).
     refused = _edits().precheck(edit, state)
     if refused is not None:
         return ("replacing it is refused too ("

@@ -1024,7 +1024,8 @@ def test_loop_resume_preserves_seed_anchor(tmp_path):
              "package": seed.package},
         ]) + "\n")
         assert loop._replay_if_asked() is True
-        assert loop.population[0].source == seed.source, "the replayed seed is its code"
+        # A journal from the code route (with the candidate's code) resumes from its state.
+        assert loop.population[0].state == seed.state
         # First remove 'a'
         removed = Run(loop).attempt(
             Proposal(edit={"op": "remove_node", "id": "a"}),
@@ -1051,7 +1052,6 @@ def test_loop_delete_readd_escape_rejected(tmp_path):
         loop = _seed_loop(tmp_path)
         loop.init()
         seed = loop.population[0]
-        assert seed.source, "the loop's seed is the mode's code"
         removed = Run(loop).attempt(Proposal(edit={"op": "remove_node", "id": "a"}), seed)
         assert isinstance(removed, Candidate), removed
         grant = {**seed.state["graph"]["nodes"]["a"], "tool_policy": None, "tools": ["Read"]}
@@ -1063,7 +1063,6 @@ def test_loop_delete_readd_escape_rejected(tmp_path):
         resumed = _seed_loop(tmp_path, resume=True)
         resumed.init()
         parent = next(c for c in resumed.population if c.id == removed.id)
-        assert parent.source, "a resumed candidate is its code"
         result = Run(resumed).attempt(Proposal(edit={"op": "add_node", "node": grant,
             "position": {"after": "b"}}), parent)
     assert isinstance(result, list), result
@@ -1470,9 +1469,9 @@ def _minimal_state(tool_policy=None):
 def _sourced_parent(state):
     """A Candidate that is code: ``state`` adopted as code once (`conftest.adopt_as_code`),
     its state what that code builds."""
-    from conftest import candidate_with_source
+    from conftest import adopted_candidate
 
-    return candidate_with_source(state)
+    return adopted_candidate(state)
 
 
 def _make_client():

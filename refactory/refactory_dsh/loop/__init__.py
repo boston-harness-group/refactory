@@ -220,7 +220,6 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
                 "error": report["error"],
                 "optimizer": report["optimizer"],
                 "evaluator": loop.config.evaluator,
-                "edit_route": loop.config.edit_route,
                 "bound": report["bound"],
                 "evaluations": report["evaluations"],
                 "seed_score": report["seed_score"],
@@ -371,8 +370,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                     setattr(self.config, key, client_context[key])
         if not isinstance(self.config.repeats, int) or not 1 <= self.config.repeats <= 10:
             raise LoopError("repeats must be an integer from 1 to 10")
-        from refactory_dsh.loop.edit_route import EditRoute
-        self.edit_route = EditRoute(self.config.edit_route)
         minibatch = self.config.train_minibatch
         if isinstance(minibatch, bool) or not isinstance(minibatch, int) or minibatch < 0:
             raise LoopError("train_minibatch must be a nonnegative integer (0 is the whole train part)")
@@ -494,7 +491,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         self._levels_wanted: list[str] = []
         self._levels_done: list[str] = []
         # The cap on edits per proposal, enforced where every proposal is applied.
-        self.optimizer.edit_route = self.edit_route
         self.optimizer.max_edits = MAX_EDITS_PER_PROPOSAL
         # Whether edits may add code nodes, and what their code may never contain.
         self.optimizer.allow_code_nodes = bool(self.config.allow_code_nodes)
@@ -877,7 +873,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             "evaluations": self.evaluations,
             "bound": self.bound,
             "evaluator": self.config.evaluator,
-            "edit_route": self.config.edit_route,
             "optimizer": self.optimizer.name,
             "seed": self.mode.state_dict(),
             "scoring": self.scoring(),
@@ -927,10 +922,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                     "edit_reports": candidate.edit_reports,
                     "step_edits": candidate.step_edits,
                     "state": candidate.state,
-                    # Its code, which is what the candidate is (the state is its build).
-                    "source": candidate.source, "source_file": candidate.source_file,
-                    "class_name": candidate.class_name, "package": candidate.package,
-                    "run_inputs": candidate.run_inputs,
                     **({"repairs": candidate.repairs} if candidate.repairs else {}),
                     **({"notes": candidate.notes} if candidate.notes else {}),
                 }
@@ -950,11 +941,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 edit_reports=record.get("edit_reports") or (),
                 step_edits=int(record.get("step_edits", 1)),
             )
-            candidate.source = str(record.get("source") or "")
-            candidate.source_file = str(record.get("source_file") or "")
-            candidate.class_name = str(record.get("class_name") or "")
-            candidate.package = str(record.get("package") or "")
-            candidate.run_inputs = dict(record.get("run_inputs") or {})
             candidate.repairs = list(record.get("repairs") or ())
             candidate.notes = list(record.get("notes") or ())
             out.append(candidate)
@@ -991,11 +977,6 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             edit_reports=candidate.edit_reports,
             step_edits=candidate.step_edits,
             state=candidate.state,
-            **({"source": candidate.source} if candidate.source else {}),
-            **({"class_name": candidate.class_name} if candidate.class_name else {}),
-            **({"package": candidate.package} if candidate.package else {}),
-            **({"source_file": candidate.source_file} if candidate.source_file else {}),
-            **({"run_inputs": candidate.run_inputs} if candidate.run_inputs else {}),
             **({"repairs": candidate.repairs} if candidate.repairs else {}),
             **({"notes": candidate.notes} if candidate.notes else {}),
         )
