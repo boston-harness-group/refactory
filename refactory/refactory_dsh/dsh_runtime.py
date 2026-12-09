@@ -663,16 +663,18 @@ def evaluate_on_dsh(
         result.error = f"score() raised {type(exc).__name__}: {exc}"
     score_reads = tracked._reads
     result.facts = dict(tracked)
-    from refactory_dsh.nn.unread_outputs import collect_unread_findings
-    graph = mode.graph()
-    findings = collect_unread_findings(
-        graph, Path(workdir), knobs=mode.values(), ports=mode.port_declarations(),
-    )
-    result.unread_outputs = [
-        f for f in findings
-        if f["kind"] not in ("fact", "unread-model-output-partial")
-        or f["output"] not in score_reads
-    ]
+    graph_fn = getattr(mode, "graph", None)
+    if callable(graph_fn):
+        from refactory_dsh.nn.unread_outputs import collect_unread_findings
+        graph = graph_fn()
+        findings = collect_unread_findings(
+            graph, Path(workdir), knobs=mode.values(), ports=mode.port_declarations(),
+        )
+        result.unread_outputs = [
+            f for f in findings
+            if f["kind"] not in ("fact", "unread-model-output-partial")
+            or f["output"] not in score_reads
+        ]
     return result
 
 
