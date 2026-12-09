@@ -517,6 +517,22 @@
       "purpose": "write a findings report from the identified effect, including region, month, effect size, and a table. Benchmark package for chain validation.",
       "reviewed_schema": "a5aefed7a2f0a4a16775f2b46c1365d5e30f63ee66b126e4d57fae0262dfa121"
     },
+    "sales_v1/sales_chain": {
+      "doc": "refactory/docs/tasks.md",
+      "examples": [
+        {
+          "explanation": "Default: run the full chain (clean → summarize → find_effect → report) with a user gate at check_summary.",
+          "knobs": {}
+        }
+      ],
+      "interfaces": {
+        "chat": "benchmark-only mode; not user-facing",
+        "cli": "refactory run sales_v1/sales_chain --headless --approve check_summary=proceed",
+        "panel": "benchmark-only mode; not user-facing"
+      },
+      "purpose": "four-step chained sales pipeline (clean, summarize, find_effect, report) with a user gate between summarize and find_effect. Bar V2 for cross-runtime chain validation.",
+      "reviewed_schema": "3c61d7e25b0235f35618774359e6ca9ce6c826265f1fa4e3fb56e54ab891a86b"
+    },
     "sales_v1/summarize": {
       "doc": "refactory/docs/tasks.md",
       "examples": [

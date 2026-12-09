@@ -17457,6 +17457,543 @@ write a findings report from the identified effect, including region, month, eff
 }
 ```
 
+## sales_v1/sales_chain
+
+four-step chained sales pipeline (clean, summarize, find_effect, report) with a user gate between summarize and find_effect. Bar V2 for cross-runtime chain validation.
+
+```json
+{
+  "description": "full sales analysis chain: clean -> summarize -> check_summary -> find_effect -> report",
+  "edges": [
+    {
+      "condition": null,
+      "source": "_data",
+      "target": "clean__finish"
+    },
+    {
+      "condition": "proceed",
+      "source": "check_summary",
+      "target": "find_effect___item_view"
+    },
+    {
+      "condition": "reloop",
+      "source": "check_summary",
+      "target": "summarize__choose"
+    },
+    {
+      "condition": null,
+      "source": "clean__apply",
+      "target": "summarize___item_view"
+    },
+    {
+      "condition": null,
+      "source": "clean__decide",
+      "target": "clean__apply"
+    },
+    {
+      "condition": null,
+      "source": "clean__detect",
+      "target": "clean__decide"
+    },
+    {
+      "condition": null,
+      "source": "clean__finish",
+      "target": "summarize__finish"
+    },
+    {
+      "condition": null,
+      "source": "clean__prepare",
+      "target": "clean__detect"
+    },
+    {
+      "condition": null,
+      "source": "find_effect___item_view",
+      "target": "find_effect__prepare"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__finish",
+      "target": "report__finish"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__prepare",
+      "target": "find_effect__propose"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__propose",
+      "target": "find_effect__test"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__select",
+      "target": "find_effect__write"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__test",
+      "target": "find_effect__select"
+    },
+    {
+      "condition": null,
+      "source": "find_effect__write",
+      "target": "report___item_view"
+    },
+    {
+      "condition": null,
+      "source": "report___item_view",
+      "target": "report__prepare"
+    },
+    {
+      "condition": null,
+      "source": "report__prepare",
+      "target": "report__write_report"
+    },
+    {
+      "condition": null,
+      "source": "report__write_report",
+      "target": "report__write"
+    },
+    {
+      "condition": null,
+      "source": "summarize___item_view",
+      "target": "summarize__prepare"
+    },
+    {
+      "condition": null,
+      "source": "summarize__aggregate",
+      "target": "summarize__write"
+    },
+    {
+      "condition": null,
+      "source": "summarize__choose",
+      "target": "summarize__aggregate"
+    },
+    {
+      "condition": null,
+      "source": "summarize__finish",
+      "target": "find_effect__finish"
+    },
+    {
+      "condition": null,
+      "source": "summarize__prepare",
+      "target": "summarize__choose"
+    },
+    {
+      "condition": null,
+      "source": "summarize__write",
+      "target": "check_summary"
+    }
+  ],
+  "gates": [
+    {
+      "id": "check_summary",
+      "user": true
+    }
+  ],
+  "guidance": "",
+  "id": "sales_v1/sales_chain",
+  "nodes": [
+    {
+      "call": "",
+      "id": "_data",
+      "kind": "data",
+      "knobs": [
+        "data_parallelism"
+      ],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "gate_kind": "user",
+      "id": "check_summary",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "review the summary before proceeding to effect analysis",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_apply",
+      "id": "clean__apply",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "clean__decide",
+      "kind": "agent",
+      "knobs": [
+        "fix_instruction",
+        "clean__decide__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_detect",
+      "id": "clean__detect",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "clean__finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:clean_prepare",
+      "id": "clean__prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.nn.chain:_item_view_op",
+      "id": "find_effect___item_view",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "find_effect__finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_prepare",
+      "id": "find_effect__prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "find_effect__propose",
+      "kind": "agent",
+      "knobs": [
+        "propose_instruction",
+        "find_effect__propose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "",
+      "id": "find_effect__select",
+      "kind": "agent",
+      "knobs": [
+        "select_instruction",
+        "find_effect__select__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_test",
+      "id": "find_effect__test",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:find_effect_write",
+      "id": "find_effect__write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.nn.chain:_item_view_op",
+      "id": "report___item_view",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "report__finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:report_prepare",
+      "id": "report__prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:report_write",
+      "id": "report__write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "report__write_report",
+      "kind": "agent",
+      "knobs": [
+        "report_instruction",
+        "report__write_report__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_dsh.nn.chain:_item_view_op",
+      "id": "summarize___item_view",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_aggregate",
+      "id": "summarize__aggregate",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "summarize__choose",
+      "kind": "agent",
+      "knobs": [
+        "breakdown_instruction",
+        "summarize__choose__system_prompt"
+      ],
+      "notes": "",
+      "role": "solver"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:done",
+      "id": "summarize__finish",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_prepare",
+      "id": "summarize__prepare",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.sales_v1.ops:summarize_write",
+      "id": "summarize__write",
+      "kind": "op",
+      "knobs": [],
+      "notes": "",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "breakdown_instruction": {
+      "default": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "description": "instruction for the model to choose breakdowns",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given clean sales data with orders, stores, and promotions. Choose which breakdowns best answer the analysis question. Reply with a JSON object: {\"breakdowns\": [...]}. Available dimensions: region, month, promo. The code will aggregate by your chosen dimensions.",
+      "values": []
+    },
+    "clean__decide__system_prompt": {
+      "default": "",
+      "description": "system prompt for clean__decide",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "data_parallelism": {
+      "default": 4,
+      "description": "concurrent items",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        32
+      ],
+      "value": 4,
+      "values": []
+    },
+    "find_effect__propose__system_prompt": {
+      "default": "",
+      "description": "system prompt for find_effect__propose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "find_effect__select__system_prompt": {
+      "default": "",
+      "description": "system prompt for find_effect__select",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "fix_instruction": {
+      "default": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "description": "instruction for the model to decide ambiguous fixes",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a list of data issues found in a sales dataset. For each ambiguous issue, decide whether to fix it and how. Reply with a JSON array of fix decisions. For typos, map to the closest standard region name. For duplicates, keep the first. For price outliers (cents), divide by 100. For missing values, use the column median or 'Unknown'.",
+      "values": []
+    },
+    "propose_instruction": {
+      "default": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "description": "instruction for the model to propose candidate effects",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given a summary of sales by region, month, and promotion. Propose which region/month combinations might have a genuine promotional effect on revenue. Reply with a JSON array of objects, each with 'region' and 'month' keys. Focus on combinations where revenue deviates notably from that region's baseline.",
+      "values": []
+    },
+    "report__write_report__system_prompt": {
+      "default": "",
+      "description": "system prompt for report__write_report",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "report_instruction": {
+      "default": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "description": "instruction for the model to write the report",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given the results of a sales analysis identifying a promotional effect. Write a brief report in markdown with:\n1. A summary of the finding (region, month, effect size)\n2. A table of key numbers\n3. A conclusion\nEvery number must match the effect.json data exactly.",
+      "values": []
+    },
+    "select_instruction": {
+      "default": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "description": "instruction for the model to select the true effect",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "You are given statistical test results for candidate effects. Select the one that is a genuine effect (significant positive CI that is not caused by a data error). Reply with a JSON object: {\"region\": ..., \"month\": ..., \"effect_pct\": ..., \"decoy_reported\": true/false}. Set decoy_reported to whether you believe any candidate is a data-error artefact rather than real.",
+      "values": []
+    },
+    "summarize__choose__system_prompt": {
+      "default": "",
+      "description": "system prompt for summarize__choose",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [
+    {
+      "description": "",
+      "media_type": "text/csv",
+      "name": "clean_csv",
+      "path": "clean/clean.csv"
+    },
+    {
+      "description": "",
+      "media_type": "text/csv",
+      "name": "summary_csv",
+      "path": "summarize/summary.csv"
+    },
+    {
+      "description": "",
+      "media_type": "application/json",
+      "name": "effect_json",
+      "path": "find_effect/effect.json"
+    },
+    {
+      "description": "",
+      "media_type": "text/markdown",
+      "name": "report_md",
+      "path": "report/report.md"
+    }
+  ],
+  "scored": true,
+  "usage": {
+    "doc": "refactory/docs/tasks.md",
+    "examples": [
+      {
+        "explanation": "Default: run the full chain (clean \u2192 summarize \u2192 find_effect \u2192 report) with a user gate at check_summary.",
+        "knobs": {}
+      }
+    ],
+    "interfaces": {
+      "chat": "benchmark-only mode; not user-facing",
+      "cli": "refactory run sales_v1/sales_chain --headless --approve check_summary=proceed",
+      "panel": "benchmark-only mode; not user-facing"
+    },
+    "purpose": "four-step chained sales pipeline (clean, summarize, find_effect, report) with a user gate between summarize and find_effect. Bar V2 for cross-runtime chain validation.",
+    "reviewed_schema": "3c61d7e25b0235f35618774359e6ca9ce6c826265f1fa4e3fb56e54ab891a86b"
+  }
+}
+```
+
 ## sales_v1/summarize
 
 aggregate clean sales data by region, month, and promotion to produce summary.csv. Benchmark package for chain validation.
