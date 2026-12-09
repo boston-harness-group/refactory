@@ -87,7 +87,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     for name in spec['reads']:
         if name not in (spec.get('optional_reads') or ()) and not _path(workdir, name).exists():
             raise ValueError(f'required worker input is missing: {name}')
-    from refactory_dsh.run import NODE_ENV, _knobs, _read_facts
+    from refactory_dsh.run import NODE_ENV, _knobs, _read_facts, declarations
     manifest = json.loads(os.environ.get(NODE_ENV, '{}'))
     prompt_file = manifest.get('prompt_file')
     feedback_file = manifest.get('feedback_file')
@@ -122,15 +122,22 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     from refactory_dsh.nn.executor import RunContext, render
     from refactory_dsh.agent_delivery import fill_feedback
     context = RunContext(workdir, knobs=_knobs(), facts=_read_facts(workdir))
+    _decl = declarations(workdir, node)
+    context.fact_renames = dict(_decl.get("fact_renames") or {})
+    context.knob_renames = dict(_decl.get("knob_renames") or {})
     # Re-fill feedback keys before rendering — a failure to re-derive
     # a declared key refuses the dispatch (dm-120).
-    values = {**context.knobs, **context.facts}
+    values = {**context.knobs_view(), **context.facts_view()}
     values, refilled_keys = fill_feedback(
         workdir, node, values,
         feedback_keys=spec.get("feedback_keys"),
     )
     if refilled_keys:
+        _saved_fr = context.fact_renames
+        _saved_kr = context.knob_renames
         context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
+        context.fact_renames = _saved_fr
+        context.knob_renames = _saved_kr
     # The node's own role, as the walker's session records it; a spec from before the
     # role was written keeps the generic one.
     client = DshModelClient(**spec['model_context']).for_node(node, role=spec.get('role', 'worker'))
