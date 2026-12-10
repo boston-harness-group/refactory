@@ -585,6 +585,12 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         if action == "halt":
             raise BuildLoopStop(detail) from exc
         return result(False, detail, stage=stage, **reuse)
+    if reused is not None:
+        # The self-check's platform findings on this very tree stay the attempt's: a mode
+        # that passed a case here and failed it there is wrong on it (c1_rc5_1210_1246).
+        from refactory_dsh import platform_cases
+
+        platform_cases.carry(ctx, reused.get("platform_cases"), str(reused.get("attempt") or ""))
     smoke = ctx.read_json("smoke.json", {}) or {}
     empty = ctx.read_json("empty-input.json", {}) or {}
     cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
@@ -752,8 +758,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes)
         if advice and platform_cases.enabled(ctx):
-            # The platform's own cases (C58), beside the smoke: a finding is a self-check
-            # fix-up, never a review round's send-back.
+            # The platform's own cases (C58), beside the smoke: a finding never sends the
+            # build back by itself; the judges account for it (`platform_cases.findings`).
             jobs["platform"] = lambda: platform_cases.run(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes, smoke_done=smoke_done)
@@ -820,7 +826,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             return "adversarial", exc, ""
     if advice:
-        # Advice, never a send-back (`platform_cases`): recorded and shown to the judges.
+        # Never a send-back by itself (`platform_cases`): recorded, and a finding the
+        # judges account for.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
     return "", None, ""
@@ -1002,9 +1009,15 @@ def _keep_pass(ctx: Any, attempt: str, guard: Path, detail: str) -> None:
         path.unlink(missing_ok=True)
         return
     receipts = {name: ctx.read_json(name, None) for name in REUSED_RECEIPTS if ctx.exists(name)}
+    from refactory_dsh import platform_cases
+
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "attempt": attempt, "key": key, "receipts": receipts, "detail": detail,
+        # Not reused: the check beside the reviews runs the platform's cases again, and
+        # keeps what these found (`platform_cases.carry`).
+        "platform_cases": ctx.read_json(platform_cases.RECEIPT, None)
+        if ctx.exists(platform_cases.RECEIPT) else None,
         "windows": {stage: {"window": str(window),
                             "inputs": input_guard.baseline(ctx.workdir, [], at=window)}
                     for stage, window in windows.items()}}))

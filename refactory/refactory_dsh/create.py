@@ -629,7 +629,7 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
                       "after_score", "regressed", "revision_note",
-                      "has_safety_findings", "draft_path"),
+                      "has_safety_findings", "draft_path", "open_platform_cases"),
             notes="install the reviewed commit's package in the person's project; a draft "
                   "is delivered but not installed, with known issues in the README",
         ),

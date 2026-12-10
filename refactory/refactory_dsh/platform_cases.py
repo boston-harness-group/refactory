@@ -6,10 +6,16 @@ had: a crash counted as a caught defect, a check that an unrelated failing test 
 a tool that "fixed" what was already fixed. These families are the platform's, made from
 the brief's own sample by code, with no model and nothing for the builder to match.
 
-**Advisory in v1.** A hard check must never refuse a correct tool, and briefs of kinds
-not seen yet exist, so no family sends the build back: a finding is recorded
-(`RECEIPT`), warned of, and shown to the judges with the reviews (`advisory_section`)
-until each family's true and false findings are measured on runs and held-out briefs.
+**Never a send-back on its own.** A hard check must never refuse a correct tool, and
+briefs of kinds not seen yet exist, so no family sends the build back by itself: a finding
+is recorded (`RECEIPT`), warned of, and shown to the judges with the reviews
+(`advisory_section`). It is also a finding of the review round the judge must account for
+(`findings`, ``P1``... in `design_ops.design_findings`): upheld, it goes back to the
+builder; set aside, it is with the check the judge re-ran. A finding on the attempt's
+commit counts whichever check found it: the case runs in the self-check and again beside
+the reviews, and a mode that passes it once and fails it once is wrong on it
+(c1_rc5_1210_1246). An install whose last check holds one never says "all checks passed"
+(`open_findings`).
 
 * **crash** -- every module of each input folder (not its tests) raises on import. A tool
   that ran that code (a module was imported, or its error reached the run) and still
@@ -41,9 +47,9 @@ family is then not run, and the reason is shown to the reviewers, who judge it.
 a tool could match is fixed: each run draws the injected error's type and text, the
 marker's path, and the unrelated test's file name, function name and failing assertion.
 
-Where they run: in the package check beside the reviews, never in the builder's
-self-check (they are advice, and must not hold up its fix-ups), at once with its other
-runs; the already-holds pair starts once the smoke has ended (at once when the check
+Where they run: in the package check, the self-check's and the one beside the reviews
+(which keeps the self-check's findings on the same commit, `carry`), at once with its
+other runs; the already-holds pair starts once the smoke has ended (at once when the check
 stands on the self-check's smoke). Each runs as an adversarial case does
 (`create_ops.run_adversarial`: copies, the input guard, the case's limit), in a folder
 under the temporary directory (`cases_root`), outside the run directory, removed once
@@ -808,6 +814,57 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
     return receipt
 
 
+#: Where the check beside the reviews keeps the self-check's findings on the same commit.
+SELF_CHECK = "self_check"
+
+
+def carry(ctx: Any, earlier: dict[str, Any] | None, attempt: str) -> None:
+    """Keep, in this check's `RECEIPT`, the findings of ``earlier``: the self-check's
+    receipt on the same commit (`package_check._keep_pass`), whose cases ran on the same
+    tree. A family it found that this check did not is still a finding of the attempt."""
+    rows = [row for row in ((earlier or {}).get("cases") or [])
+            if isinstance(row, dict) and row.get("status") == "finding"]
+    if not rows or not ctx.exists(RECEIPT):
+        return
+    receipt = ctx.read_json(RECEIPT, {}) or {}
+    receipt[SELF_CHECK] = {"attempt": attempt, "cases": rows}
+    ctx.write_json(RECEIPT, receipt)
+
+
+def findings(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every finding a platform receipt holds, each family once: this check's, then the
+    self-check's on the same commit (`carry`) that this check did not find, each with
+    ``found_in`` saying which check found it."""
+    found: list[dict[str, Any]] = []
+    for rows, where in ((receipt.get("cases"), "the check beside the reviews"),
+                        ((receipt.get(SELF_CHECK) or {}).get("cases"), "the self-check")):
+        for row in rows or ():
+            if (isinstance(row, dict) and row.get("status") == "finding"
+                    and row.get("family") not in {item.get("family") for item in found}):
+                found.append({**row, "found_in": where})
+    return found
+
+
+def open_findings(workdir: Path) -> list[dict[str, Any]]:
+    """The findings of the run's last platform receipt (`findings`): what the delivery
+    records and the ending says instead of "all checks passed". A receipt of an earlier
+    attempt is moved aside when a check starts (`create_ops.archive_receipts`)."""
+    try:
+        receipt = json.loads((Path(workdir) / RECEIPT).read_text())
+    except (OSError, ValueError):
+        return []
+    return findings(receipt) if isinstance(receipt, dict) else []
+
+
+def open_line(workdir: Path, found: list[dict[str, Any]]) -> str:
+    """How open findings are said where "all checks passed" would be: ``an open
+    platform-case finding: crash, see <receipt>``."""
+    families = ", ".join(str(row.get("family") or row.get("name") or "?").replace("_", " ")
+                         for row in found)
+    said = "open platform-case findings" if len(found) > 1 else "an open platform-case finding"
+    return f"{said}: {families}, see {Path(workdir) / RECEIPT}"
+
+
 def advisory_section(ctx: Any) -> str:
     """The platform's cases and the success author's, for the judges beside the reviews
     (`design_ops.synthesize_qa`): each case's family, status and reason, and every family
@@ -825,10 +882,16 @@ def advisory_section(ctx: Any) -> str:
         for row in rows:
             label = row.get("family") or row.get("id")
             lines.append(f"- {label}: {row.get('status')} -- {row.get('reason', '')}")
+        for row in (receipt.get(SELF_CHECK) or {}).get("cases") or ():
+            lines.append(f"- {row.get('family')}: {row.get('status')} in the self-check on "
+                         f"this commit -- {row.get('reason', '')}")
     if not lines:
         return ""
     return ("## Advisory cases (never a send-back on their own)\n\n"
-            "Cases the builder never saw, run on this attempt. A finding is advice: weigh "
-            "it against the brief, and list a real one as a follow-up; a family the package "
-            "declares not to fit is shown with its reason, for you to judge.\n\n"
+            "Cases the builder never saw, run on this attempt. A finding of the success "
+            "author's cases is advice: weigh it against the brief, and list a real one as a "
+            "follow-up. A finding of the platform's own cases is also listed under Findings "
+            "to account for (P1...): keep it as must_fix, or set it aside with the check you "
+            "re-ran. A family the package declares not to fit is shown with its reason, for "
+            "you to judge.\n\n"
             + "\n".join(lines) + "\n")
