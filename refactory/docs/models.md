@@ -47,6 +47,8 @@ The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps settings in each prof
 
 Keys are read from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, …, including a `.env` at the checkout root) or from the managed store at `$DSH_HOME/.credentials.yaml` that the Models page writes. An `llm-deepseek` row (`name: '@deepseek-ai/dsh-llm-deepseek-api-key'`) overrides the direct DeepSeek route the same way: `models:`, `baseURL:`, `apiKeyEnv:`, `thinking:`, `reasoningEffort:`. `uv run refactory doctor` reports whether the key of the chosen provider's `headless` route is configured.
 
+**Context window and output limit.** Each model entry's `contextWindow` is the model's context window in tokens; set your provider's real value. The room a step has to write its answer is the window minus what is already in the conversation, so a value that is too small makes long steps (design and create in particular) stop with "max-tokens" (at 65536 they do; at 131072 a full design run completed). `maxTokens` is optional: it caps how many tokens the model may write in one reply; without it, DSH uses the model's known limit, or 128,000.
+
 A local OpenAI-compatible server works through the same route, and still needs *a* key — pi-ai's OpenAI protocol asks for one, so name a dummy variable and export any value (`apiKeyEnv: LOCAL_TEST_KEY`, then `LOCAL_TEST_KEY=dummy`), or set an `Authorization` header.
 
 ## Choose a model for a run
