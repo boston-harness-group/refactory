@@ -70,12 +70,12 @@ REVISION_CLAIMS = (
 #: make. ref5-ea2: the design planned a `PACKAGE.description` rewrite, the builder
 #: followed it, and the edit lost a bounds point.
 EDIT_SCOPE = (
-    "In an edit, change only what the brief needs. Unless the brief asks for it or the "
-    "edit will not run without it, leave as they are: `__init__.py` (`PACKAGE.description` "
-    "and the rest of the manifest, and INPUTS), `score()`, `unscored_reason`, "
-    "`adversarial_samples.json`, ops imports, and `declare()` knobs the brief does not "
-    "mention; if one must change, say which and why. Docs (the README, docstrings) change "
-    "only where the changed behaviour makes them wrong.\n"
+    "In an edit, change only what the brief needs. Unless the brief asks or the edit "
+    "will not run without it, keep `__init__.py` (`PACKAGE.description` "
+    "and the rest of the manifest, INPUTS), `score()`, `unscored_reason`, "
+    "`adversarial_samples.json`, ops imports and unmentioned `declare()` knobs as they "
+    "are; if one must change, say which and why. Docs change only where the changed "
+    "behaviour makes them wrong.\n"
 )
 
 #: How create's gate sorts a send-back (`design_ops.reloop_classifier_prompt`, C36-8):
@@ -208,11 +208,11 @@ PACKAGE_RULES = (
     "module path in every `call` and `evaluator`.\n"
     "{% if revision_of %}A revision starts from the package it revises, already in your "
     "workspace: edit in place with minimal diffs — never regenerate a whole file. "
-    "Use targeted edits and keep every other file as it is, its README, data and other "
-    "non-Python files included. Remove a file only when the brief asks for it to go.\n"
+    "Keep every other file as it is, its README, data and other non-Python files "
+    "included. Remove a file only when the brief asks for it to go.\n"
     "Frozen knobs (marked `frozen=True` in `declare()`) must not be added, removed "
-    "or changed; keep the source's knob block exactly as it is.\n"
-    + EDIT_SCOPE + "Write that reason in your revision notes.\n{% endif %}\n"
+    "or changed; keep the source's knob block as it is.\n"
+    + EDIT_SCOPE + "Say it in your revision notes.\n{% endif %}\n"
 )
 
 #: The README every built package carries (create's and edit's builder prompts, through
