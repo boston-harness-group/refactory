@@ -168,16 +168,16 @@ Create shows what each new mode will take and give at its design gate, and check
 
 ### Safe by default: model-written code can't read your keys
 
-A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, on both runtimes: its steps, its agents' commands, loading it, and create's own checks of it. On the default DSH worker, the agents of create, design and edit get the same cover for their shell commands.
+A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). One exception: `refactory optimize` still loads such a package's setup code (its module and `build()`) in your own process; its steps stay walled off ([Known gaps](known-gaps.md)). The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
 
 Walled off means:
 
-- your credentials read as empty: `~/.ssh`, `~/.aws`, `~/.dsh` and any other DSH home, `~/.env`, key files such as `~/.*-key` and `~/.*token*`, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names;
-- variables that look like credentials are dropped from the environment;
+- your credentials read as empty: `~/.ssh`, `~/.aws`, `~/.dsh` (DSH's settings and keys) and any other DSH home, `~/.env`, key files such as `~/.*-key` and `~/.*token*`, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names;
+- variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands;
 - the package's code writes only inside its run folder;
 - the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
 
-The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. If neither works on your machine, refactory refuses rather than run the code with your full access:
+The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, and key files outside your home folder (for example a DSH home under `/tmp`) are not hidden; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
 
 ```text
 refactory did not run my_pack: a model wrote its code, and nothing on this machine can keep that code and its agents away from your keys and inside the run folder <run folder> (neither bubblewrap nor DSH's Landlock launcher can confine a command on this machine). Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; or set REFACTORY_WORKSPACE_SANDBOX=unconfined to run it with your account's full access

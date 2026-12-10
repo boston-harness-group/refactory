@@ -19,6 +19,20 @@ do in the meantime.
   access. Every step the package runs is still walled off. *Meanwhile:* read a
   model-built package's `__init__.py` and `mode.py` before you pass it to
   `refactory optimize`.
+- **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
+  Landlock. Where user namespaces are also off, Landlock alone can't turn the
+  network off, and key files outside your home folder (for example a DSH home
+  under `/tmp`) are not hidden. Variables that look like credentials are still
+  dropped. *Meanwhile:* install bubblewrap (`apt install bubblewrap` or
+  `dnf install bubblewrap`).
+- **A built package's agents get the run's model key.** The agents in a package
+  create built need the run's own model key to call the model, so it is passed to
+  them, and their shell commands can read it. Your other keys are still hidden.
+  *Meanwhile:* use a model key you can rotate, with a spending limit.
+- **`refactory mode card` runs the package's code.** Reading the card of a
+  package folder, or of a mode by name, loads the package in your own process,
+  without the wall. *Meanwhile:* for a package create built, read `CONTRACT.md`
+  in its folder instead.
 - **A model-built package's step can write into other runs' working copies**
   (their git worktrees), not only its own run folder. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care

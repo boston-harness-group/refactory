@@ -1,6 +1,6 @@
 # Chains (preview)
 
-> **Preview.** Chains work on both runtimes in this release, but the outer loop
+> **Preview.** Chains work in this release, whether a mode runs in Python or on DSH (the agent harness refactory uses by default), but the outer loop
 > and edit mode do not accept them yet, and you wire the stages yourself. The
 > API may change. See [Limits in this release](#limits-in-this-release).
 
@@ -225,12 +225,16 @@ full naming rules for authors of advanced chains.
 ## Limits in this release
 
 - **The outer loop and edit mode refuse chains.** To improve a chain, improve
-  one of its stages, then run the chain again. You will see:
+  one of its stages, then run the chain again. `refactory edit --revise
+  pipeline/pipeline` prints:
 
   ```text
-  pipeline/pipeline is a chain of textstats/count, verdict/judge. In this release the outer loop and edit mode work on single modes, not chains. Optimize or edit a stage's own mode, e.g. `refactory edit --revise textstats/count`, then run the chain again.
+  refactory: pipeline/pipeline is a chain of textstats/count, verdict/judge. In this release the outer loop and edit mode work on single modes, not chains. Optimize or edit a stage's own mode, e.g. `refactory edit --revise textstats/count`, then run the chain again.
   ```
 
+  `refactory optimize pipeline/pipeline` gives the same message. In this release
+  it prints it as JSON on stderr (`{"error": "pipeline/pipeline is a chain of
+  ..."}`); a pending fix prints it as the plain line above.
   `refactory adopt` and `refactory graph-op` refuse chains the same way.
 - **No automatic wiring.** You list the stages and write each `wire=` yourself.
   Refactory does not yet match one stage's outputs to the next stage's inputs.
@@ -241,7 +245,9 @@ full naming rules for authors of advanced chains.
   packages in this checkout, or in the project that `REFACTORY_PROJECT` names. For
   a chain in your own project, run
   `REFACTORY_PROJECT=$PWD uv run --project ~/refactory refactory mode card pipeline/pipeline`.
-  Pointing `mode card` at a chain package's folder fails, because it cannot find
-  the stages.
+  Pointing `mode card` at a chain package's folder fails with an error trace in
+  this release, because it cannot find the stages; a pending fix resolves them.
+  Reading a card loads the package's code in your own process, so do it only for
+  packages you trust ([Contracts](contracts.md#see-a-card)).
 
 See [Known gaps](known-gaps.md) for everything else that comes after this release.

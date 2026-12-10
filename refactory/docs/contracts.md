@@ -49,17 +49,23 @@ Add `--json` for the same card as JSON, for a script or another tool:
 uv run refactory mode card game24/solve --json
 ```
 
-You can also point it at a package folder, even one that is not installed. It
-prints one card for each mode in the package (with `--json`, a list of cards):
+You can also point it at a package folder. It prints one card for each mode in
+the package (with `--json`, a list of cards):
 
 ```bash
 uv run refactory mode card refactory/refactory_packages/review_pack
-uv run refactory mode card ~/refactory-projects/game24_pack/.factory/packages/game24_pack
 ```
+
+**Reading a folder's card runs the package's code** (its `__init__.py` and each
+mode's `build()`) in your own process, with your access and not walled off from
+your keys. Only do this for packages you trust or have read. For a package that
+create built, read the card create saved instead: `CONTRACT.md` in the package
+folder, or **What it takes and gives** in the run's `delivery.md`. See
+[Known gaps](known-gaps.md).
 
 A `<package>/<mode>` name is looked up in this checkout, or in the project that
 `REFACTORY_PROJECT` names. For a package in your own project folder, give its
-folder as above. A name that does not resolve exits with code 2 and says to run
+folder as above (the same warning applies). A name that does not resolve exits with code 2 and says to run
 `refactory list`.
 
 ## The six fields
