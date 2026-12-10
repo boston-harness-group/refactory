@@ -82,13 +82,14 @@ takes its brief as its intent; it used to be dropped.
 `refactory run` (create, edit, design, or a named mode) and the walker's mains
 (`python -m refactory_dsh.create | edit | design`) exit the same way:
 
+Exit status: 0 the run finished (create or edit: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which.
+
 | code | meaning |
 |------|---------|
-| 0 | done: the run finished (create or edit: the package is installed) |
-| 1 | argument or setup error |
-| 2 | run error: halted, gate stop, exception, or `exit_ok` false |
+| 0 | finished: create or edit installed the package; design's pull request or branch is ready |
 | 4 | delivered a draft: a create or edit package kept aside, not installed, or a design's draft pull request |
 | 5 | done, unverified (`--unverified-ok` overrides to 0) |
+| any other | did not finish: a bad argument or setup error, a stop at a gate, a halt or a failure; a halted spine run passes on its worker's own exit code (often 1, the walker's mains use 2), so a script treats any other code as a failure and reads the run's last line |
 
 Code 4 is returned when a build exhausts its review or repair attempts and delivers the best attempt as a draft (the owner's rule: create always delivers). The person's project is untouched; the ending starts `refactory: Draft —` and tells them how to install as-is, give guidance, or discard, and the run's last line says it is a draft, where it is and the `refactory package add …` command that installs it; it never says "installed". A design run that leaves a draft pull request (its build loop's limits spent) exits 4 too. Scripts and CI can distinguish a draft (4) from a hard failure (2). The console's `run`, `create`, `edit` and `design` (what the GUI and the CEO's tool call) answer a draft with `ok: true`, `draft: true`, `outcome: "draft"` and the run's draft line (`draft_note`), and exit 0: the GUI and the CEO's tool show it as finished with a draft, not as a failure. A supervisor that `graph-control resume` started treats an owner's exit 4 as a finished run, not a failed start.
 

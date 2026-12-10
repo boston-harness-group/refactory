@@ -155,7 +155,7 @@ uv run --project ~/refactory refactory run "Also report how many puzzles were so
 uv run --project ~/refactory refactory list    # still one game24_pack
 ```
 
-If create or edit runs out of attempts, it still delivers its best attempt, as a draft: nothing is installed, the ending starts `refactory: Draft —` and the last line says where the draft is and the `refactory package add …` command that installs it as-is. Such a run exits 4, not 0 (see Exit status below).
+If create or edit runs out of attempts, it still delivers its best attempt, as a draft: nothing is installed, the ending starts `refactory: Draft —` and the last line says where the draft is and the `refactory package add …` command that installs it as-is. Such a run exits 4, not 0 (see Exit status below), and any code other than 0, 4 or 5 is a failure.
 
 The revised package's `.origin.json` records `revision_of`, its score after the edit (and before, when edit could compare them), and any default it changed.
 
@@ -236,7 +236,7 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
   uv run refactory ui --port 3081 --no-open
   ```
 - **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks. [Models →](refactory/docs/models.md)
-- **Exit status** (scripts and CI): `refactory run` exits 0 when the run finished (create or edit: the package is installed), 2 when it stopped, 4 when it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request), and 5 when it finished unverified. [Exit codes →](refactory/docs/cli.md#exit-codes)
+- **Exit status** (scripts and CI) of `refactory run`: 0 the run finished (create or edit: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes →](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More →](refactory/docs/getting-started.md#updating)
 
 ## Learn more

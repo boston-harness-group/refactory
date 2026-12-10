@@ -326,9 +326,12 @@ export function renderResult(args: Args, value: unknown): ContentBlock[] {
     case 'design': {
       // These forward to another entry point; its own JSON is the answer, and on a
       // failure the reason it wrote — stderr included — is the only useful part.
-      lines.push(data.draft === true
-        ? `${args.action} delivered a draft, not a finished result (exit ${scalar(data.exit_code)}): ${scalar(data.draft_note)}`
-        : `${args.action} ${data.ok === true ? 'succeeded' : 'failed'} (exit ${scalar(data.exit_code)}).`)
+      if (data.draft === true) {
+        // Delivered a draft (exit 4): the run's own draft line says where it is and how to install it.
+        lines.push(`${args.action} delivered a draft, not a finished result (exit ${scalar(data.exit_code)}): ${scalar(data.draft_note)}`)
+        break
+      }
+      lines.push(`${args.action} ${data.ok === true ? 'succeeded' : 'failed'} (exit ${scalar(data.exit_code)}).`)
       const inner = isRecord(data.result) ? data.result : {}
       const reason = typeof inner.error === 'string' && inner.error !== ''
         ? inner.error

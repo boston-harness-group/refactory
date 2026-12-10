@@ -789,8 +789,7 @@ def say_end(workdir: Path, code: int) -> None:
     What was made, how to run it and where it is; or why the run stopped, where its
     work is kept and the one command that goes on (`ending`). A run waiting at a gate
     says nothing more here: the gate's message is its ending. Then the warnings its
-    steps printed, and last the one line of what it made (`run_summary`): a package
-    installed, or a draft with where it is and how to take it.
+    steps printed, and last what it made (`_say_result`).
     """
     from refactory_dsh import ending
     ending.say(workdir, stream=sys.stdout)
@@ -799,11 +798,32 @@ def say_end(workdir: Path, code: int) -> None:
     warned = run_warnings(workdir)
     if warned:
         print(warned, file=sys.stderr, flush=True)
-    if code == 0:
-        # Every fact the run recorded, beside the ending that reads a few of them.
-        summary = run_summary(workdir)
-        if summary:
-            print(summary, flush=True)
+    _say_result(workdir, code)
+    _ENDED.add(Path(workdir).resolve())
+
+
+#: The run folders whose ending `say_end` printed, so `run_ending` does not say it again.
+_ENDED: set[Path] = set()
+
+
+def _say_result(workdir: Path, code: int) -> None:
+    """What a finished run made, as its last lines: what its copy of the person's folder
+    left out (`target_snapshot.skipped_ending`), then the one line of what it made
+    (`run_summary`): a package installed, or a draft with where it is and how to take
+    it. A run that delivered a draft says so last whatever its owner's exit code (a
+    supervised owner's own exit is 4); a run that stopped says nothing more here."""
+    from refactory_dsh.ending import delivered_draft
+    from refactory_dsh.target_snapshot import skipped_ending
+
+    if code != 0 and not delivered_draft(workdir):
+        return
+    left_out = skipped_ending(workdir)
+    if left_out:
+        print(left_out, flush=True)
+    # Every fact the run recorded, beside the ending that reads a few of them.
+    summary = run_summary(workdir)
+    if summary:
+        print(summary, flush=True)
 
 
 #: The facts worth showing a person who just ran a mode, in the order they read them.
@@ -824,14 +844,10 @@ def workdir_of(given: str) -> Path | None:
 
 
 def run_ending(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
-    """The end of a run that finished: what its copy of the person's folder left out
-    (`target_snapshot.skipped_ending`), and its exit code (`verified_exit`)."""
-    if code == 0 and workdir is not None:
-        from refactory_dsh.target_snapshot import skipped_ending
-
-        left_out = skipped_ending(workdir)
-        if left_out:
-            print(left_out)
+    """The end of a run: what it made (`_say_result`), unless `say_end` already said it,
+    and its exit code (`verified_exit`)."""
+    if workdir is not None and Path(workdir).resolve() not in _ENDED:
+        _say_result(workdir, code)
     return verified_exit(code, workdir, unverified_ok=unverified_ok)
 
 
@@ -919,7 +935,7 @@ def run_summary(workdir: Path) -> str:
         if shown.get("delivery_result"):
             line += f" — {shown['delivery_result']}"
 
-    if pr:
+    if pr and pr not in line:
         line += f" — PR: {pr}"
     return line
 

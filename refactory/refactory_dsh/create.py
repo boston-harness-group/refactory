@@ -1405,6 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
         ending.say(workdir)
         from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
         if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
             return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
@@ -1453,6 +1454,7 @@ def main(argv: list[str] | None = None) -> int:
         if str(result.facts.get("install_result")) == DELIVERED_DRAFT:
             print(json.dumps(result.facts, indent=2, default=str))
             ending.say(workdir)
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
             return EXIT_DELIVERED_DRAFT
     print(json.dumps(result.describe(), indent=2, default=str))
     ending.say(workdir)

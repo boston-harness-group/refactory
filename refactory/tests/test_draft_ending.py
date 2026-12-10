@@ -87,7 +87,10 @@ def _design_draft_run(tmp_path: Path) -> Path:
 
 
 def _last_words(run: Path, capsys, code: int = 0) -> list[str]:
+    """What `interactive.main` prints once its run's owner exited with ``code``: the run's
+    `say_end`, then `run_ending`, in that order, stderr and stdout in the order printed."""
     interactive.say_end(run, code)
+    interactive.run_ending(code, run)
     out = capsys.readouterr()
     return [line for line in (out.err + out.out).splitlines() if line.strip()]
 
@@ -136,6 +139,47 @@ def test_a_finished_design_never_says_a_package_was_installed(tmp_path):
     line = interactive.run_summary(run)
     assert "installed" not in line, line
     assert line.startswith("refactory: wordcount finished (2 files)"), line
+    assert line.count("https://github.com/acme/wordcount/pull/7") == 1, line
+
+
+def test_after_a_supervised_respawn_a_drafts_last_line_is_still_the_draft(tmp_path, capsys):
+    """A headless run whose owner was respawned ends with that owner's own exit, 4 for a
+    draft: the run still ends with its draft line, not with nothing."""
+    _p, run, draft = _package_run(tmp_path)
+    said = _last_words(run, capsys, code=EXIT_DELIVERED_DRAFT)
+    assert said[-1].startswith("refactory: draft — game24_pack was not installed"), said
+    assert f"the draft is at {draft}" in said[-1]
+    assert interactive.verified_exit(EXIT_DELIVERED_DRAFT, run) == EXIT_DELIVERED_DRAFT
+
+
+def _left_out(run: Path) -> None:
+    from refactory_dsh import target_snapshot
+
+    _write(run / target_snapshot.RESULT / target_snapshot.SKIPPED,
+           [{"what": "ignored", "count": 1, "paths": [".env"], "why": "ignored"}])
+
+
+def test_what_the_copy_left_out_comes_before_the_drafts_last_line(tmp_path, capsys):
+    """The line naming what the run's copy of the folder left out is said before the draft
+    line, which stays last, and only once."""
+    _p, run, _draft = _package_run(tmp_path)
+    _left_out(run)
+    said = _last_words(run, capsys)
+    assert said[-1].startswith("refactory: draft — game24_pack was not installed"), said
+    assert any("1 ignored (.env)" in line for line in said[:-1]), said
+    assert sum("1 ignored (.env)" in line for line in said) == 1, said
+
+
+def test_main_ends_a_draft_with_its_draft_line_after_what_was_left_out(tmp_path, monkeypatch, capsys):
+    """`interactive.main` over a run whose ending its `run` did not print (its owner's
+    process printed it): `run_ending` says what was left out, then the draft line, last."""
+    _p, run, _draft = _package_run(tmp_path)
+    _left_out(run)
+    assert _main_exit(run, monkeypatch, "default_pack/create") == EXIT_DELIVERED_DRAFT
+    out = capsys.readouterr()
+    said = [line for line in (out.err + out.out).splitlines() if line.strip()]
+    assert said[-1].startswith("refactory: draft — game24_pack was not installed"), said
+    assert any("1 ignored (.env)" in line for line in said[:-1]), said
 
 
 def test_an_installed_pass_still_says_installed(tmp_path, capsys):
@@ -209,6 +253,56 @@ def test_the_design_walker_exits_4_for_a_draft_pull_request(tmp_path, monkeypatc
 
 
 # ── the callers that read the exit ──────────────────────────────────────────────────────
+
+
+def test_the_create_walker_ends_a_draft_with_where_it_is_and_how_to_install_it(tmp_path, monkeypatch, capsys):
+    """Both runtimes: `python -m refactory_dsh.create`, which the console's `create` calls,
+    says the same draft line last on stderr, not only "refactory: Draft — …"."""
+    from refactory_dsh import create, nn, run_preparation
+
+    project, run, draft = _package_run(tmp_path)
+    facts = json.loads((run / "facts.json").read_text())
+    monkeypatch.setattr(run_preparation, "resume_walked", lambda *a, **k: (
+        create.CreateMode, nn.RunResult(exit_ok=True, facts=facts)))
+    monkeypatch.setattr("refactory_dsh.model.require_model_choice", lambda client, **_kwargs: client)
+    monkeypatch.setattr("refactory_dsh.workers.claude_code_preflight", lambda *_a, **_k: None)
+    assert create.main(["--resume", str(run)]) == EXIT_DELIVERED_DRAFT
+    said = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert said[-1] == (f"refactory: draft — game24_pack was not installed; the draft is at {draft}; "
+                        f"install it as-is: refactory package add {draft} --project {project}"), said
+
+
+def test_the_console_create_action_reports_where_the_draft_is_and_how_to_install_it(
+        tmp_path, monkeypatch, capsys):
+    """The console's `create` (the CEO tool's create action) on a walker run that delivered
+    a draft: ok, flagged a draft, and its note is the full draft line read from the run,
+    whatever the walker's stderr said."""
+    from refactory_dsh import console
+
+    project, run, draft = _package_run(tmp_path)
+
+    def walked(argv, **kwargs):
+        return SimpleNamespace(returncode=EXIT_DELIVERED_DRAFT, stdout="{}",
+                               stderr="refactory: Draft — check attempts exhausted.")
+
+    monkeypatch.setattr(console.subprocess, "run", walked)
+    assert console.main(["create", "--name", "game24_pack", "--brief", "solve 24", "--resume", str(run)]) == 0
+    answer = json.loads(capsys.readouterr().out)
+    assert (answer["ok"], answer["draft"], answer["exit_code"]) == (True, True, 4)
+    assert f"the draft is at {draft}" in answer["draft_note"]
+    assert f"refactory package add {draft} --project {project}" in answer["draft_note"]
+
+
+def test_an_exit_4_from_a_run_that_delivered_no_draft_is_not_a_draft(tmp_path, monkeypatch, capsys):
+    """Exit 4 alone is not a draft: a run that recorded none is the console's failure."""
+    from refactory_dsh import console, owned_process
+
+    _p, run, _d = _package_run(tmp_path, result="installed")
+    monkeypatch.setattr(owned_process, "run_owned", lambda argv, **kwargs: SimpleNamespace(
+        returncode=EXIT_DELIVERED_DRAFT, stdout="", stderr="something exited 4"))
+    assert console.main(["run", "default_pack/create", "--workdir", str(run)]) == 2
+    answer = json.loads(capsys.readouterr().out)
+    assert answer["ok"] is False and "draft" not in answer, answer
 
 
 def test_the_console_run_reports_a_draft_as_finished_and_flagged_not_a_failure(tmp_path, monkeypatch, capsys):
@@ -325,3 +419,17 @@ def test_graph_control_resume_of_a_run_that_ends_in_a_draft_finishes_cleanly(tmp
     assert not (run / ".refactory" / "start-failure.json").exists(), log
     assert run_state.read_supervision_history(run) == [], log
     assert console.status(run)["state"] == "finished"
+
+
+def test_the_exit_status_is_one_text_in_the_help_the_cli_docs_and_the_readme():
+    """`refactory run --help`, docs/cli.md and the README say the same exit codes, word for
+    word: 0 finished, 4 a draft, 5 unverified, any other code a failure."""
+    from refactory_dsh.cli import RUN_EXIT_STATUS, build_parser
+
+    root = Path(__file__).resolve().parents[2]
+    assert RUN_EXIT_STATUS in (root / "refactory" / "docs" / "cli.md").read_text()
+    assert RUN_EXIT_STATUS.removeprefix("Exit status: ") in (root / "README.md").read_text()
+    run_help = next(action for action in build_parser()._subparsers._group_actions[0].choices.items()
+                    if action[0] == "run")[1]
+    assert run_help.epilog == RUN_EXIT_STATUS
+    assert "any other code means it did not finish" in RUN_EXIT_STATUS

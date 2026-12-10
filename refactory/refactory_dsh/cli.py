@@ -771,13 +771,15 @@ def _show_console_verb_help(verb: str) -> None:
     print(f"usage: refactory {verb} [options]\n\n{_VERB_HELP.get(verb, verb)}")
 
 
-#: What `refactory run`'s exit status says (docs/cli.md, "Exit codes").
+#: What `refactory run`'s exit status says: the one text docs/cli.md ("Exit codes") and
+#: the README repeat word for word (`test_draft_ending` holds them to it).
 RUN_EXIT_STATUS = (
-    "Exit status: 0 done (create or edit: the package is installed); 1 an argument or "
-    "setup error; 2 the run stopped (halted, a gate, an error); 4 the run delivered its "
-    "best attempt as a draft: a create or edit package kept aside, not installed (its last "
-    "line says where and the command that installs it), or a design's draft pull request; "
-    "5 done, unverified (--unverified-ok makes it 0)."
+    "Exit status: 0 the run finished (create or edit: the package is installed; design: "
+    "its pull request or branch is ready); 4 it delivered its best attempt as a draft (a "
+    "create or edit package kept aside, not installed, or a design's draft pull request); "
+    "5 done, unverified (--unverified-ok makes it 0); any other code means it did not "
+    "finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). "
+    "The run's last line says which."
 )
 
 

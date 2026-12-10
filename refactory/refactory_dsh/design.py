@@ -855,6 +855,7 @@ def main(argv: list[str] | None = None) -> int:
         ending.say(workdir)
         if run.exit_ok and ending.delivered_draft(workdir):
             from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
             return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
@@ -978,6 +979,7 @@ def main(argv: list[str] | None = None) -> int:
     if ending.delivered_draft(workdir):
         # A draft pull request: the run finished, but not with a finished change.
         from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+        ending.say_draft(workdir)  # the last line: where the draft is, how to take it
         return EXIT_DELIVERED_DRAFT
     return 0
 

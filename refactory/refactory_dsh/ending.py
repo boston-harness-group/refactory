@@ -592,6 +592,17 @@ def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:
     return command
 
 
+def say_draft(workdir: Path, *, stream: Any = None) -> bool:
+    """Print a run's draft line (`draft_summary`) on ``stream`` (stderr by default), as
+    the last line a walker's main says for a run that delivered a draft. Whether it did."""
+    import sys
+
+    line = draft_summary(workdir)
+    if line:
+        print(line, file=stream if stream is not None else sys.stderr, flush=True)
+    return bool(line)
+
+
 def say(workdir: Path, *, stream: Any = None) -> bool:
     """Print the run's ending on ``stream`` (stderr: a walker main's stdout is its JSON),
     never failing the run that ended: an ending that cannot be read names the folder.

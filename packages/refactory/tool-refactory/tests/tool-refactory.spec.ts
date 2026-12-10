@@ -931,6 +931,29 @@ describe('running a mode once from the panel', () => {
     expect(rendered).not.toContain('installed (')
   })
 
+  it('reports a create that delivered a draft with where the draft is and how to install it', async () => {
+    const { ctx, subprocess } = await setup()
+    const note = 'refactory: draft — game24_pack was not installed; the draft is at /p/delivered/game24_pack; install it as-is: refactory package add /p/delivered/game24_pack --project /p'
+    subprocess.handler = () => runResult(JSON.stringify({
+      verb: 'create',
+      ok: true,
+      exit_code: 4,
+      outcome: 'draft',
+      draft: true,
+      draft_note: note,
+      result: {},
+      stderr: 'refactory: Draft — check attempts exhausted.',
+    }))
+    const result = await call(ctx, { action: 'create', name: 'game24_pack', brief: 'solve 24' })
+    expect(result.isError).not.toBe(true)
+    const rendered = text(result)
+    expect(rendered).toContain(`create delivered a draft, not a finished result (exit 4): ${note}`)
+    expect(rendered).toContain('the draft is at /p/delivered/game24_pack')
+    expect(rendered).toContain('refactory package add /p/delivered/game24_pack --project /p')
+    expect(rendered).not.toContain('succeeded')
+    expect(rendered).not.toContain('failed')
+  })
+
   it('needs a mode to run', async () => {
     const { ctx } = await setup()
     const failed = await call(ctx, { action: 'run' })
