@@ -57,11 +57,14 @@ uv run refactory mode card refactory/refactory_packages/review_pack
 ```
 
 Making a card loads the package: its `__init__.py` and each mode's `build()` run.
-On Linux, a card from a folder is made behind the same wall that keeps
-model-written code from your keys ([Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)).
-A card by `<package>/<mode>` name, and any card on macOS, loads the package in
-your own process, with your access. Use a name only for packages you trust or
-have read. For a package that create built, you can also read the card create
+On Linux, a package a model wrote (one create or edit built, in this release or
+an earlier one, or a delivered draft) is loaded behind the same wall that keeps
+model-written code from your keys, whether you give its name or its folder
+([Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)).
+A card from a folder is always made behind the wall on Linux. A card by name for
+a package with no `.origin.json` (one you put there yourself) loads it in your
+own process, as running it would. On macOS every card loads the package in your
+own process. For a package that create built, you can also read the card create
 saved: `CONTRACT.md` in the package folder, or **What it takes and gives** in the
 run's `delivery.md`.
 

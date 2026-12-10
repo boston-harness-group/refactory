@@ -26,8 +26,10 @@ do in the meantime.
   network off, and it can't block unix sockets, so a running ssh-agent stays
   usable to the package's code and agents' commands. Agents' commands can also
   read files under `/tmp`, including a key file kept there. Key files elsewhere
-  and credential variables are still hidden. *Meanwhile:* install bubblewrap
-  (`apt install bubblewrap` or `dnf install bubblewrap`).
+  and credential variables are still hidden. And walled-off code can't read a
+  project that sits beside your home folder (for example `/home/projects`)
+  rather than inside it. *Meanwhile:* keep projects under your home folder, or
+  install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`).
 - **Create's builder checks its package with less protection.** When create's
   builder runs its own package check from its shell, the package is loaded
   there with your key files hidden and credential variables dropped, but its
@@ -42,11 +44,6 @@ do in the meantime.
   `apiKeyEnv` must be the name of an environment variable, such as
   `MYPROVIDER_KEY`. A stored-key reference such as `@scope/name` is refused.
   *Meanwhile:* export the key under a plain variable name.
-- **`refactory mode card <package>/<mode>` runs the package's code unwalled.**
-  A card by name loads the package in your own process, with your access (on
-  macOS, a card from a folder does too). *Meanwhile:* on Linux, give the
-  package's folder instead, which loads it behind the wall, or read `CONTRACT.md`
-  in a package create built.
 - **A model-built package's step can write into other runs' working copies**
   (their git worktrees), not only its own run folder. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care
