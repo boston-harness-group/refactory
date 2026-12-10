@@ -1085,6 +1085,63 @@ def test_granted_secret_survives_under_landlock_restrict(tmp_path, request_clean
     assert "other-should-be-dropped" not in output, f"undeclared OTHER_TOKEN leaked: {output}"
 
 
+@needs_node
+@pytest.mark.parametrize("arm", ["as-this-machine", "landlock-only"])
+@pytest.mark.parametrize("provider, variable", [("deepseek-official", "DEEPSEEK_API_KEY"),
+                                                 ("my-gateway", "MYGW")])
+def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
+        tmp_path, monkeypatch, arm, provider, variable):
+    """A built mode's agent is a DSH worker that calls the model with its provider's key;
+    the commands it runs are code the model wrote. Through DSH's own provider, with the
+    runner and the environment `apply` gives the worker, and the worker's whole environment
+    handed to the command (DSH's own filter left out): the command's environment has no
+    such variable, what it was started with has none, and it can read the environment of
+    no process that holds the key -- the worker's, the shield's -- for a built-in provider
+    and for one whose key variable no pattern knows.
+
+    Mutation: keep the key among the shield's kept names (``granted`` in `apply`) → the
+    command prints it; ignore ``!`` names in `run_shield.sh` → MYGW is printed."""
+    kind = _runner()
+    if arm == "landlock-only":
+        if kind != "landlock" and workspace._landlock_launcher(ROOT) is None:
+            pytest.skip("needs DSH's Landlock launcher")
+        monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    elif not kind:
+        pytest.skip("needs bubblewrap or DSH's Landlock launcher")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    home = tmp_path / "dsh-home"
+    (home / "profiles").mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    mark = "placeholder-" + uuid.uuid4().hex
+    monkeypatch.setenv(variable, mark)
+    declared = {"provider_config": {"my-gateway": {"apiKeyEnv": "MYGW"}}} if variable == "MYGW" else {}
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT", json.dumps({"provider": provider, **declared}))
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    call = run_confine.apply(run_confine.find(run), route={"worker_backend": "dsh", "provider": provider, "model": "m"},
+                             runtime_root=ROOT, workdir=run, cwd=None, confine=False, env=None,
+                             api_key_env="MYGW" if variable == "MYGW" else None)
+    assert call.runner and call.env[variable] == mark, "the worker itself is given the key"
+    worker = {**os.environ, **{name: value for name, value in call.env.items() if value is not None}}
+    commands = [
+        f'echo "in env: ${{{variable}:-none}}"; env | grep -c {mark}; '
+        f'tr "\\0" "\\n" < /proc/self/environ | grep -c {mark}; '
+        'for f in /proc/[0-9]*/environ; do '
+        f'if tr "\\0" "\\n" < "$f" 2>/dev/null | grep -q {mark}; then echo "READ $f"; fi; done; echo scanned']
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(call.runner),
+                                   "env": {variable: mark}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request), "provider"],
+                          env=worker, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    result = json.loads(done.stdout.strip().splitlines()[-1])["results"][0]
+    assert result["stdout"].split("\n")[:3] == ["in env: none", "0", "0"], result
+    assert "READ" not in result["stdout"] and "scanned" in result["stdout"], result
+    assert mark not in result["stdout"] + result["stderr"]
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:
@@ -1768,9 +1825,12 @@ def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path,
     assert "socket" in why, "reason mentions the socket gap"
     assert "landlock-restrict" in runner, runner
     assert str(fake_launcher) in runner
-    # The grants field ($6) must not include credential paths.
-    grants_field = runner[7]  # cover field, 0-indexed after /bin/bash, script, ...
-    assert ".ssh" not in grants_field, "credentials must not appear in grants"
+    # Its arguments name the covered paths and whom to ask what may be read around them
+    # (`shield_grants`), never a listing: that is made when a command starts, so two runs
+    # of one mode get the same runner whatever lies beside the covered paths.
+    assert runner[7].split(":") == [path for path in run_confine._credential_paths()]
+    assert runner[8].split(":")[0] == sys.executable
+    assert runner[8].split(":")[2:] == [str(home) for home in run_confine._homes()]
 
 
 def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
@@ -1799,7 +1859,7 @@ def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
 
     covered = run_confine._credential_paths()
     # However many entries the folders above this test's hold (a shared /tmp holds thousands).
-    monkeypatch.setattr(run_confine, "GRANT_ENTRIES", 10**9)
+    monkeypatch.setattr("refactory_dsh.shield_grants.GRANT_ENTRIES", 10**9)
     grants = run_confine._read_grants(covered)
     for cred in (*deep_creds, ".enmaas-key", ".env"):
         cred_path = home / cred
@@ -1810,18 +1870,83 @@ def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
                  home / ".local" / "share" / "icons", tmp_path / "beside.txt"):
         assert any(Path(grant) == kept or Path(grant) in kept.parents for grant in grants), kept
     assert "/" not in grants and str(home) not in grants
-    # A covered path outside the account's home is not hidden by this arm, and is said:
-    # going to it entry by entry would list folders whose contents change between runs.
-    said: list[str] = []
-    wider = run_confine._read_grants([*covered, str(elsewhere)], said)
-    assert str(elsewhere) in said
-    assert any(Path(grant) == elsewhere or Path(grant) in elsewhere.parents for grant in wider)
+    # A covered path outside the home is hidden too: the folders on the way to it are
+    # gone through entry by entry, and what lies beside it stays readable.
+    (elsewhere.parent / "beside-it.txt").write_text("x\n")
+    wider = run_confine._read_grants([*covered, str(elsewhere)])
+    assert not any(Path(grant) == elsewhere or Path(grant) in elsewhere.parents for grant in wider)
+    assert str(elsewhere.parent / "beside-it.txt") in wider
     # A folder outside the homes with too many entries to name is granted whole, and said;
     # a home never is.
-    monkeypatch.setattr(run_confine, "GRANT_ENTRIES", 0)
+    monkeypatch.setattr("refactory_dsh.shield_grants.GRANT_ENTRIES", 0)
     opened: list[str] = []
     capped = run_confine._read_grants(covered, opened)
     assert opened and str(home) not in capped and str(home) not in opened
+
+
+def test_a_home_behind_a_link_hides_its_credentials_from_the_grants(tmp_path, monkeypatch):
+    """Where the account's home is a link (``/home/u`` to another disk), the credentials
+    are hidden under both names, and of the folder the real home is in only the home is
+    granted, never that folder whole.
+
+    Mutation: compare covered paths with the home as written only → the real home's
+    folder is granted whole and every key under it can be read."""
+    real = tmp_path / "disk" / "u"
+    (tmp_path / "links").mkdir()
+    home = tmp_path / "links" / "u"
+    for cred in (".ssh/id_ed25519", ".aws/credentials", ".dsh/.credentials.yaml", ".enmaas-key"):
+        (real / cred).parent.mkdir(parents=True, exist_ok=True)
+        (real / cred).write_text("x\n")
+    (real / "notes.txt").write_text("x\n")
+    (real.parent / "another-account").mkdir()
+    home.symlink_to(real)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(run_confine, "_homes", lambda: [home])
+    monkeypatch.setattr("refactory_dsh.shield_grants.GRANT_ENTRIES", 10**9)
+    covered = run_confine._credential_paths()
+    assert str(home / ".enmaas-key") in covered
+    opened: list[str] = []
+    grants = [Path(grant) for grant in run_confine._read_grants(covered, opened)]
+    assert not opened
+    for cred in (".ssh", ".aws", ".dsh", ".enmaas-key"):
+        for path in (real / cred, home / cred):
+            assert not any(grant == path or grant in path.parents for grant in grants), path
+    assert real / "notes.txt" in grants
+    # Reached through the link or not, nothing above the real home is granted whole, and
+    # the account beside it is not granted at all.
+    assert home not in grants and real not in grants and real.parent not in grants
+    assert real.parent / "another-account" not in grants
+
+
+def test_the_shields_script_lists_what_may_be_read_when_it_starts_a_command(tmp_path, monkeypatch, capsys):
+    """`shield_grants.py`, as the script runs it: the covered paths, the package
+    environments' folder and the homes in, one readable path a line out; nothing when the
+    list is too long to hand to the launcher. Standard library only (the script runs it
+    isolated, without refactory on its path).
+
+    Mutation: print the covered paths' folders whole → the key file's folder is listed."""
+    from refactory_dsh import shield_grants
+
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "id").write_text("x\n")
+    (home / "notes.txt").write_text("x\n")
+    envs = tmp_path / "package-envs"
+    envs.mkdir()
+    # However many entries the folders above this test's hold.
+    monkeypatch.setattr(shield_grants, "GRANT_ENTRIES", 10**9)
+    monkeypatch.setattr(shield_grants, "GRANT_BYTES", 10**9)
+    asked = ["shield_grants.py", str(home / ".ssh"), str(envs), str(home)]
+    (home / "an-open-file").symlink_to("/proc/self/status")  # as /dev/stdin leads into /proc
+    assert shield_grants.main(asked) == 0
+    listed = capsys.readouterr().out.splitlines()
+    assert str(home / "an-open-file") not in listed, "a link into /proc is no path to grant"
+    assert str(home / "notes.txt") in listed and str(envs) in listed
+    assert not any(Path(line) == home / ".ssh" or Path(line) in (home / ".ssh").parents for line in listed)
+    monkeypatch.setattr(shield_grants, "GRANT_BYTES", 10)
+    assert shield_grants.main(asked) == 3 and capsys.readouterr().out == ""
+    done = subprocess.run([sys.executable, "-I", shield_grants.__file__], capture_output=True, text=True)
+    assert done.returncode == 2 and "COVERED" in done.stderr
 
 
 @needs_node
@@ -2361,15 +2486,18 @@ def test_confined_agent_gets_provider_api_key(tmp_path, monkeypatch):
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     captured_granted = {}
 
-    def spy_shield(kind, root, conf, where, *, granted=(), **kw):
-        captured_granted["names"] = granted
+    def spy_shield(kind, root, conf, where, *, granted=(), drop=(), **kw):
+        captured_granted["names"], captured_granted["drop"] = granted, drop
         return ("/bin/bash", "shield", "refactory-shield", "landlock"), ""
 
     monkeypatch.setattr(run_confine, "shield", spy_shield)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "deepseek-official"},
                              runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.env.get("DEEPSEEK_API_KEY") == "sk-test-confined-grant-deadbeef"
-    assert "DEEPSEEK_API_KEY" in captured_granted["names"]
+    # The worker authenticates with it; the commands the worker runs never see it: it is
+    # not among the names their shield keeps, and is named to the shield to drop.
+    assert "DEEPSEEK_API_KEY" not in captured_granted["names"]
+    assert captured_granted["drop"] == ("DEEPSEEK_API_KEY",)
     granted_env = call.env.get("REFACTORY_GRANTED_SECRETS", "")
     assert "DEEPSEEK_API_KEY" in granted_env.split(":")
     assert call.env.get("ANTHROPIC_API_KEY") is None, "only the route's provider key is granted"

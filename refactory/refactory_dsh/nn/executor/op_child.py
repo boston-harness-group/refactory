@@ -188,6 +188,19 @@ class _ShieldedChild:
     stderr_tail = ""
 
 
+def package_environment(env: dict[str, str]) -> dict[str, str]:
+    """``env`` as a package's code may have it: without credential-like variables
+    (`sandbox.drop_credentials`, a provider's declared key variable among them), keeping
+    the ones the package was granted by name (``secrets.GRANTED_ENV``, which is kept too:
+    made here and again where the op starts, it comes out the same)."""
+    from refactory_dsh.sandbox import drop_credentials
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    granted = {name: env[name] for name in (GRANTED_ENV, *(env.get(GRANTED_ENV) or "").split(":"))
+               if name in env}
+    return {**drop_credentials(env), **granted}
+
+
 def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[Any, Any]:
     """Start one op behind the shield (`run_confine.code_runner`'s ``runner``): a fresh
     interpreter under it runs `_op_child_target` with ``args_dict``, reporting on the
@@ -208,13 +221,11 @@ def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[
     # Its standard input and output carry the conversation: every program the shield puts
     # in front of the op hands those on (pasta, which gives a package its declared network,
     # closes any other descriptor).
-    # What the shield's own process is started with is what /proc shows of it: a provider's
-    # declared key variable, which no name pattern would catch, is taken out here.
-    from refactory_dsh.sandbox import declared_key_variables
-
-    started_with = dict(args_dict.get("env_snapshot") or os.environ)
-    for name in declared_key_variables(started_with):
-        started_with.pop(name, None)
+    # What the shield's own process is started with is what /proc shows of it, and what
+    # the op is sent is what its call frames hold: both are the environment package code
+    # may have (`package_environment`), made here, outside the shield.
+    args_dict["env_snapshot"] = started_with = package_environment(
+        dict(args_dict.get("env_snapshot") or os.environ))
     proc = subprocess.Popen([*runner, sys.executable, "-c", code],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                             env=started_with, start_new_session=True)
@@ -296,22 +307,16 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool 
         env_snapshot = args_dict.get("env_snapshot")
         if env_snapshot:
             from refactory_dsh.package_env import ROOT_PACKAGE
-            from refactory_dsh.sandbox import drop_credentials
 
             target = args_dict.get("callable_target", "")
             module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
             if module.split(".")[0] == ROOT_PACKAGE:
-                from refactory_dsh.secrets import GRANTED_ENV
-                granted_raw = env_snapshot.get(GRANTED_ENV, "")
-                saved_granted = {}
-                if granted_raw:
-                    for name in granted_raw.split(":"):
-                        if name in env_snapshot:
-                            saved_granted[name] = env_snapshot[name]
-                env_snapshot = drop_credentials(env_snapshot)
-                env_snapshot.update(saved_granted)
+                env_snapshot = package_environment(env_snapshot)
             os.environ.clear()
             os.environ.update(env_snapshot)
+            # The op's caller holds no copy of what it was started with: an op can walk
+            # up its call frames.
+            args_dict.pop("env_snapshot", None)
         # In a watched run (`activity.WATCH_ENV`) this child, which leads a session of
         # its own, records its group, so a stopped run can end it. A shielded child's
         # group is recorded by the walker (`_ShieldedChild`).

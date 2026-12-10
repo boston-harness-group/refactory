@@ -84,7 +84,36 @@ def validate_provider_config(config: Any, *, origin: str = FILENAME) -> dict[str
             raise ValueError(
                 f"{origin}: provider_config.{name} carries a credential value; "
                 "name the native-store reference with apiKeyEnv instead")
+        if "apiKeyEnv" in profile:
+            _check_key_variable(profile["apiKeyEnv"], name, origin)
     return config
+
+
+#: Variables a provider may not name as its key: a run's commands are handed the variable
+#: a provider names, and these are what their own environment is made of.
+RESERVED_KEY_VARIABLES = ("PATH", "HOME", "PYTHONPATH")
+RESERVED_KEY_PREFIXES = ("REFACTORY_", "SRF_", "DSH_")
+
+
+def _check_key_variable(variable: Any, provider: str, origin: str) -> None:
+    """A provider's ``apiKeyEnv`` is the name of a variable of its own: an identifier,
+    none of the variables a run's commands depend on, and not the key of a built-in
+    provider under another provider's name (that would send that provider's key to this
+    one's endpoint)."""
+    import re
+
+    from refactory_dsh.model import PROVIDER_KEY_BY_ROUTE
+
+    where = f"{origin}: provider_config.{provider}.apiKeyEnv"
+    if not isinstance(variable, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", variable):
+        raise ValueError(f"{where} must be the name of an environment variable")
+    if variable in RESERVED_KEY_VARIABLES or variable.startswith(RESERVED_KEY_PREFIXES):
+        raise ValueError(f"{where} is {variable}, which refactory's own commands use; "
+                         "name a variable that holds this provider's key")
+    owners = sorted(route for route, key in PROVIDER_KEY_BY_ROUTE.items() if key == variable)
+    if owners and provider not in owners:
+        raise ValueError(f"{where} is {variable}, the key of {', '.join(owners)}; "
+                         "name a variable that holds this provider's own key")
 
 
 #: The ``code_graph`` object's keys and types (design's code graph, `code_graph`).

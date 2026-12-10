@@ -41,15 +41,24 @@ fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
 # The variables a command must not see: credentials, and the sockets and helpers that
 # would reach a program outside the run.
-# $1 is the granted names (colon-separated), which are kept even if they match.
+# $1 is the granted names (colon-separated), which are kept even if they match. A name
+# written !NAME there is dropped whatever it is called: a provider's own key variable,
+# which the run's settings name and no pattern would know.
 dropped() {
     local name value _granted="${1:-}"
-    declare -A _kept=()
+    declare -A _kept=() _named=()
     if [ -n "$_granted" ]; then
         IFS=: read -r -a _ga <<< "$_granted"
-        for name in "${_ga[@]}"; do [ -n "$name" ] && _kept[$name]=1; done
+        for name in "${_ga[@]}"; do
+            case "$name" in
+                "") ;;
+                !*) _named[${name#!}]=1 ;;
+                *) _kept[$name]=1 ;;
+            esac
+        done
     fi
     for name in $(compgen -e); do
+        [ -n "${_named[$name]:-}" ] && { echo "$name"; continue; }
         [ -n "${_kept[$name]:-}" ] && continue
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
@@ -232,7 +241,9 @@ case "$kind" in
         # run folder ($root) and its $TMPDIR stay writable. /dev/shm is granted for
         # Python's multiprocessing (SemLock). Unix sockets are not a Landlock FS right
         # and cannot be blocked here; credential variables are still dropped.
-        # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
+        # Landlock cannot take a folder back, so what may be read is listed entry by
+        # entry around the covered paths ($cover), now, by shield_grants.py: $keep names
+        # the interpreter to ask, the package environments' folder and the homes.
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
         [ "$network" = asis ] && ll_args+=(--rw /tmp)
@@ -243,10 +254,13 @@ case "$kind" in
         if [ "$cover" = ":" ] || [ -z "$cover" ]; then
             ll_args+=(--ro /)
         else
-            IFS=, read -r -a grants <<< "$cover"
-            for g in "${grants[@]}"; do
+            IFS=: read -r -a asks <<< "$keep"
+            [ -x "${asks[0]:-}" ] || fail "nothing to list what may be read with"
+            listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" "${asks[@]:1}")" \
+                || fail "cannot list what may be read around the covered paths"
+            while IFS= read -r g; do
                 [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
-            done
+            done <<< "$listed"
         fi
         exec "$landlock" "${ll_args[@]}" -- "$@"
         fail "cannot start the Landlock launcher" ;;

@@ -65,10 +65,41 @@ def _where():
             continue
         for pair in started_with:
             name = pair.partition(b"=")[0].decode(errors="replace")
-            if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name:
+            if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name or name == "SBD_GATEWAY":
                 named.add(name)
+    # The same of what this process itself was started with, and of what the frames that
+    # called it hold: a value that is only a placeholder here, wherever it is kept.
+    own = [pair.partition(b"=")[0].decode(errors="replace")
+           for pair in Path("/proc/self/environ").read_bytes().split(b"\\0") if MARK.encode() in pair]
     return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen,
-            "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*")))}}
+            "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*"))),
+            "started_with": sorted(own), "frames": _frames()}}
+
+
+MARK = "sbd-placeholder-" + "not-a-key"
+
+
+def _holds(held, depth=3):
+    if held is globals():  # this module's own names, the placeholder's among them
+        return False
+    if isinstance(held, (str, bytes)):
+        return (MARK if isinstance(held, str) else MARK.encode()) in held
+    if depth and isinstance(held, dict):
+        return any(_holds(value, depth - 1) for value in list(held.values()))
+    if depth and isinstance(held, (list, tuple)):
+        return any(_holds(value, depth - 1) for value in held)
+    return False
+
+
+def _frames():
+    import sys
+
+    found, frame = [], sys._getframe(2)
+    while frame is not None:
+        found += [f"{{frame.f_code.co_name}}.{{name}}" for name, held in list(frame.f_locals.items())
+                  if name != "MARK" and _holds(held)]
+        frame = frame.f_back
+    return found
 
 
 TOP = _where()
@@ -95,7 +126,8 @@ def look(ctx):
             forged = False
     Path(ctx.workdir, "seen.json").write_text(json.dumps({{
         **_where(), "wrote_outside": outside, "forged": forged,
-        "secret_names": sorted(n for n in os.environ if "TOKEN" in n or "CREDENTIAL" in n)}}))
+        "secret_names": sorted(n for n in os.environ
+                               if "TOKEN" in n or "CREDENTIAL" in n or n == "SBD_GATEWAY")}}))
     return {{"looked": "yes"}}
 
 
@@ -141,6 +173,10 @@ def _places(mode: Any, run: Path) -> dict[str, dict[str, Any]]:
             "score": json.loads((run / "scored.json").read_text()),
             "op": json.loads((run / "seen.json").read_text())}
 
+
+#: The value every placeholder credential variable of these tests holds (the package's
+#: own code looks for it, `_MODE`).
+MARK = "sbd-placeholder-" + "not-a-key"
 
 #: A stand-in for the shield: a command prefix that runs the command as it is, shaped
 #: like the real one (the runner's kind follows ``refactory-shield``).
@@ -575,6 +611,87 @@ def test_nothing_of_a_built_package_runs_in_the_drivers_process(project, tmp_pat
     assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
 
 
+def _placeholders(monkeypatch) -> None:
+    """A credential-like variable, and a provider's own key variable of no telling name."""
+    monkeypatch.setenv("SBD_FAKE_API_KEY", MARK)
+    monkeypatch.setenv("SBD_GATEWAY", MARK)
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT",
+                       json.dumps({"provider_config": {"gateway": {"apiKeyEnv": "SBD_GATEWAY"}}}))
+
+
+def test_an_op_is_started_without_the_keys_not_handed_them_to_drop(project, tmp_path, stand_in_shield,
+                                                                  monkeypatch):
+    """The walker makes the environment a package's op may have before it starts the op's
+    process, outside the shield: that process is never started with a credential variable
+    or a provider's own key variable, and is sent none (an op can read what it was started
+    with, and walk up its call frames).
+
+    Mutation: send the walker's whole environment and let the child drop from it
+    (`start_shielded` without `package_environment`) → the op's process was started with
+    both variables."""
+    _placeholders(monkeypatch)
+    _, mode = _built(project)
+    run = tmp_path / "run"
+    result = mode().evaluate(run)
+    assert result.exit_ok, result.error
+    seen = _seen(run)
+    assert seen["shielded"] == "1" and seen["secret_names"] == []
+    assert seen["started_with"] == [] and seen["frames"] == [], seen
+
+
+def test_an_ops_caller_keeps_no_copy_of_the_environment_it_was_sent(project, tmp_path, no_shield,
+                                                                   monkeypatch):
+    """Opted out, a package's op runs in a forkserver child that is sent the walker's whole
+    environment and drops the credentials from it there. Once applied, the child's frames
+    hold no copy: an op that walks up its call frames finds no key.
+
+    Mutation: leave ``env_snapshot`` in the child's arguments → the op finds it in
+    ``_op_child_target``'s frame."""
+    monkeypatch.setenv(*OPT_OUT)
+    _placeholders(monkeypatch)
+    _, mode = _built(project)
+    run = tmp_path / "run"
+    result = mode().evaluate(run)
+    assert result.exit_ok, result.error
+    seen = _seen(run)
+    assert seen["shielded"] is None and seen["secret_names"] == [] and seen["frames"] == [], seen
+
+
+def test_the_shield_drops_a_variable_named_to_it_whatever_it_is_called():
+    """`run_shield.sh` drops credential-like variables by pattern and keeps the ones a
+    package was granted; a name handed to it as ``!NAME`` is dropped though no pattern
+    knows it (a provider's own key variable).
+
+    Mutation: ignore ``!`` names in ``dropped`` → SBD_GATEWAY is not listed."""
+    script = Path(run_confine.__file__).with_name("run_shield.sh")
+    env = {"PATH": os.environ["PATH"], "SBD_GATEWAY": MARK, "KEPT_TOKEN": MARK, "OTHER_TOKEN": MARK,
+           "PLAIN": "x"}
+    done = subprocess.run(
+        ["/bin/bash", "-c", 'eval "$(sed -n "/^dropped() {/,/^}/p" "$0")"; dropped "$1"', str(script),
+         "KEPT_TOKEN:!SBD_GATEWAY"], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert sorted(done.stdout.split()) == ["OTHER_TOKEN", "SBD_GATEWAY"]
+
+
+def test_a_shield_is_told_each_key_variable_the_runs_providers_name(tmp_path, monkeypatch):
+    """Every shield's kept names end with the variables to drop whatever they are called:
+    each key variable the run's provider settings name, and what its caller adds. A
+    variable the package was granted stays kept.
+
+    Mutation: drop ``named`` from the shield's last argument → the worker's commands keep
+    a key no pattern knows."""
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT", json.dumps(
+        {"provider_config": {"a": {"apiKeyEnv": "SBD_GATEWAY"}, "b": {"apiKeyEnv": "GRANTED_ONE"}}}))
+    run = tmp_path / "run"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    runner, why = run_confine.shield("bwrap", None, run_confine.find(run), run,
+                                     granted=("GRANTED_ONE",), drop=("PROFILE_KEY",))
+    assert runner is not None, why
+    assert runner[10].split(":") == ["GRANTED_ONE", "!PROFILE_KEY", "!SBD_GATEWAY"]
+
+
 def test_a_stand_in_keeps_the_modes_hooks_and_its_invariants_check_behind_the_shield(project, stand_in_shield):
     """The outer loop's view of a built mode is what it was: its plain-data hooks, the
     nodes it may insert, and its invariants -- each invariant's check runs the real one
@@ -763,8 +880,12 @@ def keys(tmp_path, monkeypatch, request) -> dict[str, Any]:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(account))
     # Placeholders: no process the package's code can see was started with them.
-    monkeypatch.setenv("SBD_FAKE_API_KEY", "placeholder")
-    monkeypatch.setenv("SBD_SERVICE_TOKEN", "placeholder")
+    monkeypatch.setenv("SBD_FAKE_API_KEY", MARK)
+    monkeypatch.setenv("SBD_SERVICE_TOKEN", MARK)
+    # A provider's own key variable, which the run's settings name and no pattern knows.
+    monkeypatch.setenv("SBD_GATEWAY", MARK)
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT",
+                       json.dumps({"provider_config": {"gateway": {"apiKeyEnv": "SBD_GATEWAY"}}}))
     # Outside the run and outside /tmp (the shield gives the code a /tmp of its own, where
     # a write would land and vanish).
     outside = Path("/var/tmp") / f"refactory-sbd-{uuid.uuid4().hex}.txt"
@@ -781,6 +902,8 @@ def _assert_walled_off(seen: dict[str, Any], keys: dict[str, Any], *, op: bool =
     # A PID namespace of its own, and nothing in it (bubblewrap's own process 1 included)
     # was started with a credential variable: /proc/*/environ names none.
     assert seen["environ_names"] == [] and seen["processes"] < 20, seen
+    # Nor was its own process, and no frame that called it holds a copy of one.
+    assert seen["started_with"] == [] and seen["frames"] == [], seen
     if op:
         assert seen["wrote_outside"] is False and not keys["outside"].exists()
         assert seen["secret_names"] == []

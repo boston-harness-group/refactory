@@ -228,7 +228,7 @@ export function apply(ctx: Context): void {
     // refactory.workers.json) authenticates each node's worker from that variable. DSH does
     // not hand credential-shaped names on to the commands it starts, so a key the person
     // only exported would never reach a worker: the declared variable is handed on by name.
-    for (const name of declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT)) {
+    for (const name of declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT, process.env.REFACTORY_MODEL_PROVIDER)) {
       const value = process.env[name]
       if (value !== undefined && value !== '') commandEnv[name] = value
     }
@@ -272,13 +272,17 @@ export function apply(ctx: Context): void {
 }
 
 /**
- * The key variables the run's own provider declarations name: each `apiKeyEnv` of the
- * worker context's `provider_config`. Names only; none when the context has no such
- * declaration or cannot be read.
+ * The key variables of the providers the run's routes use: the `apiKeyEnv` each such
+ * provider's entry in the worker context's `provider_config` names. A provider is used
+ * when the context's own route, one of its role or node routes, or
+ * `REFACTORY_MODEL_PROVIDER` names it; an entry no route names forwards nothing, nor does
+ * one that names a variable the commands' own environment is made of (`PATH`, `HOME`,
+ * `REFACTORY_*`). Names only; none when the context has no such declaration or cannot be read.
  * @param context - the JSON of `REFACTORY_WORKER_CONTEXT`, when the run has one.
+ * @param override - `REFACTORY_MODEL_PROVIDER`, which replaces the context's provider.
  * @returns the declared variable names, each once.
  */
-export function declaredKeyVariables(context: string | undefined): string[] {
+export function declaredKeyVariables(context: string | undefined, override?: string): string[] {
   if (!context) return []
   let parsed: unknown
   try {
@@ -286,12 +290,26 @@ export function declaredKeyVariables(context: string | undefined): string[] {
   } catch {
     return []
   }
-  const providers = (parsed as { provider_config?: unknown } | null)?.provider_config
+  if (parsed === null || typeof parsed !== 'object') return []
+  const settings = parsed as Record<string, unknown>
+  const providers = settings.provider_config
   if (providers === null || typeof providers !== 'object') return []
+  const used = new Set<string>()
+  const use = (route: unknown): void => {
+    const provider = (route as { provider?: unknown } | null)?.provider
+    if (typeof provider === 'string' && provider) used.add(provider)
+  }
+  use(settings)
+  if (override) used.add(override)
+  for (const routes of [settings.role_routes, settings.node_routes]) {
+    if (routes !== null && typeof routes === 'object') Object.values(routes as object).forEach(use)
+  }
   const names = new Set<string>()
-  for (const entry of Object.values(providers as Record<string, unknown>)) {
+  for (const [provider, entry] of Object.entries(providers as Record<string, unknown>)) {
     const name = (entry as { apiKeyEnv?: unknown } | null)?.apiKeyEnv
-    if (typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.add(name)
+    if (!used.has(provider) || typeof name !== 'string') continue
+    // Never a variable the node commands' own environment is made of.
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(PATH|HOME|PYTHONPATH|REFACTORY_.*|SRF_.*|DSH_.*)$/.test(name)) names.add(name)
   }
   return [...names]
 }

@@ -146,6 +146,7 @@
     "refactory_dsh.run_artifacts",
     "refactory_dsh.run_confine",
     "refactory_dsh.shielded_package",
+    "refactory_dsh.shield_grants",
     "refactory_dsh.run_ownership",
     "refactory_dsh.run_preparation",
     "refactory_dsh.run_state",
