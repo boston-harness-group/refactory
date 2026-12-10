@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -63,7 +64,7 @@ DESCRIBE_TIMEOUT_S = 180
 
 #: The statuses a person is warned about: the check did not judge the mode, or (an edit)
 #: the revision reported on empty input as the mode it revises does (`against_original`).
-UNJUDGED = ("inconclusive", "not_applicable", "as_original")
+UNJUDGED = ("inconclusive", "not_applicable", "as_original", "original_unjudged")
 
 #: System locations: a default pointing under one names a tool, not input.
 _SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/opt", "/etc", "/Library", "/System",
@@ -414,7 +415,8 @@ def run(
                           "input (--input or required knob) is a knob of the mode, and "
                           "no data node reads a source_path"}
     if planned["undeclared"]:
-        return {**receipt, "status": "inconclusive",
+        # Unjudged for what the mode is, not for how the run went (`against_original`).
+        return {**receipt, "status": "inconclusive", "unjudged": "structural",
                 "reason": "not run: these knobs are not declared inputs but default to an "
                           f"existing path, so an empty-input run would still read it: "
                           f"{', '.join(planned['undeclared'])}. Declare each input with "
@@ -453,10 +455,17 @@ def against_original(receipt: dict[str, Any], original: dict[str, Any],
     ``revision``. The edit is sent back only when it is worse than its original:
 
     * the original stopped (``pass``): the finding stands -- the revision lost the stop;
+      unless what stopped it is that its code could not be loaded (`load_failure`: a
+      library its environment never got), which says nothing about empty input;
     * the original exited 0 too (``finding``): ``as_original``, an advisory note and no
       send-back -- the edit did not cause it, and fixing it is outside what was asked;
-    * the original could not be judged: the finding stands, as for a new mode, since
-      nothing shows the original behaved the same.
+    * the original could not be judged for what it is (`structural_unjudged`: no input the
+      check can empty, or a knob outside the declared inputs that defaults to an existing
+      path): the finding stands, as for a new mode -- the revision is judged alone;
+    * the original could not be judged for how its run went (a timeout, an unavailable
+      model or library, a mode that could not be loaded or described):
+      ``original_unjudged``, advisory -- nothing shows the edit made it worse, and a
+      send-back would push the builder outside what was asked (ea2).
 
     The original's run is kept under ``original`` either way.
     """
@@ -468,19 +477,44 @@ def against_original(receipt: dict[str, Any], original: dict[str, Any],
             f"with its input empty the revision exited 0, as the mode it revises "
             f"({revision}) does on the same empty input; not sent back, since the edit "
             f"did not cause it. {receipt.get('reason')}")}
-    if original.get("status") == "pass":
+    if original.get("status") == "pass" and not load_failure(str(original.get("error") or "")):
         return {**judged, "reason": (f"{receipt.get('reason')}. The mode it revises "
                                      f"({revision}) stops on the same empty input")}
-    return {**judged, "reason": (f"{receipt.get('reason')}. (The mode it revises, "
-                                 f"{revision}, could not be judged on the same input: "
-                                 f"{original.get('reason')})")}
+    if structural_unjudged(original):
+        return {**judged, "reason": (f"{receipt.get('reason')}. (The mode it revises, "
+                                     f"{revision}, cannot be judged on the same input: "
+                                     f"{original.get('reason')})")}
+    return {**judged, "status": "original_unjudged", "reason": (
+        f"with its input empty the revision exited 0, and the mode it revises ({revision}) "
+        f"could not be judged on the same input ({original.get('reason')}); not sent back, "
+        f"since nothing shows the edit made it worse. {receipt.get('reason')}")}
+
+
+#: A run that stopped because the mode's code could not be loaded, not because of its
+#: input: an op module that does not import (``ResolutionError: cannot import``), a
+#: library that is not installed.
+_LOAD_FAILURE = re.compile(r"ResolutionError: cannot import|No module named|"
+                           r"ModuleNotFoundError|ImportError")
+
+
+def load_failure(error: str) -> bool:
+    """Whether ``error`` says the mode's code could not be loaded (`_LOAD_FAILURE`)."""
+    return bool(_LOAD_FAILURE.search(error))
+
+
+def structural_unjudged(receipt: dict[str, Any]) -> bool:
+    """Whether an empty-input run went unjudged for what the mode is, not for how its run
+    went: it declares no input the check can empty (``not_applicable``), or a knob outside
+    its declared inputs defaults to an existing path (`run`'s ``unjudged``)."""
+    return (receipt.get("status") == "not_applicable"
+            or receipt.get("unjudged") == "structural")
 
 
 def warning(receipt: dict[str, Any] | None) -> str:
     """The line a person reads when the check did not judge the mode; empty otherwise."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
-    if receipt["status"] == "as_original":
+    if receipt["status"] in ("as_original", "original_unjudged"):
         return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")
     return f"the empty-input check was {status} for {receipt.get('mode')}: {receipt.get('reason')}"

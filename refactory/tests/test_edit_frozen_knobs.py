@@ -118,17 +118,20 @@ def plates(tmp_path) -> Path:
     return folder
 
 
-def _smoke_edit(tmp_path: Path, project: Path, plates: Path, **revised) -> dict:
+def _smoke_edit(tmp_path: Path, project: Path, plates: Path, *, sample: bool = True,
+                **revised) -> dict:
     """The edit's smoke, as the package check runs it: the original in the person's
     project, the revision (same name) in a view of the attempt's commit, the person's
-    folder given as the sample, so the run reads a copy of it."""
+    folder given as the sample (or, with ``sample`` False, as the knob's default), so the
+    run reads a copy of it."""
     _install(project, _files(str(plates)))
     view = tmp_path / "view"
     view.mkdir()
     package = _install(view, _files(str(plates), **revised))
     run = tmp_path / "run"
     run.mkdir()
-    ctx = nn.RunContext(run, knobs={"sample_knobs": json.dumps([f"input_dir={plates}"]),
+    samples = [f"input_dir={plates}"] if sample else []
+    ctx = nn.RunContext(run, knobs={"sample_knobs": json.dumps(samples),
                                     "smoke_timeout_s": 120},
                         facts={"name": NAME, "revision_of": f"{NAME}/plate",
                                "package_path": str(package)},
@@ -148,6 +151,16 @@ def test_an_edit_whose_run_reads_copied_inputs_has_no_frozen_knob_finding(
     assert produced["regressed"] is False
 
 
+def test_an_input_copied_from_its_default_is_not_a_frozen_change(tmp_path, project, plates):
+    """No sample: the input knob's default names the person's folder, and the run reads a
+    copy of it all the same. The copy is the smoke's doing, not the revision's."""
+    produced = _smoke_edit(tmp_path, project, plates, sample=False)
+    smoke = json.loads((tmp_path / "run" / "smoke.json").read_text())
+    assert smoke["sample_knobs"] == {}
+    assert Path(json.loads(smoke["stdout"].splitlines()[-1])["knobs"]["input_dir"]) != plates
+    assert produced["smoke_ok"] is True
+
+
 def test_an_edit_that_changes_a_frozen_knobs_declared_default_is_refused(
         tmp_path, project, plates):
     with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42\)"):
@@ -160,6 +173,58 @@ def test_a_state_dict_override_does_not_hide_a_real_change(tmp_path, project, pl
     with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42\)"):
         _smoke_edit(tmp_path, project, plates, seed=42,
                     extra=STATE_DICT_OVERRIDE.format(reported=7))
+
+
+#: Reviewer probe: `declare()` keeps seed 7, `__init__` moves it to 42, so the run holds 42.
+INIT_OVERRIDE = """
+    def __init__(self, state=None, *, knobs=None):
+        super().__init__(state, knobs=knobs)
+        if state is None:
+            self._apply_knob_values({"seed": 42})
+"""
+
+#: Reviewer probe: the revision no longer declares the frozen `seed`.
+REMOVES_SEED = """
+    @classmethod
+    def declare(cls):
+        return {{
+            "input_dir": nn.Knob({input_default!r}, "str", frozen=True,
+                                 description="folder of plate CSVs"),
+            "scale": nn.Knob(1.0, "float", lo=0.1, hi=10.0, description="row weight"),
+        }}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("count", "op", call=OPS + ":count", knobs=("input_dir", "scale"),
+                          writes=("summary.json",), produces=("rows",)))
+        return graph
+"""
+
+
+def test_a_frozen_knob_moved_after_declaring_is_refused(tmp_path, project, plates):
+    """The run held seed 42 though `declare()` says 7, and the smoke did not set it."""
+    with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42, the value the run held\)"):
+        _smoke_edit(tmp_path, project, plates, extra=INIT_OVERRIDE)
+
+
+def test_a_removed_frozen_knob_is_refused(tmp_path, project, plates):
+    with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → removed from declare\(\)\)"):
+        _smoke_edit(tmp_path, project, plates, extra=REMOVES_SEED.format(input_default=str(plates)))
+
+
+def test_a_knob_the_smoke_set_is_never_held_against_the_revision():
+    """The sample knobs and the input copies point the run elsewhere; any other frozen
+    knob's held value is compared with the original's default."""
+    from refactory_dsh.create_ops import _frozen_knob_changes
+
+    declared = {"input_dir": {"default": "/data/plates", "frozen": True},
+                "seed": {"default": 7, "frozen": True}}
+    held = {"input_dir": "/run/smoke/x/inputs/input_dir", "seed": 7}
+    assert _frozen_knob_changes(declared, declared, held, {"input_dir"}) == []
+    assert _frozen_knob_changes(declared, declared, held, ()) == [
+        "input_dir (/data/plates → /run/smoke/x/inputs/input_dir, the value the run held)"]
+    assert _frozen_knob_changes(declared, declared, {**held, "seed": 42}, {"input_dir"}) == [
+        "seed (7 → 42, the value the run held)"]
 
 
 def test_an_unfrozen_knob_and_a_newly_frozen_one_are_not_frozen_changes():

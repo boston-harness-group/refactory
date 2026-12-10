@@ -954,10 +954,13 @@ def test_a_knob_holding_long_text_is_not_a_path(tmp_path):
 
 
 def _edit_check(tmp_path: Path, project: Path, plates: Path, *, original: str, revised: str,
-                revision_of: str | None = f"{NAME}/plate") -> Ctx:
+                revision_of: str | None = f"{NAME}/plate", mode_prefix: str = "") -> Ctx:
     """`check_empty_input` as the package check runs it in an edit: the original package
-    in the person's project, the revision (same name) in a view of the attempt's commit."""
-    _install(project, NAME, plate_files(NAME, original))
+    in the person's project, the revision (same name) in a view of the attempt's commit.
+    ``mode_prefix`` goes at the top of the original's mode.py."""
+    files = plate_files(NAME, original)
+    files["mode.py"] = mode_prefix + files["mode.py"]
+    _install(project, NAME, files)
     view = tmp_path / "view"
     view.mkdir()
     _install(view, NAME, plate_files(NAME, revised))
@@ -1023,3 +1026,82 @@ def test_create_has_no_original_and_its_finding_is_unchanged(tmp_path, project, 
     assert "original" not in raised.value.receipt
     assert "revises" not in raised.value.receipt["reason"]
     assert _originals(ctx) == []
+
+
+#: Reviewer probes: an original that cannot be judged for how its run went.
+UNAVAILABLE = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise RuntimeError("UNAVAILABLE: model completion failed (upstream 503)")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+HANGS = _READ + '''
+
+def summarise(ctx):
+    import time
+    tables = _tables(ctx)
+    if not tables:
+        time.sleep(60)
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+#: A library the original's environment never got: its ops (or its mode) do not import.
+NO_LIBRARY = "import not_a_library_anyone_installed  # noqa: F401\n"
+
+
+@pytest.mark.parametrize("original, mode_prefix, ran", [
+    (UNAVAILABLE, "", "inconclusive"),
+    (HANGS, "", "inconclusive"),
+    # Its op fails to import: the run "stops", but not on its input.
+    (NO_LIBRARY + FABRICATES, "", "pass"),
+    # Its mode does not load: `_calls_a_model` and describing it both fail.
+    (FABRICATES, NO_LIBRARY, "inconclusive"),
+], ids=["unavailable", "hangs", "ops-do-not-load", "mode-does-not-load"])
+def test_an_original_that_could_not_be_judged_is_advisory(tmp_path, project, plates, capfd,
+                                                          original, mode_prefix, ran):
+    """A timeout, an unavailable model or library, a mode that could not be loaded: not
+    the edit's doing, so a note, never a send-back (ea2's over-reach)."""
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES,
+                      mode_prefix=mode_prefix)
+    ctx.knobs["smoke_timeout_s"] = 8
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "original_unjudged", receipt
+    assert receipt["original"]["status"] == ran, receipt["original"]
+    assert "could not be judged on the same input" in receipt["reason"]
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_original_unjudged_for_what_it_is_leaves_the_finding(tmp_path, project, plates):
+    """The original has a knob outside the declared inputs that defaults to existing data
+    under the project: it cannot be judged for what it is, so the revision is judged
+    alone, as a new mode, and its finding stands."""
+    (project / "data" / "plates").mkdir(parents=True)
+    (project / "data" / "plates" / "p1.csv").write_text("well,value\nA1,0.1\n")
+    knobs = _CONFIG_KNOBS.replace('"reference": nn.Knob("", ', '"reference": nn.Knob("data/plates", ')
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES)
+    _install(project, NAME, plate_files(NAME, FABRICATES, knobs=knobs))
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "inconclusive", receipt["original"]
+    assert "cannot be judged on the same input" in receipt["reason"]
+    assert "reference (default data/plates)" in receipt["reason"]
+
+
+def test_an_original_with_no_input_to_empty_leaves_the_finding():
+    """Not applicable is what the original is: the revision's finding stands."""
+    finding = {"status": "finding", "reason": "exited 0"}
+    judged = empty_input.against_original(
+        finding, {"status": "not_applicable", "reason": "no input"}, f"{NAME}/plate")
+    assert judged["status"] == "finding"
+    judged = empty_input.against_original(
+        finding, {"status": "inconclusive", "reason": "describe failed"}, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"

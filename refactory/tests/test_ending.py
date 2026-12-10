@@ -83,7 +83,7 @@ def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
     said = ending.ending(run).splitlines()
     installed = project / ".factory" / "packages" / "looped_counter"
     assert said[0] == ("refactory: Done. Package looped_counter installed "
-                       "(self-check passed on attempt 1 after 2 builds (1 fix-up) · the check passed · "
+                       "(self-check passed after 2 builds (1 fix-up) · the check passed · "
                        "checks scored 3.0).")
     assert said[1] == f"  Run it: cd {project} && refactory run looped_counter/counter --knob target=3"
     assert said[2] == f"  Installed at: {installed}"
@@ -349,10 +349,16 @@ def test_the_self_check_line_counts_every_build_and_fix_up(tmp_path):
         json.dumps({"attempt": 1, "commit": f"c{i}", "outcome": outcome})
         for i, outcome in enumerate(outcomes)) + "\n")
     line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
-    assert line.startswith("self-check passed on attempt 1 after 7 builds (6 fix-ups)"), line
-    _write(run / SELF_CHECK_RECORD, json.dumps({"attempt": 1, "outcome": "pass"}) + "\n")
+    assert line.startswith("self-check passed after 7 builds (6 fix-ups) ·"), line
+    _write(run / SELF_CHECK_RECORD, json.dumps({"attempt": 2, "outcome": "pass"}) + "\n")
     line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
-    assert line.startswith("self-check passed on attempt 1 after 1 build ·"), line
+    assert line.startswith("self-check passed after 1 build ·"), line
+    # An emission that changed nothing was sent back, but built nothing.
+    _write(run / SELF_CHECK_RECORD, "\n".join(json.dumps(entry) for entry in (
+        {"attempt": 1, "outcome": "empty_diff_fixup"}, {"attempt": 1, "outcome": "fixup"},
+        {"attempt": 1, "outcome": "pass"})) + "\n")
+    line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
+    assert line.startswith("self-check passed after 2 builds (2 fix-ups) ·"), line
 
 
 def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):

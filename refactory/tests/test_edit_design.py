@@ -30,6 +30,7 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     FakeModel,
+    circle_revision_files,
     create_answers,
     good_files,
     render,
@@ -130,7 +131,7 @@ def test_a_revision_produces_a_package_and_reports_before_and_after(tmp_path):
                 name=pkg, brief="count to a target", mode="circle_packing/adaptive",
                 workdir=tmp_path / "edit-run",
             ),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         assert result["revision_of"] == "circle_packing/adaptive"
         assert result["before_score"] is not None and result["after_score"] is not None
@@ -150,7 +151,7 @@ def test_the_revision_records_what_it_came_from(tmp_path):
                 name=pkg, brief="count", mode="circle_packing/adaptive",
                 workdir=tmp_path / "edit-run",
             ),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         recorded = registry.provenance(pkg, project_for_nodes())
         assert recorded["revision_of"] == "circle_packing/adaptive"
@@ -880,7 +881,7 @@ def test_a_revision_records_the_state_it_came_from(tmp_path):
         result = edit_module.edit(
             _edit_config(name=pkg, mode="circle_packing/adaptive",
                        brief="restart on a stall", workdir=tmp_path / "run"),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         assert result["revision_of"] == "circle_packing/adaptive"
         assert result["revision_of_digest"], "no digest of the state that was revised"

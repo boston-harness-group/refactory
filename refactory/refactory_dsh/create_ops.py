@@ -3716,8 +3716,10 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
     In an edit (``revision_of``), a revision that reports anyway is refused only when the
-    mode it revises stops on the same empty input (`empty_input.against_original`): one
-    that behaves as its original did is an advisory note, not a send-back.
+    mode it revises stops on the same empty input, or cannot be judged for what it is
+    (`empty_input.against_original`): one that behaves as its original did, or whose
+    original's run could not be judged (a timeout, an unavailable model or library), is an
+    advisory note, not a send-back.
 
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
     for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
@@ -4129,38 +4131,55 @@ def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
             for name, knob in mode.declare().items()}
 
 
-def _frozen_knob_changes(source: Any, revised: Any) -> list[str]:
-    """Frozen knobs whose declared defaults the revision changed, each as ``name old → new``.
+def _frozen_knob_changes(source: Any, revised: Any, held: Any = None,
+                         set_by_smoke: Any = ()) -> list[str]:
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
     must not move it, and an edit must not change its default unless the person asked.
 
-    Both sides are what the code declares (`declared_knobs`): ``source`` the original's,
-    ``revised`` the revision's, as its smoke reported them. Never the values a run held:
-    every run points its input knobs at copies of the inputs, so those always differ from
-    the defaults (ea2: ``plates_dir`` sent back on every build), and never ``state_dict()``,
-    which a mode may override to report anything. Frozen is the original's word: the
-    revision cannot release a knob by unfreezing it, and a knob it newly freezes was not
-    frozen in what it revises.
+    ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
+    original's, and the revision's as its smoke reported them. A frozen knob whose declared
+    default differs is a change, and so is one the revision no longer declares. ``held``
+    is what the revision's run held (the smoke's ``knobs``): a frozen knob held at another
+    value than the original's default was moved after declaring (an ``__init__`` that sets
+    it), except a knob the smoke set itself (``set_by_smoke``: the sample knobs and the
+    input copies), which every run points elsewhere (ea2: ``plates_dir`` was sent back on
+    every build when those counted). Frozen is the original's word: the revision cannot
+    release a knob by unfreezing it, and a knob it newly freezes was not frozen in what it
+    revises.
+
+    Known limit: what the knobs do is not compared. A value hard-coded in ``build()`` or
+    in an op instead of read from the knob, or a node rebound from the frozen knob to an
+    unfrozen one, is not caught here; the reviews judge the diff for that.
     """
     if not isinstance(source, dict) or not isinstance(revised, dict):
         return []
 
+    def json_form(value: Any) -> Any:
+        # Compared as JSON, the form the revision's report came back in.
+        return json.loads(json.dumps(value, default=str))
+
     def default(entry: Any) -> Any:
-        # Compared as JSON, the form the revision's declaration came back in.
-        return json.loads(json.dumps((entry or {}).get("default"), default=str))
+        return json_form((entry or {}).get("default"))
 
     def shown(value: Any) -> str:
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
     frozen = {name for name, entry in source.items()
               if isinstance(entry, dict) and entry.get("frozen")}
-    return sorted(
-        f"{name} ({shown(default(source[name]))} → {shown(default(revised[name]))})"
-        for name in frozen & set(revised)
-        if isinstance(revised[name], dict)
-        and default(source[name]) != default(revised[name])
-    )
+    changes: dict[str, str] = {}
+    for name in sorted(frozen):
+        was = default(source[name])
+        if not isinstance(revised.get(name), dict):
+            changes[name] = f"{name} ({shown(was)} → removed from declare())"
+        elif default(revised[name]) != was:
+            changes[name] = f"{name} ({shown(was)} → {shown(default(revised[name]))})"
+        elif (isinstance(held, dict) and name in held and name not in set(set_by_smoke)
+              and json_form(held[name]) != was):
+            changes[name] = (f"{name} ({shown(was)} → {shown(json_form(held[name]))}, "
+                             "the value the run held)")
+    return [changes[name] for name in sorted(changes)]
 
 
 def _revision(
@@ -4290,7 +4309,9 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared)
+    frozen_changed = _frozen_knob_changes(
+        declared_knobs(source), revised_declared, held=revised_knobs,
+        set_by_smoke={*(smoke_knobs or {}), *samples})
     if frozen_changed and not allowed:
         raise ValueError(
             f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
