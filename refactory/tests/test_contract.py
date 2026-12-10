@@ -609,23 +609,28 @@ class TestCLIPath:
         assert result.returncode == 2
         assert "not a package" in result.stderr
 
-    def test_chain_folder_loads_component_modes(self, tmp_path):
-        """A chain package folder that imports from an installed package must work."""
-        chain_dir = tmp_path / "my_chain"
-        chain_dir.mkdir()
-        (chain_dir / "__init__.py").write_text(
-            "from refactory_dsh.nn import Package\n"
-            "from refactory_packages.game24.mode import Solve\n"
-            "PACKAGE = Package(name='my_chain', modes=(Solve,), "
-            "description='chain test')\n"
-        )
+    def test_chain_folder_needs_workspace(self, tmp_path):
+        """A chain folder whose component lives only in the workspace must load it."""
+        import shutil
+
+        fixture = Path("/home/churwitz/work/agent-logs/rev-chainfix/scratch/proj")
+        project = tmp_path / "proj"
+        shutil.copytree(fixture, project)
+        # revsimple lives ONLY in the workspace — not installed
+        chain_src = project / ".factory" / "packages" / "revchain"
+        chain_copy = tmp_path / "revchain"
+        shutil.copytree(chain_src, chain_copy)
+
+        import os
+        env = {**os.environ, "REFACTORY_PROJECT": str(project)}
         result = subprocess.run(
-            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_dir)],
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_copy)],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
         )
-        assert result.returncode == 0
-        assert "Contract for my_chain/solve" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert "Contract for revchain/" in result.stdout
 
     def test_chain_folder_broken_import_no_traceback(self, tmp_path):
         """A chain folder with an unresolvable import gives a plain message, no traceback."""
@@ -644,11 +649,45 @@ class TestCLIPath:
         assert "component modes must be importable" in result.stderr
         assert "Traceback" not in result.stderr
 
+    def test_broken_mode_does_not_abort_other_cards(self, tmp_path):
+        """One broken mode prints an error but other modes still get cards."""
+        pkg_dir = tmp_path / "mixed_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class Good(Mode):\n"
+            "    name = 'good'\n"
+            "    description = 'works'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "class Bad(Mode):\n"
+            "    name = 'bad'\n"
+            "    description = 'broken'\n"
+            "    def build(self):\n"
+            "        raise RuntimeError('deliberate')\n"
+            "PACKAGE = Package(name='mixed_pkg', modes=(Good, Bad), description='mixed')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 0
+        assert "Contract for mixed_pkg/good" in result.stdout
+        assert "cannot generate card for mixed_pkg/bad" in result.stderr
+
 
 class TestCLIProjectContext:
 
-    def test_card_ref_uses_person_project(self, tmp_path):
-        """mode card <pkg/mode> finds workspace packages via REFACTORY_PROJECT."""
+    def test_card_ref_uses_trusted_project(self, tmp_path):
+        """mode card <pkg/mode> finds workspace packages by standing in a trusted project."""
+        from refactory_dsh.trust import trust, trusted, _record
+
         project = tmp_path / "proj"
         project.mkdir()
         ws = project / ".factory" / "packages" / "ws_pkg"
@@ -667,16 +706,27 @@ class TestCLIProjectContext:
             "        return g\n"
             "PACKAGE = Package(name='ws_pkg', modes=(_M,), description='workspace pkg')\n"
         )
-        import os
-        env = {**os.environ, "REFACTORY_PROJECT": str(project)}
-        result = subprocess.run(
-            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", "ws_pkg/hello"],
-            capture_output=True, text=True,
-            cwd=str(Path(__file__).resolve().parents[1]),
-            env=env,
-        )
-        assert result.returncode == 0, result.stderr
-        assert "Contract for ws_pkg/hello" in result.stdout
+        record_path = _record()
+        old_trusted = record_path.read_text() if record_path.exists() else None
+        repo_root = str(Path(__file__).resolve().parents[1])
+        try:
+            trust(project)
+            import os
+            env = {k: v for k, v in os.environ.items() if k != "REFACTORY_PROJECT"}
+            env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
+            result = subprocess.run(
+                [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", "ws_pkg/hello"],
+                capture_output=True, text=True,
+                cwd=str(project),
+                env=env,
+            )
+            assert result.returncode == 0, result.stderr
+            assert "Contract for ws_pkg/hello" in result.stdout
+        finally:
+            if old_trusted is None:
+                record_path.unlink(missing_ok=True)
+            else:
+                record_path.write_text(old_trusted)
 
 
 # ── format helpers ───────────────────────────────────────────────────────

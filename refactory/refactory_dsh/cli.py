@@ -1126,16 +1126,13 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
             if key == mod_name or key.startswith(mod_name + "."):
                 del sys.modules[key]
         module = importlib.import_module(mod_name)
-    except ImportError as exc:
+    except Exception as exc:
         print(
             f"refactory: cannot load package at {pkg_dir}: {exc}\n"
             f"If this is a chain package, its component modes must be importable.\n"
             f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
             file=sys.stderr,
         )
-        return 2
-    except Exception as exc:
-        print(f"refactory: cannot load package at {pkg_dir}: {exc}", file=sys.stderr)
         return 2
     finally:
         refactory_packages.__path__[:] = old_path
@@ -1149,15 +1146,20 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
         return 2
 
     cards = []
+    errors = 0
     for mode_cls in package.modes:
         try:
             cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
         except Exception as exc:
             print(
-                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}",
+                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}\n"
+                f"If this is a chain mode, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
                 file=sys.stderr,
             )
-            return 2
+            errors += 1
+    if not cards:
+        return 2
     if as_json:
         print(json.dumps([c.to_dict() for c in cards], indent=2))
     else:
