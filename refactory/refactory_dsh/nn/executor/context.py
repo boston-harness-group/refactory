@@ -112,9 +112,13 @@ class RunContext:
         #: The mode's declared memory, for an op that has something to remember.
         self.memory = memory
         self.enforce_writes = enforce_writes
+        #: How many steps the in-process walker ran before this one, from 0 (the spine
+        #: leaves it 0): a whole-run step count, not this node's, so never a retry limit.
         self.iteration = 0
-        #: This node's visit in the run, counted from 1 (`count_attempt`): a gate that
-        #: sends work back reads its limit from a knob and compares it with this (C59).
+        #: This node's visit in the run, from 1: it goes up each time the run comes back
+        #: to the node (a gate's reloop), on the walker and the spine alike, and a resumed
+        #: run goes on counting (`count_attempt`); a retry limit is a knob compared with it.
+        # A gate that sends work back reads its limit from a knob (C59).
         self.attempt = 1
         self.node_id = ""
         self._declared: tuple[str, ...] = ()

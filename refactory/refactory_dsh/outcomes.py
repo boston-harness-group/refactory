@@ -694,6 +694,9 @@ VERDICT_FILE = "claim.json"
 #: The verdicts (`claim_verdict`).
 RESOLVED, NOT_REPRODUCIBLE, STILL_HOLDS, UNCHECKED = (
     "resolved", "not_reproducible", "still_holds", "unchecked")
+#: The keys of the dict `not_reproducible` returns (api.md names them; a test pins them to
+#: what it returns).
+NOT_REPRODUCIBLE_KEYS = ("verdict", "detail")
 #: Set by the package check for its "claim already satisfied" run: the before-check then
 #: finds the claim not holding, whatever the tool's own check found, so the tool's
 #: not-reproducible path is the one that runs (`record_claim`).
