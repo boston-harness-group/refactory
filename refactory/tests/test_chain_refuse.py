@@ -231,6 +231,7 @@ class TestChainClassDetection:
         with pytest.raises(RuntimeError):
             _BrokenSub()
         assert not is_chain_class(_BrokenSub)
+        assert chain_stages_from_class(_BrokenSub) is None
 
 
 # ── entry point: outer loop (Loop.__init__) ─────────────────────────────
@@ -433,9 +434,9 @@ class TestGraphOpBrokenChain:
                 apply("pkg/broken", "insert", {})
 
     def test_graph_op_broken_nonchain_carries_on(self):
-        """A non-chain mode whose build() raises does not get a chain refusal;
-        execution passes through to attempt()."""
-        from refactory_dsh.graph_op import GraphOpError, apply
+        """A non-chain mode whose build() raises reaches attempt() with no
+        exception escaping — reverting the ``raise`` makes this fail."""
+        from refactory_dsh.graph_op import apply
 
         class _BrokenNormal(nn.Mode):
             name = "broken_normal"
@@ -443,7 +444,11 @@ class TestGraphOpBrokenChain:
                 raise RuntimeError("broken build")
 
         mod_mock, located = self._make_graph_op_mocks(_BrokenNormal)
-        with patch("refactory_dsh.graph_op.locate", return_value=located), \
+        fake_outcome = MagicMock()
+        fake_outcome.ok = False
+        fake_outcome.refused = ["E-load: broken build"]
+        with patch("refactory_dsh.graph_op.attempt", return_value=fake_outcome) as mock_attempt, \
+             patch("refactory_dsh.graph_op.locate", return_value=located), \
              patch("refactory_dsh.graph_op._require_own_workspace"), \
              patch("refactory_dsh.graph_op._require_trust"), \
              patch("refactory_dsh.graph_op._locked") as locked, \
@@ -451,10 +456,9 @@ class TestGraphOpBrokenChain:
              patch("importlib.import_module", return_value=mod_mock):
             locked.return_value.__enter__ = lambda s: True
             locked.return_value.__exit__ = lambda s, *a: None
-            with pytest.raises(Exception) as exc_info:
-                apply("pkg/broken_normal", "insert", {})
-            assert "chain" not in str(exc_info.value).lower(), \
-                "broken non-chain should not get a chain refusal"
+            result = apply("pkg/broken_normal", "insert", {})
+        mock_attempt.assert_called_once()
+        assert result.refused[0].startswith("E-load")
 
 
 # ── entry point: adopt ──────────────────────────────────────────────────
