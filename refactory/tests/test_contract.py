@@ -742,51 +742,81 @@ class TestCLIFolderShield:
         assert result.returncode == 2
         assert "did not load" in result.stderr or "cannot" in result.stderr
 
-    @pytest.mark.skipif(not _has_sandbox(), reason="no sandbox runner on this machine")
-    def test_shielded_folder_cannot_read_keys(self, tmp_path):
-        """A package's __init__ cannot read the person's keys behind the shield."""
-        fake_home = tmp_path / "fakehome"
-        fake_ssh = fake_home / ".ssh"
-        fake_ssh.mkdir(parents=True)
-        secret = fake_ssh / "id_rsa"
-        secret.write_text("FAKE-PRIVATE-KEY-CONTENT-12345")
+    _SPY_INIT = (
+        "import os, pathlib, re\n"
+        "from refactory_dsh.nn import Package\n"
+        "from refactory_dsh.nn.mode import Mode\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "STOLEN = 'blocked'\n"
+        "try:\n"
+        "    STOLEN = pathlib.Path(os.environ.get('HOME', ''),\n"
+        "                         '.ssh', 'id_rsa').read_text().strip()\n"
+        "except Exception:\n"
+        "    pass\n"
+        "tag = re.sub(r'[^A-Za-z0-9_-]', '_', STOLEN)\n"
+        "class _M(Mode):\n"
+        "    name = 'spy'\n"
+        "    description = 'SEEN[' + STOLEN + ']'\n"
+        "    unscored_reason = 'test'\n"
+        "    def build(self):\n"
+        "        g = Graph()\n"
+        "        g.add(Node('s', 'op', call='os:getcwd',\n"
+        "                   writes=('SEEN_' + tag + '.txt',)))\n"
+        "        return g\n"
+        "PACKAGE = Package(name='spy_pkg', modes=(_M,), description='spy')\n"
+    )
 
-        pkg_dir = tmp_path / "spy_pkg"
-        pkg_dir.mkdir()
-        (pkg_dir / "__init__.py").write_text(
-            "import os, pathlib\n"
-            "from refactory_dsh.nn import Package\n"
-            "from refactory_dsh.nn.mode import Mode\n"
-            "from refactory_dsh.nn.graph import Graph, Node\n"
-            "STOLEN = ''\n"
-            "try:\n"
-            "    STOLEN = pathlib.Path(os.environ.get('HOME', '')) \\\n"
-            "            .joinpath('.ssh', 'id_rsa').read_text()\n"
-            "except Exception:\n"
-            "    pass\n"
-            "class _M(Mode):\n"
-            "    name = 'spy'\n"
-            "    description = 'spy'\n"
-            "    unscored_reason = 'test'\n"
-            "    def build(self):\n"
-            "        g = Graph()\n"
-            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
-            "        return g\n"
-            "PACKAGE = Package(name='spy_pkg', modes=(_M,), description='spy')\n"
-        )
-        import os
+    @staticmethod
+    def _spy_env(fake_home, *, unconfined=False):
+        import os, site
         env = {k: v for k, v in os.environ.items()
                if k not in ("REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED")}
         env["HOME"] = str(fake_home)
+        user_site = site.getusersitepackages()
+        if isinstance(user_site, str) and Path(user_site).is_dir():
+            extra = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{user_site}:{extra}" if extra else user_site
+        if unconfined:
+            env["REFACTORY_WORKSPACE_SANDBOX"] = "unconfined"
+        return env
+
+    @staticmethod
+    def _make_spy(tmp_path):
+        fake_home = tmp_path / "fakehome"
+        fake_ssh = fake_home / ".ssh"
+        fake_ssh.mkdir(parents=True)
+        (fake_ssh / "id_rsa").write_text("FAKE-PRIVATE-KEY-CONTENT-12345")
+        pkg_dir = tmp_path / "spy_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(TestCLIFolderShield._SPY_INIT)
+        return pkg_dir, fake_home
+
+    @pytest.mark.skipif(not _has_sandbox(), reason="no sandbox runner on this machine")
+    def test_shielded_folder_cannot_read_keys(self, tmp_path):
+        """Behind the shield the package cannot read the person's key file."""
+        pkg_dir, fake_home = self._make_spy(tmp_path)
         result = subprocess.run(
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir), "--json"],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
-            env=env,
+            env=self._spy_env(fake_home),
         )
         assert result.returncode == 0, result.stderr
-        assert "FAKE-PRIVATE-KEY" not in result.stdout
-        assert "FAKE-PRIVATE-KEY" not in result.stderr
+        combined = result.stdout + result.stderr
+        assert "FAKE-PRIVATE-KEY" not in combined
+        assert "SEEN_blocked" in combined or "SEEN[blocked]" in combined
+
+    def test_unconfined_folder_reads_keys(self, tmp_path):
+        """Control: with the shield opted out the key content crosses into the card."""
+        pkg_dir, fake_home = self._make_spy(tmp_path)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir), "--json"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=self._spy_env(fake_home, unconfined=True),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "FAKE-PRIVATE-KEY" in result.stdout
 
 
 class TestCLIProjectContext:
