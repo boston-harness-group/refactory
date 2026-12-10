@@ -1418,14 +1418,14 @@ def test_a_mixed_wiring_list_is_not_repaired():
     assert not create_ops._repairable([])
 
 
-def _d1_shaped(default: object) -> str:
+def _d1_shaped(default: object, *, required: bool = True, kind: str = "str") -> str:
     """d1_rc3_1209_2344's first strategy in small (create bench, 2026-12-09): a V15 gap and
-    a required input knob declared with ``default: null``. Its spec is not a valid knob
-    (`nn.Knob` coerces the default, and a required knob's default is the placeholder
-    ``""``), so the validator never sees it declared and says V7 for each node reading it."""
+    an input knob declared with ``default: null``. As written that spec is not a valid knob
+    (`nn.Knob` coerces the default), so the validator never sees it declared and says V7
+    for each node reading it."""
     payload = json.loads(c46_cases.strategy("d2_m3"))
-    payload["knobs"] = [{"name": "bug_report", "kind": "str", "default": default,
-                         "required": True, "frozen": True, "description": "the report"}]
+    payload["knobs"] = [{"name": "bug_report", "kind": kind, "default": default,
+                         "required": required, "frozen": True, "description": "the report"}]
     return json.dumps(payload)
 
 
@@ -1437,7 +1437,7 @@ def test_only_problems_a_wiring_change_fixes_are_repaired():
     """A repair may change only `WIRING_FIELDS`: a V-rule another field fixes (a knob, an
     edge, a no-tools agent's writes, an op's required_reads) is not sent to one, as it
     cannot succeed. The V15 forms are the validator's own words, read from real strategies."""
-    v7 = _wiring(json.loads(_d1_shaped(None)))
+    v7 = _wiring(json.loads(_d1_shaped(None, required=False)))
     assert any(p.startswith("V7 [prepare]: consumes undeclared knob 'bug_report'") for p in v7)
     assert not create_ops._repairable(v7)
     unconsumed = json.loads(c46_cases.strategy("d2_m3", fixed=True))
@@ -1459,24 +1459,66 @@ def test_only_problems_a_wiring_change_fixes_are_repaired():
     assert create_ops._repairable(_wiring(json.loads(c46_cases.strategy("d2_m3"))))
 
 
-def test_a_problem_the_repair_cannot_fix_goes_straight_to_the_send_back(tmp_path):
-    """d1_rc3_1209_2344: the V15 gap came with V7 from a knob whose default was null. The
-    repair (11.6 min, wiring only) could not fix V7, the review sent the plan back anyway,
-    and the second synthesis fixed the knob. Now the send-back comes first, and no repair
-    is paid for."""
+def test_a_required_knob_with_no_default_gets_the_contracts_placeholder(tmp_path):
+    """d1_rc3_1209_2344: three required input knobs declared ``default: null`` cost a
+    repair that could not fix them (11.6 min) and a second synthesis (14.0 min). A required
+    knob's default is the placeholder ``""`` (`nn.knob.check_required_knobs`,
+    `package_contract`), so review gives it that in code: no knob problem and no V7 are
+    left, only the V15 gap, which goes to the small repair; the card says what changed."""
     ctx = _review_ctx(tmp_path, _d1_shaped(None))
+    assert create_ops.review_design(ctx) == "repair"
+    assert "V7" not in ctx.facts["strategy_repair"]
+    assert "V15 [emit]" in ctx.facts["strategy_repair"]
+    review = (tmp_path / "strategy-review.txt").read_text()
+    assert "V7" not in review and "is not valid" not in review
+    [knob] = json.loads(ctx.read_text("strategy.json"))["knobs"]
+    assert knob["default"] == "" and knob["required"] is True
+    # The repair's wiring-only answer passes, and the card names the placeholder.
+    ctx.write_text("strategy.json", c46_cases.strategy("d2_m3", fixed=True).replace(
+        '"default": "", "description": "report"',
+        '"default": "", "required": true, "frozen": true, "description": "the report"'))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert "design_attempts_used" not in ctx.facts
+    assert ("required knob `bug_report` had no default; given the contract's placeholder "
+            '""') in ctx.facts["strategy_review_advisory"]
+
+
+@pytest.mark.parametrize("required, kind", [(False, "str"), (True, "code")])
+def test_a_null_default_the_contract_has_no_placeholder_for_still_fails(tmp_path, required,
+                                                                         kind):
+    """Not required, or a kind with no placeholder (a required ``code`` knob): the null
+    stays, V7 reports it, and the review goes straight to the send-back, since the repair
+    may not change a knob (d1's first route paid for one that could not)."""
+    ctx = _review_ctx(tmp_path, _d1_shaped(None, required=required, kind=kind))
     assert create_ops.review_design(ctx) == "reloop"
     assert "strategy_repairs_used" not in ctx.facts
     assert ctx.facts["design_attempts_used"] == 1
     review = ctx.facts["design_review"]
     assert "V7 [prepare]: consumes undeclared knob 'bug_report'" in review
     assert "knob 'bug_report' is not valid: expected a string, got None" in review
+    assert json.loads(ctx.read_text("strategy.json"))["knobs"][0]["default"] is None
 
 
-@pytest.mark.parametrize("default, verdict", [(None, "reloop"), ("", "repair")])
-def test_the_spines_node_runner_routes_the_review_the_same_way(tmp_path, default, verdict):
-    """The routing is the review gate's own code, which both runtimes call: through the
-    spine's node runner (`run.run_node`), as through the walker above."""
+def test_only_a_required_null_default_is_filled():
+    raw = json.dumps({"knobs": [
+        {"name": "a", "kind": "str", "default": None, "required": True},
+        {"name": "b", "kind": "str", "default": None},
+        {"name": "c", "kind": "str", "default": "x", "required": True},
+        {"name": "d", "kind": "code", "default": None, "required": True},
+        {"name": "e", "kind": "str", "required": True}]})
+    out, notes = create_ops.fill_required_placeholders(raw)
+    assert [k.get("default", "absent") for k in json.loads(out)["knobs"]] == \
+        ["", None, "x", None, ""]
+    assert len(notes) == 2
+    assert create_ops.fill_required_placeholders(json.dumps({"knobs": []})) == (
+        json.dumps({"knobs": []}), [])
+    assert create_ops.fill_required_placeholders("a plan in prose") == ("a plan in prose", [])
+
+
+@pytest.mark.parametrize("required, verdict", [(False, "reloop"), (True, "repair")])
+def test_the_spines_node_runner_routes_the_review_the_same_way(tmp_path, required, verdict):
+    """The routing and the placeholder are the review gate's own code, which both runtimes
+    call: through the spine's node runner (`run.run_node`), as through the walker above."""
     from refactory_dsh.lowering import DECLARATIONS
     from refactory_dsh.run import run_node
 
@@ -1485,32 +1527,26 @@ def test_the_spines_node_runner_routes_the_review_the_same_way(tmp_path, default
     (tmp_path / DECLARATIONS).write_text(json.dumps({"review": {
         "reads": list(review.reads), "writes": list(review.writes),
         "produces": list(review.produces)}}))
-    _review_ctx(tmp_path, _d1_shaped(default))
+    _review_ctx(tmp_path, _d1_shaped(None, required=required))
     assert str(run_node("refactory_dsh.create_ops:review_design", workdir=tmp_path,
                         node_id="review")) == verdict
     facts = json.loads((tmp_path / "facts.json").read_text())
     assert facts.get("strategy_repairs_used", 0) == (verdict == "repair")
-
-
-def test_the_same_gap_with_the_placeholder_default_is_repaired(tmp_path):
-    """The contrast: the knob declared as the contract has it (``""``), the V15 gap is all
-    that is left, and it goes to the small repair."""
-    ctx = _review_ctx(tmp_path, _d1_shaped(""))
-    assert create_ops.review_design(ctx) == "repair"
-    assert ctx.facts["strategy_repairs_used"] == 1
+    assert json.loads((tmp_path / "strategy.json").read_text())["knobs"][0]["default"] == (
+        "" if required else None)
 
 
 def test_the_review_holds_a_required_knob_to_the_contracts_placeholder():
     """A required knob's default is a placeholder string, not null (`nn.Knob` coerces its
-    default; `check_required_knobs` refuses it blank at run start), so a null default
-    in a plan is a real problem the review keeps, and ``""`` passes."""
+    default; `check_required_knobs` refuses it blank at run start): the placeholder the
+    review fills is the one `nn.Knob` accepts, and null is refused."""
     from refactory_dsh import nn
     from refactory_dsh.nn.knob import KnobError
 
     with pytest.raises(KnobError, match="expected a string, got None"):
         nn.Knob(None, "str", required=True)
-    form, wiring = create_ops._review_parts(_d1_shaped(None))
-    assert "knob 'bug_report' is not valid: expected a string, got None" in form
+    for kind, placeholder in create_ops.REQUIRED_PLACEHOLDERS.items():
+        assert nn.Knob(placeholder, kind, required=True).default == placeholder
     form, wiring = create_ops._review_parts(_d1_shaped(""))
     assert not [p for p in form if "bug_report" in p]
     assert not [p for p in wiring if p.startswith("V7")]

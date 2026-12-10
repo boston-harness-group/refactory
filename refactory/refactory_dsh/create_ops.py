@@ -1021,6 +1021,14 @@ def review_design(ctx: Any) -> str:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
             notes.append("a repair that changed more than the wiring was set aside")
+    # A required knob declared with no default gets the contract's placeholder, in code,
+    # before the validator reads the knobs (`fill_required_placeholders`).
+    # Its note is kept with the others across a repair (``strategy_declared``).
+    raw, filled = fill_required_placeholders(raw)
+    if filled:
+        notes += filled
+        ctx.write_text("strategy.json", raw)
+        ctx.set_fact("strategy", raw)
     form, wiring = _review_parts(raw)
     # C46: a fact an agent names that a node of the strategy provably produces (it calls a
     # platform op that declares it) is declared in code, with no model call.
@@ -1318,6 +1326,39 @@ def auto_declare(raw: str) -> tuple[str, list[str]]:
 
 #: A problem from the graph validator (`nn.validate`): "V15 [node]: …".
 _V_RULE = re.compile(r"V\d+\b")
+
+
+#: A required knob's placeholder default, by kind: what the person replaces at run start
+#: (`nn.knob.check_required_knobs`, which refuses it blank; `package_contract` tells the
+#: builder ``nn.Knob("", "str", required=True, ...)``). A kind with no entry has none.
+REQUIRED_PLACEHOLDERS: dict[str, Any] = {"str": ""}
+
+
+def fill_required_placeholders(raw: str) -> tuple[str, list[str]]:
+    """Give each REQUIRED knob a strategy declares with a null default its kind's contract
+    placeholder (`REQUIRED_PLACEHOLDERS`), in code: a required knob has no default of its
+    own, and `nn.Knob` refuses null, so the validator would never see it declared (V7). A
+    knob that is not required, or whose kind has no placeholder, is left as written, for
+    the review to report. Returns the strategy (as JSON) and one note per knob filled."""
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except ValueError:
+        return raw, []
+    knobs = payload.get("knobs") if isinstance(payload, dict) else None
+    notes: list[str] = []
+    for knob in knobs if isinstance(knobs, list) else ():
+        if not (isinstance(knob, dict) and knob.get("required") is True
+                and knob.get("default") is None):  # null, or left out (the review reads None)
+            continue
+        kind = str(knob.get("kind", "float"))
+        if kind not in REQUIRED_PLACEHOLDERS:
+            continue
+        knob["default"] = REQUIRED_PLACEHOLDERS[kind]
+        notes.append(f"required knob `{knob.get('name')}` had no default; given the contract's "
+                     f"placeholder {json.dumps(knob['default'])}")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
 
 
 #: The validator's rules a repair can fix by changing only `WIRING_FIELDS`: a read no
