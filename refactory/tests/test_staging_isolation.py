@@ -548,8 +548,9 @@ def test_spine_install_writes_the_stated_project_and_refuses_the_checkout(tmp_pa
     run = ctx.workdir
     (run / FACTS).write_text(json.dumps(ctx.facts, default=str))
     (run / lowering.DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
+    from refactory_dsh.create import create_delivery_nodes
     (run / lowering.DECLARATIONS).write_text(json.dumps({"install": {
-        "reads": [], "writes": ["create.json", "registered.json"],
+        "reads": [], "writes": list(create_delivery_nodes()[0].writes),
         "produces": ["install_result", "install_note", "package_path", "registered", "created",
                      "smoke_score", "smoke_ok", "smoke_model", "before_score", "after_score",
                      "regressed", "revision_note"]}}))

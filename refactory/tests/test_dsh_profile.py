@@ -735,8 +735,10 @@ def test_run_on_dsh_refuses_before_spawning_when_the_profile_is_absent(
     monkeypatch.setattr("refactory_dsh.dsh_runtime.subprocess.Popen", _no_spawn)
     run = run_on_dsh({}, tmp_path / "run")
     assert run.returncode == 2
-    assert dsh_profile.add_command() in run.stderr
-    assert "machine state" in run.stderr
+    # A run's output is read by its agents: it says why and whose fix it is, never the
+    # commands that write a DSH home (the person gets those from `requirement` and doctor).
+    assert dsh_profile.NOT_A_RUNS_FIX in run.stderr and "dsh plugin" not in run.stderr
+    assert "DSH_HOME=" not in run.stderr
 
 
 @pytest.mark.parametrize("session,worker,explicit,expected", [
@@ -799,7 +801,10 @@ def test_runtime_refuses_unready_model_home_even_when_session_is_ready(tmp_path,
     result = run_on_dsh({}, tmp_path / "run", model=client)
     assert result.returncode == 2
     assert str(worker / "profiles/graph") in result.stderr
-    assert f"DSH_HOME='{worker}'" in result.stderr
+    # A run's output is read by its agents: it says why and whose fix it is, never the
+    # commands that write a DSH home (the person gets those from `requirement` and doctor).
+    assert dsh_profile.NOT_A_RUNS_FIX in result.stderr and "dsh plugin" not in result.stderr
+    assert "DSH_HOME=" not in result.stderr
     assert dsh_profile.requirement() is None
 
 
@@ -928,7 +933,10 @@ def test_run_on_dsh_refuses_before_spawning_when_the_profile_links_to_another_ch
     run = run_on_dsh({}, tmp_path / "run")
     assert run.returncode == 2
     assert "other" in run.stderr  # names the other checkout
-    assert dsh_profile.add_command() in run.stderr
+    # A run's output is read by its agents: it says why and whose fix it is, never the
+    # commands that write a DSH home (the person gets those from `requirement` and doctor).
+    assert dsh_profile.NOT_A_RUNS_FIX in run.stderr and "dsh plugin" not in run.stderr
+    assert "DSH_HOME=" not in run.stderr
 
 
 def test_readiness_gaps_includes_checkout_mismatch(tmp_path, monkeypatch):

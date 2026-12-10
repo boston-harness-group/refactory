@@ -30,10 +30,6 @@ from refactory_dsh.nn.graph import Graph
 from refactory_dsh.nn.validate import consumed
 from refactory_dsh.optim import Candidate, base
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _mode(name: str):
     _package, mode = registry.resolve(Path("."), name)

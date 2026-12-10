@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 import type { ShellExecution, ShellExecRequest, ShellExecSpec, ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
-import { commandOf, isDeterministic, NODE_ENV_KEY, REASON_LIMIT, reasonOf, runDataCommand, runDeterministic, runWarningsOf, verdictOf } from '../src/execute.ts'
+import { AGENT_ONLY_ENV, commandOf, isDeterministic, NODE_ENV_KEY, REASON_LIMIT, reasonOf, runDataCommand, runDeterministic, runWarningsOf, verdictOf } from '../src/execute.ts'
 import type { CommandFailure, CommandOutcome, CommandRunnerConfig, NodeManifest } from '../src/execute.ts'
 import { Spine } from '../src/spine.ts'
 import type { NodeView } from '../src/spine.ts'
@@ -169,6 +169,30 @@ describe('running a deterministic node', () => {
     const outcome = await runDeterministic(localShell, fn('a', 'pwd'), { ...config, workdir: '/tmp' })
     expect(outcome.ok).toBe(true)
     expect(outcome.stdout.endsWith('/tmp')).toBe(true)
+  })
+
+  it('hands the claim probe\'s delivery mirror to a dispatched agent only, never to an op or a gate', async () => {
+    // An op is the mode's own code: told where the mirror is, it could write a delivery
+    // its agents never made (#964). The run's environment holds it; only the agent sees it.
+    expect(AGENT_ONLY_ENV).toContain('REFACTORY_DELIVERY_MIRROR')
+    const run = { ...config, env: { REFACTORY_DELIVERY_MIRROR: '/outside/the/run' } }
+    const show = 'printf "[%s]" "$REFACTORY_DELIVERY_MIRROR"'
+    const op = await runDeterministic(localShell, fn('op', show), run)
+    expect(completed(op).stdout).toBe('[]')
+    const judged = await runDeterministic(localShell, gate('judge', show), run)
+    expect(judged.stdout).toBe('[]')
+    const worker = await runDeterministic(localShell, agent('emit', show), run)
+    expect(worker.stdout).toBe('[/outside/the/run]')
+  })
+
+  it('blanks the mirror for an op even when the spine\'s own environment holds it', async () => {
+    process.env.REFACTORY_DELIVERY_MIRROR = '/outside/the/run'
+    try {
+      const op = await runDeterministic(localShell, fn('op', 'printf "[%s]" "$REFACTORY_DELIVERY_MIRROR"'), config)
+      expect(completed(op).stdout).toBe('[]')
+    } finally {
+      delete process.env.REFACTORY_DELIVERY_MIRROR
+    }
   })
 
   it('passes the configured environment through', async () => {

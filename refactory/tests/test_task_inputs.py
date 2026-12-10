@@ -21,10 +21,6 @@ from refactory_dsh.nn.executor import render
 from refactory_dsh.nn.graph import Graph, GraphError
 from refactory_dsh.registry import resolve
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 QUESTION = "Does the series sum_n (-1)^n / sqrt(n) converge?"
 #: An item field no seed step receives; the task never gives it.
 THEOREM_TYPE = "THEOREM-TYPE-MARK"

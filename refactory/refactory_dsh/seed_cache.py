@@ -94,7 +94,6 @@ SEARCH_ONLY_FIELDS = {
         "decides what is proposed, re-scored or kept, not what the seed scores"),
     "val_gate": ("decides what is kept; the train rollout seed it implies is checked "
                  "per part instead (the cached part's seed against the rollout's)"),
-    "edit_route": "how edits are applied (code or graph); a given candidate's state scores the same",
     "knobs": "folded into the seed's state, so into the candidate id the cache is checked on",
     "holdout": "decides which items each part holds; the item sets are checked per part",
     "parts_manifest": "decides which items each part holds; the item sets are checked per part",

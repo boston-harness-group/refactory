@@ -102,6 +102,12 @@ describe('graph command-line provider', () => {
     expect(values?.model).toBe('flash')
   })
 
+  it('carries the CEO\'s effort through when named, and none otherwise', () => {
+    const dir = graphs('probe')
+    expect(boot([...required(dir), '--effort', 'high']).values?.effort).toBe('high')
+    expect(boot(required(dir)).values?.effort).toBeUndefined()
+  })
+
   it('is a one-shot run unless --chat asks for a conversation', () => {
     // The flag is how `run` asks for the live session; its absence is the run
     // scripts and CI have always had, so the default must say so rather than

@@ -1,8 +1,9 @@
 """Chain: a mode built from other modes (its components).
 
 A chain declares its components, wires them together, and compiles to one flat
-graph that both runtimes run unchanged.  The outer loop optimises it on both
-edit routes; the provenance on each node says which component it came from.
+graph that both runtimes run unchanged.  The provenance on each node says which
+component it came from.  In v1 the outer loop does not optimise chains: it refuses
+one (`refuse_chain`) and says to optimise a stage's own mode instead.
 
     from refactory_dsh import nn
     from refactory_dsh.nn.chain import Chain, Component
@@ -37,6 +38,39 @@ if TYPE_CHECKING:
     from .mode import Mode
 
 SEP = "__"
+
+
+CHAIN_REFUSE_MESSAGE = (
+    "{mode_id} is a chain of {stages}. "
+    "In this release the outer loop and edit mode work on single modes, not chains. "
+    "Optimize or edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`, "
+    "then run the chain again."
+)
+
+
+def chain_stages(graph: "Graph") -> list[str]:
+    """The component mode_ids in chain order, or an empty list for a non-chain graph.
+
+    A graph is a chain when at least one node carries ``provenance`` with a
+    ``"component"`` key set during ``Chain.compile()``.
+    """
+    seen: dict[str, str] = {}
+    for node in graph.nodes.values():
+        prov = node.provenance
+        if prov and "component" in prov and "mode_id" in prov:
+            comp = prov["component"].split(".")[0]
+            if comp not in seen:
+                seen[comp] = prov["mode_id"]
+    return list(seen.values())
+
+
+def refuse_chain(mode_id: str, stages: list[str]) -> str:
+    """Format the refusal message for a chain mode."""
+    return CHAIN_REFUSE_MESSAGE.format(
+        mode_id=mode_id,
+        stages=", ".join(stages),
+        first_stage=stages[0],
+    )
 
 
 def _item_view_op(ctx):
@@ -97,13 +131,23 @@ class Component:
         self.wire = dict(wire or {})
 
 
-def _load_component_mode(mode_id: str) -> "Mode":
+def _load_component_mode(mode_id: str, component_name: str = "") -> "Mode":
     """Load a component's mode class from the registry and instantiate it."""
     from .package import split
     from ..registry import load
 
     pkg_name, mode_name = split(mode_id)
-    package = load(pkg_name)
+    try:
+        package = load(pkg_name)
+    except Exception as exc:
+        from refactory_dsh.package_env import PackageEnvError
+        if isinstance(exc, PackageEnvError):
+            raise ChainError(
+                f"stage {component_name!r} (package {pkg_name!r}): environment "
+                f"cannot be built: {exc}; check that the package's requirements.txt "
+                f"is valid and its dependencies are available"
+            ) from exc
+        raise
     mode_cls = package.mode(mode_name)
     return mode_cls()
 
@@ -185,7 +229,7 @@ class Chain:
         for comp in self._components:
             mode = component_modes_.get(comp.name)
             if mode is None:
-                mode = _load_component_mode(comp.mode_id)
+                mode = _load_component_mode(comp.mode_id, comp.name)
             self._compiled_modes[comp.name] = mode
             comp_graph = mode.graph()
             component_graphs[comp.name] = comp_graph

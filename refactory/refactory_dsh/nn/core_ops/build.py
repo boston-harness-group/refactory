@@ -407,27 +407,20 @@ _simulate_override: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "_simulate_override", default=None)
 
 
-class NoCodeToPlanOn(RuntimeError):
-    """An operator planned with no code to plan on: nothing set the code simulator
-    (`code_edits.simulate_with_code`, the code route's own planning). Operators never
-    plan by editing graph data; reaching this is a bug in the caller, not a refusal."""
-
-
 def _simulate(state: Mapping[str, Any], steps: Sequence[dict]) -> dict[str, Any]:
+    """The state ``steps`` leave, as the graph primitives apply them -- unless a planner
+    is set (`code_edits.simulate_with_code` plans on a mode's code instead)."""
     override = _simulate_override.get()
     if override is not None:
         return override(state, steps)
-    raise NoCodeToPlanOn(
-        "an operator planned with no code to plan on: run it through the code route "
-        "(code_edits.apply_code_op, or plan inside code_edits.simulate_with_code); "
-        "operators never plan by editing graph data")
+    return _edits().apply_many(steps, state)
 
 
 @contextlib.contextmanager
 def on_graph_data() -> Iterator[None]:
-    """Plan operators on graph data, as the graph primitives apply them: the independent
-    reference the tests and the structure fuzzer check the code route against. No run
-    uses it; the outer loop, ``graph-op`` and the proposer's examples plan on code."""
+    """Plan operators on graph data, as the graph primitives apply them, even inside a
+    code planner (`code_edits.simulate_with_code`). Planning on graph data is the
+    default: the outer loop searches on graph data and writes code only at adopt."""
     token = _simulate_override.set(lambda state, steps: _edits().apply_many(steps, state))
     try:
         yield

@@ -271,7 +271,6 @@ def test_a_design_brief_with_braces_is_the_users_text_and_an_added_slot_is_refus
     from conftest import seed_candidate
 
     parent = seed_candidate(DesignMode(knobs={"brief": brief}), DesignMode)
-    parent.run_inputs = {"brief": brief}
 
     def attempt(value: str):  # type: ignore[no-untyped-def]
         return Optimizer().attempt(Proposal(edit={"op": "set_knob", "name": "brief",

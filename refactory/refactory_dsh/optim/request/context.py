@@ -321,12 +321,6 @@ class ProposalContext:
     #: The edited graph's nodes in node-state form, as ``add_node`` and
     #: ``insert_after`` take a node, so a model can copy one and change it.
     node_states: list[dict[str, Any]] = field(default_factory=list)
-    #: The edited candidate's code, ``(source, class_name, package, run_inputs)``: the
-    #: request's example edits are tried as patches of it (``items.EXAMPLE_CODE``).
-    parent_code: tuple[str, str, str, dict[str, Any]] | None = None
-    #: The run's edit route (``loop.edit_route.EditRoute``), set so examples use
-    #: the same apply path as the run; ``None`` defaults to code.
-    edit_route: Any = None
     node_spec_text_chars: int = NODE_SPEC_TEXT_CHARS
     node_spec_section_chars: int = NODE_SPEC_SECTION_CHARS
     #: One call's evidence budget (``TRAJECTORY_BUDGET``).
@@ -678,18 +672,12 @@ class ProposalContext:
         What one render reads again is worked out once (``rendering``)."""
         from .. import evidence
 
-        from .items import EXAMPLE_CODE, EXAMPLE_ROUTE
-
         self.rendering.clear()
         self.rendering["on"] = True
-        token = EXAMPLE_CODE.set(self.parent_code)
-        route_token = EXAMPLE_ROUTE.set(self.edit_route)
         try:
             with evidence.keeping():
                 return self._render_fitted()
         finally:
-            EXAMPLE_ROUTE.reset(route_token)
-            EXAMPLE_CODE.reset(token)
             self.rendering.clear()
 
     def _render_fitted(self) -> str:

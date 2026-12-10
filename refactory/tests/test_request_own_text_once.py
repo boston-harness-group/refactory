@@ -29,10 +29,6 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Candidate
 from refactory_dsh.tools.request_sizes import REPEAT_SENTENCE
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 #: The optimizer's own texts, each with sentences of 100+ characters.
 KNOB_ADDED = ("Before you write a single note, restate the question in your own words and list "
               "every quantity it names together with its units and its constraints. Check each "

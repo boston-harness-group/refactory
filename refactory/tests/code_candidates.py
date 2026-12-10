@@ -1,10 +1,8 @@
-"""Candidates for tests that start from a state: the state rendered as code first.
+"""Candidates for tests that start from a state, normalised as a mode's code would build it.
 
-A run only runs a candidate whose state its own code builds
-(`code_edits.require_state_from_code`). A test that wants a particular state (a knob
-moved, a step added by hand) gets it as code here: the state's ``build()`` and
-``declare()`` rendered on a subclass of the mode's class (as ``adopt`` renders a winner),
-so the candidate carries the code that builds exactly that state.
+A test that wants a particular state (a knob moved, a step added by hand) gets it here:
+the state's ``build()`` and ``declare()`` rendered on a subclass of the mode's class (as
+``adopt --flatten`` renders a winner), and the candidate's state is what that code builds.
 """
 from __future__ import annotations
 
@@ -34,8 +32,7 @@ def source_for(state: dict[str, Any], mode_class: type) -> str:
 def code_candidate(state: dict[str, Any], mode_class: type, *, parent: str | None = None,
                    edits: Iterable[dict[str, Any]] = (), step_edits: int = 1,
                    exact: bool = True) -> Candidate:
-    """A candidate for ``state`` that carries the code building it. Its state is what
-    that code builds. With ``exact`` that is checked to be ``state`` itself, so a test
+    """A candidate for ``state``: what the code rendered from it builds. With ``exact`` that is checked to be ``state`` itself, so a test
     fails at its own setup rather than at the run if a state cannot be written as code;
     without it, a hand-sketched state (a bare step) becomes what code would build from
     it (the step's own prompt knob added, as for any agent step)."""
@@ -43,9 +40,7 @@ def code_candidate(state: dict[str, Any], mode_class: type, *, parent: str | Non
     _mode, built = load_mode_from_source(source, "Rendered")
     assert not exact or candidate_id(built) == candidate_id(state), (
         "the rendered code does not build the test's state")
-    candidate = Candidate.from_state(built, parent=parent, edits=edits, step_edits=step_edits)
-    candidate.source, candidate.class_name, candidate.package = source, "Rendered", ""
-    return candidate
+    return Candidate.from_state(built, parent=parent, edits=edits, step_edits=step_edits)
 
 
 def knob_child(parent: Candidate, name: str, value: Any) -> Candidate:
@@ -54,24 +49,13 @@ def knob_child(parent: Candidate, name: str, value: Any) -> Candidate:
 
 
 def edited_child(parent: Candidate, edit: dict[str, Any]) -> Candidate:
-    """``parent`` with ``edit`` applied as a run applies it: a patch of the parent's code
-    (`code_edits.apply_code_op`)."""
-    from refactory_dsh.code_edits import Refusal, apply_code_op
+    """``parent`` with ``edit`` applied as a run applies it (`nn.edits.apply`)."""
+    from refactory_dsh.nn import edits as nn_edits
 
-    out = apply_code_op(parent.source, parent.class_name, edit, package=parent.package,
-                        knob_values=dict(parent.run_inputs or {}) or None)
-    assert not isinstance(out, Refusal), out
-    child = Candidate.from_state(out.state, parent=parent.id, edits=[edit])
-    child.source, child.class_name, child.package = (
-        out.source, parent.class_name, parent.package)
-    child.source_file, child.run_inputs = parent.source_file, dict(out.run_inputs or {})
-    return child
+    state = nn_edits.apply(edit, parent.state)
+    return Candidate.from_state(state, parent=parent.id, edits=[edit])
 
 
 def copy_of(candidate: Candidate, *, parent: str | None = None) -> Candidate:
-    """Another candidate object for the same state and the same code."""
-    twin = Candidate.from_state(copy.deepcopy(candidate.state), parent=parent, edits=())
-    twin.source, twin.class_name, twin.package = (
-        candidate.source, candidate.class_name, candidate.package)
-    twin.source_file, twin.run_inputs = candidate.source_file, dict(candidate.run_inputs or {})
-    return twin
+    """Another candidate object for the same state."""
+    return Candidate.from_state(copy.deepcopy(candidate.state), parent=parent, edits=())

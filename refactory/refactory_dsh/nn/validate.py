@@ -602,6 +602,16 @@ def validate(
             )
             if not target:
                 continue
+            # A package a model wrote is not imported here: its step is resolved behind
+            # the shield (`shielded_package.resolves`).
+            from refactory_dsh import package_env, shielded_package
+
+            behind = package_env.package_dir_for(target)
+            if shielded_package.wanted(behind):
+                problem = shielded_package.resolves(target, behind)
+                if problem:
+                    issues.append(Issue("V8", problem, node=node_id))
+                continue
             try:
                 resolve(target)
             except ResolutionError as exc:

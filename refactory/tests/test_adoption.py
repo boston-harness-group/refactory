@@ -888,79 +888,151 @@ def _method_bodies(source: str, class_name: str) -> dict[str, str]:
             if isinstance(node, ast.FunctionDef) and node.name in ("build", "declare")}
 
 
-def test_adopting_a_code_edits_winner_writes_its_own_build_and_declare(finished_run, tmp_path):
-    """A winner is its code: adopting one an edit patched writes that code, so the
-    adopted build() and declare() are the winner's, byte for byte, and nothing is
-    rendered from its state. Fails when adopt regenerates the code from the state."""
-    from refactory_dsh.code_edits import CodeEdit, apply_code_op
+def _edited_state(state, *edits):  # type: ignore[no-untyped-def]
+    """``state`` after ``edits``, applied as the search applies them: on graph data."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops import on_graph_data
+
+    with on_graph_data():
+        for edit in edits:
+            state = nn_edits.apply(edit, state)
+    return state
+
+
+def _searched_source() -> str:
+    return (ROOT / "refactory" / "refactory_packages" / "sympy_pack" / "mode.py").read_text()
+
+
+def _class_lines(source: str, class_name: str) -> list[str]:
+    import ast
+
+    tree = ast.parse(source)
+    cls = next(node for node in tree.body
+               if isinstance(node, ast.ClassDef) and node.name == class_name)
+    return source.splitlines()[cls.lineno - 1:cls.end_lineno]
+
+
+def test_a_knob_winner_is_written_as_a_one_line_change_to_the_searched_code(
+        finished_run, tmp_path):
+    """The search ran on graph data; adopting writes the winner into a copy of the
+    searched mode's own code as the smallest change. A changed setting is the one
+    ``declare()`` default edited in place: every other line of the class is the
+    author's, ``Adopted`` inherits build() and declare(), and ``.adopted.json`` says
+    what was written and how. Fails when adopt re-renders the code from the state."""
+    import difflib
+    import json
 
     def edited(entry):  # type: ignore[no-untyped-def]
-        out = apply_code_op(entry["source"], entry["class_name"],
-                            {"op": "set_knob", "name": "candidates", "value": 3},
-                            package=entry["package"])
-        assert isinstance(out, CodeEdit), out
-        return {**entry, "source": out.source, "state": out.state}
+        return {**entry, "state": _edited_state(
+            entry["state"], {"op": "set_knob", "name": "candidates", "value": 3})}
 
     run = _rewrite_winner(finished_run, tmp_path, edited)
     winner = best(run)
-    assert winner["state"]["knobs"]["candidates"]["value"] == 3
-    result = adopt(run, as_name="from_code", project=tmp_path)
-    assert result["from_code"] is True and "note" not in result
+    result = adopt(run, as_name="minimal", project=tmp_path)
+    assert result["route"] == "minimal" and "note" not in result
     written = Path(result["package_root"], "mode.py").read_text()
-    assert "render" not in written
-    want = _method_bodies(winner["source"], winner["class_name"])
-    assert set(want) == {"build", "declare"}
-    assert _method_bodies(written, winner["class_name"]) == want
     assert "class Adopted(Exact):" in written
     # The adopted module lives in another package, so relative imports are absolute.
     assert "from .ops import" not in written
     assert "from refactory_packages.sympy_pack.ops import ROUTES" in written
+    before = _class_lines(_searched_source(), "Exact")
+    after = _class_lines(written, "Exact")
+    changed = [line for line in difflib.unified_diff(before, after, lineterm="", n=0)
+               if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+    assert len([line for line in changed if line.startswith("-")]) == 1, changed
+    assert all("3" in line for line in changed if line.startswith("+")), changed
+    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["writeback"]
+    assert record["minimal"] is True
+    assert {"description": "set knob 'candidates'", "tier": 1} in record["changes"]
     _, mode_class = registry.resolve(tmp_path, result["mode"])
     assert mode_class().state_dict()["knobs"]["candidates"]["value"] == 3
     assert "build" not in vars(mode_class) and "declare" not in vars(mode_class)
+    assert mode_class().state_dict()["graph"] == winner["state"]["graph"]
 
 
-def test_a_winners_launch_values_become_the_adopted_defaults(finished_run, tmp_path):
-    """The run's launch values (``--knob``) built the winner's state, so the adopted
-    mode declares them as its defaults; its code above is left as the winner's.
-    Fails when the launch values are dropped (the adopted state then differs)."""
-    from refactory_dsh.code_edits import load_mode_from_source
+def test_a_structural_winner_keeps_the_authors_build_and_appends_the_change(
+        finished_run, tmp_path):
+    """A node the search added goes after the author's construction, before
+    ``return graph``; the author's own build() lines all stay, in order. Fails when
+    the author's build() is replaced by a rendered one."""
+    from refactory_dsh.nn import Node
 
-    def launched(entry):  # type: ignore[no-untyped-def]
-        _, state = load_mode_from_source(entry["source"], entry["class_name"],
-                                         package=entry["package"],
-                                         knob_values={"problems": 2})
-        return {**entry, "state": state, "run_inputs": {"problems": 2}}
+    node = Node("note_taker", kind="agent", prompt_template="Summarize: {derive}",
+                reads=("derive",), writes=("note_taker",))
 
-    run = _rewrite_winner(finished_run, tmp_path, launched)
+    def edited(entry):  # type: ignore[no-untyped-def]
+        return {**entry, "state": _edited_state(
+            entry["state"],
+            {"op": "add_node", "node": node.to_state(), "position": {"detached": True}},
+            {"op": "add_edge", "source": "derive", "target": "note_taker"})}
+
+    run = _rewrite_winner(finished_run, tmp_path, edited)
     winner = best(run)
-    assert winner["run_inputs"] == {"problems": 2}
-    result = adopt(run, as_name="launched", project=tmp_path)
+    result = adopt(run, as_name="structural", project=tmp_path)
+    assert result["route"] == "minimal", result.get("note")
     written = Path(result["package_root"], "mode.py").read_text()
-    assert _method_bodies(written, winner["class_name"]) == _method_bodies(
-        winner["source"], winner["class_name"])
+    original_build = _method_bodies(_searched_source(), "Exact")["build"].splitlines()
+    written_build = _method_bodies(written, "Exact")["build"].splitlines()
+    # Everything before ``return graph`` is the author's, unchanged; the change follows.
+    head = original_build[:-1]
+    assert original_build[-1].strip() == "return graph"
+    assert written_build[:len(head)] == head
+    assert written_build[-1].strip() == "return graph"
+    assert "note_taker" in _method_bodies(written, "Exact")["build"]
     _, mode_class = registry.resolve(tmp_path, result["mode"])
-    knobs = mode_class().state_dict()["knobs"]
-    assert knobs["problems"]["value"] == 2 and knobs["problems"]["spec"]["default"] == 2
-    assert knobs == winner["state"]["knobs"] | {"problems": knobs["problems"]}
+    assert mode_class().state_dict()["graph"] == winner["state"]["graph"]
 
 
-def test_a_winner_journaled_without_code_is_rendered_and_says_so(finished_run, tmp_path):
-    """A run from before code edits journaled no source: its winner's build() and
-    declare() are rendered from the recorded state, and the result says so. Fails
-    when that fallback is silent, or when such a run cannot be adopted."""
-    def without_code(entry):  # type: ignore[no-untyped-def]
-        return {k: v for k, v in entry.items()
-                if k not in ("source", "source_file", "class_name", "package", "run_inputs")}
+def test_flatten_renders_build_and_declare_whole_and_says_so(finished_run, tmp_path):
+    """``flatten`` asks for the whole render: the adopted class subclasses the searched
+    one with a rendered build() and declare(), and the result says so. Fails when the
+    flag is ignored or the render is silent."""
+    from refactory_dsh.adopt import FLATTENED_NOTE
 
-    run = _rewrite_winner(finished_run, tmp_path, without_code)
-    assert "source" not in best(run)
-    result = adopt(run, as_name="rendered", project=tmp_path)
-    from refactory_dsh.adopt import RENDERED_NOTE
-
-    assert result["from_code"] is False and result["note"] == RENDERED_NOTE
+    result = adopt(finished_run, as_name="flat", project=tmp_path, flatten=True)
+    assert result["route"] == "flattened" and result["note"] == FLATTENED_NOTE
     written = Path(result["package_root"], "mode.py").read_text()
     assert "class Adopted(Exact):" in written and "class Exact(" not in written
+    _, mode_class = registry.resolve(tmp_path, result["mode"])
+    assert mode_class().state_dict()["graph"] == best(finished_run)["state"]["graph"]
+
+
+def test_a_winner_that_cannot_be_written_as_a_change_is_rendered_with_the_reason(
+        finished_run, tmp_path, monkeypatch):
+    """When the change cannot be written so that the copy builds the winner, adopt
+    falls back to the whole render and names why, in the result and the record.
+    Fails when the fallback is silent or the adoption is refused."""
+    import json
+
+    from refactory_dsh import writeback
+
+    def refuse(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise ValueError("knob 'x' is not declared by the mode's code")
+
+    monkeypatch.setattr(writeback, "write_back", refuse)
+    result = adopt(finished_run, as_name="fell_back", project=tmp_path)
+    assert result["route"] == "flattened"
+    assert result["note"].endswith("knob 'x' is not declared by the mode's code")
+    record = json.loads(Path(result["package_root"], ADOPTED).read_text())["writeback"]
+    assert record == {"minimal": False, "reason": "the change could not be written: "
+                                                   "knob 'x' is not declared by the mode's code"}
+
+
+def test_a_winner_journaled_with_code_is_adopted_from_its_state(finished_run, tmp_path):
+    """A run journaled while edits were code patches carries ``source`` beside
+    ``state``. It is adopted the same way: the journaled code is not used, the state
+    is written into the searched mode's code. Fails when such a run cannot be adopted
+    or when adopt trusts the journaled code over the state."""
+    def with_code(entry):  # type: ignore[no-untyped-def]
+        return {**entry, "source": "this is not the winner's code\n",
+                "class_name": "Exact", "package": "refactory_packages.sympy_pack",
+                "run_inputs": {"problems": 99}}
+
+    run = _rewrite_winner(finished_run, tmp_path, with_code)
+    result = adopt(run, as_name="legacy", project=tmp_path)
+    assert result["route"] == "minimal"
+    written = Path(result["package_root"], "mode.py").read_text()
+    assert "this is not the winner's code" not in written and "99" not in written
     _, mode_class = registry.resolve(tmp_path, result["mode"])
     assert mode_class().state_dict()["graph"] == best(run)["state"]["graph"]
 

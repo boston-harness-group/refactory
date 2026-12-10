@@ -41,10 +41,6 @@ from refactory_packages.spreadsheetbench import tasks as sb_tasks
 from conftest import seed_candidate
 from test_structure_reach import RUNTIMES, _records, _sb_attempt
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _attempt(mode, edits: list[dict], **settings):
     optimizer = Optimizer()

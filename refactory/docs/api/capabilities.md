@@ -5,7 +5,7 @@ Use `refactory help --topic <ID>` for current runtime schemas and `refactory doc
 
 ## adopt
 
-Publish the exact measured winner as a new package without changing the source; overfit adoption needs the explicit CLI override.
+Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -35,7 +35,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "as_name": "adopted_counter",
         "run": "/tmp/example-run"
       },
-      "explanation": "Publish the exact measured winner as a new package without changing the source; overfit adoption needs the explicit CLI override."
+      "explanation": "Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override."
     }
   ],
   "interfaces": {
@@ -65,6 +65,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "positional": false,
       "required": true,
       "type": "string"
+    },
+    "flatten": {
+      "default": false,
+      "description": "render the winner's build() and declare() whole, instead of writing it as the smallest change to the searched mode's code",
+      "flags": [
+        "--flatten"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
     },
     "project": {
       "default": null,
@@ -100,8 +111,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Publish the exact measured winner as a new package without changing the source; overfit adoption needs the explicit CLI override.",
-  "reviewed_schema": "d4dafae92597c273780a175cda59116f2a6eca4f24f4991aeb227ac25ef64e25"
+  "purpose": "Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override.",
+  "reviewed_schema": "2b10fdb8149dc565dbc999d861c2fc01acaf066951eca8270db5e7fa158b347f"
 }
 ```
 
@@ -2114,7 +2125,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "early_stop_at_full_val": false,
     "early_stop_patience": 0,
     "edit_preset": "broad",
-    "edit_route": "code",
     "effort": "",
     "elite": 3,
     "epochs": 2,
@@ -2321,17 +2331,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
       "description": "",
       "flags": [
         "--preset"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "edit_route": {
-      "default": null,
-      "description": "",
-      "flags": [
-        "--edit-route"
       ],
       "nargs": null,
       "positional": false,
@@ -2964,7 +2963,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Preview a scored mode\u2019s effective optimization settings, immutable contract and worker provenance without launching a search. The validation gate is on whenever the parts manifest has val items (there is no switch). The selection option (with the gate) is checkpoint, single, pool or paired; empty picks checkpoint for the default loop with a single-parent optimizer and pool otherwise, and pool_size (8) sizes the pool. Paired (opt-in) re-scores the incumbent on val each round and keeps a candidate only if an exact one-sided paired test on the same round's items (McNemar for pass/fail items, a sign-flip permutation test otherwise) beats the incumbent at paired_alpha (0.10) after a Holm correction across the round's candidates. The omit_steering option leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The test_passes option (1 by default) scores the seed, best and final candidates on test that many times and reports each one's mean with a 95% confidence interval and a paired comparison with the seed (bootstrap interval on the item-level difference; exact McNemar p-value for pass/fail items). The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "bcc3e2ee9cf916cfba476894b9d439e1445f00545ea600052a4aaed7288fc13e"
+  "reviewed_schema": "b9b01f3c6be5b35431726ac25f2adce9d07c7bb1300d92495342754d4947ab93"
 }
 ```
 
@@ -3811,7 +3810,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "early_stop_at_full_val": false,
     "early_stop_patience": 0,
     "edit_preset": "broad",
-    "edit_route": "code",
     "effort": "",
     "elite": 3,
     "epochs": 2,
@@ -4021,17 +4019,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
       "description": "",
       "flags": [
         "--preset"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": false,
-      "type": "string"
-    },
-    "edit_route": {
-      "default": null,
-      "description": "",
-      "flags": [
-        "--edit-route"
       ],
       "nargs": null,
       "positional": false,
@@ -4675,7 +4662,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Optimize a scored mode in a separate process; returns a durable run ID for status. Project defaults, profile and explicit settings resolve before launch. The omit_steering option leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. The validation gate (on whenever the parts manifest has val items, with no switch; without val items the run selects on train scores and warns) selects on val, the last epoch's proposals are scored, and with a test part the final candidate's val check and the seed, best and final candidates' test scores are run and reported. With it, selection says how val selects: checkpoint (the default for the default loop with a single-parent optimizer: each round's change is applied unless its graph is broken -- refused, vetoed, failing its smoke check or its train run -- and only the applied candidate is scored on val, once; train rollouts use one seed for the run; the winner is the best checkpoint on val), single (SkillOpt's line: per-epoch train seeds, every candidate scored on val, the incumbent changes only on a strictly higher val score and is the only parent and the winner) pool (the default otherwise: parents come from the pool_size, 8 by default, best candidates on val, ties at the edge kept) or paired (opt-in: the incumbent is re-scored on val each round, and a candidate is kept only if an exact one-sided paired test on the same round's items -- McNemar for pass/fail items, a sign-flip permutation test otherwise -- beats it at paired_alpha, 0.10 by default, after a Holm correction across the round's candidates). With it, early_stop_patience (0, off, by default) stops after that many epochs without a better best val score, and early_stop_at_full_val once the best val score is 1.0. The train_minibatch option (0, the whole train part, by default; it needs the validation gate) scores each epoch's candidates on that many train items sampled with the per-epoch seed, and the optimizer's evidence is that minibatch; val and test are not sampled. The allow_code_nodes option (on by default) lets an edit add a code node, an op or gate whose Python the optimizer writes, run sandboxed; off, or where the sandbox is unavailable, a new code node is refused (E-code-nodes). The new_step_tools option (on by default) lets a step an edit adds have tools, run sealed (only the files it reads, no network, no grader files); off, as an ablation, no tool step is offered and every new agent step with tools is refused (E-new-node-tools). Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The test_passes option (1 by default) scores the seed, best and final candidates on test that many times and reports each one's mean with a 95% confidence interval and a paired comparison with the seed (bootstrap interval on the item-level difference; exact McNemar p-value for pass/fail items). The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "d16231324935212a649a9560fbcd6580b378d44beb8bb6005995884ba493e643"
+  "reviewed_schema": "d35b2449ae68a87f1c964889a8f141f63f48bd39269ead068382375a9dc3279a"
 }
 ```
 
@@ -7416,6 +7403,55 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:mode
+
+Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "mode utilities: inspect a mode's contract card",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card for a mode in plain words: refactory mode card game24/solve"
+    },
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card as JSON for machine consumption: refactory mode card game24/solve --json"
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory mode card <package/name> [--json]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "mode_action": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "card"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.",
+  "reviewed_schema": "4ebfd9eee8b7baee4214482b04402bfe070ba0314c737c20d30cbb0fbb4384a2"
+}
+```
+
 ## cli:model
 
 The one model choice every run uses (the refactory profile's agent-default-model, shared with Settings → Models). A run with no choice and no flag is refused, or on a first run uses the only provider with a key. set stores it; show reads it.
@@ -7490,7 +7526,6 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     "early_stop_at_full_val": false,
     "early_stop_patience": 0,
     "edit_preset": "broad",
-    "edit_route": "code",
     "effort": "",
     "elite": 3,
     "epochs": 2,
@@ -7819,7 +7854,7 @@ Documentation: [refactory/docs/optimization-profiles.md](../../../refactory/docs
     }
   },
   "purpose": "Search a scored mode through the terminal with profile/project defaults and explicit overrides; resume retains the saved run identity. The command line takes a short list of flags: mode, profile and profile_version, project, runs_root, resume, verbose, seed, epochs, batch_size, max_evaluations, optimizer, preset, evaluator, strategy, strategy_option, knob, intent, seed_results, max_items_in_flight, provider, model and effort. max_items_in_flight is a run-wide ceiling: candidates' items share one queue, and an adaptive gate lowers concurrency below the ceiling when the backend reports rate-limit or overloaded errors or items run much slower than the same items did earlier in the run, then recovers; set it to the most the backend can hold. Every other setting is set only in a saved profile (profile-save, then profile); its flag is refused, naming the profile key. Profile settings: omit_steering leaves graph controls and correction audits active while excluding the ledger from candidate model prompts. The validation gate (on whenever the parts manifest has val items, with no switch; without val items the run selects on train scores and warns) selects on val, the last epoch's proposals are scored, and with a test part the final candidate's val check and the seed, best and final candidates' test scores are run and reported. With it, selection says how val selects: checkpoint (the default for the default loop with a single-parent optimizer: each round's change is applied unless its graph is broken -- refused, vetoed, failing its smoke check or its train run -- and only the applied candidate is scored on val, once; train rollouts use one seed for the run; the winner is the best checkpoint on val), single (SkillOpt's line: per-epoch train seeds, every candidate scored on val, the incumbent changes only on a strictly higher val score and is the only parent and the winner) pool (the default otherwise: parents come from the pool_size, 8 by default, best candidates on val, ties at the edge kept) or paired (opt-in: the incumbent is re-scored on val each round, and a candidate is kept only if an exact one-sided paired test on the same round's items -- McNemar for pass/fail items, a sign-flip permutation test otherwise -- beats it at paired_alpha, 0.10 by default, after a Holm correction across the round's candidates). With it, early_stop_patience (0, off, by default) stops after that many epochs without a better best val score, and early_stop_at_full_val once the best val score is 1.0. The train_minibatch option (0, the whole train part, by default; it needs the validation gate) scores each epoch's candidates on that many train items sampled with the per-epoch seed, and the optimizer's evidence is that minibatch; val and test are not sampled. The allow_code_nodes option (on by default) lets an edit add a code node, an op or gate whose Python the optimizer writes, run sandboxed; off, or where the sandbox is unavailable, a new code node is refused (E-code-nodes). The new_step_tools option (on by default) lets a step an edit adds have tools, run sealed (only the files it reads, no network, no grader files); off, as an ablation, no tool step is offered and every new agent step with tools is refused (E-new-node-tools). Under single and pool the candidate the optimizer edits is re-scored on each epoch's train sample with that epoch's seed, unless it was scored this epoch, so its evidence is fresh; its id and scores stay. Every default-loop proposal is first run on two of its parent's train items (the smoke check): one that fails there with an error is refused (E-smoke) and goes to the repair call. One proposal may bundle up to 4 changes, applied in order as one candidate and judged once; a structural edit, the edits that connect it and the tuning of the steps that read its output count as one change, and no proposal carries more than 12 edits. The strategy_option option (KEY=VALUE, repeatable) adds to a profile's strategy_options, as knob adds to its knobs; a strategy option the strategy does not read, an unknown setting or a value of the wrong type is refused. The parent_picker option (empty by default) pairs a parent picker (archive, evolutionary, islands, hill_climb, map_elites) with the optimizer: the picker chooses the candidate each step edits and the optimizer writes the edits against it; under the validation gate a population picker selects by val score under the pool selection. The portfolio option (off by default; prompt+pipeline, with the autoresearch optimizer) asks the model proposer each round for one prompt/knob-level and one pipeline-level candidate and evaluates both; the report counts the evaluations beyond batch_size. The run_ledger, lessons and step_review options (on by default) show the model proposer every candidate of the run with what its edits did (its kind only a label) and train fixed/broken counts, the memory note a per-epoch memory pass writes (one optimizer-model call comparing the previous and current candidate on 20 train items, or the unchanged incumbent and the round's rejected change on the items it moved, SkillOpt's meta skill, shown to every analyst, merge and proposal call and kept across a resume), and a review of each step the last round added (one optimizer-model call per step); structure_guidance (off by default) adds what makes a new step pay off. The integrity_judge option (off by default) has one optimizer-model call per proposal ask whether its benefit depends on how the data, grader or environment happen to be built: on (or veto) refuses an exploit or suspect verdict about what the change adds before evaluation (E-integrity) in every category by default (never an inherited finding, a judge error or a salvaged reply), flag (or warn) only shows the verdicts; an object with mode, default and a per-category policy (off, warn, veto) sets categories one by one; a run's per-category setting comes first, then a Task's integrity_allowances (off), then the run's default, which overrides a Task's integrity_policy. The analysts option (off by default) runs SkillOpt's per-round analysis before each model proposal: failure and success analysts read the edited candidate's train items in full in batches of analyst_group_size (8), one optimizer-model call per batch, and merges of analyst_merge_batch_size (8) lists rank their findings into one list that replaces the readers' summaries; analyst_max_batches (0, no limit) caps the analyst calls per round, failure batches first. The proposal_drafts option (1 by default, 1\u20135) asks the model proposer to write K genuinely different drafts per call, critique each, rank them and return the best in proposals; a single model call with no extra evaluation; drafts and ranking are recorded in optimizer_trace.jsonl and not shown to later rounds.",
-  "reviewed_schema": "9b7cbaf86e2da88b88917e1af268968cbd7b0291af672320bf41d3f96b82abb5"
+  "reviewed_schema": "13e91090d89a7fa428dbb1c775e905fa7b4caa13919d0a861aa2173c5110d931"
 }
 ```
 

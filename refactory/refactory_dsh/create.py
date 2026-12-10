@@ -35,7 +35,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import build_loop, design_contract, plan_step, registry, repo_change, steering
+from refactory_dsh import (build_loop, design_contract, package_contract, plan_step, registry,
+                           repo_change, steering)
 from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
@@ -297,12 +298,12 @@ BUILT_TOOL_RULES = (
     "and MUST NOT report success (score 0 or below, or stop). An import error, a "
     "collection error, a NameError on fixed code — each exits 1 the same as a real "
     "assertion failure. `outcomes` tells them apart; your mode must check and act on "
-    "the difference. A mode that exits 0 or scores > 0 when `outcomes` says the check "
-    "crashed is a defect the adversarial cases will catch.\n"
-    "A tool acting on a claim (brief.json's `claim`) checks it on the original first, before "
-    "any agent: `outcomes.record_claim(..., outcomes.BEFORE, ...)`, then `AFTER` on the "
-    "result; when it does not hold, it returns `outcomes.not_reproducible` and changes "
-    "nothing.\n\n"
+    "the difference.\n"
+    "A tool acting on a claim (brief.json's `claim`) keeps `before = outcomes.record_claim("
+    "..., outcomes.BEFORE, ...)`; on `not before.holds` it returns "
+    "`outcomes.not_reproducible(ctx.workdir, before)`, changing nothing (a probe forces "
+    "holds=False). Check a given reproducer or fix patch before any agent; one the agent "
+    "writes, on its first version. Then `AFTER` on the result.\n\n"
     "## Adversarial cases\n"
     "{% if revision_of %}"
     "An edit keeps its package's existing `adversarial_samples.json` "
@@ -359,8 +360,10 @@ BUILT_TOOL_REVIEW = (
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
     "off-brief case is a finding. A Python test or script verdict read from an exit code "
     "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
-    "acting on a claim checks it on the original before any change, keeps both checks "
-    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (g) Its "
+    "acting on a claim checks it on the original before any change (a given reproducer "
+    "before any agent), keeps both checks through `outcomes`, and stops with \"not "
+    "reproducible\" when `record_claim`'s return does not hold; a before-check that says "
+    "the claim holds without running anything (a placebo) is a finding. (g) Its "
     "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
     "README's run command is `refactory run {{name}}/<mode> --knob <name>=<value>`, run "
     "from the project folder; a README that does not say so, or does not say where a run's "
@@ -395,7 +398,10 @@ DESIGN_TASK = (
     "run-time check, and whether score() measures it. A placeholder or "
     "same-named fallback is not the "
     "requested output. Design for the whole class of work, not for one "
-    "sample."
+    "sample. A tool acting on a claim names the node that calls "
+    "`outcomes.record_claim(..., BEFORE, ...)` (before any agent when the reproduction is "
+    "given; on the agent's first version when the agent writes it) and the honest branch "
+    "that returns `outcomes.not_reproducible`."
     "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
     "input from that Task's item or accepts it as a declared input. The `data` "
     "node is the harness's input port, so its items come from the Task it binds "
@@ -479,6 +485,7 @@ PLAN_PROMPT = (
     "revision here.\n\n"
     + DESIGN_TASK
     + DESIGN_LAYOUT
+    + package_contract.DRAFT_TASK
     + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
     "Return a short message naming the files you wrote."
 )
@@ -510,19 +517,6 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: ``refactory-self-check`` runs the import probe and the structural
-#: check before the builder stops; the focused check
-#: (`fast_ops.focused_check`, the whole `package_check.check`) then runs all samples, the
-#: empty input and the adversarial cases at once, before its focused QA.
-PACKAGE_SELF_CHECK_FAST = (
-    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, the focused check runs the mode on all samples "
-    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the stop completes: a mode that fails there, "
-    "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run stays in this session until fixed. " + _SAMPLES_AS_GIVEN
-    + "Never run the mode on the person's input itself.\n"
-)
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
 GRAPH_OP_GUIDANCE = (
@@ -618,7 +612,7 @@ CREATE_EMIT_PROMPT = (
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
 CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
-                     "check-record.json", API_FILE, REFERENCE_FILE)
+                     "check-record.json", API_FILE, REFERENCE_FILE, package_contract.DRAFT)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
@@ -631,7 +625,7 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             "install", "op", call="refactory_dsh.package_delivery:install_package",
             resource_role="final_validation",
             reads=("create.json",),
-            writes=("create.json", "registered.json"),
+            writes=("create.json", "registered.json", "delivery.md"),
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
                       "after_score", "regressed", "revision_note",
@@ -665,6 +659,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
     name = "create"
     description = "design, emit and validate a whole package from a brief"
     unscored_reason = "it is judged by whether the package it produced imports, validates and smoke-scores"
+    writes_outside_workdir: str = "repo"
     intent = "Make a new package of modes."
 
     @classmethod
@@ -912,13 +907,18 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "{{gate_revision_instruction}}\n\n"
                 + DESIGN_LAYOUT
+                + package_contract.DRAFT_TASK
                 + "\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
             design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
                           API_FILE, REFERENCE_FILE),
+            # The contract draft, beside the design (`package_contract`): the card shows it
+            # and the build is checked against it.
+            design_writes=("design.md", package_contract.DRAFT),
             check_claims_call=f"{OPS}:check_package_claims",
             design_review_evaluator=f"{OPS}:gate_package_design_review",
-            design_review_reads=("design.md", "brief.json", "research/", "strategy/"),
+            design_review_reads=("design.md", "brief.json", "research/", "strategy/",
+                                 package_contract.DRAFT),
             design_review_produces=("design_review_feedback", "design_review_attempts_used",
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
@@ -965,7 +965,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "route_design", "gate", evaluator="refactory_dsh.plan_step:route_design",
-            writes=("design.md",),
+            writes=("design.md", package_contract.DRAFT),
             knobs=("plan_step",),
             max_iterations=16,
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): after the review, write the design, "
@@ -985,7 +985,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "strategy-plan.json", "strategy-review.txt",
                    "research/", "strategy/", SURVEY_FILE,
                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
-            writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC),
+            writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC,
+                    package_contract.DRAFT),
             produces=("strategy",),
             notes="TEMPORARY (C49): write the strategy and the design from it in one step",
         ))
