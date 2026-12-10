@@ -2479,28 +2479,43 @@ class TestItemFieldWires:
         assert overlay.writes == ("find_effect/current_item.json",)
         assert "current_item.json" not in overlay.writes
 
-    def test_duplicate_writer_check_still_catches_real_duplicates(self):
-        """The duplicate-writer check is not weakened: a plain mode with two
-        nodes writing the same file is still refused."""
+    def test_intra_component_duplicate_writers_allowed(self):
+        """Two nodes in the same component writing the same file (loop
+        step/start pattern) is allowed after namespacing."""
         chain = Chain(_owner())
-        class _DupeMode(nn.Mode):
-            name = "dupe"
+        class _LoopMode(nn.Mode):
+            name = "loop"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("init", "op", call="json:dumps",
+                               writes=("state.json",)))
+                g.add(nn.Node("step", "op", call="json:dumps",
+                               writes=("state.json",)))
+                g.connect("init", "step")
+                g.start = "init"
+                return g
+        chain.add(Component("x", "pkg/loop"))
+        graph = chain.compile(component_modes={"x": _LoopMode()})
+        assert "x__init" in graph.nodes
+
+    def test_cross_boundary_duplicate_writers_refused(self):
+        """Two chain-level bare nodes producing the same fact are refused."""
+        chain = Chain(_owner())
+        class _SimpleMode(nn.Mode):
+            name = "simple"
             def build(self):
                 g = nn.Graph()
                 g.add(nn.Node("a", "op", call="json:dumps",
                                writes=("out.json",)))
-                g.add(nn.Node("b", "op", call="json:dumps",
-                               writes=("out.json",)))
-                g.connect("a", "b")
                 g.start = "a"
                 return g
-        chain.add(Component("x", "pkg/dupe"))
-        chain.add(Component("y", "pkg/dupe"))
+        chain.add(Component("x", "pkg/simple"))
+        chain.add(nn.Node("bare1", "op", call="json:dumps",
+                          produces=("clash",)))
+        chain.add(nn.Node("bare2", "op", call="json:dumps",
+                          produces=("clash",)))
         with pytest.raises(ChainError, match="duplicate writers"):
-            chain.compile(component_modes={
-                "x": _DupeMode(),
-                "y": _DupeMode(),
-            })
+            chain.compile(component_modes={"x": _SimpleMode()})
 
 
 class _SalesChainWithGateMode(nn.Mode):
@@ -2788,30 +2803,45 @@ class TestAutoExposeKnobs:
 class TestComponentGate:
     """A chain whose component contains a gate compiles and runs."""
 
-    def test_compiles(self):
-        """The chain compiles without GraphError on the gate's renames."""
+    def test_compiles_and_start_correct(self):
+        """The chain compiles and starts at the first component's start,
+        not at whichever node sorts first alphabetically."""
         mode = _GateChainMode()
         graph = mode.graph()
         assert "fixed__check" in graph.nodes
         assert graph.nodes["fixed__check"].kind == "gate"
+        assert graph.start == "fixed__work", \
+            f"chain should start at the first component's start, got {graph.start!r}"
 
     def test_walker_gate_runs(self, tmp_path):
-        """The gate fires and produces its namespaced fact on the walker."""
+        """The gate fires, the pre-gate step runs, and facts are correct."""
         from tests_support import FakeModel
         mode = _GateChainMode()
         result = mode.run(tmp_path / "walker_gate", model=FakeModel([]))
         assert result.exit_ok, f"run failed: {result.error}"
-        assert result.facts.get("fixed__gate_saw") is True
+        assert result.facts.get("fixed__stepped") is True, \
+            "pre-gate step must have run"
+        assert result.facts.get("fixed__gate_saw") is True, \
+            "gate must have produced its fact"
+        assert result.facts.get("fixed__done") is True, \
+            "post-gate done must have run"
 
     @needs_spine
     def test_spine_gate_runs(self, tmp_path):
-        """The gate fires and produces its namespaced fact on the spine."""
+        """The spine runs the full chain: pre-gate step, gate, done."""
         mode = _GateChainMode()
         state = mode.state_dict()
         graph = mode.build()
         workdir = tmp_path / "spine_gate"
         rc = _spine(graph, workdir, tmp_path, mode_state=state)
         assert rc == 0, "spine exited non-zero"
+        facts = json.loads((workdir / "facts.json").read_text())
+        assert facts.get("fixed__stepped") is True, \
+            "pre-gate step must have run on spine"
+        assert facts.get("fixed__gate_saw") is True, \
+            "gate must have produced its fact on spine"
+        assert facts.get("fixed__done") is True, \
+            "post-gate done must have run on spine"
 
 
 class TestComponentGateReverts:
@@ -2827,6 +2857,30 @@ class TestComponentGateReverts:
         assert "facts" in renames, \
             "namespaced gate must carry facts renames"
         assert renames["facts"] == {"gate_saw": "fixed__gate_saw"}
+
+    def test_counting_pack_as_chain_component(self):
+        """counting_pack's loop pattern (start + step both write state.json)
+        compiles as a chain component now that intra-component duplicates
+        are allowed."""
+        from refactory_packages.counting_pack.mode import FixedStep
+        chain = Chain(_owner())
+        chain.add(Component("count", "counting_pack/fixed_step"))
+        graph = chain.compile(component_modes={"count": FixedStep()})
+        assert graph.start == "count__start"
+
+    def test_revert_auto_start_picks_wrong_node(self):
+        """Without auto_start=False, _namespace_and_merge adds nodes in
+        sorted order, so Graph() picks the alphabetically first node
+        (the gate) as start instead of the component's own start."""
+        from refactory_dsh.nn.graph import Graph
+        from refactory_dsh.nn.chain import _namespace_and_merge, Component
+        mode = _GateMode()
+        comp_graph = mode.build()
+        g_auto = Graph()
+        _namespace_and_merge(g_auto, comp_graph, Component("fixed", "pkg/gate"),
+                             set())
+        assert g_auto.start == "fixed__check", \
+            "auto_start picks sorted-first node (the gate), not the entry"
 
 
 class TestAutoExposeKnobReverts:
