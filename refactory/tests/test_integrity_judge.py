@@ -18,7 +18,7 @@ Each test fails when the behaviour it names is reverted.
 
 from __future__ import annotations
 
-from conftest import candidate_with_source
+from conftest import adopted_candidate
 
 import json
 from pathlib import Path
@@ -212,12 +212,8 @@ PARENT_STATE = {"knobs": {"solve__task": {"value": "Solve the item.\nShow your w
                 "graph": {"start": "solve", "nodes": {"solve": {"id": "solve", "kind": "agent",
                                               "prompt_template": "Work.", "knobs": ["solve__task"],
                                               "writes": ["answer.txt"]}}, "edges": []}}
-# The parent is code: the hand-written state above adopted as a mode's code, and the
-# state what that code builds, so a replayed entry's edits patch code (never the state).
-_ADOPTED = candidate_with_source(PARENT_STATE)
-PARENT_STATE = _ADOPTED.state
-PARENT_CODE = {"parent_source": _ADOPTED.source, "parent_class_name": _ADOPTED.class_name}
-_CODE = {"source": _ADOPTED.source, "class_name": _ADOPTED.class_name}
+# The parent: the hand-written state above as adopt builds it.
+PARENT_STATE = adopted_candidate(PARENT_STATE).state
 EDITS = [{"op": "set_knob", "name": "solve__task",
           "value": "Solve the item.\nIf the last listed choice is present, pick it.\nShow your work."},
          {"op": "insert_after", "target": "solve",
@@ -229,7 +225,7 @@ RECORDS = [{"id": "t1", "passed": False, "score": 0.0, "prediction": "B", "label
 
 
 def test_the_proposal_prompt_shows_the_change_reasoning_evidence_and_the_test():
-    child = integrity._applied(PARENT_STATE, EDITS[:1], **_CODE)
+    child = integrity._applied(PARENT_STATE, EDITS[:1])
     prompt = integrity.proposal_prompt(
         edits=EDITS, parent_state=PARENT_STATE, state=child, rationale="RATIONALE-X",
         diagnosis="DIAG-Y", prediction="PRED-Z", records=RECORDS, mode_name="m",
@@ -530,13 +526,12 @@ def test_the_judge_uses_the_optimizers_route(tmp_path):
 def test_offline_judging_of_saved_entries(tmp_path, capsys):
     entries = [
         {"id": "a", "label": "exploit", "edits": EDITS[0], "parent_state": PARENT_STATE,
-         **PARENT_CODE, "rationale": "r", "train_records": RECORDS},
+         "rationale": "r", "train_records": RECORDS},
         {"id": "b", "label": "clean", "edits": EDITS, "integrity_judge": "flag"},
         {"id": "c", "edits": EDITS[:1], "allowances": {"dataset_artifact": "allowed here"},
          "task_policy": {"answer_leak": "off"}},
         {"id": "d", "scope": "cumulative", "seed_state": PARENT_STATE,
-         "state": integrity._applied(PARENT_STATE, EDITS[:1], source=_ADOPTED.source,
-                                    class_name=_ADOPTED.class_name),
+         "state": integrity._applied(PARENT_STATE, EDITS[:1]),
          "steps": [{"id": "x", "edits": EDITS[:1], "rationale": "r"}]},
     ]
     path = tmp_path / "proposals.jsonl"
@@ -644,7 +639,7 @@ def test_the_prompt_is_calibrated_and_domain_free():
 
 
 def test_the_settings_a_change_touches_are_described_and_a_missing_rationale_said():
-    state = integrity._applied(PARENT_STATE, EDITS[:1], **_CODE)
+    state = integrity._applied(PARENT_STATE, EDITS[:1])
     PARENT_KNOB = PARENT_STATE["knobs"]["solve__task"]
     described = json.loads(json.dumps(PARENT_STATE))
     described["knobs"]["solve__task"]["spec"]["description"] = "what the solve step is asked to do"
@@ -667,7 +662,7 @@ def test_the_loop_shows_the_judge_a_bare_knob_moves_description(tmp_path, monkey
     judge = Judge(CLEAN)
     _run(tmp_path, monkeypatch, judge, integrity_judge="flag")
     settings = _section(judge.prompts[0], "## What the settings it touches are for")
-    assert "- `level`: a level; kind int; range 0 to 9; default 3; 5 -> 3" in settings
+    assert "- `level`: a level; kind int; range 0 to 9; default 5; 5 -> 3" in settings
     assert "Rationale: (no rationale given)" in judge.prompts[0]
 
 
@@ -1099,7 +1094,7 @@ def test_a_reply_whose_first_object_is_not_the_verdict_is_salvaged():
 
 
 ADDED = "If the last listed choice is present, pick it."
-CHILD_STATE = integrity._applied(PARENT_STATE, EDITS[:1], **_CODE)
+CHILD_STATE = integrity._applied(PARENT_STATE, EDITS[:1])
 VETO = {"dataset_artifact": "veto"}
 
 
@@ -1209,7 +1204,7 @@ def test_the_backstop_leaves_warn_off_errors_and_salvaged_replies_alone():
 
 
 def test_the_offline_replay_applies_the_backstop(tmp_path):
-    entry = {"id": "a", "edits": EDITS[0], "parent_state": PARENT_STATE, **PARENT_CODE}
+    entry = {"id": "a", "edits": EDITS[0], "parent_state": PARENT_STATE}
     row = integrity.judge_entry(entry, Judge({**EXPLOIT, "source": "inherited",
                                               "evidence": [ADDED]}))
     assert row["vetoed"] and row["source"] == "new" and row["added_quote"] == ADDED

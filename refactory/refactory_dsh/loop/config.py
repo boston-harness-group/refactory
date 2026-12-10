@@ -416,10 +416,6 @@ class LoopConfig:
     memory_global_root: Path | None = None
     #: Which runtime runs a candidate: "walker" (fast, for search) or "dsh" (the
     #: runtime that ships). Both score identically; the equivalence tests keep it so.
-    #: Which edit route the outer loop uses: "code" (edits patch mode.py, the
-    #: default since #861) or "graph" (edits change graph data, nn_edits.apply;
-    #: adopt renders the winner as code). Both routes keep every check they have.
-    edit_route: str = "code"
     evaluator: str = "walker"
     #: Exclude the run steering ledger from candidate model prompts; controls remain binding.
     omit_steering: bool = False

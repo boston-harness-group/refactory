@@ -39,7 +39,6 @@
     "refactory_dsh.loop.analysis",
     "refactory_dsh.loop.config",
     "refactory_dsh.loop.context",
-    "refactory_dsh.loop.edit_route",
     "refactory_dsh.loop.evaluate",
     "refactory_dsh.loop.evidence",
     "refactory_dsh.loop.forward",

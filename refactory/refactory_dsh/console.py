@@ -1606,6 +1606,11 @@ def _parser() -> argparse.ArgumentParser:
         help="adopt even though the winner's held-out audit says it is overfit; "
              "without this, adopting an overfit winner is refused",
     )
+    take.add_argument(
+        "--flatten", action="store_true",
+        help="render the winner's build() and declare() whole, instead of writing it "
+             "as the smallest change to the searched mode's code",
+    )
 
     add(sub.add_parser("stop", help="ask a run to stop"))
 
@@ -2205,7 +2210,7 @@ def main(argv: list[str] | None = None) -> int:
             audit = holdout(run_root) or {}
             payload = adopt_winner(
                 run_root, as_name=args.as_name, project=project,
-                allow_overfit=args.allow_overfit,
+                allow_overfit=args.allow_overfit, flatten=args.flatten,
             )
             payload["holdout"] = audit or None
         elif args.verb == "stop":

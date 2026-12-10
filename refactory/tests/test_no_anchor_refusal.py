@@ -8,7 +8,7 @@ Covers:
 - set_node_field via with_field canonicalisation
 - Adversarial literal-safety tests for values containing injection payloads
 - Folding of multiple fallback statements and minimal adopt diff
-- Replay guard on resume and adopt: tampered journal is refused
+- Every accepted operator written back into the loop-built mode's code (writeback)
 - Shared constants
 """
 from __future__ import annotations
@@ -30,15 +30,12 @@ from refactory_dsh.code_edits import (
     _ensure_build_override,
     _ensure_declare_override,
     _ensure_graph_var,
-    require_state_from_code,
-    StateNotFromCode,
 )
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.core_ops import on_graph_data, CORE_OPS, sample as core_sample
 from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.knob import Knob
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
-from refactory_dsh.loop.edit_route import EditRoute
 from refactory_dsh.render_mode import _render_value
 
 STEP = "structure_fuzz_graphs:step"
@@ -186,12 +183,21 @@ def _seed(state, source="", cls="", pkg=""):
 
 
 def _attempt(source, cls, edit, state):
-    seed = _seed(state, source=source, cls=cls)
-    opt = Optimizer()
-    opt.edit_route = EditRoute("code")
-    return opt.attempt(
+    """``edit`` attempted on graph data, as the loop attempts it; an accepted candidate is
+    written back into ``source`` (as adopt writes a winner), which must succeed and build
+    the candidate's state."""
+    from refactory_dsh.writeback import verify_round_trip, write_back
+
+    seed = Candidate.from_state(state)
+    out = Optimizer().attempt(
         Proposal(edit=edit, parent=seed.id), seed, (), False, (),
         seed_state=state)
+    if isinstance(out, Candidate):
+        written = write_back(source, cls, state, out.state).source
+        mismatch = verify_round_trip(written, cls, out.state)
+        assert mismatch is None, mismatch
+        out.source = written
+    return out
 
 
 # ── fixture mode builds the same graph as a literal one ──────────────────
@@ -607,174 +613,6 @@ class TestFolding:
             f"expected one with_field line for step_a, got {len(with_field_lines)}: "
             f"{with_field_lines}")
         assert "prompt_4" in with_field_lines[0]
-
-
-# ── replay guard ─────────────────────────────────────────────────────────
-
-
-class TestReplayGuard:
-    """Rebuild each candidate from its journaled source and refuse if
-    its graph differs from the journaled state."""
-
-    def test_require_state_from_code_accepts_matching(self):
-        source = _PARENT_SOURCE
-        _m, state = load_mode_from_source(source, "Parent")
-        c = Candidate.from_state(state)
-        c.source = source
-        c.class_name = "Parent"
-        c.package = ""
-        c.run_inputs = {}
-        require_state_from_code(c)
-
-    def test_require_state_from_code_rejects_mismatch(self):
-        source = _PARENT_SOURCE
-        _m, state = load_mode_from_source(source, "Parent")
-        state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
-        c = Candidate.from_state(state)
-        c.source = source
-        c.class_name = "Parent"
-        c.package = ""
-        c.run_inputs = {}
-        with pytest.raises(StateNotFromCode):
-            require_state_from_code(c)
-
-    def test_require_state_from_code_rejects_no_source(self):
-        source = _PARENT_SOURCE
-        _m, state = load_mode_from_source(source, "Parent")
-        c = Candidate.from_state(state)
-        c.source = ""
-        c.class_name = "Parent"
-        c.package = ""
-        c.run_inputs = {}
-        with pytest.raises(StateNotFromCode):
-            require_state_from_code(c)
-
-    def test_replay_after_edit_matches(self):
-        """After a code edit, rebuilding from the new source matches the state."""
-        source = _PARENT_SOURCE
-        result = apply_code_op(source, "Parent",
-                               {"op": "set_knob", "name": "temp", "value": 0.9})
-        assert isinstance(result, CodeEdit)
-        c = Candidate.from_state(result.state)
-        c.source = result.source
-        c.class_name = "Parent"
-        c.package = ""
-        c.run_inputs = result.run_inputs or {}
-        require_state_from_code(c)
-
-
-# ── resume and adopt guard integration ──────────────────────────────────
-
-
-def _make_candidate(source, class_name, *, tamper=False):
-    _m, state = load_mode_from_source(source, class_name)
-    if tamper:
-        state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = class_name
-    c.package = ""
-    c.run_inputs = {}
-    return c
-
-
-def test_resume_mixed_population_guard():
-    """Resume over [candidate-with-source, candidate-without-source] passes
-    the ``if c.source:`` guard.  A tampered-with-source candidate is still
-    caught."""
-    route = EditRoute("code")
-    valid = _make_candidate(_PARENT_SOURCE, "Parent")
-    no_source = _make_candidate(_PARENT_SOURCE, "Parent")
-    no_source.source = ""
-    population = [valid, no_source]
-
-    # Mixed population: guard skips the sourceless candidate, accepts the valid one
-    for c in population:
-        if c.source:
-            route.require_state_from_code(c)
-
-    # Without the guard, the sourceless candidate would be refused
-    with pytest.raises(StateNotFromCode):
-        route.require_state_from_code(no_source)
-
-    # A tampered candidate with source is still refused
-    tampered = _make_candidate(_PARENT_SOURCE, "Parent", tamper=True)
-    with pytest.raises(StateNotFromCode):
-        route.require_state_from_code(tampered)
-
-
-def test_resume_guard_refuses_tampered_journal(tmp_path):
-    """EditRoute.require_state_from_code on resume rejects a tampered candidate."""
-    source = _PARENT_SOURCE
-    _m, state = load_mode_from_source(source, "Parent")
-    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = "Parent"
-    c.package = ""
-    c.run_inputs = {}
-    route = EditRoute("code")
-    with pytest.raises(StateNotFromCode):
-        route.require_state_from_code(c)
-
-
-def test_resume_guard_accepts_valid_candidate():
-    """EditRoute.require_state_from_code accepts a candidate whose state matches."""
-    source = _PARENT_SOURCE
-    _m, state = load_mode_from_source(source, "Parent")
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = "Parent"
-    c.package = ""
-    c.run_inputs = {}
-    route = EditRoute("code")
-    route.require_state_from_code(c)
-
-
-def test_resume_guard_skips_on_graph_route():
-    """On the graph route, require_state_from_code is a no-op (no source to check)."""
-    source = _PARENT_SOURCE
-    _m, state = load_mode_from_source(source, "Parent")
-    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = "Parent"
-    c.package = ""
-    c.run_inputs = {}
-    route = EditRoute("graph")
-    route.require_state_from_code(c)
-
-
-def test_adopt_guard_refuses_tampered_state():
-    """adopt() refuses when the winner's state does not match its code."""
-    from refactory_dsh.adopt import AdoptionError
-    source = _PARENT_SOURCE
-    _m, state = load_mode_from_source(source, "Parent")
-    state["graph"]["nodes"]["setup"]["writes"] = ["TAMPERED.txt"]
-    c = Candidate.from_state(state)
-    c.source = source
-    c.class_name = "Parent"
-    c.package = ""
-    c.run_inputs = {}
-    try:
-        require_state_from_code(c)
-        assert False, "should have raised"
-    except StateNotFromCode:
-        pass
-
-
-def test_adopt_guard_accepts_valid_winner():
-    """require_state_from_code accepts a candidate whose state matches for adopt."""
-    source = _PARENT_SOURCE
-    result = apply_code_op(source, "Parent",
-                           {"op": "set_knob", "name": "temp", "value": 0.5})
-    assert isinstance(result, CodeEdit)
-    c = Candidate.from_state(result.state)
-    c.source = result.source
-    c.class_name = "Parent"
-    c.package = ""
-    c.run_inputs = result.run_inputs or {}
-    require_state_from_code(c)
 
 
 # ── no E-code-anchor anywhere ────────────────────────────────────────────

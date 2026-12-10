@@ -459,14 +459,12 @@ def test_sealed_code_step_description_with_different_package(monkeypatch):
 
 def _code_op_example() -> list[dict]:
     """The code-op composition example for a small per-item pipeline whose prompts are
-    knobs, written as code once (`conftest.candidate_with_source`) and tried as patches of
-    that code, as a request does while it renders (``items.EXAMPLE_CODE``)."""
-    from conftest import candidate_with_source
+    knobs, as a mode's code builds it (`conftest.adopted_candidate`)."""
+    from conftest import adopted_candidate
 
     from refactory_dsh import nn
     from refactory_dsh.nn import edits as nn_edits
     from refactory_dsh.optim.memory import state_view
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
     prompts = {"prep": "prepare", "solve": "solve {{prep_code}}", "grade": "grade"}
     g = nn.Graph()
@@ -485,15 +483,11 @@ def _code_op_example() -> list[dict]:
     g.connect("solve", "grade")
     knobs = {f"{step}__task": {"value": text, "spec": nn.Knob(text, "str").spec()}
              for step, text in prompts.items()}
-    code = candidate_with_source({"graph": g.to_state(), "knobs": knobs})
+    code = adopted_candidate({"graph": g.to_state(), "knobs": knobs})
     view = state_view(code.state)
-    token = EXAMPLE_CODE.set((code.source, code.class_name, code.package, {}))
-    try:
-        examples, _ = base.composition_examples(
-            nn_edits.catalogue("broad"), view.node_states, view.edges, code_nodes=True,
-            tools=False, knob_values={k["name"]: k["value"] for k in view.knobs})
-    finally:
-        EXAMPLE_CODE.reset(token)
+    examples, _ = base.composition_examples(
+        nn_edits.catalogue("broad"), view.node_states, view.edges, code_nodes=True,
+        tools=False, knob_values={k["name"]: k["value"] for k in view.knobs})
     return next(b for shape, b in examples if "code op" in shape)
 
 

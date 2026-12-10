@@ -41,13 +41,14 @@ a new branch. The evaluator was a string compared against a literal inside
 `Loop._evaluate` until issue #34.
 
 **The code is the architecture, as in PyTorch.** The class's code (`declare()` and `build()`) is
-the architecture, and setting values are the parameters. The outer loop searches structure by
-editing that code; the graph is what `build()` produces, and nothing edits it:
+the architecture, and setting values are the parameters. The graph is what `build()` produces;
+the outer loop searches structure on a copy of it, and the result goes back into the code:
 
-> The **code** is the authority. Every edit is a code edit, and the harness is reloaded from it.
+> The **code** is the authority. The search edits the graph it builds as data; the winner is
+> written back into the code as the smallest change that builds it.
 
-(Until 2026-12-03 the state dict carried the architecture and the optimizer edited it as data;
-that design is being replaced: see [Edits produce code](code-edits.md).)
+(See [Search on graph data, write the winner back as code](code-edits.md). From 2026-12-03 to
+2026-12-08 every search edit was itself a code patch; that route was removed.)
 
 A knob is therefore consumed by a node at run time and is never read by `build()`
 to choose structure. The validator refuses a knob that no node consumes (`V7`), so
@@ -121,9 +122,8 @@ hides the edit that caused the problem.
 
 ## 5. The edit algebra
 
-`refactory_dsh/nn/edits.py`. *Being replaced: each operation is moving to a code edit
-([Edits produce code](code-edits.md)); the code-edit module lands with that work. New work must
-follow the code-edit design and must not add state-dict edits.* The operations:
+`refactory_dsh/nn/edits.py`. The outer loop's edits: each applies to a state, and an adopted
+winner is written back into the mode's code ([write-back](code-edits.md)). The operations:
 
 - **15 operations**: `add_node`, `remove_node`,
   `add_edge`, `remove_edge`, `set_knob`, `add_knob`, `remove_knob`,

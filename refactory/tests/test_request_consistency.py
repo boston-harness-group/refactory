@@ -23,10 +23,6 @@ from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate, feedback
 from test_core_operators import _apply, _ok
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _graph(candidate: Candidate) -> Graph:
     return Graph.from_state(candidate.state["graph"])
@@ -330,8 +326,7 @@ def test_a_core_operator_builds_what_its_line_says(op):
 
 def _request(tmp_path: Path, mode: str, edit: dict | None = None) -> tuple[str, dict]:
     """The loop's request for ``mode``, and the state of the candidate it describes: the
-    seed (the mode's code), or with ``edit`` the child that edit makes as a patch of that
-    code, the parent the request edits."""
+    seed, or with ``edit`` the child that edit makes of it, the parent the request edits."""
     from refactory_dsh.optim import Optimizer, Proposal
 
     loop = Loop(mode, LoopConfig(runs_root=tmp_path / "run", optimizer="random"),
@@ -342,7 +337,6 @@ def _request(tmp_path: Path, mode: str, edit: dict | None = None) -> tuple[str, 
         parent = Optimizer().attempt(Proposal(edits=[edit]), parent, loop.invariants, True,
                                      (), protected=list(loop.protected))
         assert not isinstance(parent, list), parent
-        assert parent.source, "the child is a patch of the seed's code"
         loop.population.append(parent)
         loop._editing_parent = parent.id
     return loop._context().render(), parent.state

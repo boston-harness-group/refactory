@@ -15,10 +15,6 @@ import pytest
 
 from refactory_dsh import nn
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 class Fixture(nn.Mode):
     """A four-node mode with a retry gate, used as the valid-state baseline."""

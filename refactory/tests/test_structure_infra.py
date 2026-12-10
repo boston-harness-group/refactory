@@ -30,7 +30,7 @@ from refactory_dsh.optim import base, checks, repair
 
 import structure_fuzz as sf
 import structure_fuzz_graphs as fg
-from conftest import candidate_with_source, seed_candidate
+from conftest import adopted_candidate, seed_candidate
 
 REPO = Path(__file__).resolve().parents[2]
 SPINE = shutil.which("node") is not None and (
@@ -359,7 +359,7 @@ def test_fork_branches_and_join_sources_are_not_slot_wired():
     graph.nodes["setup"] = nn.Node.from_state({**setup.to_state(),
                                                "writes": ["brief.txt", "notes.txt"]})
     # The seed with setup also writing notes.txt, adopted as code once.
-    parent = candidate_with_source({**state, "graph": graph.to_state()})
+    parent = adopted_candidate({**state, "graph": graph.to_state()})
 
     def with_notes(knob: str) -> dict[str, Any]:
         return {"op": "set_knob", "name": knob,
@@ -385,7 +385,7 @@ def test_a_slot_with_two_matching_files_is_left_for_the_validator():
     load = graph.nodes["load"]
     graph.nodes["load"] = nn.Node.from_state({**load.to_state(), "writes": ["raw.txt", "raw.md"]})
     # The seed with load also writing raw.md, adopted as code once.
-    parent = candidate_with_source({**state, "graph": graph.to_state()})
+    parent = adopted_candidate({**state, "graph": graph.to_state()})
     critic = fg.agent("critic", "Critique {{raw}}", writes="critic.txt").to_state()
     refused = _attempt(parent, {"op": "insert_after", "target": "clean", "node": critic})
     assert isinstance(refused, list) and refused[0].startswith("V15"), refused

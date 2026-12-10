@@ -18,11 +18,6 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Optimizer, Proposal
 from refactory_dsh.optim import base as base_mod
 
-import pytest
-
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
 
 MODE = "livemath/skill_graph"
 
@@ -82,16 +77,16 @@ def test_the_loop_line_states_the_cap_and_verdict_the_loop_builds():
 
 def test_a_replacing_hint_whose_edit_fails_to_expand_says_it_is_refused(monkeypatch):
     """The operators' precheck checks the hinted edit's precondition only; applying it to
-    the candidate's code is the attempt's check (`checked_hint`), so an edit that fails to
+    the candidate is the attempt's check (`checked_hint`), so an edit that fails to
     expand there is said to be refused, not named."""
-    real = base_mod._apply_via_code
+    real = base_mod.nn_edits.apply
 
     def apply(edit, *args, **kwargs):
         if edit.get("op") == "split" and edit.get("step") == "prepare":
             raise nn_edits.EditError("the code step would read nothing", code="E-wiring")
         return real(edit, *args, **kwargs)
 
-    monkeypatch.setattr(base_mod, "_apply_via_code", apply)
+    monkeypatch.setattr(base_mod.nn_edits, "apply", apply)
     reason = _outcome({"op": "remove", "step": "prepare"}, _seed())
     assert "replacing it is refused too (E-wiring: the code step would read nothing)" in reason, \
         reason

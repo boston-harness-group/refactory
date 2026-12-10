@@ -13,16 +13,23 @@ and there is no command that turns either into something runnable. The full stat
 in `journal.jsonl` — re-running it reproduces the score exactly — but reading a
 journal by hand is not an interface.
 
-**What adopting produces.** A package whose mode is the winner's own code. A
-candidate is its code (outer-loop edits are code patches), so the adopted ``mode.py``
-is the winner's source, its relative imports made absolute, followed by
-``class Adopted(<the winner's class>)``: ``build()`` and ``declare()`` are the winner's
-own, byte for byte, and the values the run was launched with (``--knob``) become the
-adopted defaults. A run journaled before code edits carries no source for its
-candidates; only then are ``build()`` and ``declare()`` rendered from the winner's
-recorded state, subclassing the searched mode, and the result says so (``note``).
-Either way the adoption is the searched mode at another point in the search, which is
-exactly what D15's "so the baseline stays measurable" asks for.
+**What adopting produces.** A package whose mode is the searched mode's own code with
+the winner written into it as the smallest change (`refactory_dsh.writeback`). The
+search ran on graph data; the code is its output. The searched mode's ``mode.py`` is
+copied, its relative imports made absolute, the difference between the state it builds
+and the winner's state is patched in -- a line edited in place where the author's code
+can say it (tier 1), a statement after the author's construction where it cannot
+(tier 2) -- and ``class Adopted(<that class>)`` follows. The author's loops, helpers
+and comments stay, and the adoption reads as a diff against the mode it came from.
+``.adopted.json`` records each change and its tier (``writeback``).
+
+When the change cannot be written so that the copy builds the winner's state exactly,
+or ``flatten`` asks for it, ``build()`` and ``declare()`` are rendered whole from the
+winner's state instead, subclassing the searched mode, and the result and the record
+say why (``note``, ``writeback.reason``). Either way the adoption is the searched mode
+at another point in the search, which is exactly what D15's "so the baseline stays
+measurable" asks for. A run journaled while edits were code patches carries ``state``
+beside its ``source``; it is adopted from its state the same way.
 
 **What it never does.** It does not touch the source package. Ordinary adoption
 reads the run; a legacy pending finished-run selection is first recovered into
@@ -403,32 +410,28 @@ def _score_basis(entries: list[dict[str, Any]], candidate_id: str, score: float)
     return {"raw_score": raw, "score_note": f"{_number(score)} raw"}
 
 
-#: What the adopt result says when a winner's code had to be rendered from its state.
-RENDERED_NOTE = ("the run's journal carries no code for the winner (a run from before "
-                 "code edits), so build() and declare() were rendered from its recorded "
+#: What the adopt result says when ``--flatten`` asked for a full render.
+FLATTENED_NOTE = ("--flatten: build() and declare() were rendered whole from the "
+                  "winner's recorded state")
+
+#: The ``writeback`` record's reason when ``--flatten`` asked for the full render.
+FLATTENED_REASON = "--flatten"
+
+#: What it says when the smallest change could not be written (the reason follows).
+FALLBACK_NOTE = ("the winner could not be written as a change to the searched mode's "
+                 "code, so build() and declare() were rendered whole from its recorded "
                  "state")
-
-
-def _seed_candidate(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The seed candidate (the first one journaled) with its state and source."""
-    for entry in entries:
-        if entry.get("event") != "candidate":
-            continue
-        state = entry.get("state")
-        if isinstance(state, dict):
-            return entry
-    return None
 
 
 def _winner_mode_source(winner: dict[str, Any], package: str, mode_name: str,
                         run_root: Path) -> str:
-    """The adopted ``mode.py`` from the winner's own code (module docstring).
+    """The adopted ``mode.py`` from code that builds the winner (module docstring).
 
-    The winner's source, with each relative import resolved against the package it was
-    loaded from (the adopted module lives in another package), then ``Adopted``, a
-    subclass of the winner's class: ``build()`` and ``declare()`` are inherited
-    unchanged, and a launch value of the run (``run_inputs``) becomes that knob's
-    default.
+    ``winner["source"]`` -- the searched mode's code with the winner written into it --
+    with each relative import resolved against the package it was loaded from (the
+    adopted module lives in another package), then ``Adopted``, a subclass of
+    ``winner["class_name"]``: ``build()`` and ``declare()`` are inherited unchanged,
+    and a launch value in ``run_inputs`` becomes that knob's default.
     """
     import ast
 
@@ -448,7 +451,7 @@ def _winner_mode_source(winner: dict[str, Any], package: str, mode_name: str,
         f'    """The winner of a run of `{package}/{mode_name}`, as a mode of its own.',
         "",
         f"    Candidate {winner['candidate']} of the run at {run_root}. Its build() and",
-        f"    declare() are the winner's own code, {class_name}'s above. Written by",
+        f"    declare() are {class_name}'s above, with the winner written in. Written by",
         "    `refactory_dsh.adopt`; edit it like any other mode.",
         '    """',
         "",
@@ -504,8 +507,8 @@ def _mode_source(
     package: str, mode_name: str, state: dict[str, Any], project: Path
 ) -> str:
     """The adopted package's mode rendered from a recorded state: ``declare()`` and
-    ``build()``. Only for a winner whose journal carries no code (a run from before
-    code edits); a winner with code is adopted as that code (`_winner_mode_source`).
+    ``build()``. Only for ``--flatten``, or a winner that could not be written as a
+    change to the searched mode's code (`_try_writeback`).
 
     The class subclasses the searched one (keeping its ops and ``score()``), with a
     rendered ``declare()`` whose defaults are the winner's knob values and a rendered
@@ -610,6 +613,51 @@ def _verify_round_trip(
         raise AdoptionError("memory differs from winner")
 
 
+def _try_writeback(package: str, mode_name: str, winner: dict[str, Any], project: Path,
+                   run_root: Path) -> tuple[str, dict[str, Any]] | str:
+    """The adopted ``mode.py`` as the searched mode's code with the winner written in
+    (`refactory_dsh.writeback`), and the ``writeback`` record of the changes; or, when
+    that cannot be done so the copy builds the winner exactly, the reason.
+
+    The seed is the searched mode as its code stands: its source file and the state
+    that code builds. The search ran on graph data, so the winner is a state, and the
+    difference between the two is what is written.
+    """
+    import sys
+
+    from refactory_dsh.writeback import verify_round_trip, write_back
+
+    module_name, class_name = _resolve_mode_class(package, mode_name, project)
+    if "." in class_name:
+        return f"the mode's class {class_name!r} is not defined at the top level of its module"
+    module = sys.modules.get(module_name)
+    mode_class = getattr(module, class_name, None)
+    try:
+        source = Path(getattr(module, "__file__", None) or "").read_text()
+    except OSError as error:
+        return f"the mode's code cannot be read: {error}"
+    module_package = str(getattr(module, "__package__", "") or "")
+    try:
+        seed_state = mode_class().state_dict()  # type: ignore[misc]
+        written = write_back(source, class_name, seed_state, winner["state"],
+                             package=module_package)
+    except Exception as error:  # noqa: BLE001 -- any failure falls back to the render
+        return f"the change could not be written: {error}"
+    mode_source = _winner_mode_source(
+        {"source": written.source, "class_name": class_name, "package": module_package,
+         "candidate": winner["candidate"]},
+        package, mode_name, run_root)
+    mismatch = verify_round_trip(mode_source, "Adopted", winner["state"])
+    if mismatch is not None:
+        return f"the written code does not build the winner ({mismatch})"
+    return mode_source, {
+        "minimal": True,
+        "changes": [{"description": c.description, "tier": c.tier} for c in written.changes],
+        "in_place": sum(1 for c in written.changes if c.tier == 1),
+        "fallback": sum(1 for c in written.changes if c.tier == 2),
+    }
+
+
 def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) -> None:
     """Require a completed audit for this winner, including an explicit no-holdout result."""
     path = run_root / "holdout.json"
@@ -646,6 +694,7 @@ def adopt(
     project: Path | None = None,
     mode: str = "",
     allow_overfit: bool = False,
+    flatten: bool = False,
 ) -> dict[str, Any]:
     """Write the winner as a new package, honoring a legacy pending selection.
 
@@ -653,7 +702,8 @@ def adopt(
     read from the run's own journal when not given, so a caller does not have to
     remember what a run was about. A completed held-out audit must describe the
     winner. ``allow_overfit`` acknowledges a measured gap; it does not override
-    an execution failure or a missing audit.
+    an execution failure or a missing audit. ``flatten`` renders ``build()`` and
+    ``declare()`` whole instead of writing the winner into the searched mode's code.
     A legacy finished-run Keep/Reject is recovered before selecting the winner;
     it changes selection records, without evaluating or proposing candidates.
     """
@@ -674,22 +724,6 @@ def adopt(
         raise AdoptionError(f"could not recover the pending selection: {error}") from error
     winner = best(run_root)
     _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
-    if winner.get("source"):
-        from refactory_dsh.code_edits import require_state_from_code, StateNotFromCode
-        from refactory_dsh.optim.types import Candidate
-
-        c = Candidate.from_state(winner["state"])
-        c.source = str(winner["source"])
-        c.class_name = str(winner.get("class_name") or "")
-        c.package = str(winner.get("package") or "")
-        c.run_inputs = dict(winner.get("run_inputs") or {})
-        try:
-            require_state_from_code(c)
-        except StateNotFromCode as exc:
-            raise AdoptionError(
-                f"the winner's state does not match its code: {exc}"
-            ) from exc
-
     if not mode:
         for entry in _journal_entries(run_root):
             if entry.get("event") == "start" and entry.get("mode"):
@@ -730,34 +764,32 @@ def adopt(
         )
         # The searched mode must exist either way: it names the adopted mode.
         _resolve_mode_class(package, mode_name, project)
-        writeback_report: dict[str, Any] | None = None
-        if winner.get("source"):
-            wb_result = _try_writeback(
-                run_root, winner, package, mode_name, project)
-            if wb_result is not None:
-                mode_source, writeback_report = wb_result
-                (destination / MODE_FILE).write_text(mode_source)
-            else:
-                (destination / MODE_FILE).write_text(
-                    _winner_mode_source(winner, package, mode_name, run_root))
-                writeback_report = {"minimal": False, "reason": "write-back unavailable or failed round-trip"}
+        if flatten:
+            written = FLATTENED_REASON
         else:
-            (destination / MODE_FILE).write_text(
-                _mode_source(package, mode_name, winner["state"], project))
-        adopted_data: dict[str, Any] = {
-            "adopted_from": mode,
-            "run": str(run_root),
-            "candidate": winner["candidate"],
-            "score": winner["score"],
-            "edits": winner["edits"],
-            "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
-            "holdout": json.loads((run_root / "holdout.json").read_text()),
-        }
-        if writeback_report is not None:
-            adopted_data["writeback"] = writeback_report
-        elif winner.get("source"):
-            adopted_data["writeback"] = {"minimal": False, "reason": "no seed source in journal"}
-        (destination / ADOPTED).write_text(json.dumps(adopted_data, indent=2))
+            written = _try_writeback(package, mode_name, winner, project, run_root) \
+                or "write-back unavailable"
+        if isinstance(written, tuple):
+            mode_source, writeback_report = written
+        else:
+            mode_source = _mode_source(package, mode_name, winner["state"], project)
+            writeback_report = {"minimal": False, "reason": written}
+        (destination / MODE_FILE).write_text(mode_source)
+        (destination / ADOPTED).write_text(
+            json.dumps(
+                {
+                    "adopted_from": mode,
+                    "run": str(run_root),
+                    "candidate": winner["candidate"],
+                    "score": winner["score"],
+                    "edits": winner["edits"],
+                    "writeback": writeback_report,
+                    "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
+                    "holdout": json.loads((run_root / "holdout.json").read_text()),
+                },
+                indent=2,
+            )
+        )
     except Exception:
         import shutil
 
@@ -776,147 +808,13 @@ def adopt(
         **{key: winner[key] for key in ("raw_score", "score_note") if key in winner},
         "edits": winner["edits"],
         "package_root": str(destination),
-        "from_code": bool(winner.get("source")),
+        "route": "minimal" if writeback_report["minimal"] else "flattened",
+        "changes": len(writeback_report.get("changes") or ()),
+        "writeback": writeback_report,
     }
-    if not winner.get("source"):
-        result["note"] = RENDERED_NOTE
-    if writeback_report is not None:
-        result["writeback"] = writeback_report
+    if not writeback_report["minimal"]:
+        result["note"] = (FLATTENED_NOTE if flatten
+                          else f"{FALLBACK_NOTE}: {writeback_report['reason']}")
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
-
-
-def _try_writeback(
-    run_root: Path,
-    winner: dict[str, Any],
-    package: str,
-    mode_name: str,
-    project: Path,
-) -> tuple[str, dict[str, Any]] | None:
-    """Try the minimal write-back path for a graph-route winner.
-
-    Returns ``(mode_source, writeback_report)`` on success, or ``None`` if the
-    write-back cannot produce a round-tripping result (the caller falls back to
-    ``_winner_mode_source``).
-    """
-    from refactory_dsh.writeback import diff_states, verify_round_trip, write_back
-
-    entries = _journal_entries(run_root)
-    seed = _seed_candidate(entries)
-    if seed is None or not seed.get("source"):
-        return None
-
-    seed_state = seed["state"]
-    seed_source = str(seed["source"])
-    seed_class = str(seed.get("class_name") or "")
-    seed_package = str(seed.get("package") or "")
-
-    winner_state = winner["state"]
-    run_inputs = dict(winner.get("run_inputs") or {})
-
-    diff = diff_states(seed_state, winner_state)
-    if diff.empty:
-        return None
-
-    # Knob value changes from run_inputs are handled by the Adopted subclass's
-    # declare(), not by patching the source.  Exclude them from the diff so the
-    # write-back does not duplicate the Adopted class's work.
-    if run_inputs:
-        for name in list(diff.knobs_changed):
-            if name in run_inputs:
-                seed_entry = (seed_state.get("knobs") or {}).get(name, {})
-                winner_entry = diff.knobs_changed[name]
-                seed_spec = {k: v for k, v in (seed_entry.get("spec") or {}).items()
-                             if k != "default"}
-                winner_spec = {k: v for k, v in (winner_entry.get("spec") or {}).items()
-                               if k != "default"}
-                if seed_spec == winner_spec:
-                    del diff.knobs_changed[name]
-
-    if diff.empty:
-        return None
-
-    try:
-        wb = write_back(
-            seed_source, seed_class, seed_state, winner_state,
-            package=seed_package,
-            exclude_knob_values=set(run_inputs),
-        )
-    except Exception:  # noqa: BLE001
-        return None
-
-    patched_source = _absolute_imports(wb.source, seed_package)
-    class_name = seed_class
-
-    full_source = _append_adopted_class(
-        patched_source, class_name, package, mode_name,
-        winner, run_root,
-    )
-
-    err = verify_round_trip(full_source, "Adopted", winner_state, package="")
-    if err is not None:
-        return None
-
-    report: dict[str, Any] = {
-        "minimal": True,
-        "changes": [
-            {"description": c.description, "tier": c.tier}
-            for c in wb.changes
-        ],
-        "in_place": sum(1 for c in wb.changes if c.tier == 1),
-        "fallback": sum(1 for c in wb.changes if c.tier == 2),
-    }
-    return full_source, report
-
-
-def _append_adopted_class(
-    source: str,
-    class_name: str,
-    package: str,
-    mode_name: str,
-    winner: dict[str, Any],
-    run_root: Path,
-) -> str:
-    """Append the ``Adopted`` subclass to the patched source, same as
-    ``_winner_mode_source`` does."""
-    import ast
-
-    tree = ast.parse(source)
-    if not any(isinstance(node, ast.ClassDef) and node.name == class_name
-               for node in tree.body):
-        raise AdoptionError(
-            f"the patched code defines no class {class_name!r}")
-
-    inputs = dict(winner.get("run_inputs") or {})
-    lines = [
-        "",
-        "",
-        f"class Adopted({class_name}):",
-        f'    """The winner of a run of `{package}/{mode_name}`, as a mode of its own.',
-        "",
-        f"    Candidate {winner['candidate']} of the run at {run_root}. Adopted by",
-        "    minimal write-back: the author's code with the winner's changes patched",
-        "    in. Written by `refactory_dsh.adopt`; edit it like any other mode.",
-        '    """',
-        "",
-        f"    name = {mode_name!r}",
-        "    adopted = True",
-    ]
-    if inputs:
-        lines += [
-            "",
-            "    #: The values the run was launched with (``--knob``): the adopted defaults.",
-            f"    LAUNCH_VALUES = {inputs!r}",
-            "",
-            "    @classmethod",
-            "    def declare(cls):",
-            "        import dataclasses",
-            "",
-            "        knobs = super().declare()",
-            "        for name, value in cls.LAUNCH_VALUES.items():",
-            "            knobs[name] = dataclasses.replace(knobs[name],",
-            "                                              default=knobs[name].coerce(value))",
-            "        return knobs",
-        ]
-    return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n"

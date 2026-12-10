@@ -126,7 +126,7 @@ def _own_text_hint(node: Node, state: dict, sees: Any) -> str:
     graph; else the replacing split (`_replace_hint`)."""
     edit = {"op": "rewire", "step": node.id, "sees": sees, "text": "<what it does>"}
     try:
-        # Its precondition only; an attempt checks the named edit on the candidate's code
+        # Its precondition only; an attempt checks the named edit on the candidate
         # (`optim.request.composition.checked_hint`).
         if _edits().precheck(edit, state) is None:
             return f"{OWN_TEXT_HINT}{json.dumps(edit)}"
