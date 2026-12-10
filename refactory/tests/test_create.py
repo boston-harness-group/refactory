@@ -1411,11 +1411,109 @@ def test_the_declared_fact_is_there_when_the_agent_renders_on_both_runtimes(tmp_
 
 
 def test_a_mixed_wiring_list_is_not_repaired():
-    assert create_ops._repairable(["V15 [a]: needs {{x}}", "V3 [b]: y"])
+    assert create_ops._repairable(["V15 [a]: needs {{x}}", "V6 [b]: reads 'y', which no node"])
     assert not create_ops._repairable(["V15 [a]: needs {{x}}",
                                        "the declared graph does not build: z"])
     assert not create_ops._repairable(["the strategy could not be reviewed: KeyError"])
     assert not create_ops._repairable([])
+
+
+def _d1_shaped(default: object) -> str:
+    """d1_rc3_1209_2344's first strategy in small (create bench, 2026-12-09): a V15 gap and
+    a required input knob declared with ``default: null``. Its spec is not a valid knob
+    (`nn.Knob` coerces the default, and a required knob's default is the placeholder
+    ``""``), so the validator never sees it declared and says V7 for each node reading it."""
+    payload = json.loads(c46_cases.strategy("d2_m3"))
+    payload["knobs"] = [{"name": "bug_report", "kind": "str", "default": default,
+                         "required": True, "frozen": True, "description": "the report"}]
+    return json.dumps(payload)
+
+
+def _wiring(payload: dict) -> list[str]:
+    return create_ops._review_parts(json.dumps(payload))[1]
+
+
+def test_only_problems_a_wiring_change_fixes_are_repaired():
+    """A repair may change only `WIRING_FIELDS`: a V-rule another field fixes (a knob, an
+    edge, a no-tools agent's writes, an op's required_reads) is not sent to one, as it
+    cannot succeed. The V15 forms are the validator's own words, read from real strategies."""
+    v7 = _wiring(json.loads(_d1_shaped(None)))
+    assert any(p.startswith("V7 [prepare]: consumes undeclared knob 'bug_report'") for p in v7)
+    assert not create_ops._repairable(v7)
+    unconsumed = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    unconsumed["knobs"].append({"name": "spare", "kind": "int", "default": 1})
+    assert _wiring(unconsumed) == ["V7 [spare]: knob is declared but no node consumes it, so "
+                                   "moving it cannot change the run"]
+    assert not create_ops._repairable(_wiring(unconsumed))
+    writes = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    writes["nodes"][1].update(tool_policy="none", writes=["a.txt", "b.txt"])
+    assert any("declares tool_policy" in p for p in _wiring(writes))
+    assert not create_ops._repairable(_wiring(writes))
+    required = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    required["nodes"][2].update(reads=["later.txt"], required_reads=["later.txt"])
+    required["nodes"][3]["writes"] = ["later.txt"]
+    assert any("as required_reads" in p for p in _wiring(required))
+    assert not create_ops._repairable([p for p in _wiring(required) if p.startswith("V15")])
+    assert not create_ops._repairable(["V15 [a]: needs {{x}}", "V3 [b]: y"])
+    # What a change to produces or reads fixes still goes to the repair.
+    assert create_ops._repairable(_wiring(json.loads(c46_cases.strategy("d2_m3"))))
+
+
+def test_a_problem_the_repair_cannot_fix_goes_straight_to_the_send_back(tmp_path):
+    """d1_rc3_1209_2344: the V15 gap came with V7 from a knob whose default was null. The
+    repair (11.6 min, wiring only) could not fix V7, the review sent the plan back anyway,
+    and the second synthesis fixed the knob. Now the send-back comes first, and no repair
+    is paid for."""
+    ctx = _review_ctx(tmp_path, _d1_shaped(None))
+    assert create_ops.review_design(ctx) == "reloop"
+    assert "strategy_repairs_used" not in ctx.facts
+    assert ctx.facts["design_attempts_used"] == 1
+    review = ctx.facts["design_review"]
+    assert "V7 [prepare]: consumes undeclared knob 'bug_report'" in review
+    assert "knob 'bug_report' is not valid: expected a string, got None" in review
+
+
+@pytest.mark.parametrize("default, verdict", [(None, "reloop"), ("", "repair")])
+def test_the_spines_node_runner_routes_the_review_the_same_way(tmp_path, default, verdict):
+    """The routing is the review gate's own code, which both runtimes call: through the
+    spine's node runner (`run.run_node`), as through the walker above."""
+    from refactory_dsh.lowering import DECLARATIONS
+    from refactory_dsh.run import run_node
+
+    review = CreateMode().build().nodes["review"]
+    (tmp_path / DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / DECLARATIONS).write_text(json.dumps({"review": {
+        "reads": list(review.reads), "writes": list(review.writes),
+        "produces": list(review.produces)}}))
+    _review_ctx(tmp_path, _d1_shaped(default))
+    assert str(run_node("refactory_dsh.create_ops:review_design", workdir=tmp_path,
+                        node_id="review")) == verdict
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert facts.get("strategy_repairs_used", 0) == (verdict == "repair")
+
+
+def test_the_same_gap_with_the_placeholder_default_is_repaired(tmp_path):
+    """The contrast: the knob declared as the contract has it (``""``), the V15 gap is all
+    that is left, and it goes to the small repair."""
+    ctx = _review_ctx(tmp_path, _d1_shaped(""))
+    assert create_ops.review_design(ctx) == "repair"
+    assert ctx.facts["strategy_repairs_used"] == 1
+
+
+def test_the_review_holds_a_required_knob_to_the_contracts_placeholder():
+    """A required knob's default is a placeholder string, not null (`nn.Knob` coerces its
+    default; `check_required_knobs` refuses it blank at run start), so a null default
+    in a plan is a real problem the review keeps, and ``""`` passes."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn.knob import KnobError
+
+    with pytest.raises(KnobError, match="expected a string, got None"):
+        nn.Knob(None, "str", required=True)
+    form, wiring = create_ops._review_parts(_d1_shaped(None))
+    assert "knob 'bug_report' is not valid: expected a string, got None" in form
+    form, wiring = create_ops._review_parts(_d1_shaped(""))
+    assert not [p for p in form if "bug_report" in p]
+    assert not [p for p in wiring if p.startswith("V7")]
 
 
 def test_a_raised_form_send_back_is_not_preempted_by_a_repair(tmp_path):
