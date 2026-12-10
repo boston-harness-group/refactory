@@ -11,7 +11,8 @@ from refactory_dsh import run_state
 from refactory_dsh.cli import PACKAGE_VERBS, build_parser
 
 STABLE_VERBS = ("design", "create", "edit", "run", "optimize", "list", "package", "mode",
-                "task", "doctor", "trust")
+                "task", "doctor", "trust", "adopt", "best", "leaderboard", "status", "stop",
+                "model")
 STABLE_PACKAGE_VERBS = ("list", "show", "verify", "smoke", "tools", "add", "import",
                         "remove", "enable", "disable")
 CORE_FLAGS = ("--name", "--check", "--target", "--task", "--single", "--revise", "--knob",

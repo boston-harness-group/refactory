@@ -32,6 +32,8 @@ The proposer reads what went wrong on each item, so changes target real failures
 
 Requires Git, [Node.js](https://nodejs.org/) `^22.19` or `>=24`, and [uv](https://docs.astral.sh/uv/).
 
+Tested on Linux. On macOS, key files (`~/.ssh`, `~/.aws`, a `.env`) are not hidden from model-written code yet; see [Known gaps](refactory/docs/known-gaps.md#safety).
+
 ```bash
 git clone https://github.com/boston-harness-group/refactory.git ~/refactory
 cd ~/refactory
@@ -199,7 +201,13 @@ For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.
 uv run --project ~/refactory refactory task check my_task.toml
 ```
 For this card every line reads PASS or SKIP (label balance applies only to multiple-choice tasks). On your own task, a WARN is worth a look and a FAIL names what to fix.
-**3. Build a harness for it** with create mode ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)), **then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
+**3. Build a harness for it** by handing that card to create ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
+
+```bash
+uv run --project ~/refactory refactory create "Answer these questions" --task my_task.toml --name qa_pack
+```
+
+**Then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
 

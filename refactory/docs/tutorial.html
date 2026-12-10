@@ -403,10 +403,10 @@ options:
                         (repeatable). Give it when the brief&#x27;s inputs are
                         real, so the smoke exercises the input path instead of
                         the built-in fixture
-  --task TASK_REF       a Task class (module:Class or a registered name)
-                        naming the class of work the produced harness is for;
-                        the harness gets a `data` node bound to that Task and
-                        runs its subgraph once per item
+  --task TASK_REF       a Task class (module:Class, a registered name, or a
+                        task card .toml) naming the class of work the produced
+                        harness is for; the harness gets a `data` node bound
+                        to that Task and runs its subgraph once per item
   --single              build a harness for one run of one thing, with no Task
                         binding — the explicit alternative to --task; one of
                         the two is required

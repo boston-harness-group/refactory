@@ -84,6 +84,10 @@ Not finished in this release: edit mode and chains are previews, macOS has no cr
 - **`--preset structure` is removed.** It was never implemented (it silently meant `broad`). Naming it now fails with a clear message saying to use `--preset broad`.
 - **The `v1/` tree (remote-factory) is removed.** The modules the OpenShell sandbox backend needed have been moved into `refactory_dsh.contained`. Anyone who needs the v1 codebase should use the `v0.5.0` tag.
 
+### Deprecated
+- **`--run-dir` on `replay-verifier`.** Pass `--run <dir>` instead. `--run-dir` keeps working and prints a one-line note on stderr.
+- **`final-eval`'s positional run directory.** Pass `--run <dir>` instead. The positional keeps working and prints a one-line note on stderr.
+
 ### Fixed
 - **Create's checks find an exported provider key.** A check that runs the package with a model (the smoke, the empty-input run, the adversarial, platform and QA cases, the claim run, the probe) runs in a sandbox that takes credential variables away, and the run inside then looked the key up and found nothing: with a key only exported, as the README says, every item failed with "confined agent needs <KEY>" and the builder was sent back for it. The key is now found before the sandbox starts (the environment, then the DSH home's `.env`, then its store) and handed to the run's model workers only; a package's code and an agent's commands still never see it. A key set nowhere stops the check with what to export, as the environment's fault, never as a fix-up for the builder.
 - **`/tmp` writes blocked under Landlock.** A second Landlock layer that omits `/tmp` from its writable set intersects with DSH's outer layer, so a confined agent's `/tmp` write fails with EPERM. `$TMPDIR` (inside the run) and `/dev/shm` (Python multiprocessing) stay writable. Previously the full shield fell back to no confinement when user namespaces were unavailable; now `landlock-restrict` in `run_shield.sh` stacks the layer without needing them. Covers both runtimes.

@@ -5,7 +5,7 @@ Start with [Get started](getting-started.md) or [Terminal and GUI](interfaces.md
 
 Every command is `uv run refactory <verb>`. `uv run refactory <verb> --help` is the current truth for one verb.
 
-What stays the same through 1.x is in the [stability promise](stability.md). In the flag tables, a flag marked *advanced* is documented but may change; an unmarked flag is stable.
+What stays the same from 0.6.0 until 1.0 is in the [stability promise](stability.md). In the flag tables, a flag marked *advanced* is documented but may change; an unmarked flag is stable (this does not apply to the walker's flags below, which run internal entry points).
 
 Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
 
@@ -61,7 +61,7 @@ names which argument was empty.
 | `--warn-tokens <n>` | *advanced:* warn once per step when a step reaches this many tokens; the run goes on. |
 | `--role-routes <JSON>` / `--node-routes <JSON>` | *advanced:* per-role and per-node worker routes; a node's route takes precedence over its role's, then the run's. |
 | `--revise <package>/<mode>` | edit only: the mode being revised. |
-| `--task <module:Class>` | create only: the class of work the produced harness binds a `data` node to. One of `--task` or `--single` is required. |
+| `--task <module:Class\|card.toml>` | create only: the class of work the produced harness binds a `data` node to, as a `module:Class`, a registered name, or a task card `.toml`. One of `--task` or `--single` is required. |
 | `--single` | create only: build a harness for one run of one thing. |
 | `--knob name=value` | set one of the authoring mode's knobs for this run, e.g. `allow_regression=1`. |
 | `--workdir <dir>` | where the run's evidence lands (default `.factory/interactive/<package>-<mode>` in the project the working directory is in, or in the working directory when it is in none). |
@@ -149,11 +149,6 @@ request's reviews as usual; `--no-pr` is refused.
   or re-checked; every other line stays as it was. It opens no new pull request; if the
   branch cannot be pushed, it says so and keeps the work local, as any delivery does.
 
-Fast Create and Design use one strategist, coder and QA agent sequentially. Fast
-Design works where Design works, but has no approval gate, so it opens no pull
-request and takes none of `--no-pr`, `--refine`, `--review-comments`, `--finish` or `--items`: its work
-stays on the run's branch, which its report names. Fast
-Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
 The CLI passes `--check` through the same declared `check` knob exposed in the
 native form; use `--knob check_timeout_s=45` to bound that command separately.
 Required checks and repair limits still apply.

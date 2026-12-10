@@ -8605,7 +8605,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists",
       "flags": [
         "--task"
       ],
@@ -8718,7 +8718,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "ce50dc6e50c23b51028a90a4475541ad447d915bd8d3b375c1dd0ff557fa0985"
+  "reviewed_schema": "609d49f9294f2893af6f842906fff5674d875bf54bcc8c857e81c99410fddc0f"
 }
 ```
 
