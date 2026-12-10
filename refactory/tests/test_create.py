@@ -4361,6 +4361,66 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
 
 
+def _research_context(tmp_path, *, revision="", extends="", kind=""):
+    """The research director's source context after `prepare` wrote ``reference.md``."""
+    from refactory_dsh import examples
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={})
+    if kind:
+        examples.write_reference(ctx, "", kind=kind)
+    else:
+        create_ops.write_reference(ctx, revision, extends)
+    return create_ops.prepare_research(ctx)["source_context"], ctx.read_text(create_ops.REFERENCE_FILE)
+
+
+@pytest.mark.parametrize("case", ["extends", "revision", "worked_example"])
+def test_the_research_director_reads_the_reference_in_reference_md(tmp_path, monkeypatch, case):
+    """c2/d1_rc3_1209_2344: the research director looked for the worked example's package
+    with a home-wide find (10-20 min, stopped by the quiet guard) while its source was in
+    `reference.md`. When that file holds a package's source, the research prompt says so,
+    once, just before it."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    context, written = _research_context(
+        tmp_path, extends="fix_pack" if case == "extends" else "",
+        revision="sympy_pack/exact" if case == "revision" else "",
+        kind="changes_code" if case == "worked_example" else "")
+    assert "# --- " in written and "mode.py" in written
+    assert context.count(create_ops.REFERENCE_WHOLE) == 1
+    assert f"## reference.md\n\n{create_ops.REFERENCE_WHOLE}\n\n" in context
+    assert len(create_ops.REFERENCE_WHOLE) <= 200
+
+
+def test_the_research_director_is_not_told_a_skeleton_is_a_package(tmp_path, monkeypatch):
+    """No example fits and nothing is extended: `reference.md` is the skeleton, no package's
+    source, so the line would be false and is left out."""
+    from refactory_dsh import examples
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    context, written = _research_context(tmp_path)
+    assert written.startswith(examples.select("").reason) and examples.SKELETON in written
+    assert "## reference.md" in context and create_ops.REFERENCE_WHOLE not in context
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_the_research_prompt_carries_the_reference_line_only_for_a_package(tmp_path, monkeypatch,
+                                                                           edit):
+    """Through the real graph: create with no named reference renders the skeleton and no
+    line; an edit renders its package's source with the line, once."""
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    ctx = RunContext(tmp_path, knobs={}, facts={})
+    create_ops.write_reference(ctx, "sympy_pack/exact" if edit else "", "")
+    facts = {**create_ops._binding_metadata(["pkg.tasks:T"], True), "api": create_ops.API_FACT,
+             "survey": "", **create_ops.prepare_research(ctx)}
+    graph = (EditMode if edit else CreateMode)().build()
+    research = render(graph.nodes["research_director"].prompt_template, RunContext(tmp_path, facts=facts))
+    assert research.count(create_ops.REFERENCE_WHOLE) == (1 if edit else 0)
+
+
 def test_create_uses_designs_front_wording_with_its_own_addendum():
     """The research and strategy directors and the cover-every-ask line are design's text,
     shared; create adds a short addendum, and its synthesis reads the acceptance baseline
