@@ -200,6 +200,24 @@ JUDGE_REVIEW_CONTEXT = (
     "implementation. Everything you decide goes in your JSON verdict file.\n"
 )
 
+#: What a package's reviewers beside the check are told of the QA director's live runs
+#: (X29, `qa_cases`), after `BESIDE_CHECK_REVIEW_CONTEXT`.
+QA_LIVE_RUNS_BESIDE = (
+    "The QA director's own live runs (its `qa-cases/`) run in the check too; their results "
+    "land in `qa-live-runs.json` in the run directory.\n"
+)
+
+#: What a package's judge is told of them, after `JUDGE_REVIEW_CONTEXT`: the receipt is
+#: evidence it reads, and a full round with no judged live run is said as such.
+QA_LIVE_RUNS_JUDGE = (
+    "\n## QA's live runs\n"
+    "The QA director's live end-to-end runs, on inputs it chose, are in "
+    "`qa-live-runs.json` in the run directory, each with its run `folder`: read it with "
+    "`reviews/qa.md`. In a full round (not a fix round), when no case there has status "
+    "`ran` and is judged in QA's report, say \"QA's live run did not happen\": that is "
+    "missing evidence, never a pass.\n"
+)
+
 # A full graph's repair writes its findings to `validation` (create_ops.repair);
 # `repair_feedback` is the fast graphs' name for the same thing and is never set
 # in a full graph, so its reviewers would otherwise see a raw `{{repair_feedback}}`.
@@ -923,7 +941,7 @@ def stop_unrepairable(kind: str, detail: str) -> None:
 
 
 def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "overwatch",
-                 judge_nodes: tuple[str, ...] = ()) -> None:
+                 judge_nodes: tuple[str, ...] = (), qa_live_runs: bool = False) -> None:
     """The full graphs retain distinct health, code, adversarial and audit roles.
 
     With ``check_beside`` the health, code and adversarial reviews run beside the check
@@ -939,6 +957,10 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
 
     ``judge_nodes`` are reviewers that write a JSON verdict instead of a report (design
     mode's overwatch): they get `JUDGE_REVIEW_CONTEXT`, which asks for no markers.
+
+    ``qa_live_runs`` (a package's build loop, `qa_cases`): the reviewers beside the check
+    are told where the QA director's live runs land (`QA_LIVE_RUNS_BESIDE`), and a judge
+    reads them as evidence (`QA_LIVE_RUNS_JUDGE`).
     """
     from dataclasses import replace
 
@@ -957,6 +979,8 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
                else JUDGE_REVIEW_CONTEXT if name in judge_nodes
                else QA_DIRECTOR_REVIEW_CONTEXT if name == "qa_director"
                else FULL_REVIEW_CONTEXT)
+            + ("" if not (reviewer and qa_live_runs) else QA_LIVE_RUNS_BESIDE if beside
+               else QA_LIVE_RUNS_JUDGE if name in judge_nodes else "")
             + (AUDIT_INSTRUCTIONS if audit else ""),
             reads=node.reads if beside else (*node.reads, EVIDENCE),
             writes=(*node.writes, AUDIT) if audit else node.writes,

@@ -1064,7 +1064,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
 | function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
-| function | `narrow_reviews` | `(graph: 'Graph') -> 'None'` |
+| function | `narrow_reviews` | `(graph: 'Graph', *, acceptance: 'str' = 'tests') -> 'None'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
 | function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'strategy.json', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',), codespec: 'bool' = False) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', runtime_rules: 'bool' = True) -> 'None'` |

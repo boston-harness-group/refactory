@@ -758,6 +758,12 @@ def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: 
     ``commands=False`` is for text a run's agents may read (`dsh_runtime.run_on_dsh`): the
     same reason, then `NOT_A_RUNS_FIX` in place of the commands.
     """
+    from refactory_dsh.workspace import in_tool_shell, tool_shell_refusal
+
+    if in_tool_shell():
+        # An agent's shell (X29): never a profile path, or a command that makes one.
+        return tool_shell_refusal()
+
     found = _requirement(name, bundle, home=home, checkout=checkout)
     if found is None:
         return None

@@ -2078,7 +2078,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         from refactory_dsh import package_check
 
         merged = []
-        result = package_check.check(ctx, attempt=check_attempt or "")
+        result = package_check.check(ctx, attempt=check_attempt or "",
+                                     beside_reviews=beside_reviews)
     else:
         merged = _mergeable_passes(ctx, command, check_timeout) if beside_reviews else []
         run_command, merged = base_check.with_deselected(command, merged)
@@ -4431,9 +4432,9 @@ def _read_judge(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
         return judges.parse(text, verdicts, name=name), None, ""
     except judges.Unreadable as exc:
         problem = str(exc)
-    line = judges.UNAVAILABLE_LINE.search(text)
+    line = judges.stopping_unavailable(text)
     if line:
-        evidence.stop_unrepairable("unavailable", line[0].strip())
+        evidence.stop_unrepairable("unavailable", line)
     used = int(ctx.facts.get(count) or 0)
     allowed = int(ctx.knob("judge_rereads", 1))
     if used < allowed:
@@ -4530,7 +4531,24 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core_set.add(probe_fail)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    return found
+    return found + _live_run_findings(ctx)
+
+
+def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each of QA's live runs that ran and failed (``ok`` false in `qa_cases.RECEIPT`), as a
+    core finding of the round (``L1``...): the judge accounts for it as for any other
+    (`_unaccounted`), so a failed live run never passes on a judge's silence."""
+    from refactory_dsh import qa_cases
+
+    receipt = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    rows = [row for row in (receipt.get("cases") or []) if isinstance(row, dict)
+            and row.get("status") in ("ran", "timed_out") and row.get("ok") is False]
+    return [{"id": f"L{number}", "source": "qa_director",
+             "text": (f"BLOCKING: {qa_cases.brief(row.get('folder') or qa_cases.RUNS, ctx.workdir)}: "
+                      f"QA's live run {row.get('id')} failed ({row.get('status')}): "
+                      f"{qa_cases.brief(row.get('error') or 'no error given', ctx.workdir)}; "
+                      f"expected: {qa_cases.brief(row.get('expect'), ctx.workdir)}")}
+            for number, row in enumerate(rows, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -4547,11 +4565,12 @@ def _findings_section(findings: list[dict[str, str]]) -> str:
 
 def _round_findings(ctx: Any) -> list[dict[str, str]]:
     """The findings `synthesize_qa` listed this round (`FINDINGS_FILE`)."""
-    if not ctx.exists(FINDINGS_FILE):
-        return []
-    found = ctx.read_json(FINDINGS_FILE, [])
-    return [item for item in found if isinstance(item, dict) and item.get("id")] \
+    found = ctx.read_json(FINDINGS_FILE, []) if ctx.exists(FINDINGS_FILE) else []
+    listed = [item for item in found if isinstance(item, dict) and item.get("id")] \
         if isinstance(found, list) else []
+    # QA's failed live runs, from the platform's receipt, whatever the synthesis listed.
+    ids = {item["id"] for item in listed}
+    return listed + [item for item in _live_run_findings(ctx) if item["id"] not in ids]
 
 
 def _unaccounted(ctx: Any, judgment: Any) -> list[dict[str, str]]:
@@ -4620,9 +4639,9 @@ def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
         return judges.parse(text, verdicts, name=name), ""
     except judges.Unreadable as exc:
         problem = str(exc)
-    line = judges.UNAVAILABLE_LINE.search(text)
+    line = judges.stopping_unavailable(text)
     if line:
-        evidence.stop_unrepairable("unavailable", line[0].strip())
+        evidence.stop_unrepairable("unavailable", line)
     asked = int(ctx.facts.get(count) or 0)
     return None, (f"the {who}'s verdict could not be read ({problem})"
                   + (", also when it was asked again" if asked else ""))
@@ -4733,11 +4752,26 @@ def gate_judges(ctx: Any) -> Any:
 
     # ── structural, before the verdict is read ──
     damaged = _judging_input_damage(ctx)
+    # Refactory's own runner, unavailable in a reviewer's shell (X29), is never a stop:
+    # it is said on the pull request as QA's live run that did not happen.
+    runner = []
     for name, _ in DESIGN_QA_REVIEWS:
         if ctx.exists(name):
-            unavailable = judges.UNAVAILABLE_LINE.search(ctx.read_text(name))
+            text = ctx.read_text(name)
+            unavailable = judges.stopping_unavailable(text)
             if unavailable:
-                evidence.stop_unrepairable("unavailable", unavailable[0])
+                evidence.stop_unrepairable("unavailable", unavailable)
+            runner += [f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({name}: {line})"
+                       for line in judges.runner_unavailable_lines(text)]
+    # QA's live runs, from the platform's own receipt (C62, `qa_cases`): a full round
+    # whose runs did not happen says so on the pull request, never silently.
+    from refactory_dsh import qa_cases
+    live = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    if live and live.get("status") != "ran" and not ctx.facts.get("fix_round"):
+        reason = qa_cases.brief(live.get("reason") or "no reason given", ctx.workdir,
+                                limit=3 * qa_cases.BRIEF_LIMIT)
+        runner.append(f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({qa_cases.RECEIPT}: "
+                      f"{live.get('status')}: {reason})")
     stale = evidence.current_problems(ctx, ("code_reviewer", "qa_director", "overwatch"))
     missing = [name for name, _ in DESIGN_QA_REVIEWS
                if not (ctx.exists(name) and ctx.read_text(name).strip())]
@@ -4773,7 +4807,7 @@ def gate_judges(ctx: Any) -> Any:
                 for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *_unverified_follow_ups(ctx)]
+              *([unread] if unread else []), *_unverified_follow_ups(ctx), *runner]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]

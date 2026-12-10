@@ -899,7 +899,7 @@ def test_a_failing_package_check_goes_back_like_a_failing_check(tmp_path, monkey
     ctx = _design_ctx(tmp_path, monkeypatch)
     attempts = []
     monkeypatch.setattr(package_check, "check",
-                        lambda ctx, *, attempt="": attempts.append(attempt) or FAILED)
+                        lambda ctx, *, attempt="", **_: attempts.append(attempt) or FAILED)
     repaired = []
     monkeypatch.setattr(ops, "repair", lambda ctx, findings, **kw: repaired.append(findings)
                         or nn.Verdict("reloop", findings[0]))
@@ -921,7 +921,7 @@ def test_a_passing_package_check_proceeds(tmp_path, monkeypatch):
     from refactory_dsh import design_ops
 
     ctx = _design_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": sandbox.SandboxResult(
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="", **_: sandbox.SandboxResult(
         ok=True, stdout="the package check passed"))
     verdict = design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None,
                                      beside_reviews=True, check_attempt="a1")
@@ -938,7 +938,7 @@ def test_the_check_evidence_carries_the_smokes_and_the_comparisons_receipts(tmp_
 
     ctx = _design_ctx(tmp_path, monkeypatch)
 
-    def passing(ctx, *, attempt=""):
+    def passing(ctx, *, attempt="", **_):
         ctx.write_json("smoke.json", {"status": "pass", "score": 3.0, "workdir": "/w"})
         ctx.write_json("revision.json", {"revision_of": "src/mode", "before_score": 2.0})
         return sandbox.SandboxResult(ok=True, stdout="the package check passed")
@@ -968,7 +968,7 @@ def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, mo
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
-    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": FAILED)
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="", **_: FAILED)
     verdict = design_ops.check_artifact(ctx, check_attempt="a1")
     assert verdict == "reloop" and "README is missing" in verdict.reason
 
@@ -2496,7 +2496,7 @@ def test_platform_error_stops_the_run_not_a_sendback(tmp_path, project, plates, 
     this return a failed SandboxResult instead of raising BuildLoopStop."""
     from refactory_dsh.run import BuildLoopStop
 
-    def stages_with_platform_error(ctx, view, guard, *, smoke, only, kept, advice=False):
+    def stages_with_platform_error(ctx, view, guard, *, smoke, only, kept, advice=False, qa=False):
         return "authored", PermissionError(
             "[Errno 13] Permission denied: '/tmp/refactory-cases/x/y'"), ""
 

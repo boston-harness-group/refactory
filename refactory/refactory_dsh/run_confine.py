@@ -923,6 +923,25 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             ":".join(granted)), ""
 
 
+def shield_unavailable(route: dict[str, Any] | None, runtime_root: Path | str | None = None) -> str:
+    """Why a confined run's agents on ``route`` could not run behind the shield here
+    (`apply` would run them with full access), or "" when they can. Asked before a run
+    that must not start without it: QA's live runs (`qa_cases.run`)."""
+    import tempfile
+
+    from refactory_dsh.workspace import confinement as runner_for
+
+    route = route or {}
+    named = runtime_root or route.get("runtime_root")
+    root = Path(named) if named else None
+    kind, why = runner_for(route, root)
+    if not kind:
+        return why or "nothing here can confine a command"
+    probe = Path(tempfile.gettempdir())
+    shielded, why = shield(kind, root, Confinement(run=probe, package="", by=SMOKE), probe)
+    return "" if shielded is not None else (why or "the shield could not be set up")
+
+
 # ── every other agent: the cover alone ───────────────────────────────────────
 
 def agent_refusal(root: Path, why: str) -> str:

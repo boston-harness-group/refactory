@@ -3549,7 +3549,7 @@ def archive_receipts(ctx: Any) -> None:
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
                  "probe.json", "claim-check.json", "platform-cases.json",
-                 "authored-cases.json"):
+                 "authored-cases.json", "qa-live-runs.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3811,7 +3811,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                     prepare: Any = None,
                     output_root: Path | None = None,
                     receipt_name: str = "",
-                    timeout_s: int | None = None) -> dict[str, Any] | None:
+                    timeout_s: int | None = None,
+                    own_inputs: Path | None = None,
+                    copy_own: Any = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
@@ -3823,7 +3825,11 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     runs go instead of the run directory's ``smoke-adversarial`` (a folder the builder is
     never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
     a run writes into its copies; and ``timeout_s``, each run's limit instead of
-    `adversarial.TIMEOUT_S`.
+    `adversarial.TIMEOUT_S`. ``own_inputs`` is a folder of the platform's whose files are
+    the cases' inputs, not the person's (QA's cases, `qa_cases.snapshot`): outside the
+    person's input guard, and copied into each run by ``copy_own(source, dest)`` (which
+    follows no link, `qa_cases.copy_own`) instead of `input_guard.copy`. A path is the
+    platform's by its own spelling, no link resolved.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -3878,8 +3884,22 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     described_by_mode = {identifier: described}
     package_root = root.resolve()
+    # The platform's own folder, as spelled and resolved alike (REFACTORY_HOME or the home
+    # folder may lie behind a link, and a case's knob values arrive resolved). A case's
+    # path itself is never resolved here: a link swapped in under the folder keeps its
+    # spelling, so it is still the platform's, copied by ``copy_own``, never followed.
+    platform_roots = ({Path(os.path.abspath(own_inputs)), Path(own_inputs).resolve()}
+                      if own_inputs is not None else set())
+
+    def under_own(value: Any) -> bool:
+        spelled = Path(os.path.abspath(str(value)))
+        return any(spelled.is_relative_to(own) for own in platform_roots)
+
+    def owned(inp: Any) -> bool:
+        return under_own(inp.path)
+
     # Each case's inputs; the person's are guarded in one window, the package's fixtures
-    # are only copied (and checked through their copies).
+    # and the platform's own inputs are only copied (and checked through their copies).
     planned: list[dict[str, Any]] = []
     for case in cases:
         mode = f"{name}/{case['mode']}" if case.get("mode") else identifier
@@ -3888,11 +3908,18 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         samples = {**_smoke_samples(ctx), **adversarial.knob_values(case, root)}
         inputs = input_guard.resolve(mode, person, described_by_mode[mode], samples=samples,
                                      declared=declared, run_root=ctx.workdir)
+        # A knob whose case value is the platform's keeps that value as given, whatever
+        # resolving it found (a link put in its place since).
+        own_values = {knob: value for knob, value in adversarial.knob_values(case, root).items()
+                      if under_own(value)}
+        inputs = [input_guard.DeclaredInput("knob", inp.name, Path(own_values[inp.name]))
+                  if inp.kind == "knob" and inp.name in own_values else inp for inp in inputs]
         # Every fixture runs from a copy, as an input does, declared input or not.
         named = {inp.name for inp in inputs if inp.kind == "knob"}
         inputs += [input_guard.DeclaredInput("knob", knob, Path(value))
                    for knob, value in adversarial.knob_values(case, root).items()
-                   if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                   if (str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                       or owned(input_guard.DeclaredInput("knob", knob, Path(value))))
                    and knob not in named]
         planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
                         "root": str(root),
@@ -3903,7 +3930,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                                   described=described_by_mode[identifier])
     persons = list({inp.path: inp for inp in [*smoke_inputs, *(
         inp for entry in planned for inp in entry["inputs"])]
-        if not Path(inp.path).resolve().is_relative_to(package_root)}.values())
+        if not owned(inp) and not Path(inp.path).resolve().is_relative_to(package_root)}.values())
     if guard is None:
         input_guard.baseline(ctx.workdir, persons)
     else:
@@ -3914,8 +3941,15 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
 
         workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
         try:
-            knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
-                                                                run_dir=workdir)
+            knob_overrides, source_overrides = input_guard.copy(
+                [inp for inp in entry["inputs"] if not owned(inp)], copies, run_dir=workdir)
+            for inp in entry["inputs"]:
+                if owned(inp):  # the platform's copy of QA's input: no link followed
+                    if inp.kind != "knob" or copy_own is None:
+                        raise ValueError(f"{inp.path} is the platform's own input, given as "
+                                         f"{inp.kind}; only a knob can be")
+                    knob_overrides[inp.name] = str(copy_own(Path(inp.path),
+                                                            copies / f"knob-{inp.name}"))
             for node_id, override in source_overrides.items():
                 write_source(workdir, node_id=node_id, **override)
             working_knobs = _smoke_working_copies(knob_overrides, workdir)
@@ -3983,7 +4017,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         receipt["reach_notes"] = all_notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
-        ctx.write_json(adversarial.RECEIPT, receipt)
+        ctx.write_json(receipt_name, receipt)
         raise reach_scan.ReachedOutside(reached)
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}
