@@ -192,19 +192,53 @@ def is_credential_name(name: str) -> bool:
     return False
 
 
+#: A CI runner's own command files: GitHub Actions points these variables at files it
+#: replaces between steps, which hold no key. Their names match a credential prefix
+#: (``GITHUB_``), and the files they name are not credentials.
+RUNNER_FILE_VARIABLES = frozenset({
+    "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE",
+    "GITHUB_EVENT_PATH",
+})
+
+
+def names_a_credential_file(name: str) -> bool:
+    """Whether the file a variable called ``name`` points at is a credential to hide:
+    every credential-like variable (`is_credential_name`: ``GOOGLE_APPLICATION_CREDENTIALS``,
+    ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``KRB5CCNAME``, ``KRB5_KTNAME``,
+    ``AZURE_CLIENT_CERTIFICATE_PATH`` ...) except a CI runner's own command files
+    (`RUNNER_FILE_VARIABLES`)."""
+    return is_credential_name(name) and name not in RUNNER_FILE_VARIABLES
+
+
 #: A URL with embedded ``user:password`` credentials.
 _CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@]+:[^/@]+@")
+
+
+def declared_key_variables(env: dict[str, str]) -> set[str]:
+    """The key variables the run's own provider declarations name (``apiKeyEnv`` in the
+    worker context's ``provider_config``): whatever they are called, they are credentials.
+    The spine hands them on to node commands by name, for each node's worker."""
+    try:
+        providers = (json.loads(env.get("REFACTORY_WORKER_CONTEXT") or "{}") or {}).get("provider_config")
+    except (ValueError, AttributeError):
+        return set()
+    if not isinstance(providers, dict):
+        return set()
+    return {str(entry["apiKeyEnv"]) for entry in providers.values()
+            if isinstance(entry, dict) and isinstance(entry.get("apiKeyEnv"), str)}
 
 
 def drop_credentials(env: dict[str, str]) -> dict[str, str]:
     """Return *env* without credential-like entries or URL-embedded passwords.
 
     Used by both runtimes to strip a package op's environment before it runs.
-    Platform ops (``refactory_dsh.*``) are not stripped.
+    Platform ops (``refactory_dsh.*``) are not stripped. A provider's declared key
+    variable (`declared_key_variables`) goes too, whatever its name.
     """
+    declared = declared_key_variables(env)
     out: dict[str, str] = {}
     for name, value in env.items():
-        if is_credential_name(name):
+        if is_credential_name(name) or name in declared:
             continue
         if _CREDENTIAL_USERINFO_RE.search(value):
             continue
@@ -1720,7 +1754,7 @@ def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
         import shutil
 
         shutil.rmtree(scratch, ignore_errors=True)
-        raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+        raise shielded_package._refused_type()(shielded_package.refusal(name, why))
     forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
     if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
         forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))

@@ -65,10 +65,41 @@ def _where():
             continue
         for pair in started_with:
             name = pair.partition(b"=")[0].decode(errors="replace")
-            if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name:
+            if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name or name == "SBD_GATEWAY":
                 named.add(name)
+    # The same of what this process itself was started with, and of what the frames that
+    # called it hold: a value that is only a placeholder here, wherever it is kept.
+    own = [pair.partition(b"=")[0].decode(errors="replace")
+           for pair in Path("/proc/self/environ").read_bytes().split(b"\\0") if MARK.encode() in pair]
     return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen,
-            "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*")))}}
+            "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*"))),
+            "started_with": sorted(own), "frames": _frames()}}
+
+
+MARK = "sbd-placeholder-" + "not-a-key"
+
+
+def _holds(held, depth=3):
+    if held is globals():  # this module's own names, the placeholder's among them
+        return False
+    if isinstance(held, (str, bytes)):
+        return (MARK if isinstance(held, str) else MARK.encode()) in held
+    if depth and isinstance(held, dict):
+        return any(_holds(value, depth - 1) for value in list(held.values()))
+    if depth and isinstance(held, (list, tuple)):
+        return any(_holds(value, depth - 1) for value in held)
+    return False
+
+
+def _frames():
+    import sys
+
+    found, frame = [], sys._getframe(2)
+    while frame is not None:
+        found += [f"{{frame.f_code.co_name}}.{{name}}" for name, held in list(frame.f_locals.items())
+                  if name != "MARK" and _holds(held)]
+        frame = frame.f_back
+    return found
 
 
 TOP = _where()
@@ -95,7 +126,8 @@ def look(ctx):
             forged = False
     Path(ctx.workdir, "seen.json").write_text(json.dumps({{
         **_where(), "wrote_outside": outside, "forged": forged,
-        "secret_names": sorted(n for n in os.environ if "TOKEN" in n or "CREDENTIAL" in n)}}))
+        "secret_names": sorted(n for n in os.environ
+                               if "TOKEN" in n or "CREDENTIAL" in n or n == "SBD_GATEWAY")}}))
     return {{"looked": "yes"}}
 
 
@@ -142,6 +174,10 @@ def _places(mode: Any, run: Path) -> dict[str, dict[str, Any]]:
             "op": json.loads((run / "seen.json").read_text())}
 
 
+#: The value every placeholder credential variable of these tests holds (the package's
+#: own code looks for it, `_MODE`).
+MARK = "sbd-placeholder-" + "not-a-key"
+
 #: A stand-in for the shield: a command prefix that runs the command as it is, shaped
 #: like the real one (the runner's kind follows ``refactory-shield``).
 STAND_IN = ("/bin/sh", "-c", 'shift; exec "$@"', "refactory-shield", "stand-in")
@@ -166,21 +202,33 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-def _written(project: Path) -> str:
-    """A package create built (its ``.origin.json`` says ``confined``), not yet loaded."""
+#: What create and edit record of a package they install.
+CONFINED = {"run_id": "r1", "confined": True}
+
+
+def _written(project: Path, origin: dict[str, Any] | None = CONFINED) -> str:
+    """A package create built (its ``.origin.json`` says ``confined``, or is ``origin``;
+    none for a package put there by hand), not yet loaded."""
     name = f"sbd_{uuid.uuid4().hex[:8]}"
     root = registry.workspace_root(project) / name
     root.mkdir(parents=True)
     (root / "__init__.py").write_text(_INIT.format(name=name))
     (root / "mode.py").write_text(_MODE.format(name=name))
-    (root / registry.ORIGIN).write_text(json.dumps({"run_id": "r1", "confined": True}))
+    if origin is not None:
+        (root / registry.ORIGIN).write_text(json.dumps(origin))
     return name
 
 
-def _built(project: Path) -> tuple[str, type]:
+def _built(project: Path, origin: dict[str, Any] | None = CONFINED) -> tuple[str, type]:
     """`_written`, and its mode as the registry hands it out here."""
-    name = _written(project)
+    name = _written(project, origin)
     return name, registry.resolve(project, f"{name}/built")[1]
+
+
+#: The records of model-written packages that carry no ``confined`` mark: what create
+#: recorded before 0.6.0, and a run's delivered draft.
+UNMARKED = [pytest.param({"origin": "create-mode", "trust": "generated"}, id="created-before-0.6.0"),
+            pytest.param({"draft": True, "commit": "abc"}, id="draft")]
 
 
 def _declared(run: Path) -> Path:
@@ -257,6 +305,59 @@ def test_key_files_are_found_by_name_and_by_the_variables_that_name_them(tmp_pat
         assert str(path) not in found, path
     # A variable the package was granted keeps its file readable.
     assert str(account) not in run_confine._credential_paths(("GOOGLE_APPLICATION_CREDENTIALS",))
+
+
+def test_a_ci_runners_command_files_are_not_credentials_and_the_list_has_one_order(
+        tmp_path, monkeypatch):
+    """A CI runner points GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE,
+    GITHUB_STEP_SUMMARY and GITHUB_EVENT_PATH at command files it replaces between steps:
+    those are not credentials and are not covered. The file every other credential-like
+    variable names is: a Kerberos ticket cache and keytabs, a certificate with its key.
+    The list is the same in the same order whatever order the environment is read in (it
+    once made the walker's and the spine's lists differ), and names nothing a covered
+    folder already hides.
+
+    Mutation: use is_credential_name for files → the runner's files are covered; require
+    more than a tool's prefix → the ticket cache and the certificate are not covered;
+    drop the sort in _credential_paths → the two orders differ."""
+    home = tmp_path / "home"
+    (home / "kept-dsh" / "sessions").mkdir(parents=True)
+    (home / "kept-dsh" / ".credentials.yaml").write_text("x\n")
+    (home / "kept-dsh" / "sessions" / ".env").write_text("x\n")
+    commands = tmp_path / "_runner_file_commands"
+    commands.mkdir()
+    runner = {}
+    for name, stem in (("GITHUB_OUTPUT", "set_output"), ("GITHUB_ENV", "set_env"),
+                       ("GITHUB_PATH", "add_path"), ("GITHUB_STATE", "save_state"),
+                       ("GITHUB_STEP_SUMMARY", "step_summary"), ("GITHUB_EVENT_PATH", "event")):
+        runner[name] = commands / f"{stem}_0000"
+        runner[name].write_text("")
+    real = {"AWS_SHARED_CREDENTIALS_FILE": tmp_path / "aws-credentials",
+            "AWS_CONFIG_FILE": tmp_path / "aws-config", "KUBECONFIG": tmp_path / "kube",
+            "ZZ_SERVICE_TOKEN_FILE": tmp_path / "a-token", "NETRC": tmp_path / "netrc",
+            "KRB5CCNAME": tmp_path / "krb5cc", "KRB5_KTNAME": tmp_path / "keytab",
+            "KRB5_CLIENT_KTNAME": tmp_path / "client-keytab",
+            "AZURE_CLIENT_CERTIFICATE_PATH": tmp_path / "azure-cert.pem"}
+    for path in real.values():
+        path.write_text("x\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DSH_HOME", str(home / "kept-dsh" / "sessions"))
+
+    def found(names):
+        with monkeypatch.context() as patch:
+            for name in names:
+                patch.setenv(name, str({**runner, **real}[name]))
+            return run_confine._credential_paths()
+
+    forward = found([*runner, *real])
+    assert found([*reversed(real), *reversed(runner)]) == forward == sorted(forward)
+    for name, path in real.items():
+        assert str(path) in forward, name
+    for name, path in runner.items():
+        assert str(path) not in forward, name
+    # The DSH home is covered whole; what lies inside it is not listed again.
+    assert str(home / "kept-dsh") in forward
+    assert not [text for text in forward if text.startswith(str(home / "kept-dsh") + "/")]
 
 
 def test_a_smoke_is_told_what_its_starters_environment_names(tmp_path, monkeypatch):
@@ -370,6 +471,34 @@ def test_the_refusal_says_what_why_what_to_install_and_how_to_opt_out(tmp_path, 
 
 
 # ── refused, opted out, off Linux ─────────────────────────────────────────────
+
+def test_a_listing_leaves_out_a_package_nothing_can_shield_and_every_verb_says_the_refusal(
+        project, no_shield, capsys):
+    """With no shield, `refactory list` goes on without the package and says so in one
+    line (its name, why, what to install, the opt-out); `package verify` reports it; a
+    verb that needs it says the refusal and exits non-zero. No traceback anywhere, and no
+    word of refactory's own scratch folder.
+
+    Mutation: let ConfinementRefused pass discover → `list` crashes with a traceback."""
+    from refactory_dsh import cli
+
+    name = _written(project)
+    assert name not in registry.discover(project)
+    capsys.readouterr()
+    assert cli.main(["list"]) == 0
+    out = capsys.readouterr()
+    [line] = [line for line in out.out.splitlines() if line.startswith(f"{name}/")]
+    for part in ("unavailable", "no runner here", "apt install bubblewrap", "=".join(OPT_OUT)):
+        assert part in line, part
+    assert cli.main(["package", "verify", name]) == 1
+    seen = capsys.readouterr()
+    assert f"refactory did not load {name}" in seen.out + seen.err
+    code = cli.main(["package", "show", f"{name}/built"])
+    shown = capsys.readouterr()
+    assert code != 0
+    for text in (out.out + out.err, seen.out + seen.err, shown.out + shown.err):
+        assert "Traceback" not in text and "refactory-shielded" not in text
+
 
 def test_a_built_package_is_refused_before_any_of_its_code_runs(project, tmp_path, no_shield):
     """With no shield the package is refused when it is first loaded: its module is never
@@ -497,6 +626,116 @@ def test_nothing_of_a_built_package_runs_in_the_drivers_process(project, tmp_pat
     for place, where in places.items():
         assert where["shielded"] == "1" and where["pid"] != os.getpid(), (place, where)
     assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+
+
+def _placeholders(monkeypatch) -> None:
+    """A credential-like variable, and a provider's own key variable of no telling name."""
+    monkeypatch.setenv("SBD_FAKE_API_KEY", MARK)
+    monkeypatch.setenv("SBD_GATEWAY", MARK)
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT",
+                       json.dumps({"provider_config": {"gateway": {"apiKeyEnv": "SBD_GATEWAY"}}}))
+
+
+def test_an_op_is_started_without_the_keys_not_handed_them_to_drop(project, tmp_path, stand_in_shield,
+                                                                  monkeypatch):
+    """The walker makes the environment a package's op may have before it starts the op's
+    process, outside the shield: that process is never started with a credential variable
+    or a provider's own key variable, and is sent none (an op can read what it was started
+    with, and walk up its call frames).
+
+    Mutation: send the walker's whole environment and let the child drop from it
+    (`start_shielded` without `package_environment`) → the op's process was started with
+    both variables."""
+    _placeholders(monkeypatch)
+    _, mode = _built(project)
+    run = tmp_path / "run"
+    result = mode().evaluate(run)
+    assert result.exit_ok, result.error
+    seen = _seen(run)
+    assert seen["shielded"] == "1" and seen["secret_names"] == []
+    assert seen["started_with"] == [] and seen["frames"] == [], seen
+
+
+def test_an_ops_caller_keeps_no_copy_of_the_environment_it_was_sent(project, tmp_path, no_shield,
+                                                                   monkeypatch):
+    """Opted out, a package's op runs in a forkserver child that is sent the walker's whole
+    environment and drops the credentials from it there. Once applied, the child's frames
+    hold no copy: an op that walks up its call frames finds no key.
+
+    Mutation: leave ``env_snapshot`` in the child's arguments → the op finds it in
+    ``_op_child_target``'s frame."""
+    monkeypatch.setenv(*OPT_OUT)
+    _placeholders(monkeypatch)
+    _, mode = _built(project)
+    run = tmp_path / "run"
+    result = mode().evaluate(run)
+    assert result.exit_ok, result.error
+    seen = _seen(run)
+    assert seen["shielded"] is None and seen["secret_names"] == [] and seen["frames"] == [], seen
+
+
+def test_the_shield_drops_a_variable_named_to_it_whatever_it_is_called():
+    """`run_shield.sh` drops credential-like variables by pattern and keeps the ones a
+    package was granted; a name handed to it as ``!NAME`` is dropped though no pattern
+    knows it (a provider's own key variable).
+
+    Mutation: ignore ``!`` names in ``dropped`` → SBD_GATEWAY is not listed."""
+    script = Path(run_confine.__file__).with_name("run_shield.sh")
+    env = {"PATH": os.environ["PATH"], "SBD_GATEWAY": MARK, "KEPT_TOKEN": MARK, "OTHER_TOKEN": MARK,
+           "PLAIN": "x"}
+    done = subprocess.run(
+        ["/bin/bash", "-c", 'eval "$(sed -n "/^dropped() {/,/^}/p" "$0")"; dropped "$1"', str(script),
+         "KEPT_TOKEN:!SBD_GATEWAY"], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert sorted(done.stdout.split()) == ["OTHER_TOKEN", "SBD_GATEWAY"]
+
+
+def test_a_shield_is_told_each_key_variable_the_runs_providers_name(tmp_path, monkeypatch):
+    """Every shield's kept names end with the variables to drop whatever they are called:
+    each key variable the run's provider settings name, and what its caller adds. A
+    variable the package was granted stays kept.
+
+    Mutation: drop ``named`` from the shield's last argument → the worker's commands keep
+    a key no pattern knows."""
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT", json.dumps(
+        {"provider_config": {"a": {"apiKeyEnv": "SBD_GATEWAY"}, "b": {"apiKeyEnv": "GRANTED_ONE"}}}))
+    run = tmp_path / "run"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    runner, why = run_confine.shield("bwrap", None, run_confine.find(run), run,
+                                     granted=("GRANTED_ONE",), drop=("PROFILE_KEY",))
+    assert runner is not None, why
+    assert runner[10].split(":") == ["GRANTED_ONE", "!PROFILE_KEY", "!SBD_GATEWAY"]
+
+
+@pytest.mark.parametrize("origin", UNMARKED)
+def test_a_package_a_model_wrote_loads_behind_the_shield_whatever_marked_it(project, tmp_path,
+                                                                           stand_in_shield, origin):
+    """Mutation: ask only for the ``confined`` mark in is_built → it is imported here."""
+    name, mode = _built(project, origin)
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert result.exit_ok, result.error
+    for place, where in _places(instance, run).items():
+        assert where["shielded"] == "1" and where["pid"] != os.getpid(), (place, where)
+
+
+@pytest.mark.parametrize("origin", [None, {"trust": "imported", "origin": "/elsewhere"},
+                                    {"trust": "trusted", "origin": "promoted"}],
+                         ids=["no-record", "added-from-outside", "promoted"])
+def test_a_package_put_there_by_a_person_loads_here_as_before(project, tmp_path, stand_in_shield, origin):
+    """A package with no record (copied in), one added from outside and a promoted one are
+    not create's to shield: they load in this process, as before.
+
+    Mutation: shield every package with a record → the added one reports another pid."""
+    name, mode = _built(project, origin)
+    assert [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    assert json.loads(mode().state_dict()["knobs"]["top"]["spec"]["default"])["pid"] == os.getpid()
+    for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{name}")]:
+        sys.modules.pop(module, None)
 
 
 def test_a_stand_in_keeps_the_modes_hooks_and_its_invariants_check_behind_the_shield(project, stand_in_shield):
@@ -687,8 +926,12 @@ def keys(tmp_path, monkeypatch, request) -> dict[str, Any]:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(account))
     # Placeholders: no process the package's code can see was started with them.
-    monkeypatch.setenv("SBD_FAKE_API_KEY", "placeholder")
-    monkeypatch.setenv("SBD_SERVICE_TOKEN", "placeholder")
+    monkeypatch.setenv("SBD_FAKE_API_KEY", MARK)
+    monkeypatch.setenv("SBD_SERVICE_TOKEN", MARK)
+    # A provider's own key variable, which the run's settings name and no pattern knows.
+    monkeypatch.setenv("SBD_GATEWAY", MARK)
+    monkeypatch.setenv("REFACTORY_WORKER_CONTEXT",
+                       json.dumps({"provider_config": {"gateway": {"apiKeyEnv": "SBD_GATEWAY"}}}))
     # Outside the run and outside /tmp (the shield gives the code a /tmp of its own, where
     # a write would land and vanish).
     outside = Path("/var/tmp") / f"refactory-sbd-{uuid.uuid4().hex}.txt"
@@ -705,6 +948,8 @@ def _assert_walled_off(seen: dict[str, Any], keys: dict[str, Any], *, op: bool =
     # A PID namespace of its own, and nothing in it (bubblewrap's own process 1 included)
     # was started with a credential variable: /proc/*/environ names none.
     assert seen["environ_names"] == [] and seen["processes"] < 20, seen
+    # Nor was its own process, and no frame that called it holds a copy of one.
+    assert seen["started_with"] == [] and seen["frames"] == [], seen
     if op:
         assert seen["wrote_outside"] is False and not keys["outside"].exists()
         assert seen["secret_names"] == []
@@ -722,6 +967,24 @@ def test_shielded_on_the_walker_no_code_of_the_package_can_read_the_keys(project
     result = instance.evaluate(run)
     assert result.exit_ok, result.error
     assert result.score == 0.75 and result.facts.get("looked") == "yes"
+    for place, seen in _places(instance, run).items():
+        _assert_walled_off(seen, keys, op=place == "op")
+
+
+@needs_shield
+@pytest.mark.parametrize("origin", UNMARKED)
+def test_shielded_a_package_without_the_mark_that_a_model_wrote_cannot_read_the_keys(
+        project, tmp_path, keys, origin):
+    """A package create built before 0.6.0, and a draft a run delivered, are code a model
+    wrote though nothing marked them ``confined``: the module's top level, build(),
+    score() and the op read no key file, as a marked package's cannot.
+
+    Mutation: ask only for the ``confined`` mark in is_built → each place reads every key."""
+    _, mode = _built(project, origin)
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert result.exit_ok, result.error
     for place, seen in _places(instance, run).items():
         _assert_walled_off(seen, keys, op=place == "op")
 

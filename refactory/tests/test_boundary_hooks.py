@@ -55,9 +55,15 @@ _EP_EMPTY_PREAMBLE = textwrap.dedent("""\
 _POPEN_CAPTURE = textwrap.dedent("""\
     import subprocess as _sub
     _captured = {}
+    _RealPopen = _sub.Popen
     class _CapturePopen:
-        def __init__(self, cmd, **kwargs):
-            _captured['env'] = dict(kwargs.get('env', {}))
+        # The worker's launch is the call that is given an environment. A call given none
+        # (the probe for what can cover the agent's commands, `workspace._sandbox_runner`)
+        # is run as it is.
+        def __new__(cls, cmd, **kwargs):
+            if kwargs.get('env') is None:
+                return _RealPopen(cmd, **kwargs)
+            _captured['env'] = dict(kwargs['env'])
             raise SystemExit(42)
     _sub.Popen = _CapturePopen
 """)
@@ -68,7 +74,11 @@ def _run_script(script: str, *, timeout: int = 60) -> subprocess.CompletedProces
         [sys.executable, "-c", script],
         capture_output=True, text=True, timeout=timeout,
         cwd=str(_ROOT),
-        env={**os.environ, "PYTHONPATH": str(_ROOT)},
+        # These scripts hand the worker a made-up runtime root, where no Landlock launcher
+        # is: on a machine without bubblewrap nothing could cover the agent's commands and
+        # it would be refused (`run_confine.agent_cover`, which has its own tests). They are
+        # about the environment the worker is launched with, so they run opted out.
+        env={**os.environ, "PYTHONPATH": str(_ROOT), "REFACTORY_WORKSPACE_SANDBOX": "unconfined"},
     )
 
 

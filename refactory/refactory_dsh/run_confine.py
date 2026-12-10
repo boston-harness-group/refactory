@@ -44,6 +44,7 @@ import functools
 import inspect
 import json
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -323,6 +324,10 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
     When *api_key_env* is not given, the profile's ``cordis.patch.yml`` is read
     to discover it.
 
+    A provider that is not one of the built-in ones is granted the key its own
+    declaration names (*api_key_env*, or the profile's), and needs none when nothing
+    names one.
+
     Returns ``None`` (no key needed) when ``credential_source`` reports Vertex
     or a base-URL proxy — those authenticate without an API key.
 
@@ -333,8 +338,6 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
 
     provider = route.get("provider", "")
     env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
-    if not env_name:
-        return None
     from refactory_dsh import dsh_profile
     homes = list(dict.fromkeys(
         str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
@@ -344,7 +347,14 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
             api_key_env = _profile_api_key_env(Path(home_str), provider)
             if api_key_env:
                 break
+    # Any other provider (a ``provider_config`` entry of ``refactory.workers.json``) names
+    # its key itself (``apiKeyEnv``, which the worker's patch declares to DSH too): granted
+    # exactly as a built-in provider's is. No key is needed only when nothing names one.
     names = list(dict.fromkeys(filter(None, [api_key_env, env_name])))
+    if not names:
+        return None
+    built_in = env_name is not None
+    env_name = env_name or names[0]
     for name in names:
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -363,7 +373,9 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
                     return name, value
     from refactory_dsh.model import credential_source
     cred = credential_source(home=dsh_home)
-    if cred.get("configured"):
+    # Vertex or a base-URL proxy authenticates a built-in provider without a key. A
+    # provider that declares its own key variable is asking for that variable.
+    if built_in and cred.get("configured"):
         return None
     raise RuntimeError(
         f"refactory: confined agent needs {env_name} for provider {provider!r}, "
@@ -410,13 +422,28 @@ def package_root(mode: Any) -> tuple[str, Path | None]:
 
 
 def is_built(root: Path | None) -> bool:
-    """Whether the package in ``root`` was built by this branch's create or edit: it has
-    a ``.origin.json`` with ``"confined": true``. Packages without this marker (main-era
-    ``generated``, ``imported``, shipped packages like ``counting_pack``) run as before."""
+    """Whether the package in ``root`` is code a model wrote, by its ``.origin.json``:
+    ``"confined": true`` (what create and edit record now), ``"trust": "generated"`` (what
+    create recorded before 0.6.0), or ``"draft": true`` (a run's best attempt, delivered
+    for the person to look at). Not a package without a record or one added from outside
+    (``imported``, `registry.add`), not a promoted one (``trusted``), and not one refactory
+    ships: ``counting_pack`` carries the record of the create run that first wrote it, and
+    is part of the reviewed checkout."""
     if root is None:
         return False
     recorded = _origin(root)
-    return recorded is not None and recorded.get("confined") is True
+    if recorded is None:
+        return False
+    if recorded.get("confined") is True:
+        return True
+    if Path(root).resolve().parent == SHIPPED_PACKAGES:
+        return False
+    return recorded.get("trust") == "generated" or recorded.get("draft") is True
+
+
+#: Where the packages refactory ships live: beside this package, in the checkout or the
+#: installed distribution.
+SHIPPED_PACKAGES = Path(__file__).resolve().parents[1] / "refactory_packages"
 
 
 def _remember(run: Path) -> None:
@@ -668,7 +695,7 @@ def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
     Face's token, each file a credential variable names, and what the process that
     started this one found the same way (`COVERED_ENV`: a smoke's environment is
     scrubbed, so it is told)."""
-    from refactory_dsh.sandbox import is_credential_name
+    from refactory_dsh.sandbox import names_a_credential_file
 
     found: list[Path] = []
     for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME", "HF_HOME"):
@@ -676,8 +703,8 @@ def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
             found.append(Path(os.environ[name]) / ("token" if name == "HF_HOME" else ""))
     if os.environ.get("XDG_CACHE_HOME"):
         found.append(Path(os.environ["XDG_CACHE_HOME"]) / "huggingface" / "token")
-    for name, value in os.environ.items():
-        if name in granted or name == COVERED_ENV or not is_credential_name(name):
+    for name, value in sorted(os.environ.items()):
+        if name in granted or name == COVERED_ENV or not names_a_credential_file(name):
             continue
         found += [Path(part) for part in value.split(os.pathsep)
                   if part.startswith("/") and os.path.isfile(part)]
@@ -694,9 +721,10 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
       `CREDENTIAL_NESTED` files of the others;
     - the DSH homes, and Hugging Face's token wherever its environment puts it;
     - each file a credential variable names (``GOOGLE_APPLICATION_CREDENTIALS``,
-      ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...: `sandbox.is_credential_name`),
-      unless the package was granted that variable (``granted``). Files only: such a
-      variable can also name a whole checkout (``GITHUB_WORKSPACE``);
+      ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...:
+      `sandbox.names_a_credential_file`), unless the package was granted that variable
+      (``granted``). Files only (``GITHUB_WORKSPACE`` names a whole checkout), and not
+      a CI runner's own command files (``GITHUB_OUTPUT``, `sandbox.RUNNER_FILE_VARIABLES`);
     - where originals of inputs are kept, and what the process that started this one
       found in its environment (`COVERED_ENV`, `_named_by_environment`).
     """
@@ -722,10 +750,14 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
                 found.append(entry)
     found += _named_by_environment(granted)
     found.append(inputs_store())
+    texts = {str(path).rstrip("/") or "/" for path in found
+             if path.exists() or path.is_symlink()}
+    # One order whatever found them and whenever (a walker and a spine cover the same
+    # paths in the same order), and nothing listed that a covered folder already hides.
     seen: list[str] = []
-    for path in found:
-        text = str(path).rstrip("/") or "/"
-        if ":" not in text and text not in seen and (path.exists() or path.is_symlink()):
+    for text in sorted(text for text in texts if ":" not in text):
+        if not any(text.startswith(f"{kept}/") and os.path.isdir(kept)
+                   and not os.path.islink(kept) for kept in seen):
             seen.append(text)
     return seen
 
@@ -758,71 +790,14 @@ def declares_network(root: Path | None) -> bool:
     return False
 
 
-#: The most entries of one folder `_read_grants` grants one by one, and the most bytes its
-#: whole list may take: the list is one argument of the launcher's command (128 KiB at most
-#: on Linux), and a shared /tmp can hold tens of thousands of entries.
-GRANT_ENTRIES = 1000
-GRANT_BYTES = 100_000
-
-
 def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[str]:
-    """What a command may read when only Landlock confines it (``landlock-restrict``):
-    Landlock grants folders and cannot take one back, so instead of ``/`` this is every
-    entry of ``/`` and of each folder leading to a covered path, except the covered paths
-    (`_credential_paths`). Of the folder a home is in only the home is granted, never the
-    homes beside it. A folder that cannot be listed grants nothing. A folder outside the
-    homes with more than `GRANT_ENTRIES` entries is granted whole, covered paths and all,
-    and named in ``opened`` so the caller can say so."""
-    hidden: set[Path] = set()
-    for text in covered:
-        hidden.add(Path(text))
-        try:
-            hidden.add(Path(text).resolve())
-        except (OSError, RuntimeError):
-            pass
-    homes = set(_homes())
-    leads_to = {parent for path in (*hidden, *homes) for parent in path.parents}
-    # The folder each home is in (``/home``), but never a home or a folder inside one (a
-    # smoke's HOME is its run folder, inside the person's own).
-    above_home = {home.parent for home in homes
-                  if not any(home.parent == other or other in home.parent.parents for other in homes)}
-    above_home.discard(Path("/"))
-    grants: list[str] = []
+    """What a command may read when only Landlock confines it (``landlock-restrict``), as
+    `shield_grants.read_grants` finds it now. The shield's script asks again each time it
+    starts a command (`run_shield.sh`); this is for the check and the warning at set-up."""
+    from refactory_dsh import shield_grants
 
-    def walk(folder: Path) -> None:
-        try:
-            entries = sorted(folder.iterdir())
-        except OSError:
-            return
-        if len(entries) > GRANT_ENTRIES and not any(folder == home or home in folder.parents
-                                                    for home in homes):
-            grants.append(str(folder))
-            if opened is not None:
-                opened.append(str(folder))
-            return
-        for entry in entries:
-            try:
-                real = entry.resolve()
-            except (OSError, RuntimeError):
-                continue
-            if entry in hidden or real in hidden or "," in str(entry):
-                continue
-            if entry.is_symlink():
-                # A link is granted as what it leads to: never one into a covered path's
-                # folders (the real path is walked on its own).
-                if (real not in leads_to and folder not in above_home
-                        and not any(path in real.parents for path in hidden)):
-                    grants.append(str(entry))
-            elif entry in leads_to and entry.is_dir():
-                walk(entry)
-            elif folder not in above_home or entry in homes:
-                grants.append(str(entry))
-
-    walk(Path("/"))
-    val = os.environ.get("REFACTORY_PACKAGE_ENVS")
-    if val and val not in grants and "," not in val:
-        grants.append(val)
-    return grants
+    return shield_grants.read_grants(covered, opened, homes=_homes(),
+                                     package_envs=os.environ.get("REFACTORY_PACKAGE_ENVS"))
 
 
 def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
@@ -830,7 +805,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            keep_record: bool = True,
            also_cover: tuple[Path | str, ...] = (),
            cover_only: bool = False,
-           also_keep: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+           also_keep: tuple[str, ...] = (),
+           drop: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -854,8 +830,15 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     ``cover_only`` is the shield of an agent of a hand-written mode (`agent_cover`): the
     credential paths read empty and credential variables are dropped, and nothing else
     changes -- the network, /tmp, sockets and processes stay as DSH's own policy leaves
-    them (``asis`` to the script).
+    them (``asis`` to the script). ``drop`` are variables to take out whatever they are
+    called, with each key variable the run's provider settings name
+    (`sandbox.declared_key_variables`): a worker authenticates with its provider's key, and
+    the commands it runs never see it.
     """
+    from refactory_dsh.sandbox import declared_key_variables
+
+    named = (set(drop) | declared_key_variables(dict(os.environ))) - set(granted)
+    names = ":".join([*granted, *(f"!{name}" for name in sorted(named) if ":" not in name)])
     known = _credential_paths(granted)
     known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
               if text and ":" not in text and text not in known and os.path.exists(text)]
@@ -879,15 +862,24 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             # Credentials are hidden by granting reads per-entry of / and $HOME, skipping
             # the credential directories. Unix sockets are not a Landlock FS right.
             script = Path(__file__).with_name("run_shield.sh")
+            from refactory_dsh import shield_grants
+
+            # The script lists what may be read each time it starts a command
+            # (`shield_grants`): its arguments carry the covered paths, the interpreter
+            # to ask, and the homes, which are the same for every run of a mode. Listed
+            # once here to refuse a machine where the list cannot be handed over, and to
+            # say what it cannot hide.
             opened: list[str] = []
-            grants = ",".join(_read_grants(known, opened))
-            if len(grants) > GRANT_BYTES:
+            listed = "\n".join(_read_grants(known, opened))
+            asks = [sys.executable, os.environ.get("REFACTORY_PACKAGE_ENVS") or "",
+                    *(str(home) for home in _homes())]
+            if len(listed) > shield_grants.GRANT_BYTES or any(":" in text for text in asks):
                 return None, ("without user namespaces Landlock is given each readable path by "
                               "name, and there are too many here")
             return ("/bin/bash", str(script), "refactory-shield", "landlock-restrict",
                     launcher, str(os.getuid()), str(os.getgid()),
-                    grants, ":", "asis" if cover_only else "none",
-                    ":".join(granted)), (
+                    ":".join(path for path in known if ":" not in path), ":".join(asks),
+                    "asis" if cover_only else "none", names), (
                         "Landlock cannot stop a command reaching unix sockets; "
                         "credential files and /tmp writes are blocked"
                         + (f" (not the credential paths under {', '.join(opened)}, which holds "
@@ -901,7 +893,7 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         cover = [path for path in known if not (Path(path) == root or Path(path) in root.parents)]
         script = Path(__file__).with_name("run_shield.sh")
         return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
-                str(os.getgid()), ":".join(cover), "", "asis", ":".join(granted)), ""
+                str(os.getgid()), ":".join(cover), "", "asis", names), ""
     from refactory_dsh.secrets import DUMMY_ENV
     dummy = os.environ.get(DUMMY_ENV) == "1"
     network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
@@ -920,7 +912,7 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
             str(os.getgid()), ":".join(cover), ":".join(kept),
             "outbound" if network else "none",
-            ":".join(granted)), ""
+            names), ""
 
 
 def shield_unavailable(route: dict[str, Any] | None, runtime_root: Path | str | None = None) -> str:
@@ -1345,7 +1337,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         from refactory_dsh import dsh_profile
 
         shielded, why = shield(kind, runtime_root, confinement, where,
-                               granted=(*confinement.granted_secrets, *_DSH_GRANT, *api_grant, GRANTED_ENV),
+                               granted=(*confinement.granted_secrets, *_DSH_GRANT, GRANTED_ENV),
+                               drop=api_grant,
                                also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)))
         confine = shielded is not None
         shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""

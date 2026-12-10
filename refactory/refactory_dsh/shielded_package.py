@@ -226,7 +226,7 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
             confinement, reads=(package_dir, *([project] if project else []), *reads),
             writes=writes)
         if runner is None:
-            raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+            raise _refused_type()(refusal(name, why))
         packages = sys.modules.get("refactory_packages")
         (folder / _REQUEST).write_bytes(pickle.dumps({
             **request, "name": name, "project": str(project) if project else None,
@@ -258,6 +258,33 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
     if "error" in answer:
         raise _Failed(str(answer.get("kind") or "RuntimeError"), str(answer["error"]))
     return answer
+
+
+def _refused_type() -> type:
+    """`run_confine.ConfinementRefused` that is also a `PackageError`: a listing leaves
+    the package out as one it cannot load, and a run is refused as any other."""
+    from refactory_dsh import run_confine
+    from refactory_dsh.nn.package import PackageError
+
+    global _REFUSED
+    if _REFUSED is None:
+        _REFUSED = type("PackageRefused", (PackageError, run_confine.ConfinementRefused), {})
+    return _REFUSED
+
+
+_REFUSED: Any = None
+
+
+def refusal(name: str, why: str) -> str:
+    """What a person is told when a model-written package cannot be loaded here: what
+    happened, why, what to install, and how to load it anyway."""
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    return (f"refactory did not load {name}: a model wrote its code, and nothing on this machine "
+            f"can keep that code away from your keys ({why}). Install bubblewrap (`apt install "
+            "bubblewrap` or `dnf install bubblewrap`) and try again; or set "
+            f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to load and run it with your "
+            "account's full access")
 
 
 class _Failed(RuntimeError):
