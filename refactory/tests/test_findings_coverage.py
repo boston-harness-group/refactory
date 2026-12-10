@@ -487,7 +487,7 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     assert "Full design: design.md in the run directory" in question
     assert "- research: 1 finding not mapped to a node or knob, nor set aside " \
         "(FND-api-surface-1; strategy-review.txt lists each)" in question
-    assert "Approve the design before any code is written?" in question
+    assert "Your approval. Nothing is built until you answer." in question
 
 
 def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired: bool = False):

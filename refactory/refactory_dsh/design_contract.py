@@ -70,16 +70,13 @@ def missing_sections(text: str, sections: tuple[str, ...] = BUILD_SECTIONS) -> l
 
 
 def has_non_empty_section(text: str, section: str) -> bool:
-    """Check if the design text has the named ``## section`` with non-empty content."""
-    lower = text.lower()
-    heading = f"## {section.lower()}"
-    pos = lower.find(heading)
-    if pos < 0:
-        return False
-    after = pos + len(heading)
-    next_heading = lower.find("\n## ", after)
-    content = text[after:next_heading].strip() if next_heading >= 0 else text[after:].strip()
-    return bool(content)
+    """Check if the design text has the named ``## section`` with non-empty content.
+
+    Accepts both ``## Scope`` and ``## 6. Scope`` as matches.
+    """
+    lines = text.splitlines()
+    body = [line for line in _section_lines(lines, section) if line]
+    return bool(body)
 
 
 @dataclasses.dataclass
@@ -121,13 +118,44 @@ def _names_match(a: str, b: str) -> bool:
     return re.sub(r'\s+', ' ', a).strip().lower() == re.sub(r'\s+', ' ', b).strip().lower()
 
 
+_NUMBERED_PREFIX = re.compile(r'^##\s+\d+\.\s+')
+
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "What the tool needs": ("Requirements",),
+    "Requirements": ("What the tool needs",),
+    "Acceptance criteria": ("Acceptance criteria and your requests",),
+    "Acceptance criteria and your requests": ("Acceptance criteria",),
+}
+
+
+def _heading_matches(stripped: str, heading: str) -> bool:
+    """Whether a line is ``## heading`` or ``## N. heading`` (numbered variant).
+
+    Also tries aliases: ``## Requirements`` matches when searching for
+    ``What the tool needs``, and vice versa.
+    """
+    lower = stripped.lower()
+    candidates = [heading.lower()] + [a.lower() for a in _SECTION_ALIASES.get(heading, ())]
+    for target in candidates:
+        if lower == f"## {target}":
+            return True
+        m = _NUMBERED_PREFIX.match(stripped)
+        if m and lower[m.end():] == target:
+            return True
+    return False
+
+
 def _section_lines(lines: list[str], heading: str) -> list[str]:
-    """Return the body lines between ``## heading`` and the next ``##``."""
+    """Return the body lines between ``## heading`` and the next ``##``.
+
+    Accepts both ``## Summary`` and ``## 1. Summary`` as matches for heading
+    ``Summary``.
+    """
     inside = False
     result: list[str] = []
     for line in lines:
         stripped = line.strip()
-        if stripped.lower() == f"## {heading.lower()}":
+        if _heading_matches(stripped, heading):
             inside = True
             continue
         if inside and stripped.startswith("## "):
@@ -575,30 +603,36 @@ def find_near_miss_markers(site_text: str) -> list[str]:
 #: a package's files and checks, and only the optional sections a package's build uses.
 PACKAGE_WORDING = {
     "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
-              "name alone as the title."),
-    "summary": ("`## Summary` — what the package builds, who it is for, and the "
-                "request in the person's own words. Say plainly that it builds a "
+              "name alone as the title. Under the title add a status line: "
+              "`Status: ready to build · N decisions for you (section 5) · reviews passed` "
+              "(or `no decisions for you` when there are none)."),
+    "summary": ("`## 1. Summary` — what the package builds, who it is for, and the "
+                "request in the person's own words (quote them). Say plainly that it builds a "
                 "refactory PACKAGE `<name>/<mode>`, installed in the project and run "
                 "with `refactory run …`. Two to four sentences."),
-    "how_it_works": ("`## How it works` — right under the summary:\n"
+    "how_it_works": ("`## 2. How it works` — right under the summary:\n"
                      "  1. A box-drawn diagram of the steps (use box-drawing characters "
-                     "┌─┐│└┘►).\n"
+                     "┌─┐│└┘►▶▼).\n"
                      "  2. Each step explained in one sentence.\n"
-                     "  3. An example run: the command and what the output looks like."),
-    "needs": ("`## What the tool needs` — in words: "
-              "third-party libraries and why; "
-              "external programs it runs (node, ffmpeg, …); "
-              "outside services and the keys they need; "
-              "its inputs and outputs. "
-              "Say `none` for any category that does not apply."),
-    "acceptance": ("`## Acceptance criteria` — for each request in the brief: "
-                   "how it is met, how it is tested, and why it matters. "
-                   "One bullet per request."),
-    "decisions": ("`## Decisions for you` — the choices made and the gaps "
-                  "written as real questions the person can answer."),
-    "scope": ("`## Scope` — what it will not do, and what is deferred."),
-    "review_results": ("`## Review results` — filled in by the review steps; "
-                       "write `(not yet reviewed)` on the first pass."),
+                     "  3. An example run labelled `Example (expected shape; nothing has run "
+                     "yet):`, showing the command and what the output looks like."),
+    "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
+              "Libraries, Programs, Services, You give (inputs), You get (outputs). "
+              "Say `none` for a category that does not apply."),
+    "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with columns "
+                   "`| You asked | How it is met | How it is tested | Why it matters |`. "
+                   "One row per phrase of the request, quoted. An untested row says "
+                   "NOT TESTED in capitals and points to a decision."),
+    "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, real "
+                  "question the person can answer, with options labelled a) and b) and "
+                  "a recommended answer marked `(recommended)`. At most five decisions; "
+                  "more means the design is not ready. After the questions, list anything "
+                  "chosen for them in a `Chosen for you (say so if you disagree):` paragraph."),
+    "scope": ("`## 6. Scope` — what it will not do (`Won't do:`) and what is deferred "
+              "(`Deferred:`)."),
+    "review_results": ("`## 7. Review results` — filled in by the review steps; "
+                       "write `(not yet reviewed)` on the first pass. As a table: "
+                       "`| Review | Result | In plain words |`."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
                 "`path` — what it holds. For a revision, only the files it adds, changes "
@@ -606,6 +640,9 @@ PACKAGE_WORDING = {
     "tests": ("`## Tests` — one bullet per check that shows the package works: the smoke on "
               "the brief's sample, the run with its input empty, and any run on another "
               "input, each with what it proves."),
+    "technical_details": ("`## 8. Technical details` — one line: "
+                          "`Not shown here: files, settings, step wiring, test fixtures "
+                          "→ design-spec.md in the run folder.`"),
     "optional": (
         "- `## Success check` — `Condition: <the brief's success condition, in its "
         "words>`, then `- <kind>: <what>` per output, a kind one of changes_code, "
@@ -627,31 +664,52 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
     code spec goes to ``design-spec.md``.
     """
     said = {
-        "title": ("An H1 heading (`#`) that says what the change does. Never use "
-                  "the run name or artifact name as the title."),
-        "summary": ("`## Summary` — what it builds, who it is for, and the request "
+        "title": ("An H1 heading (`#`) that says what the change does, ending with "
+                  "`— design for your approval`. Never use the run name or artifact "
+                  "name as the title. Under the title add a status line: "
+                  "`Status: ready to build · N decisions for you (section 5) · reviews "
+                  "passed` (or `no decisions for you` when there are none, and note any "
+                  "blocking review or gap)."),
+        "summary": ("`## 1. Summary` — what it builds, who it is for, and the request "
                     "in the person's own words (quote the brief). Two to four sentences "
                     "of prose."),
-        "how_it_works": ("`## How it works` — right under the summary:\n"
-                         "  1. A box-drawn diagram of the steps (use box-drawing characters "
-                         "┌─┐│└┘►).\n"
+        "how_it_works": ("`## 2. How it works` — right under the summary:\n"
+                         "  1. A box-drawn diagram (use box-drawing characters "
+                         "┌─┐│└┘►▶▼). For design mode: show the change itself "
+                         "(before/after or a changes table) instead of a diagram, unless "
+                         "3 or more parts interact.\n"
                          "  2. Each step explained in one sentence.\n"
-                         "  3. An example run: the command and what the output looks like."),
-        "needs": ("`## What the tool needs` — in words: libraries, programs, "
-                  "services and keys, inputs and outputs."),
-        "acceptance": ("`## Acceptance criteria` — for each request in the brief: "
-                       "how it is met, how it is tested, and why it matters. "
-                       "One bullet per request."),
-        "decisions": ("`## Decisions for you` — the choices made and the gaps "
-                      "written as real questions the person can answer."),
-        "scope": ("`## Scope` — what it will not do, and what is deferred."),
-        "review_results": ("`## Review results` — filled in by the review steps; "
-                           "write `(not yet reviewed)` on the first pass."),
+                         "  3. An example run labelled `Example (expected shape; nothing "
+                         "has run yet):`, showing the command and what the output looks "
+                         "like."),
+        "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
+                  "Libraries, Programs, Services, You give (inputs), You get (outputs). "
+                  "Say `none` for a category that does not apply."),
+        "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with "
+                       "columns `| You asked | How it is met | How it is tested | "
+                       "Why it matters |`. One row per phrase of the request, quoted. "
+                       "An untested row says NOT TESTED in capitals and points to a "
+                       "decision."),
+        "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, "
+                      "real question the person can answer, with options labelled a) "
+                      "and b) and a recommended answer marked `(recommended)`. At most "
+                      "five decisions; more means the design is not ready. After the "
+                      "questions, list anything chosen for them in a `Chosen for you "
+                      "(say so if you disagree):` paragraph. When there are no decisions, "
+                      "say `None. Approving builds exactly this.`"),
+        "scope": ("`## 6. Scope` — what it will not do (`Won't do:`) and what is "
+                  "deferred (`Deferred:`)."),
+        "review_results": ("`## 7. Review results` — filled in by the review steps; "
+                           "write `(not yet reviewed)` on the first pass. As a table: "
+                           "`| Review | Result | In plain words |`."),
         "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
                     "`path` — what changes. This is the one section the build cannot "
                     "proceed without."),
         "tests": ("`## Tests` — one bullet per test: its repo-relative id (for example "
                   "`tests/test_foo.py::test_bar`) and what it proves."),
+        "technical_details": ("`## 8. Technical details` — one line: "
+                              "`Not shown here: files, settings, step wiring, test "
+                              "fixtures → design-spec.md in the run folder.`"),
         "optional": (
             "- `## Failure trace` — for a failure the brief reports, a file:line chain "
             "from the symptom to the root cause.\n"
@@ -691,6 +749,7 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         f"8. {said['review_results']}\n\n"
         f"9. {said['changes']}\n\n"
         f"10. {said['tests']}\n\n"
+        f"11. {said['technical_details']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"

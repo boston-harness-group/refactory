@@ -1049,6 +1049,9 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
         ctx.set_fact("design_review_findings", "(none: nothing blocks the build)" + coverage_block)
         ctx.set_fact("design_review_status", design_review_status(ctx.facts))
         ctx.set_fact("design_card", design_card(ctx.facts, design_text))
+        n = _decisions_count(design_text)
+        ctx.set_fact("decisions_count",
+                     f"{n} (section 5)" if n else "none")
         finish.after_design_review(ctx, passed=True)
         return "proceed"
 
@@ -1070,6 +1073,9 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     ctx.set_fact("design_review_findings", report + coverage_block)
     ctx.set_fact("design_review_status", design_review_status(ctx.facts))
     ctx.set_fact("design_card", design_card(ctx.facts, design_text))
+    n = _decisions_count(design_text)
+    ctx.set_fact("decisions_count",
+                 f"{n} (section 5)" if n else "none")
     finish.after_design_review(ctx, passed=False)
     return "proceed"
 
@@ -1490,6 +1496,15 @@ def _card_section(design_text: str, heading: str, label: str, lines: list[str]) 
         lines.extend(_card_line(line) for line in body_lines)
 
 
+def _decisions_count(design_text: str) -> int:
+    """Count numbered decisions in the ``## Decisions for you`` section."""
+    from refactory_dsh import design_contract
+    body = design_contract.section_body(design_text, "Decisions for you")
+    if not body:
+        return 0
+    return len(_re.findall(r'^\d+\.', body, _re.MULTILINE))
+
+
 def design_card(facts: dict, design_text: str = "") -> str:
     """The approval gate's card: design.md's human-first sections, then review status.
 
@@ -1497,10 +1512,11 @@ def design_card(facts: dict, design_text: str = "") -> str:
 
     1. What it will build — the Summary in full (trimmed only past 800 chars).
     2. How it works — the ``## How it works`` section (diagram, steps, example).
-    3. What it needs — ``## What the tool needs``.
+    3. What it needs — ``## Requirements`` or ``## What the tool needs``.
     4. How success is checked — ``## Success check`` (optional, kept for compat).
-    5. Acceptance criteria — ``## Acceptance criteria``.
-    6. Choices made for you — ``## Decisions for you`` or ``## Decisions made for you``.
+    5. Acceptance criteria — ``## Acceptance criteria and your requests`` or
+       ``## Acceptance criteria``.
+    6. Decisions for you — ``## Decisions for you`` or ``## Decisions made for you``.
     7. What it won't do — ``## Scope`` or ``## Non-goals``.
     8. Takes and gives — from the design contract, when present.
     9. The review status, advisories, pitfalls and codespec card.
@@ -1523,23 +1539,30 @@ def design_card(facts: dict, design_text: str = "") -> str:
         # 2. How it works: the new human-first section (diagram + steps + example).
         _card_section(design_text, "How it works", "How it works:", lines)
 
-        # 3. What the tool needs.
-        _card_section(design_text, "What the tool needs", "What it needs:", lines)
+        # 3. Requirements (new name) or What the tool needs (old name).
+        if design_contract.has_non_empty_section(design_text, "Requirements"):
+            _card_section(design_text, "Requirements", "What it needs:", lines)
+        else:
+            _card_section(design_text, "What the tool needs", "What it needs:", lines)
 
         # 4. How success is checked (optional, for packages that have it).
         _card_section(design_text, "Success check", "How success is checked:", lines)
 
-        # 5. Acceptance criteria.
-        _card_section(design_text, "Acceptance criteria",
-                      "What you asked for, and how it is handled:", lines)
+        # 5. Acceptance criteria (new or old heading).
+        if design_contract.has_non_empty_section(design_text, "Acceptance criteria and your requests"):
+            _card_section(design_text, "Acceptance criteria and your requests",
+                          "What you asked for, and how it is handled:", lines)
+        else:
+            _card_section(design_text, "Acceptance criteria",
+                          "What you asked for, and how it is handled:", lines)
 
-        # 6. Choices made for you: try new heading first, fall back to old.
+        # 6. Decisions for you: try new heading first, fall back to old.
         if design_contract.has_non_empty_section(design_text, "Decisions for you"):
             _card_section(design_text, "Decisions for you",
-                          "Choices made for you:", lines)
+                          "Decisions for you:", lines)
         else:
             _card_section(design_text, "Decisions made for you",
-                          "Choices made for you:", lines)
+                          "Decisions for you:", lines)
 
         # 7. What it won't do: try Scope first, fall back to Non-goals.
         if design_contract.has_non_empty_section(design_text, "Scope"):

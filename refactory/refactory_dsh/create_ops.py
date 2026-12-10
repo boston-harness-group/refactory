@@ -3152,7 +3152,9 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
     ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
                                   "check": package_check.COMMAND})
     planned = package_delivery.plan(project, name, revision_of)
-    ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
+    where = package_delivery.destination(project, name)
+    ctx.write_text("delivery.md", package_delivery.delivery_md(
+        planned, located, name=name, where=str(where)))
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
     from refactory_dsh.design_contract import BUILDER_SPEC

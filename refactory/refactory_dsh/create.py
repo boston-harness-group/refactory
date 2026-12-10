@@ -927,6 +927,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
+                                    "decisions_count",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -939,12 +940,16 @@ class CreateMode(build_loop.LoopLimits, Mode):
                             "gate_strategy_feedback", "gate_revision_instruction"),
             gate_notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before any code is written? The package is built "
-                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
-                "to build it and install it that way (a note corrects the design first), "
-                "or reloop with what to change: the document is revised, the approach is "
-                "planned again, or the research is redone first when you ask for something "
-                "to be learned. Declared inputs: {{requires_input}}"
+                "──────────────────────────────────────────────────────────────────────────\n"
+                "Your approval. Nothing is built until you answer.\n\n"
+                "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
+                "  After you approve: {{delivery}}; delivery.md there says more.\n\n"
+                "  approve        build it as designed       "
+                "(add a note to answer a decision: approve 1b)\n"
+                "  change ...     say what to change; the design is revised and shown again\n"
+                "  ask ...        ask anything about the design; asking decides nothing\n"
+                "  stop           end the run; nothing is built or installed\n\n"
+                "Declared inputs: {{requires_input}}"
             ),
             gate_reads=("design.md", "brief.json", "delivery.md"),
         )

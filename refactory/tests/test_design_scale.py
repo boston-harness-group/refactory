@@ -954,13 +954,13 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
         "- PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"\n\n"
         "Full design: design.md in the run directory")
     notes = DesignMode().build().nodes["gate_strategy"].notes
-    facts = {**ctx.facts, "delivery": "this run opens a draft pull request"}
+    facts = {**ctx.facts, "delivery": "this run opens a draft pull request",
+             "decisions_count": "none"}
     shown = render(notes, SimpleNamespace(knobs={}, facts=facts))
-    assert shown == (ctx.facts["design_card"] + "\n\nApprove the design before the artifact is written? "
-                     "Then, this run opens a draft pull request; delivery.md "
-                     "there says more. Answer proceed to build and deliver it that way, or reloop to have the "
-                     "plan redone.")
-    assert "#" not in shown
+    assert "Your approval. Nothing is built until you answer." in shown
+    assert "approve        build it as designed" in shown
+    assert "this run opens a draft pull request" in shown
+    assert shown.startswith(ctx.facts["design_card"])
 
     # Out of rewrites, the unresolved section is named on the card.
     failed = _card(_CARD_DESIGN.replace("## Changes\n\n- `tool.py` \u2014 print the built name\n\n", ""),
@@ -1031,7 +1031,7 @@ def test_card_shows_all_design_sections_in_order():
     assert "writes_test: the overflow regression test" in success_para
 
     decisions_para = paragraphs[3]
-    assert decisions_para.startswith("Choices made for you:")
+    assert decisions_para.startswith("Decisions for you:")
     assert "Ring size defaults to 4096" in decisions_para
     assert "lock-free ring" in decisions_para
 
@@ -1075,7 +1075,7 @@ def test_card_renders_cleanly_without_optional_sections():
     card = ctx.facts["design_card"]
     assert "What it will build: Fixes a typo." in card
     assert "How it works:" not in card
-    assert "Choices made for you:" not in card
+    assert "Decisions for you:" not in card
     assert "What it won't do:" not in card
     assert "How success is checked:" not in card
     assert "Full design:" in card
@@ -1090,10 +1090,12 @@ def test_gui_and_terminal_see_the_same_card():
     ctx = _card(_FULL_DESIGN)
     # Design mode's gate
     design_notes = DesignMode().build().nodes["gate_strategy"].notes
-    facts = {**ctx.facts, "delivery": "this run opens a draft pull request"}
+    facts = {**ctx.facts, "delivery": "this run opens a draft pull request",
+             "decisions_count": "none"}
     rendered = render(design_notes, SimpleNamespace(knobs={}, facts=facts))
     assert rendered.startswith(ctx.facts["design_card"])
-    assert "Approve the design" in rendered
+    assert "Your approval. Nothing is built until you answer." in rendered
+    assert "approve        build it as designed" in rendered
     assert "It is in design.md" not in rendered
 
 

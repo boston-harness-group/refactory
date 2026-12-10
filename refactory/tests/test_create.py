@@ -1208,7 +1208,7 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     assert "Design review: PASS, nothing blocks the build" in question
     assert "Strategy review: PASS" in question
     assert "Full design: design.md in the run directory" in question
-    assert "Approve the design before any code is written?" in question
+    assert "Your approval. Nothing is built until you answer." in question
     assert "It is in design.md" not in question
     # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).
     assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]

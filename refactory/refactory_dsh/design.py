@@ -674,6 +674,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
+                                    "decisions_count",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -684,10 +685,15 @@ class DesignMode(build_loop.LoopLimits, Mode):
                             "gate_strategy_feedback", "gate_revision_instruction"),
             gate_notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before the artifact is written? "
-                "Then, {{delivery}}; delivery.md there says more. "
-                "Answer proceed to build and deliver it that way, or reloop to have the "
-                "plan redone."
+                "──────────────────────────────────────────────────────────────────────────\n"
+                "Your approval. Nothing is built until you answer.\n\n"
+                "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
+                "  After you approve: {{delivery}}; delivery.md there says more.\n\n"
+                "  approve        build it as designed       "
+                "(add a note to answer a decision: approve 1b)\n"
+                "  change ...     say what to change; the design is revised and shown again\n"
+                "  ask ...        ask anything about the design; asking decides nothing\n"
+                "  stop           end the run; nothing is built or installed"
             ),
             gate_reads=("design.md", "delivery.md"),
         )

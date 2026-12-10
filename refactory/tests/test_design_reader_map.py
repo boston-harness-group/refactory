@@ -52,7 +52,7 @@ def test_gate_reads_changes_from_design_md():
 
 
 def test_card_reads_human_sections_from_design_md():
-    """design_card shows Summary, How it works, What the tool needs,
+    """design_card shows Summary, How it works, Requirements/What the tool needs,
     Success check, Acceptance criteria, Decisions, Scope from design.md."""
     from refactory_dsh.design_ops import design_card
 
@@ -75,7 +75,34 @@ def test_card_reads_human_sections_from_design_md():
     assert "How it works:" in card
     assert "What it needs:" in card
     assert "What you asked for, and how it is handled:" in card
-    assert "Choices made for you:" in card
+    assert "Decisions for you:" in card
+    assert "What it won't do:" in card
+
+
+def test_card_reads_numbered_sections():
+    """design_card reads sections with numbered headings (## 1. Summary)."""
+    from refactory_dsh.design_ops import design_card
+
+    design = (
+        "# Title\n\n"
+        "## 1. Summary\n\nA numbered tool.\n\n"
+        "## 2. How it works\n\nSteps.\n\n"
+        "## 3. Requirements\n\n| Needs | What |\n|---|---|\n| Libraries | none |\n\n"
+        "## 4. Acceptance criteria and your requests\n\n| You asked | How |\n\n"
+        "## 5. Decisions for you\n\n1. A question?\n\n"
+        "## 6. Scope\n\nWon't do: nothing.\n\n"
+        "## Changes\n\n- tool.py\n\n"
+        "## Tests\n\n- test_tool\n"
+    )
+    facts = {"design_review_attempts_used": 1,
+             "design_review_findings": "",
+             "design_review_advisory": "", "design_review_blocking": ""}
+    card = design_card(facts, design)
+    assert "What it will build: A numbered tool." in card
+    assert "How it works:" in card
+    assert "What it needs:" in card
+    assert "What you asked for, and how it is handled:" in card
+    assert "Decisions for you:" in card
     assert "What it won't do:" in card
 
 
@@ -121,9 +148,11 @@ def test_design_prompt_carries_human_first_template():
     """The design prompt includes prompt_contract() for the human-first document."""
     text = design_contract.prompt_contract()
     assert "HUMAN-FIRST" in text
-    for section in ("Summary", "How it works", "What the tool needs",
-                    "Acceptance criteria", "Decisions for you", "Scope",
-                    "Review results", "Changes", "Tests"):
+    for section in ("1. Summary", "2. How it works", "3. Requirements",
+                    "4. Acceptance criteria and your requests",
+                    "5. Decisions for you", "6. Scope",
+                    "7. Review results", "Changes", "Tests",
+                    "8. Technical details"):
         assert f"## {section}" in text, f"missing ## {section}"
 
 
@@ -166,3 +195,69 @@ def test_required_sections_in_design_md():
     assert design_contract.REQUIRED_SECTIONS == (
         design_contract.SUMMARY, design_contract.NEEDS,
         design_contract.CHANGES, design_contract.TESTS)
+
+
+def test_requirements_alias_for_needs():
+    """'## 3. Requirements' satisfies the NEEDS required section check."""
+    text = ("# T\n\n## 1. Summary\n\nS.\n\n"
+            "## 3. Requirements\n\n| Needs | What |\n\n"
+            "## Changes\n\n- tool.py\n\n## Tests\n\n- t\n")
+    assert design_contract.missing_sections(
+        text, design_contract.REQUIRED_SECTIONS) == []
+
+
+def test_acceptance_criteria_alias():
+    """'## 4. Acceptance criteria and your requests' matches 'Acceptance criteria'."""
+    text = ("# T\n\n## 4. Acceptance criteria and your requests\n\n"
+            "| You asked | How |\n")
+    assert design_contract.has_non_empty_section(text, "Acceptance criteria")
+
+
+def test_approval_footer_shows_approve_change_ask_stop():
+    """The gate_strategy notes render the §2.3 approval footer with the four choices."""
+    from types import SimpleNamespace
+    from refactory_dsh.nn.executor import render
+    from refactory_dsh.create import CreateMode
+
+    notes = CreateMode().build().nodes["gate_strategy"].notes
+    facts = {"design_card": "What it will build: test",
+             "delivery": "it is built and installed",
+             "requires_input": "",
+             "decisions_count": "2 (section 5)"}
+    rendered = render(notes, SimpleNamespace(knobs={}, facts=facts))
+    assert "approve        build it as designed" in rendered
+    assert "change ..." in rendered
+    assert "ask ..." in rendered
+    assert "stop           end the run" in rendered
+    assert "Decisions waiting: 2 (section 5)" in rendered
+    assert "Your approval. Nothing is built until you answer." in rendered
+
+
+def test_decisions_count_fact_set_by_gate():
+    """gate_design_review sets the decisions_count fact from the design."""
+    from test_design_contract_extensions import FakeCtx
+    from refactory_dsh.design_ops import gate_design_review
+
+    design = (
+        "# Title\n\n## Summary\n\nA tool.\n\n"
+        "## What the tool needs\n\nnone.\n\n"
+        "## Decisions for you\n\n"
+        "1. **Question one?**\n   a) Yes (recommended)  b) No\n"
+        "2. **Question two?**\n   a) A  b) B (recommended)\n\n"
+        "## Changes\n\n- tool.py\n\n"
+        "## Tests\n\n- test_tool\n"
+    )
+    ctx = FakeCtx(
+        files={"design.md": design,
+               "brief.json": '{"brief": "a tool"}'},
+        facts={"name": "test", "has_pitfalls_step": False,
+               "research_scope": "full", "source": ""})
+    gate_design_review(ctx)
+    assert ctx.facts["decisions_count"] == "2 (section 5)"
+
+
+def test_proceed_reloop_halt_still_accepted():
+    """proceed, reloop and halt are still valid gate_strategy verdicts (back-compat)."""
+    from refactory_dsh.reply import APPROVE, SEND_BACK
+    assert APPROVE == "proceed"
+    assert SEND_BACK == "reloop"

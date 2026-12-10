@@ -115,13 +115,29 @@ def plan(project: Path, name: str, revision_of: str) -> str:
             "installed before then, and no pull request is opened")
 
 
-def delivery_md(text: str, located: dict[str, Any]) -> str:
-    """``delivery.md``: where the package goes, and where the run's work is meanwhile."""
+def delivery_md(text: str, located: dict[str, Any], *,
+                name: str = "", where: str = "") -> str:
+    """``delivery.md``: where the package goes, and where the run's work is meanwhile.
+
+    When *name* and *where* are given, uses the structured table format from
+    the UX spec (§2.7).  Falls back to the prose format for older callers.
+    """
+    branch = located.get("branch", "")
+    if name and where:
+        return (
+            f"# Delivery — {name}\n"
+            "After its reviews pass, the package is installed in this project. Nothing is installed\n"
+            "before then, and no pull request is opened.\n\n"
+            f"| Goes to               | {where} |\n"
+            "| When                  | after the build and reviews pass                    |\n"
+            "| If reviews don't pass | kept as a draft, not installed; you choose what next |\n"
+            "| Contract              | CONTRACT.md in the package                          |\n"
+            f"Technical: work in progress is the branch `{branch}` of the run's own scratch repository.\n"
+        )
     return ("# Delivery\n\n"
-            f"Then, {text}.\n\n"
-            "Until then the run's work is the branch "
-            f"`{located.get('branch')}` of its own scratch repository, "
-            f"{located.get('target')}; each attempt is a commit there.\n")
+            f"After its reviews pass, {text}.\n\n"
+            f"Technical: work in progress is the branch `{branch}` of its own "
+            "scratch repository.\n")
 
 
 def _kept(ctx: Any) -> tuple[worktree.Worktree, str, str]:
