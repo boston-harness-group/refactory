@@ -199,17 +199,28 @@ def test_a_large_input_is_copied_and_its_cost_said(project, person, tmp_path, mo
     assert "was copied into the run in" in err and f"{run_inputs.IN_PLACE}=data_dir" in err
 
 
-def test_an_old_package_without_confined_marker_is_not_rewritten(project, person, tmp_path):
-    """A package from main (no ``"confined": true``) is not confined and its inputs are
-    not copied, matching main's behaviour."""
+def test_a_package_a_person_added_is_not_rewritten_and_an_earlier_creates_is(project, person, tmp_path):
+    """A package added from outside (``trust: imported``, no ``confined`` mark) and
+    promoted is the person's own: it is not confined and its inputs are not copied. One
+    create built before 0.6.0 (``trust: generated``) is code a model wrote: confined, and
+    its declared inputs are copied into the run like a package's built now.
+
+    Mutation: ask only for the ``confined`` mark in is_built → the earlier create's
+    package is handed the person's own folder."""
     folder, script = person
-    mode = _with(_built(project, origin={"run_id": "r", "trust": "generated"}),
+    mode = _with(_built(project, origin={"origin": "/elsewhere", "trust": "trusted"}),
                  data_dir=str(folder), script=str(script))
     run = (tmp_path / "run").resolve()
     assert not run_confine.mark_run(run, mode)
     values = mode.values()
     assert run_inputs.rewrite(run, mode, values) == values
     assert not (run / run_inputs.RECORD).exists()
+    earlier = _with(_built(project, origin={"origin": "create-mode", "trust": "generated"}),
+                    data_dir=str(folder), script=str(script))
+    run = (tmp_path / "earlier").resolve()
+    assert run_confine.mark_run(run, earlier)
+    rewritten = run_inputs.rewrite(run, earlier, earlier.values())
+    assert rewritten["data_dir"] != str(folder) and (run / run_inputs.RECORD).exists()
 
 
 # ── a repo_change target ──────────────────────────────────────────────────────

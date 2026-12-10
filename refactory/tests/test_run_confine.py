@@ -102,12 +102,21 @@ def project(tmp_path, monkeypatch) -> Path:
 
 
 def test_a_package_create_built_is_confined_and_a_promoted_or_shipped_one_is_not(project, tmp_path):
+    """Code a model wrote is confined whatever release recorded it: create's and edit's
+    mark now, the record create left before 0.6.0, a run's delivered draft. A promoted
+    package, one added from outside and one with no record are not.
+
+    Mutation: ask only for the ``confined`` mark → an earlier create's package and a
+    draft run unconfined."""
     suffix = uuid.uuid4().hex[:8]
     confined_pkg = _package(project, f"conf_{suffix}", {"run_id": "r1", "smoke": "passed", "confined": True})
     generated = _package(project, f"gen_{suffix}", {"origin": "create-mode", "trust": "generated"})
+    draft = _package(project, f"draft_{suffix}", {"draft": True, "commit": "abc"})
     promoted = _package(project, f"prom_{suffix}", {"trust": "trusted", "origin": "promoted"})
+    added = _package(project, f"added_{suffix}", {"trust": "imported", "origin": "/elsewhere"})
     plain = _package(project, f"plain_{suffix}", None)
-    for mode, expected in ((confined_pkg, True), (generated, False), (promoted, False), (plain, False)):
+    for mode, expected in ((confined_pkg, True), (generated, True), (draft, True), (promoted, False),
+                           (added, False), (plain, False)):
         run = tmp_path / "runs" / mode.__module__
         assert run_confine.mark_run(run, mode) is expected
         assert (run / run_confine.RECORD).is_file() is expected
@@ -1716,18 +1725,19 @@ def test_a_codex_backend_warns_and_runs(tmp_path, monkeypatch, capsys):
     assert "can't confine" in capsys.readouterr().err
 
 
-def test_old_package_not_confined(project, tmp_path):
-    """Item 2: a main-era generated package and counting_pack run without confinement.
+def test_a_shipped_package_is_not_confined_though_its_record_is_an_earlier_creates(project, tmp_path):
+    """A package create built before 0.6.0 (``trust: generated``, no ``confined`` key) is
+    confined: a model wrote it. counting_pack, which refactory ships, carries the same
+    record and is not: it is part of the reviewed checkout.
 
-    Mutation: revert is_built to check trust != trusted → generated is confined."""
+    Mutation: drop the shipped-packages exception from is_built → counting_pack is
+    confined, and refused where nothing can shield it."""
     suffix = uuid.uuid4().hex[:8]
-    # Main-era generated package (no "confined" key).
     old = _package(project, f"old_{suffix}", {"origin": "create-mode", "trust": "generated"})
     run = tmp_path / "runs" / "old"
-    assert run_confine.mark_run(run, old) is False
-    # counting_pack: shipped with trust: generated but no confined marker.
+    assert run_confine.mark_run(run, old) is True
     shipped = ROOT / "refactory" / "refactory_packages" / "counting_pack"
-    assert shipped.exists()
+    assert json.loads((shipped / ".origin.json").read_text())["trust"] == "generated"
     assert not run_confine.is_built(shipped)
 
 

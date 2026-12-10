@@ -202,21 +202,33 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-def _written(project: Path) -> str:
-    """A package create built (its ``.origin.json`` says ``confined``), not yet loaded."""
+#: What create and edit record of a package they install.
+CONFINED = {"run_id": "r1", "confined": True}
+
+
+def _written(project: Path, origin: dict[str, Any] | None = CONFINED) -> str:
+    """A package create built (its ``.origin.json`` says ``confined``, or is ``origin``;
+    none for a package put there by hand), not yet loaded."""
     name = f"sbd_{uuid.uuid4().hex[:8]}"
     root = registry.workspace_root(project) / name
     root.mkdir(parents=True)
     (root / "__init__.py").write_text(_INIT.format(name=name))
     (root / "mode.py").write_text(_MODE.format(name=name))
-    (root / registry.ORIGIN).write_text(json.dumps({"run_id": "r1", "confined": True}))
+    if origin is not None:
+        (root / registry.ORIGIN).write_text(json.dumps(origin))
     return name
 
 
-def _built(project: Path) -> tuple[str, type]:
+def _built(project: Path, origin: dict[str, Any] | None = CONFINED) -> tuple[str, type]:
     """`_written`, and its mode as the registry hands it out here."""
-    name = _written(project)
+    name = _written(project, origin)
     return name, registry.resolve(project, f"{name}/built")[1]
+
+
+#: The records of model-written packages that carry no ``confined`` mark: what create
+#: recorded before 0.6.0, and a run's delivered draft.
+UNMARKED = [pytest.param({"origin": "create-mode", "trust": "generated"}, id="created-before-0.6.0"),
+            pytest.param({"draft": True, "commit": "abc"}, id="draft")]
 
 
 def _declared(run: Path) -> Path:
@@ -697,6 +709,35 @@ def test_a_shield_is_told_each_key_variable_the_runs_providers_name(tmp_path, mo
     assert runner[10].split(":") == ["GRANTED_ONE", "!PROFILE_KEY", "!SBD_GATEWAY"]
 
 
+@pytest.mark.parametrize("origin", UNMARKED)
+def test_a_package_a_model_wrote_loads_behind_the_shield_whatever_marked_it(project, tmp_path,
+                                                                           stand_in_shield, origin):
+    """Mutation: ask only for the ``confined`` mark in is_built → it is imported here."""
+    name, mode = _built(project, origin)
+    assert not [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert result.exit_ok, result.error
+    for place, where in _places(instance, run).items():
+        assert where["shielded"] == "1" and where["pid"] != os.getpid(), (place, where)
+
+
+@pytest.mark.parametrize("origin", [None, {"trust": "imported", "origin": "/elsewhere"},
+                                    {"trust": "trusted", "origin": "promoted"}],
+                         ids=["no-record", "added-from-outside", "promoted"])
+def test_a_package_put_there_by_a_person_loads_here_as_before(project, tmp_path, stand_in_shield, origin):
+    """A package with no record (copied in), one added from outside and a promoted one are
+    not create's to shield: they load in this process, as before.
+
+    Mutation: shield every package with a record → the added one reports another pid."""
+    name, mode = _built(project, origin)
+    assert [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
+    assert json.loads(mode().state_dict()["knobs"]["top"]["spec"]["default"])["pid"] == os.getpid()
+    for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{name}")]:
+        sys.modules.pop(module, None)
+
+
 def test_a_stand_in_keeps_the_modes_hooks_and_its_invariants_check_behind_the_shield(project, stand_in_shield):
     """The outer loop's view of a built mode is what it was: its plain-data hooks, the
     nodes it may insert, and its invariants -- each invariant's check runs the real one
@@ -926,6 +967,24 @@ def test_shielded_on_the_walker_no_code_of_the_package_can_read_the_keys(project
     result = instance.evaluate(run)
     assert result.exit_ok, result.error
     assert result.score == 0.75 and result.facts.get("looked") == "yes"
+    for place, seen in _places(instance, run).items():
+        _assert_walled_off(seen, keys, op=place == "op")
+
+
+@needs_shield
+@pytest.mark.parametrize("origin", UNMARKED)
+def test_shielded_a_package_without_the_mark_that_a_model_wrote_cannot_read_the_keys(
+        project, tmp_path, keys, origin):
+    """A package create built before 0.6.0, and a draft a run delivered, are code a model
+    wrote though nothing marked them ``confined``: the module's top level, build(),
+    score() and the op read no key file, as a marked package's cannot.
+
+    Mutation: ask only for the ``confined`` mark in is_built → each place reads every key."""
+    _, mode = _built(project, origin)
+    run = tmp_path / "run"
+    instance = mode()
+    result = instance.evaluate(run)
+    assert result.exit_ok, result.error
     for place, seen in _places(instance, run).items():
         _assert_walled_off(seen, keys, op=place == "op")
 

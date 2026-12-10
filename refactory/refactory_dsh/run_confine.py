@@ -422,13 +422,28 @@ def package_root(mode: Any) -> tuple[str, Path | None]:
 
 
 def is_built(root: Path | None) -> bool:
-    """Whether the package in ``root`` was built by this branch's create or edit: it has
-    a ``.origin.json`` with ``"confined": true``. Packages without this marker (main-era
-    ``generated``, ``imported``, shipped packages like ``counting_pack``) run as before."""
+    """Whether the package in ``root`` is code a model wrote, by its ``.origin.json``:
+    ``"confined": true`` (what create and edit record now), ``"trust": "generated"`` (what
+    create recorded before 0.6.0), or ``"draft": true`` (a run's best attempt, delivered
+    for the person to look at). Not a package without a record or one added from outside
+    (``imported``, `registry.add`), not a promoted one (``trusted``), and not one refactory
+    ships: ``counting_pack`` carries the record of the create run that first wrote it, and
+    is part of the reviewed checkout."""
     if root is None:
         return False
     recorded = _origin(root)
-    return recorded is not None and recorded.get("confined") is True
+    if recorded is None:
+        return False
+    if recorded.get("confined") is True:
+        return True
+    if Path(root).resolve().parent == SHIPPED_PACKAGES:
+        return False
+    return recorded.get("trust") == "generated" or recorded.get("draft") is True
+
+
+#: Where the packages refactory ships live: beside this package, in the checkout or the
+#: installed distribution.
+SHIPPED_PACKAGES = Path(__file__).resolve().parents[1] / "refactory_packages"
 
 
 def _remember(run: Path) -> None:
