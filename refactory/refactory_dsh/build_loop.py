@@ -33,7 +33,7 @@ from typing import Any, Mapping
 from refactory_dsh import judges, repo_change
 from refactory_dsh.code_graph import GRAPH_CONTEXT
 from refactory_dsh.authoring_evidence import CORRECTION_SITES
-from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
+from refactory_dsh.create_ops import API_FILE, MARKER_RULE, SEVERITY_RULE
 from refactory_dsh.design_ops import CORRECTIONS_PICKED, FINDINGS_FILE, UPDATED_TESTS
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, EVIDENCE, SELF_CHECK_RECORD
 from refactory_dsh.model import DEFAULT_INACTIVITY_S
@@ -411,6 +411,24 @@ CORRECTION_SITES_RULE = (
     "`design` with the design.md `heading`. The correction audit reverts each site and runs "
     "its tests, as evidence for the judges. With none, leave the object out.\n"
 )
+
+#: A package's code reviewer reviews the package, not the library it is built on: in the
+#: rc3 wave it spent 1.4-4.9 min per run in partial reads of refactory_dsh's source and
+#: found nothing blocking there. What the library gives is `API_FILE`.
+PLATFORM_LIBRARY_RULE = (
+    "The platform library (refactory_dsh) is given and not under review: review the "
+    f"package's use of it; for an API's behaviour read `{API_FILE}` in the run directory, "
+    f"not the library's source. A call to a refactory_dsh name that {API_FILE} does not "
+    "document is a finding.\n"
+)
+
+#: The review nodes (code reviewer, QA director, overwatch) write their findings to their
+#: own report or verdict; to-do and goal tools cost them 4-7 calls each and fed nothing.
+REVIEW_TOOLS_RULE = (
+    "\nUse no to-do or goal tools (todo_write, create_goal, get_goal, update_goal).\n"
+)
+#: The nodes `REVIEW_TOOLS_RULE` goes to.
+REVIEW_NODES = (*REVIEWERS, "overwatch")
 
 
 #: The ``dismissed`` list both judges write (`judges.Judgment.dismissed`).
@@ -1023,11 +1041,12 @@ def wire_build_loop(
             + PROBE_LIST_RULE
             + "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n"
-            + CORRECTION_SITES_RULE + "\n"
+            + CORRECTION_SITES_RULE
+            + (PLATFORM_LIBRARY_RULE if acceptance == "package" else "") + "\n"
             + extra.get("code_reviewer", "")
         ),
         reads=("brief.json", "design.md", "emit.txt", *(("pitfalls.json",) if pitfalls else ()),
-               "changed-functions.json"),
+               "changed-functions.json", *((API_FILE,) if acceptance == "package" else ())),
         writes=("reviews/code-review.md",),
         produces=("code_review",),
         notes="review the emitted files against the design, and run them: the person's "
@@ -1177,6 +1196,11 @@ def wire_build_loop(
     wire_reviews(graph, check_beside=True, audit_node="overwatch", judge_nodes=("overwatch",),
                  qa_live_runs=acceptance == "package")
     narrow_reviews(graph, acceptance=acceptance)
+    from dataclasses import replace
+    # After the narrow and delta wrappers, so that every round's prompt carries it.
+    for name in REVIEW_NODES:
+        graph.nodes[name] = replace(graph.nodes[name], prompt_template=(
+            graph.nodes[name].prompt_template + REVIEW_TOOLS_RULE))
 
 
 def narrow_reviews(graph: Graph, *, acceptance: str = "tests") -> None:

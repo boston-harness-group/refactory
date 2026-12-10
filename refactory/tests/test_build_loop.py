@@ -274,3 +274,45 @@ def test_no_one_is_asked_for_a_net_test_count_nothing_reads():
     assert "net test count" not in build_loop.TEST_REVIEW_RULES
     graphs = _graphs()
     assert build_loop.TEST_RULES in graphs["design"].nodes["emit"].prompt_template
+
+
+def test_a_package_code_reviewer_reviews_the_package_not_the_library():
+    """A create run's code reviewer made up to 14 partial reads of refactory_dsh's source
+    (1.4-4.9 min a run) and found nothing blocking there. A package's reviewer is told the
+    library is given and to read `api.md`, which it now declares; design's, whose target
+    may be refactory itself, is not."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.edit import EditMode
+
+    for mode in (CreateMode, EditMode):
+        node = mode().build().nodes["code_reviewer"]
+        assert build_loop.PLATFORM_LIBRARY_RULE in node.prompt_template, mode
+        assert "refactory_dsh) is given and not under review" in node.prompt_template
+        assert "`api.md` in the run directory" in node.prompt_template
+        # Unread internals must not pass unseen: an undocumented name is a finding.
+        assert ("A call to a refactory_dsh name that api.md does not document is a "
+                "finding.") in node.prompt_template
+        assert "api.md" in node.reads, mode
+    designed = DesignMode().build().nodes["code_reviewer"]
+    assert "not under review" not in designed.prompt_template
+    assert "api.md" not in designed.reads
+
+
+@pytest.mark.parametrize("mode", ["create", "design"])
+def test_review_nodes_are_told_to_use_no_todo_or_goal_tools(mode):
+    """Each review node spent 4-7 calls on to-do and goal tools (0.6-1.0 min a run) that
+    fed nothing. The rule ends each one's whole prompt, outside the narrow and delta
+    rounds' conditionals, so that every round carries it; no other agent gets it."""
+    from refactory_dsh.create import CreateMode
+
+    graph = (CreateMode if mode == "create" else DesignMode)().build()
+    rule = build_loop.REVIEW_TOOLS_RULE
+    assert "todo_write" in rule and "update_goal" in rule and "Use no to-do" in rule
+    for name in ("code_reviewer", "qa_director", "overwatch"):
+        template = graph.nodes[name].prompt_template
+        assert template.endswith(rule) and template.count(rule) == 1, name
+        assert "{% endif %}" not in template[-len(rule):], name
+    others = [node.id for node in graph.nodes.values()
+              if node.id not in ("code_reviewer", "qa_director", "overwatch")
+              and rule in (getattr(node, "prompt_template", "") or "")]
+    assert others == []
