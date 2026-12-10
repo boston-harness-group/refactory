@@ -221,7 +221,7 @@ class Chain:
         if not self._components:
             raise ChainError("a chain needs at least one component")
 
-        graph = Graph()
+        graph = Graph(auto_start=False)
         all_ids: set[str] = set()
         component_graphs: dict[str, Graph] = {}
         component_modes_ = dict(component_modes or {})
@@ -904,11 +904,18 @@ def _validate_no_duplicate_writers(graph: Graph) -> None:
             writers.setdefault(name, []).append(node.id)
         for name in node.produces:
             writers.setdefault(name, []).append(node.id)
-    dupes = {name: nodes for name, nodes in writers.items() if len(nodes) > 1}
-    if dupes:
-        first = next(iter(dupes))
+
+    def _component(node_id: str) -> str | None:
+        return node_id.split(SEP, 1)[0] if SEP in node_id else None
+
+    for name, nodes in writers.items():
+        if len(nodes) <= 1:
+            continue
+        components = {_component(n) for n in nodes}
+        if len(components) == 1 and None not in components:
+            continue
         raise ChainError(
-            f"duplicate writers for {first!r}: {dupes[first]}"
+            f"duplicate writers for {name!r}: {nodes}"
         )
 
 
