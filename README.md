@@ -43,10 +43,10 @@ Then choose a model and save its key. With a DeepSeek key, for example:
 ```bash
 mkdir -p ~/.dsh && echo 'DEEPSEEK_API_KEY=sk-your-key' >> ~/.dsh/.env
 uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
-uv run refactory doctor      # should report "local configuration ready"
+uv run refactory doctor      # should end "local configuration ready (authentication not tested)"
 ```
 
-That stored choice is the model every run uses. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both), and `uv run refactory runtime` shows which model a run here would use (look for the summary line on stderr: `model: <provider>/<model> (<source>) · ready: yes/no`). For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
+That stored choice is the model every run uses. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both), and `uv run refactory runtime` shows which model a run here would use (look for the summary line on stderr: `model: <provider>/<model> (<source>) · ready: <yes|no|unverified>`; `yes` means the model's configuration and key were found, `no` means it is missing or the configuration is invalid, and `unverified` means it could not be checked here, so the first run tests it). For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
 **Any other provider** that speaks the OpenAI or Anthropic API works through a `refactory.workers.json` file in the refactory checkout (`~/refactory/refactory.workers.json`), which runs read wherever you start them. A project you trusted (`refactory trust`, as create's own projects are) or the folder `REFACTORY_PROJECT` names may declare providers in its own `refactory.workers.json` too; for a provider both declare, the project's wins. A file in any other folder is not read. Create the file with a provider profile, export the key, and select the model:
 
@@ -74,11 +74,11 @@ uv run refactory model set --provider myprovider --model my-model
 uv run refactory doctor
 ```
 
-`doctor` reports the model as **WARN** with "key MYPROVIDER_KEY is set … authentication not tested": it checks that the key is set and that `api` is one of those four, but the key itself is first tried by the first run. A missing key or another `api` value is a **MISS** that says which. See [Models](refactory/docs/models.md) and [Worker routing](refactory/docs/worker-routing.md) for the full field reference.
+`doctor` reports the model as **WARN** with "key MYPROVIDER_KEY is set … authentication not tested", and ends with `local prerequisites ready; model configuration unverified (authentication not tested)`. Unverified means refactory found the key but has not sent it to the provider: the first run is what tests it. `doctor` checks that the key is set and that `api` is one of those four, but the key itself is first tried by the first run. A missing key or another `api` value is a **MISS** that says which. See [Models](refactory/docs/models.md) and [Worker routing](refactory/docs/worker-routing.md) for the full field reference.
 
 ## Quickstart
 
-**1. Build something that passes a check** (about 30 minutes). Design researches the problem, plans the approach, builds it on its own branch in a git worktree, and reviews its own work:
+**1. Build something that passes a check** (30–60 minutes). Design researches the problem, plans the approach, builds it on its own branch in a git worktree, and reviews its own work:
 
 The target must be a git repository with at least one commit. On a machine where git has never been used, set your name first: `git config --global user.name "Your Name"` and `git config --global user.email you@example.com`.
 
@@ -136,7 +136,7 @@ Each epoch proposes changes, evaluates candidates on the task, and keeps what sc
 
 Measured on two seeds: 0.875 → 1.080 both times, against 0.955 for the random search.
 
-**4. Build a harness from a description** (about 60 minutes), then **revise it**. Create researches the task, plans the approach, writes the code, then runs and reviews its own work. It writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
+**4. Build a harness from a description** (60–120 minutes), then **revise it** (about an hour). Create researches the task, plans the approach, writes the code, then runs and reviews its own work. It writes each new package into a project folder of its own under `~/refactory-projects/`, never into the refactory checkout ([Create mode →](refactory/docs/tutorials/03-author-with-a-model.md)):
 
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
@@ -146,7 +146,7 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
 
 The run researches the task, writes the harness code, runs the check, and reviews the package. Watch progress with `refactory status --follow`.
 
-Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run's summary reports `the check passed` and a smoke score, and the package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
+Create also pauses at the design gate for approval; add `--approve gate_strategy=proceed` for unattended runs. The run ends with `refactory: Done. Package game24_pack installed (…)`; the brackets list the checks, such as `self-check passed after 1 build · all checks passed`. If create runs out of attempts, it ends with `refactory: Draft — <why>.` instead, says where the draft is kept and how to install it as it is, and exits with code 4. The installed package is in `~/refactory-projects/game24_pack/.factory/packages/game24_pack/`. `refactory list` shows its mode; the model names it, here `game24_pack/solve`. To change it, describe the change and pass the same `--name`, so edit revises the package in place instead of writing a new one:
 
 ```bash
 cd ~/refactory-projects/game24_pack
