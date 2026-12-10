@@ -335,3 +335,129 @@ def test_adopt_refuses_a_built_in_name_first(tmp_path):
     assert str(raised.value) == ("circle_packing is a built-in package name; choose another "
                                  "(for example `--as circle_packing_tuned`)")
     assert not (tmp_path / ".factory").exists()
+
+
+# 11. `package smoke --model` fails when the model was never reached
+
+
+class _CrashingModel:
+    """A walker model whose every call fails as a missing key does (`model.CompletionFailed`)."""
+
+    def __init__(self, node: str = "", answer: str = ""):
+        self.node, self.answer = node, answer
+
+    def for_node(self, node_id: str, role: str = "") -> "_CrashingModel":
+        return _CrashingModel(node_id, self.answer)
+
+    def with_tool_policy(self, policy):
+        return self
+
+    def with_wall(self, wall):
+        return self
+
+    def with_budget(self, budget):
+        return self
+
+    def context(self) -> dict:
+        return {}
+
+    def route(self) -> dict:
+        return {"worker_backend": "dsh", "provider": "deepseek-official", "model": "deepseek-v4-pro"}
+
+    def complete(self, prompt: str, **_):
+        from refactory_dsh.model import CompletionFailed
+
+        if self.answer:
+            return self.answer
+        raise CompletionFailed(
+            'model completion failed (exit 1): dsh: MISSING_CREDENTIAL: llm-deepseek: no API key '
+            'for provider route "deepseek-official"', kind="worker")
+
+
+def _smoke_livemath(monkeypatch, tmp_path, model):
+    from test_livemath_blocks import _patch_task
+
+    from refactory_dsh import registry
+
+    _patch_task(monkeypatch)
+    # A package a create run delivered: it has an origin record and no passed smoke yet.
+    origin = tmp_path / "livemath"
+    origin.mkdir()
+    (origin / registry.ORIGIN).write_text("{}")
+    real_where = registry.where
+    monkeypatch.setattr(registry, "where", lambda name, project=None: origin if name == "livemath"
+                        else real_where(name, project))
+    monkeypatch.setattr(registry, "smoke_state", lambda name, project=None: "failed")
+    recorded: list[str] = []
+    monkeypatch.setattr(registry, "record_smoke", lambda root, status: recorded.append(status))
+    result = registry.smoke(Path("."), "livemath/solver_verify", model=True, client=model)
+    return result, recorded, origin
+
+
+def test_a_smoke_whose_every_model_call_failed_is_a_failure(monkeypatch, tmp_path, capsys):
+    """Lab: each item's solve step hit MISSING_CREDENTIAL and was recorded as a missing
+    answer scored 0, so the run finished and smoke said exit_ok true, error null."""
+    result, recorded, _ = _smoke_livemath(monkeypatch, tmp_path, _CrashingModel())
+    assert result["exit_ok"] is False
+    assert result["error"].startswith("the smoke did not reach a working model: "
+                                      "every sampled item's model step crashed; first error: ")
+    assert "MISSING_CREDENTIAL" in result["error"]
+    assert "\n" not in result["error"]
+    assert recorded == [], "a failed smoke must not record SMOKE_PASSED"
+
+
+def test_a_smoke_scored_zero_on_real_answers_still_passes(monkeypatch, tmp_path):
+    """A wrong answer is the mode's result, not a crash: 0 stays a pass."""
+    from refactory_dsh.registry import SMOKE_PASSED
+
+    result, recorded, _ = _smoke_livemath(monkeypatch, tmp_path, _CrashingModel(answer="<answer>Z</answer>"))
+    assert result["exit_ok"] is True, result
+    assert result["error"] is None
+    assert recorded == [SMOKE_PASSED]
+
+
+def test_the_smoke_crash_rule():
+    from refactory_dsh.registry import _smoke_crash
+
+    graded = {"id": "a", "passed": False, "score": 0.0, "error_text": None}
+    no_answer = {"id": "b", "passed": False, "score": 0.0, "error_text": None,
+                 "fail_reason": "no answer: solve crashed",
+                 "missing_steps": {"solve": {"cause": "crash", "error": "RetriesExhausted: x"}}}
+    out_of_room = {"id": "c", "passed": False, "score": 0.0, "error_text": None,
+                   "fail_reason": "no answer: solve reached its output limit",
+                   "missing_steps": {"solve": {"cause": "output_limit",
+                                               "error": "model completion failed (exit 1): dsh: max-tokens: …"}}}
+    assert _smoke_crash([graded, graded]) == ""
+    assert _smoke_crash([graded, out_of_room]) == "", "the model's own failed answer is no crash"
+    assert "1 of 2 sampled items crashed" in _smoke_crash([graded, no_answer])
+    assert "every sampled item" in _smoke_crash([out_of_room, out_of_room])
+
+
+def test_package_usage_names_the_command_a_person_typed(capsys):
+    from refactory_dsh import registry
+
+    with pytest.raises(SystemExit):
+        registry.main(["smoke", "x/y", "--model", "extra", "--bogus"])
+    err = capsys.readouterr().err
+    assert err.startswith("usage: refactory package")
+    assert "python -m refactory_dsh.registry" not in err
+
+
+def test_smoke_with_a_model_reads_the_projects_workers_file(tmp_path, monkeypatch):
+    """`package smoke --model` resolves the route for the package's project, as `run` does:
+    its refactory.workers.json is read."""
+    from refactory_dsh import model as model_module
+    from refactory_dsh import registry
+
+    (tmp_path / "refactory.workers.json").write_text(json.dumps({"provider": "deepseek-official",
+                                                                 "model": "from-the-file"}))
+    seen = {}
+
+    def gate(client, interactive=False):
+        seen.update(client.route())
+        raise model_module.ModelChoiceError("stop here")
+
+    monkeypatch.setattr(model_module, "require_model_choice", gate)
+    assert registry.main(["smoke", "counting_pack/fixed_step", "--model",
+                          "--project", str(tmp_path)]) == 1
+    assert seen["model"] == "from-the-file"
