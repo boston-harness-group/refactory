@@ -133,6 +133,8 @@ class Reading:
     def needs_confirmation(self) -> bool:
         """Ask before acting: an unsure or mixed reading, one that costs work, or one
         whose corrections are not the person's own clauses."""
+        if self.action == "question" and not self.mixed:
+            return False  # it decides nothing and costs one bounded answer (`answer_question`)
         return (self.confidence != "high" or self.mixed or self.action in COSTLY
                 or not self.verbatim)
 
@@ -188,7 +190,7 @@ The message, exactly as they wrote it:
 <<<
 {text}
 >>>
-
+{hint}
 The actions:
 - approve: they accept what the waiting question asks them to approve. Changes they ask for in
   the same message are its corrections.
@@ -196,7 +198,9 @@ The actions:
 - send_back: they reject the plan or design and want it redone.
 - stop: they want the run paused now.
 - resume: they want a paused run to carry on.
-- question: they are asking something, not deciding anything.
+- question: they ask something about the plan or the run and decide nothing ("why does it need
+  git?", "what happens on an empty file"). A request put politely as a question is the action it
+  asks for, not a question: "can you build it" approves, "could you redo the design" sends it back.
 - deliver_draft: they want what exists now delivered as it is ("give me what you have").
 - delegate: they hand the decision to whoever drives the run ("you decide on this one", "use
   your judgement for the rest of this run"). Set delegate_scope: "visit" for this time the
@@ -207,11 +211,14 @@ The actions:
 Fields:
 - corrections: each change they ask for, copied word for word from the message: an exact
   substring, nothing added or reworded. Empty when they ask for no change.
-- question: their question, word for word, when the action is question; otherwise "".
+- question: their question, word for word, when the action is question. When they approve and
+  also ask something ("approve, but why X?"), the action is approve and this holds what they
+  asked, word for word. Otherwise "".
 - confidence: "high" when the message clearly asks for one action; "medium" or "low" otherwise.
 - mixed: true when the message points two ways (for example "looks good but redo the design").
   A conditional is not an approval: "I'd approve if it used Decimal" is mixed. Doubt makes it
-  mixed too: "looks fine, but I'm not sure about the cache" is mixed.
+  mixed too: "looks fine, but I'm not sure about the cache" is mixed. A question asked beside a
+  clear approval is not doubt: "approve, but why X?" is not mixed.
 - understood: one plain sentence saying what you understood.
 
 Answer with exactly one JSON object and nothing else:
@@ -219,8 +226,14 @@ Answer with exactly one JSON object and nothing else:
 """
 
 
+#: Said to the judge when a reply ends in a question mark: a hint, not the rule.
+QUESTION_MARK_HINT = ("\nIt ends with a question mark. That is a hint, not the rule: a request or a doubtful "
+                      "decision can end with one too.\n")
+
+
 def prompt(text: str, place: dict[str, Any]) -> str:
-    return PROMPT.format(where=_where(place), text=text)
+    hint = QUESTION_MARK_HINT if text.strip().endswith("?") else ""
+    return PROMPT.format(where=_where(place), text=text, hint=hint)
 
 
 def _norm(text: str) -> str:
@@ -267,6 +280,19 @@ def _hedged(text: str) -> bool:
     return HEDGES.search(text) is not None
 
 
+def _within(span: str, text: str) -> bool:
+    """Whether ``span`` is the person's own words: in the reply, spaces and case aside."""
+    want = " ".join(span.split()).lower()
+    return bool(want) and want in " ".join(text.split()).lower()
+
+
+def _without(span: str, text: str) -> str:
+    """The reply with ``span`` (its own words) taken out, spaces and case aside."""
+    body = " ".join(text.split())
+    at = body.lower().find(" ".join(span.split()).lower())
+    return body if at < 0 else body[:at] + " " + body[at + len(" ".join(span.split())):]
+
+
 def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-relayed") -> Reading:
     """The judge's answer as a :class:`Reading`, or :class:`ReplyError` when it is not one."""
     from refactory_dsh.agent_json import parse_agent_json
@@ -279,13 +305,27 @@ def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-
     if action not in ACTIONS:
         raise ReplyError(f"the reply was read as {action!r}, which is not something a run can do")
     raw = data.get("corrections") or []
-    corrections, verbatim = _verbatim([str(c) for c in raw] if isinstance(raw, list) else [str(raw)], text)
+    raw = [str(c) for c in raw] if isinstance(raw, list) else [str(raw)]
+    question = " ".join(str(data.get("question") or "").split())
+    confidence = str(data.get("confidence") or "low").strip().lower()
+    mixed = data.get("mixed") is True
+    if action == "question":
+        # The person's own words, never a paraphrase.
+        question = question if _within(question, text) else " ".join(text.split())
+    elif action == "approve" and _within(question, text):
+        # "Approve, but why X?": the approval stands and the question is its note (only in
+        # the person's own words). The question itself is not doubt; the rest of the reply
+        # is still checked for it.
+        raw = [c for c in raw if " ".join(c.split()).lower() != question.lower()]
+    else:
+        question = ""
+    corrections, verbatim = _verbatim(raw, text)
     if action in ("correct", "send_back") and not corrections:
         # What to change, or what was wrong, is the reply itself: asked about first.
         corrections, verbatim = [" ".join(text.split())], False
-    confidence = str(data.get("confidence") or "low").strip().lower()
     # A decision said with a condition or a doubt is never taken as said.
-    hedged = action in ("approve", "send_back", "stop", "resume", "deliver_draft") and _hedged(text)
+    hedged = (action in ("approve", "send_back", "stop", "resume", "deliver_draft")
+              and _hedged(_without(question, text) if question else text))
     from refactory_dsh.delegation import SCOPES
 
     scope = str(data.get("delegate_scope") or "").strip().lower() if action == "delegate" else ""
@@ -293,9 +333,9 @@ def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-
         scope = "gate"
     return Reading(
         text=text, action=action, corrections=corrections, verbatim=verbatim, scope=scope,
-        question=" ".join(str(data.get("question") or "").split()),
+        question=question,
         confidence=confidence if confidence in CONFIDENCES else "low",
-        mixed=data.get("mixed") is True or hedged,
+        mixed=mixed or hedged,
         understood=" ".join(str(data.get("understood") or "").split())[:300],
         source=source, gate=str(place.get("gate") or ""),
         labels=list(place.get("labels") or []),
@@ -336,6 +376,166 @@ def judge(run_root: Path, text: str, place: dict[str, Any], *, source: str = "us
     except Exception as exc:  # noqa: BLE001 - any failure means nothing is applied
         raise ReplyError(f"the reply could not be read ({type(exc).__name__}: {exc})") from exc
     return parse(str(answer), text, place, source=source)
+
+
+# ── answering a question at the gate ───────────────────────────────────────
+
+#: The node id the answer's model call is made under, and where it keeps its receipt.
+ANSWER_NODE = "answer_question"
+ANSWER_DIR = Path(".refactory") / "gate-answers"
+
+#: What the answer reads, as text in its prompt: the design, the brief and the review of
+#: the strategy, each cut at `ANSWER_READ_CHARS`. The call has no tools to read more.
+ANSWER_READS: tuple[str, ...] = ("design.md", "brief.json", "strategy-review.txt")
+ANSWER_READ_CHARS = 40_000
+
+#: One answer per question: at most this long to come, and this long when it does.
+ANSWER_TIMEOUT_S = 120
+ANSWER_CHARS = 1500
+
+#: What an answer that names no section of the design, and does not say the design leaves
+#: the question open, is followed by.
+UNCITED = "(This answer names no section of design.md: check the design before relying on it.)"
+
+ANSWER_PROMPT = """A person is deciding whether to approve a design before anything is built, and asked a
+question first. Answer the question from the documents below, which are everything you know
+about this run. You decide nothing: you do not approve, send back or recommend either.
+
+- Cite the section of design.md your answer relies on by its heading, like (design.md, "Heading").
+- When the documents do not answer the question, say so plainly, starting with
+  "The design does not cover this.", then say in one sentence what it says nearest to it, if anything.
+- At most 120 words of plain text: no JSON, no headings, no list of options.
+
+The question they are deciding: {ask}
+
+Their question, exactly as they wrote it:
+<<<
+{question}
+>>>
+
+{documents}
+"""
+
+
+def _answer_client(run_root: Path) -> Any:
+    """The run's own model route for the answer: no tools, and a wall at `ANSWER_TIMEOUT_S`."""
+    client = _client(run_root)
+    client = client.for_node(ANSWER_NODE, role="judge").with_tool_policy("none")
+    return client.with_wall(ANSWER_TIMEOUT_S) if callable(getattr(client, "with_wall", None)) else client
+
+
+def _documents(root: Path) -> str:
+    shown = []
+    for name in ANSWER_READS:
+        try:
+            body = (root / name).read_text(errors="replace")
+        except OSError:
+            continue
+        if len(body) > ANSWER_READ_CHARS:
+            body = body[:ANSWER_READ_CHARS] + "\n[... cut here: the rest is not shown ...]"
+        shown.append(f"=== {name} ===\n{body.strip()}\n=== end of {name} ===")
+    return "\n\n".join(shown)
+
+
+def answer_question(run_root: Path, question: str, *, ask: str = "", model: Any = None,
+                    timeout_s: float | None = None) -> str:
+    """One answer to a question asked at the approval gate, from the design, the brief and
+    the strategy review given as text to one model call with no tools; :class:`ReplyError`
+    saying why when there is none (no design yet, a failure, no answer in ``timeout_s``).
+    Never a verdict: the caller records it and puts the same question again."""
+    import threading
+
+    root = Path(run_root)
+    timeout_s = ANSWER_TIMEOUT_S if timeout_s is None else timeout_s
+    if not (root / "design.md").is_file():
+        raise ReplyError("there is no design.md to answer from yet")
+    prompt_text = ANSWER_PROMPT.format(ask=" ".join(str(ask or "approve the design?").split())[:600],
+                                       question=" ".join(question.split()), documents=_documents(root))
+    work = root / ANSWER_DIR
+    work.mkdir(parents=True, exist_ok=True)
+    stop = threading.Event()
+    got: dict[str, Any] = {}
+
+    def call() -> None:
+        try:
+            client = model if model is not None else _answer_client(root)
+            if callable(getattr(client, "with_cancellation", None)):
+                client = client.with_cancellation(stop)
+            got["answer"] = client.complete(prompt_text, workdir=work, cwd=work)
+        except BaseException as exc:  # noqa: BLE001 - any failure is said, never raised past the gate
+            got["error"] = exc
+
+    worker = threading.Thread(target=call, name="gate-answer", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        stop.set()
+        raise ReplyError(f"no answer came within {int(timeout_s)} s")
+    if "error" in got:
+        exc = got["error"]
+        raise ReplyError(f"the answer call failed ({type(exc).__name__}: {' '.join(str(exc).split())[:300]})")
+    text = " ".join(str(got.get("answer") or "").split())
+    if not text:
+        raise ReplyError("the answer call came back empty")
+    if len(text) > ANSWER_CHARS:
+        text = text[:ANSWER_CHARS - 1].rstrip() + "…"
+    if "design.md" not in text and "does not cover" not in text.lower():
+        text = f"{text} {UNCITED}"
+    return text
+
+
+def _still_waiting(gate: str, labels: list[str]) -> str:
+    offered = " / ".join(labels) if labels else "approve it, or send it back"
+    return f"The question {gate} is asked again, and still waits for your answer ({offered})."
+
+
+def _answer_at_gate(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """A question at the gate: one bounded answer (`answer_question`), recorded in the
+    intent ledger for the reviewers and the delivery, then the same question again. No
+    verdict, whatever happens: a failure says why and the gate keeps waiting."""
+    from refactory_dsh.steering import Ledger
+
+    question = reading.question or " ".join(reading.text.split())
+    ask = str(place.get("ask") or "")
+    if not ask:
+        try:
+            ask = str(situation(root).get("ask") or "")
+        except Exception:  # noqa: BLE001 - the ask only frames the answer
+            ask = ""
+    again = _still_waiting(reading.gate, reading.labels)
+    ledger = Ledger(root)
+    try:
+        answer = answer_question(root, question, ask=ask)
+    except ReplyError as exc:
+        why = str(exc)
+        ledger.note("info", f"{_asked_at(reading.gate)}{question}\n"
+                            f"It could not be answered there ({why}); it decided nothing.", source=reading.source)
+        return f"Couldn't answer that: {why}; ask again or send it back. {again}", {
+            "question": question, "answer_error": why}
+    ledger.note("info", f"{_asked_at(reading.gate)}{question}\n"
+                        f"Answered there from the design (an answer, not a decision or a requirement): {answer}",
+                source=reading.source)
+    return f"Answer: {answer}\n{again}", {"question": question, "answer": answer}
+
+
+def _asked_at(gate: str) -> str:
+    return f"The person asked at {gate}: "
+
+
+def answered_at_gate(run_root: Path, gate: str) -> list[str]:
+    """The questions asked at ``gate`` since it was last answered, each with its answer
+    or why there was none, as the intent ledger records them (`_answer_at_gate`): the
+    question is put again with them shown."""
+    from refactory_dsh.design_ops import _field
+    from refactory_dsh.steering import Ledger
+
+    found: list[str] = []
+    for entry in Ledger(run_root).entries():
+        if entry.get("kind") == "verdict" and _field(entry, "gate") == gate:
+            found = []
+        elif entry.get("kind") == "info" and str(entry.get("text", "")).startswith(_asked_at(gate)):
+            found.append(str(entry["text"])[len(_asked_at(gate)):])
+    return found
 
 
 # ── the log ────────────────────────────────────────────────────────────────
@@ -431,7 +631,9 @@ def understood(reading: Reading) -> str:
     """What was understood, in plain words: the part of the echo before what happens."""
     said = _corrections(reading)
     if reading.action == "approve":
-        return f"approve, with {said}" if said else "approve"
+        asked = f"a note ({_quote(reading.question)})" if reading.question else ""
+        withs = " and ".join(part for part in (said, asked) if part)
+        return f"approve, with {withs}" if withs else "approve"
     if reading.action == "correct":
         return said or "a correction"
     if reading.action == "send_back":
@@ -524,6 +726,12 @@ def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
             raise ReplyError(f"this question does not take that answer; it takes {', '.join(labels)}")
         done = verdict(value)
         done["notes"] = _note_corrections(root, reading, source=CEO if reading.delegation else reading.source)
+        if value == APPROVE and reading.question:
+            # "Approve, but why X?": the approval stands; the question is its note, for the
+            # reviewers and the delivery to see.
+            ledger.note("info", f"The person approved {gate} and asked: {reading.question}",
+                        source=CEO if reading.delegation else reading.source)
+            done["asked"] = reading.question
         done.update(_continue(root, place, live=live is not None))
         then = "Going ahead." if value == APPROVE else "Redoing it."
         return then, done
@@ -547,6 +755,8 @@ def _at_gate(root: Path, reading: Reading, place: dict[str, Any], *,
     if reading.action == "deliver_draft":
         raise ReplyError("nothing is built yet, so there is no draft to deliver; the design is in "
                          "design.md. Approve it, send it back, or pause the run")
+    if reading.action == "question":
+        return _answer_at_gate(root, reading, place)
     return "The question is still waiting for your answer.", {}
 
 
@@ -1151,5 +1361,6 @@ def noted_at_gate(run_root: Path, gate: str) -> list[str]:
     return noted if asking else []
 
 
-__all__ = ["ACTIONS", "CEO", "CHANNELS", "COSTLY", "LOG", "Reading", "ReplyError", "apply", "confirm", "decline",
-           "echo", "judge", "noted_at_gate", "parse", "readings", "respond", "situation", "waiting"]
+__all__ = ["ACTIONS", "CEO", "CHANNELS", "COSTLY", "LOG", "Reading", "ReplyError", "answer_question",
+           "answered_at_gate", "apply", "confirm", "decline", "echo", "judge", "noted_at_gate", "parse",
+           "readings", "respond", "situation", "waiting"]

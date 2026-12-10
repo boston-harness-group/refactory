@@ -1138,13 +1138,16 @@ def main() -> int:
         review = ledger.review(gate, request["reads"])
         labels = request["labels"]
         if request["action"] == "begin":
-            from refactory_dsh.reply import noted_at_gate
+            from refactory_dsh.reply import answered_at_gate, noted_at_gate
 
             review = ledger.visit(gate, request["reads"])
             result = {"review": review, "verdict": ledger.take_verdict(gate, review, labels),
                       # What the person corrected while this question asked: it is put
                       # again with them shown (`reply.noted_at_gate`).
-                      "noted": noted_at_gate(Path.cwd(), gate)}
+                      "noted": noted_at_gate(Path.cwd(), gate),
+                      # And the questions they asked here, each with its answer
+                      # (`reply.answered_at_gate`).
+                      "answered": answered_at_gate(Path.cwd(), gate)}
             if result["verdict"] == "reloop":
                 # A send-back given before the question was put (a steer, or a send-back
                 # while the run worked): its words are the feedback the reloop carries,
