@@ -113,6 +113,10 @@ def _inside(path: Path, folder: Path) -> bool:
 _OPEN_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 _OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
+#: For tests only: called with each file's folder descriptor and name after the file is
+#: listed and before it is opened (`_copy_file`), where a swap would land.
+_BEFORE_OPEN: Callable[[int, str], None] | None = None
+
 
 def _copy_file(dir_fd: int, name: str, dest: Path, path: str, budget: list[int]) -> None:
     """Copy the plain file ``name`` of the folder ``dir_fd`` to ``dest``: opened without
@@ -130,6 +134,8 @@ def _copy_file(dir_fd: int, name: str, dest: Path, path: str, budget: list[int])
     budget[1] -= 1
     if budget[1] < 0:
         raise CaseError(f"more than {SNAPSHOT_MAX_FILES} files in {FOLDER}/")
+    if _BEFORE_OPEN is not None:
+        _BEFORE_OPEN(dir_fd, name)
     try:
         ffd = os.open(name, _OPEN_FILE, dir_fd=dir_fd)
     except OSError as exc:
