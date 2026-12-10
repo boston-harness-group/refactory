@@ -204,9 +204,13 @@ def test_the_command_reference_matches_the_command_line():
     walker_match = re.search(r"(?m)^## Walker.*?(?=^## |\Z)", reference, re.DOTALL)
     walker_flags = set(re.findall(r"--[a-z][a-z0-9-]*", walker_match.group())) if walker_match else set()
 
+    # The ./refactory-dsh launcher is a shell script, not a `refactory` verb.
+    launcher_match = re.search(r"(?m)^## The \./refactory-dsh.*?(?=^## |\Z)", reference, re.DOTALL)
+    launcher_flags = set(re.findall(r"--[a-z][a-z0-9-]*", launcher_match.group())) if launcher_match else set()
+
     # argparse writes `-h, --help` on one line, which `_OPTION` skips; every verb
     # still accepts it, so the reference naming it is correct.
-    invented = sorted(named - set().union(*declared.values()) - {"--help"} - walker_flags)
+    invented = sorted(named - set().union(*declared.values()) - {"--help"} - walker_flags - launcher_flags)
     assert invented == [], f"the command reference invents options no verb accepts: {invented}"
 
     undocumented = {

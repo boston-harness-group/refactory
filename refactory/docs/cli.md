@@ -443,8 +443,16 @@ The three are also persistent settings, read for design runs only: the project's
 | `refactory model set --provider <route> --model <id>` | store the model every run uses, where Settings → Models keeps it (only that entry changes); `--provider`/`--model` on a command override it for that run. |
 | `refactory model show` | print the stored model choice and its file as JSON; exits 1 when none is chosen. |
 | `refactory ui --port <n> --no-open` | start the [browser GUI](interfaces.md) without opening a browser. |
-| `./refactory-dsh [--additive] [DSH options]` | the repo-root GUI launcher that `refactory ui` calls. `--additive` creates `refactory-web`, composing the web template with Refactory including all native presets and the Modes panel. Other DSH options (`--port`, `--no-open`) pass through. The script heals a missing DSH profile layer before booting and rebuilds stale TS packages. |
 
+
+## The ./refactory-dsh launcher (web UI)
+
+`./refactory-dsh` is the repo-root shell script that `refactory ui` calls. It
+resolves the pinned DSH harness, heals a missing DSH profile layer before
+booting, and rebuilds stale TS packages. Pass `--additive` to create and launch
+`refactory-web`, composing the web template with Refactory including all native
+presets and the Modes panel. Other DSH options (`--port`, `--no-open`) pass
+through unchanged.
 
 ## Model selection and runtime limits
 
