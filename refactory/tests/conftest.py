@@ -421,6 +421,10 @@ def _sealed(
 def _seal_dsh_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("DSH_HOME", str(home))
     patch.setenv("REFACTORY_MODEL_DSH_HOME", str(home))
+    # The mark of an agent's command (`workspace.AGENT_SHELL_ENV`): a suite an agent runs
+    # through the run's wrapper tests refactory as a person would use it, as the DSH home
+    # above does.
+    patch.delenv("REFACTORY_AGENT_SHELL", raising=False)
     # Clear additional env vars that reference the real DSH home so spawned
     # subprocesses do not inherit paths the seal would catch.  DSH_PROFILE_DIR
     # and REFACTORY_WORKER_CONTEXT are set when running inside a DSH worker.

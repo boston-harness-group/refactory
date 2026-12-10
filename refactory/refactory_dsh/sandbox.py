@@ -262,6 +262,9 @@ _ALLOWED_ENV = (
     # and what the shield hands down to a process it holds (`run_confine`).
     "REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED", "REFACTORY_COVERED_PATHS",
     "REFACTORY_ALSO_WRITES",
+    # The mark of an agent's command (`workspace.AGENT_SHELL_ENV`): a sandboxed run it
+    # starts is still that agent's, and is refused a mode run the same way.
+    "REFACTORY_AGENT_SHELL",
     # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
     # HOME is its folder, so it is told the parent's cache rather than looking under it.
     "REFACTORY_PACKAGE_ENVS",
