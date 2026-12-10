@@ -499,6 +499,32 @@ def test_a_failed_live_run_with_a_passing_judge_goes_back(tmp_path):
     assert "QA's live run readme failed (ran): KeyError: 'A1' in report.py" in verdict.reason
 
 
+def test_a_live_run_on_the_pull_request_is_short_and_names_run_paths_relative(tmp_path):
+    """A receipt's reason and a failed row reach the pull request on one line each: paths
+    inside the run folder relative to it, each case's error cut at about 300 characters."""
+    from refactory_dsh import design_ops
+    from tests_support import overwatch_judgment
+
+    ctx = _judged(tmp_path, "# QA\nran\n", overwatch_judgment("pass"))
+    run = str(ctx.workdir)
+    long_error = f"Traceback at {run}/qa-live-runs/r1/ops.py: " + "boom " * 400
+    error = qa_cases.brief(long_error, ctx.workdir)
+    ctx.write_json(qa_cases.RECEIPT, {"status": "error", "cases": [],
+                                      "reason": f"no case ran to its end: {long_error}"})
+    assert design_ops.gate_judges(ctx) == "proceed"
+    line = next(line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
+                if "QA's live run did not happen" in line)
+    assert run not in line and "qa-live-runs/r1/ops.py" in line
+    assert len(error) <= qa_cases.BRIEF_LIMIT + 2 and error.endswith("…")
+    assert len(line) < 1200
+    # A failed row the judge must account for is as short.
+    ctx.write_json(qa_cases.RECEIPT, {"status": "ran", "cases": [{
+        "id": "case1", "status": "ran", "ok": False, "error": long_error,
+        "folder": f"{run}/qa-live-runs/r1", "expect": "rows"}]})
+    [finding] = design_ops.design_findings(ctx)
+    assert run not in finding["text"] and len(finding["text"]) < 800
+
+
 def test_a_refused_live_run_is_on_the_pull_request(tmp_path):
     """C62 skipped is never silent: the judge passed, the run goes on, and the gate lists
     QA's live run that did not happen, from the platform's receipt."""

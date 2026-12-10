@@ -4544,9 +4544,10 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
     rows = [row for row in (receipt.get("cases") or []) if isinstance(row, dict)
             and row.get("status") in ("ran", "timed_out") and row.get("ok") is False]
     return [{"id": f"L{number}", "source": "qa_director",
-             "text": (f"BLOCKING: {row.get('folder') or qa_cases.RUNS}: QA's live run "
-                      f"{row.get('id')} failed ({row.get('status')}): "
-                      f"{row.get('error') or 'no error given'}; expected: {row.get('expect')}")}
+             "text": (f"BLOCKING: {qa_cases.brief(row.get('folder') or qa_cases.RUNS, ctx.workdir)}: "
+                      f"QA's live run {row.get('id')} failed ({row.get('status')}): "
+                      f"{qa_cases.brief(row.get('error') or 'no error given', ctx.workdir)}; "
+                      f"expected: {qa_cases.brief(row.get('expect'), ctx.workdir)}")}
             for number, row in enumerate(rows, 1)]
 
 
@@ -4767,8 +4768,10 @@ def gate_judges(ctx: Any) -> Any:
     from refactory_dsh import qa_cases
     live = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
     if live and live.get("status") != "ran" and not ctx.facts.get("fix_round"):
+        reason = qa_cases.brief(live.get("reason") or "no reason given", ctx.workdir,
+                                limit=3 * qa_cases.BRIEF_LIMIT)
         runner.append(f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({qa_cases.RECEIPT}: "
-                      f"{live.get('status')}: {live.get('reason') or 'no reason given'})")
+                      f"{live.get('status')}: {reason})")
     stale = evidence.current_problems(ctx, ("code_reviewer", "qa_director", "overwatch"))
     missing = [name for name, _ in DESIGN_QA_REVIEWS
                if not (ctx.exists(name) and ctx.read_text(name).strip())]

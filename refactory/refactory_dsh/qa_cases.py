@@ -329,6 +329,22 @@ def load(cases: Path) -> list[dict[str, Any]]:
     return found
 
 
+#: The most of one case's error a reason or a pull request line carries (`brief`).
+BRIEF_LIMIT = 300
+
+
+def brief(text: Any, run_dir: Path, limit: int = BRIEF_LIMIT) -> str:
+    """``text`` on one line for a reason or the pull request: paths inside the run folder
+    written relative to it, and cut at about ``limit`` characters with an ellipsis."""
+    said = " ".join(str(text or "").split())
+    for root in dict.fromkeys((str(Path(run_dir)), str(Path(run_dir).resolve()))):
+        said = said.replace(root.rstrip("/") + "/", "")
+    if len(said) > limit:
+        cut = said[:limit].rsplit(" ", 1)[0] if " " in said[:limit] else said[:limit]
+        said = cut.rstrip(" ,;:") + " …"
+    return said
+
+
 def shield_problem(ctx: Any) -> str:
     """Why the mode's runs could not run behind the shield here, or "" when they can
     (`run_confine.shield_unavailable` for the route the smoke's model calls take)."""
@@ -446,5 +462,5 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
               else "error")
     reason = {} if status == "ran" else {
         "reason": "no case ran to its end: " + "; ".join(
-            f"{row['id']}: {row['status']}: {row['error']}" for row in rows)}
+            f"{row['id']}: {row['status']}: {brief(row['error'], run_dir)}" for row in rows)}
     return _write(ctx, {"status": status, "mode": identifier, "cases": rows, **reason})
