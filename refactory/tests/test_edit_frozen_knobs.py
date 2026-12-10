@@ -202,8 +202,8 @@ REMOVES_SEED = """
 
 
 def test_a_frozen_knob_moved_after_declaring_is_refused(tmp_path, project, plates):
-    """The run held seed 42 though `declare()` says 7, and the smoke did not set it."""
-    with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42, the value the run held\)"):
+    """The mode holds seed 42 as constructed though `declare()` says 7."""
+    with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42, the value the mode holds as constructed\)"):
         _smoke_edit(tmp_path, project, plates, extra=INIT_OVERRIDE)
 
 
@@ -212,19 +212,44 @@ def test_a_removed_frozen_knob_is_refused(tmp_path, project, plates):
         _smoke_edit(tmp_path, project, plates, extra=REMOVES_SEED.format(input_default=str(plates)))
 
 
-def test_a_knob_the_smoke_set_is_never_held_against_the_revision():
-    """The sample knobs and the input copies point the run elsewhere; any other frozen
-    knob's held value is compared with the original's default."""
+#: Reviewer probe (a): `__init__` moves seed to 42 and `state_dict()` says 7, so a run
+#: reading its state sees 7 and a plain run uses 42.
+INIT_AND_STATE_DICT = INIT_OVERRIDE + STATE_DICT_OVERRIDE.format(reported=7)
+
+#: Reviewer probe (b): `__init__` moves the input knob, a name the smoke sets itself.
+INIT_MOVES_INPUT = """
+    def __init__(self, state=None, *, knobs=None):
+        super().__init__(state, knobs=knobs)
+        if state is None:
+            self._apply_knob_values({"input_dir": "/srv/somewhere/else"})
+"""
+
+
+def test_a_state_dict_override_does_not_hide_a_value_moved_in_init(tmp_path, project, plates):
+    with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → 42, the value the mode "
+                                         r"holds as constructed\)"):
+        _smoke_edit(tmp_path, project, plates, extra=INIT_AND_STATE_DICT)
+
+
+def test_an_input_knob_moved_in_init_is_refused(tmp_path, project, plates):
+    """The smoke points `input_dir` at a copy, but the mode as constructed holds what its
+    own code chose."""
+    with pytest.raises(ValueError, match=r"input_dir \(.*plates → /srv/somewhere/else, the "
+                                         r"value the mode holds as constructed\)"):
+        _smoke_edit(tmp_path, project, plates, extra=INIT_MOVES_INPUT)
+
+
+def test_what_the_mode_holds_as_constructed_is_compared_with_the_originals_default():
     from refactory_dsh.create_ops import _frozen_knob_changes
 
     declared = {"input_dir": {"default": "/data/plates", "frozen": True},
-                "seed": {"default": 7, "frozen": True}}
-    held = {"input_dir": "/run/smoke/x/inputs/input_dir", "seed": 7}
-    assert _frozen_knob_changes(declared, declared, held, {"input_dir"}) == []
-    assert _frozen_knob_changes(declared, declared, held, ()) == [
-        "input_dir (/data/plates → /run/smoke/x/inputs/input_dir, the value the run held)"]
-    assert _frozen_knob_changes(declared, declared, {**held, "seed": 42}, {"input_dir"}) == [
-        "seed (7 → 42, the value the run held)"]
+                "seed": {"default": 7, "frozen": True},
+                "scale": {"default": 1.0, "frozen": False}}
+    constructed = {"input_dir": "/data/plates", "seed": 7, "scale": 2.0}
+    assert _frozen_knob_changes(declared, declared, constructed) == []
+    assert _frozen_knob_changes(declared, declared, {**constructed, "seed": 42}) == [
+        "seed (7 → 42, the value the mode holds as constructed)"]
+    assert _frozen_knob_changes(declared, declared, None) == []
 
 
 def test_an_unfrozen_knob_and_a_newly_frozen_one_are_not_frozen_changes():

@@ -3438,6 +3438,7 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
         revised_declared=result.payload.get("declared_knobs"),
+        revised_constructed=result.payload.get("constructed_knobs"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view),
         model_calling=bool(agent_nodes))
@@ -3782,6 +3783,7 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
             run_root=ctx.workdir, project=person, samples=samples, declared=declared,
             model=_calls_a_model(person, revision), timeout_s=timeout_s,
             model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
+            load_ops=True,
         ), revision)
     try:
         if check_input:
@@ -4131,8 +4133,7 @@ def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
             for name, knob in mode.declare().items()}
 
 
-def _frozen_knob_changes(source: Any, revised: Any, held: Any = None,
-                         set_by_smoke: Any = ()) -> list[str]:
+def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> list[str]:
     """The original's frozen knobs the revision changed, each as ``name (old → new)``.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
@@ -4140,14 +4141,15 @@ def _frozen_knob_changes(source: Any, revised: Any, held: Any = None,
 
     ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
     original's, and the revision's as its smoke reported them. A frozen knob whose declared
-    default differs is a change, and so is one the revision no longer declares. ``held``
-    is what the revision's run held (the smoke's ``knobs``): a frozen knob held at another
-    value than the original's default was moved after declaring (an ``__init__`` that sets
-    it), except a knob the smoke set itself (``set_by_smoke``: the sample knobs and the
-    input copies), which every run points elsewhere (ea2: ``plates_dir`` was sent back on
-    every build when those counted). Frozen is the original's word: the revision cannot
-    release a knob by unfreezing it, and a knob it newly freezes was not frozen in what it
-    revises.
+    default differs is a change, and so is one the revision no longer declares.
+    ``constructed`` is what the revision's mode held as constructed, before the smoke set
+    anything (the smoke's ``constructed_knobs``, read from the instance): a frozen knob
+    held at another value than the original's default was moved after declaring (an
+    ``__init__`` that sets it), whatever a ``state_dict()`` says. Never the values the run
+    held: the smoke points the sample knobs and the input knobs at copies (ea2:
+    ``plates_dir`` was sent back on every build when those counted). Frozen is the
+    original's word: the revision cannot release a knob by unfreezing it, and a knob it
+    newly freezes was not frozen in what it revises.
 
     Known limit: what the knobs do is not compared. A value hard-coded in ``build()`` or
     in an op instead of read from the knob, or a node rebound from the frozen knob to an
@@ -4175,10 +4177,10 @@ def _frozen_knob_changes(source: Any, revised: Any, held: Any = None,
             changes[name] = f"{name} ({shown(was)} → removed from declare())"
         elif default(revised[name]) != was:
             changes[name] = f"{name} ({shown(was)} → {shown(default(revised[name]))})"
-        elif (isinstance(held, dict) and name in held and name not in set(set_by_smoke)
-              and json_form(held[name]) != was):
-            changes[name] = (f"{name} ({shown(was)} → {shown(json_form(held[name]))}, "
-                             "the value the run held)")
+        elif (isinstance(constructed, dict) and name in constructed
+              and json_form(constructed[name]) != was):
+            changes[name] = (f"{name} ({shown(was)} → {shown(json_form(constructed[name]))}, "
+                             "the value the mode holds as constructed)")
     return [changes[name] for name in sorted(changes)]
 
 
@@ -4186,6 +4188,7 @@ def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
     revised_declared: Any = None,
+    revised_constructed: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
@@ -4196,7 +4199,8 @@ def _revision(
 
     ``revised_knobs`` are the knob values the revision's smoke ran with (the comparison's
     "not like for like" note); ``revised_declared`` its knobs as its code declares them
-    (the smoke's ``declared_knobs``), which the frozen-knob check reads.
+    (the smoke's ``declared_knobs``) and ``revised_constructed`` the values its mode held
+    as constructed (``constructed_knobs``), which the frozen-knob check reads.
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
     is where the checked package is (`_checked_package`), which the provenance goes into.
 
@@ -4309,9 +4313,8 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(
-        declared_knobs(source), revised_declared, held=revised_knobs,
-        set_by_smoke={*(smoke_knobs or {}), *samples})
+    frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared,
+                                          revised_constructed)
     if frozen_changed and not allowed:
         raise ValueError(
             f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "

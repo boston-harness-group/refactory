@@ -1059,8 +1059,8 @@ NO_LIBRARY = "import not_a_library_anyone_installed  # noqa: F401\n"
 @pytest.mark.parametrize("original, mode_prefix, ran", [
     (UNAVAILABLE, "", "inconclusive"),
     (HANGS, "", "inconclusive"),
-    # Its op fails to import: the run "stops", but not on its input.
-    (NO_LIBRARY + FABRICATES, "", "pass"),
+    # Its ops do not import: not described, so not run to a "stop".
+    (NO_LIBRARY + FABRICATES, "", "inconclusive"),
     # Its mode does not load: `_calls_a_model` and describing it both fail.
     (FABRICATES, NO_LIBRARY, "inconclusive"),
 ], ids=["unavailable", "hangs", "ops-do-not-load", "mode-does-not-load"])
@@ -1104,4 +1104,48 @@ def test_an_original_with_no_input_to_empty_leaves_the_finding():
     assert judged["status"] == "finding"
     judged = empty_input.against_original(
         finding, {"status": "inconclusive", "reason": "describe failed"}, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"
+
+
+#: Real stops whose words mention an import: the original stopped, so the edit that lost
+#: the stop is sent back.
+STOPS_MENTIONING_IMPORT = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+STOPS_WITH_IMPORTERROR = STOPS_MENTIONING_IMPORT.replace(
+    'raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")',
+    'raise ImportError("input_dir holds no CSV files")')
+
+
+@pytest.mark.parametrize("original", [STOPS_MENTIONING_IMPORT, STOPS_WITH_IMPORTERROR],
+                         ids=["valueerror-mentions-importerror", "stop-worded-as-importerror"])
+def test_an_originals_stop_that_mentions_an_import_is_a_stop(tmp_path, project, plates,
+                                                             original):
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt
+    assert "stops on the same empty input" in raised.value.receipt["reason"]
+
+
+def test_only_a_step_that_could_not_be_resolved_is_not_a_stop():
+    """A step whose callable the walker could not import is not the mode stopping; an
+    op's own error naming an import is."""
+    resolved = ("summarise: ResolutionError: cannot import 'refactory_packages.p.ops' for "
+                "'refactory_packages.p.ops:summarise': No module named 'lib'")
+    assert empty_input.resolution_failure(resolved)
+    assert not empty_input.resolution_failure(
+        "summarise: ValueError: ResolutionError: cannot import nothing")
+    assert not empty_input.resolution_failure("summarise: ImportError: input_dir holds no CSV")
+    original = {"status": "pass", "error": resolved, "reason": "stopped"}
+    judged = empty_input.against_original({"status": "finding", "reason": "exited 0"},
+                                          original, f"{NAME}/plate")
     assert judged["status"] == "original_unjudged"

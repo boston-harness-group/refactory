@@ -1506,6 +1506,15 @@ def smoke(
         f"{client}"
         f"package, mode_class = registry.resolve(Path({str(project)!r}), {identifier!r})\n"
         "mode = mode_class()\n"
+        # The knob values the mode holds as constructed, before this smoke sets anything:
+        # what its own code chose (`declare()`, then anything its `__init__` moved), read
+        # from the instance, never from a `state_dict()` it may override. The frozen-knob
+        # check of an edit compares these with the original's defaults.
+        "try:\n"
+        "    constructed_knobs = json.loads(json.dumps({name: (entry or {}).get('value')"
+        " for name, entry in dict(mode._knobs).items()}, default=str))\n"
+        "except Exception:\n"
+        "    constructed_knobs = None\n"
         f"overrides = {dict(knobs or {})!r}\n"
         "if overrides:\n"
         "    state = mode.state_dict()\n"
@@ -1562,7 +1571,7 @@ def smoke(
         "    declared_knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
-        " 'declared_knobs': declared_knobs,"
+        " 'declared_knobs': declared_knobs, 'constructed_knobs': constructed_knobs,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
         " 'changed_is_diff': changed_is_diff,"
