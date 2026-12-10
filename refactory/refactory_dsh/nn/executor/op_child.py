@@ -208,10 +208,16 @@ def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[
     # Its standard input and output carry the conversation: every program the shield puts
     # in front of the op hands those on (pasta, which gives a package its declared network,
     # closes any other descriptor).
+    # What the shield's own process is started with is what /proc shows of it: a provider's
+    # declared key variable, which no name pattern would catch, is taken out here.
+    from refactory_dsh.sandbox import declared_key_variables
+
+    started_with = dict(args_dict.get("env_snapshot") or os.environ)
+    for name in declared_key_variables(started_with):
+        started_with.pop(name, None)
     proc = subprocess.Popen([*runner, sys.executable, "-c", code],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                            env=dict(args_dict.get("env_snapshot") or os.environ),
-                            start_new_session=True)
+                            env=started_with, start_new_session=True)
     child = _ShieldedChild(proc, stderr)
     conn = _Duplex(Connection(os.dup(proc.stdout.fileno()), writable=False),
                    Connection(os.dup(proc.stdin.fileno()), readable=False))

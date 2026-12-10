@@ -371,6 +371,34 @@ def test_the_refusal_says_what_why_what_to_install_and_how_to_opt_out(tmp_path, 
 
 # ── refused, opted out, off Linux ─────────────────────────────────────────────
 
+def test_a_listing_leaves_out_a_package_nothing_can_shield_and_every_verb_says_the_refusal(
+        project, no_shield, capsys):
+    """With no shield, `refactory list` goes on without the package and says so in one
+    line (its name, why, what to install, the opt-out); `package verify` reports it; a
+    verb that needs it says the refusal and exits non-zero. No traceback anywhere, and no
+    word of refactory's own scratch folder.
+
+    Mutation: let ConfinementRefused pass discover → `list` crashes with a traceback."""
+    from refactory_dsh import cli
+
+    name = _written(project)
+    assert name not in registry.discover(project)
+    capsys.readouterr()
+    assert cli.main(["list"]) == 0
+    out = capsys.readouterr()
+    [line] = [line for line in out.out.splitlines() if line.startswith(f"{name}/")]
+    for part in ("unavailable", "no runner here", "apt install bubblewrap", "=".join(OPT_OUT)):
+        assert part in line, part
+    assert cli.main(["package", "verify", name]) == 1
+    seen = capsys.readouterr()
+    assert f"refactory did not load {name}" in seen.out + seen.err
+    code = cli.main(["package", "show", f"{name}/built"])
+    shown = capsys.readouterr()
+    assert code != 0
+    for text in (out.out + out.err, seen.out + seen.err, shown.out + shown.err):
+        assert "Traceback" not in text and "refactory-shielded" not in text
+
+
 def test_a_built_package_is_refused_before_any_of_its_code_runs(project, tmp_path, no_shield):
     """With no shield the package is refused when it is first loaded: its module is never
     imported here, so not even its top level has run.

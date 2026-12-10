@@ -323,6 +323,10 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
     When *api_key_env* is not given, the profile's ``cordis.patch.yml`` is read
     to discover it.
 
+    A provider that is not one of the built-in ones is granted the key its own
+    declaration names (*api_key_env*, or the profile's), and needs none when nothing
+    names one.
+
     Returns ``None`` (no key needed) when ``credential_source`` reports Vertex
     or a base-URL proxy — those authenticate without an API key.
 
@@ -333,8 +337,6 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
 
     provider = route.get("provider", "")
     env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
-    if not env_name:
-        return None
     from refactory_dsh import dsh_profile
     homes = list(dict.fromkeys(
         str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
@@ -344,7 +346,14 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
             api_key_env = _profile_api_key_env(Path(home_str), provider)
             if api_key_env:
                 break
+    # Any other provider (a ``provider_config`` entry of ``refactory.workers.json``) names
+    # its key itself (``apiKeyEnv``, which the worker's patch declares to DSH too): granted
+    # exactly as a built-in provider's is. No key is needed only when nothing names one.
     names = list(dict.fromkeys(filter(None, [api_key_env, env_name])))
+    if not names:
+        return None
+    built_in = env_name is not None
+    env_name = env_name or names[0]
     for name in names:
         value = (os.environ.get(name) or "").strip()
         if value:
@@ -363,7 +372,9 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
                     return name, value
     from refactory_dsh.model import credential_source
     cred = credential_source(home=dsh_home)
-    if cred.get("configured"):
+    # Vertex or a base-URL proxy authenticates a built-in provider without a key. A
+    # provider that declares its own key variable is asking for that variable.
+    if built_in and cred.get("configured"):
         return None
     raise RuntimeError(
         f"refactory: confined agent needs {env_name} for provider {provider!r}, "
@@ -769,9 +780,9 @@ def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[st
     Landlock grants folders and cannot take one back, so instead of ``/`` this is every
     entry of ``/`` and of each folder leading to a covered path, except the covered paths
     (`_credential_paths`). Of the folder a home is in only the home is granted, never the
-    homes beside it. A folder that cannot be listed grants nothing. A folder outside the
-    homes with more than `GRANT_ENTRIES` entries is granted whole, covered paths and all,
-    and named in ``opened`` so the caller can say so."""
+    homes beside it. A folder that cannot be listed grants nothing. A covered path outside
+    the account's home is not hidden by this arm, and is named in ``opened`` so the caller
+    can say so (the agent's file tools are refused it all the same, `tools_cover`)."""
     hidden: set[Path] = set()
     for text in covered:
         hidden.add(Path(text))
@@ -779,7 +790,17 @@ def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[st
             hidden.add(Path(text).resolve())
         except (OSError, RuntimeError):
             pass
-    homes = set(_homes())
+    # Only the account's own home (and a HOME inside it) is gone through entry by entry. A
+    # covered path anywhere else -- a DSH home kept under /tmp, a file a variable names --
+    # would mean listing every folder on the way to it, and what lies beside it there
+    # changes from one moment to the next (two runs of one mode would get two different
+    # lists): this arm leaves those readable to the shell, and says so (``opened``).
+    own = _homes()[0]
+    homes = {home for home in _homes() if home == own or own in home.parents}
+    inside = {path for path in hidden if any(path == home or home in path.parents for home in homes)}
+    if opened is not None:
+        opened.extend(sorted(str(path) for path in {Path(text) for text in covered} - inside))
+    hidden = inside
     leads_to = {parent for path in (*hidden, *homes) for parent in path.parents}
     # The folder each home is in (``/home``), but never a home or a folder inside one (a
     # smoke's HOME is its run folder, inside the person's own).
@@ -889,8 +910,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
                     ":".join(granted)), (
                         "Landlock cannot stop a command reaching unix sockets; "
                         "credential files and /tmp writes are blocked"
-                        + (f" (not the credential paths under {', '.join(opened)}, which holds "
-                           "too many entries to grant one by one)" if opened else ""))
+                        + (f" (not {len(opened)} credential path(s) outside your home, which "
+                           "Landlock alone cannot hide)" if opened else ""))
     elif kind != "bwrap":
         return None, f"no socket shield for the {kind} runner"
     import shutil

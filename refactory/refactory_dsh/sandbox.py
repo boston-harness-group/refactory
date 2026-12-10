@@ -196,15 +196,31 @@ def is_credential_name(name: str) -> bool:
 _CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@]+:[^/@]+@")
 
 
+def declared_key_variables(env: dict[str, str]) -> set[str]:
+    """The key variables the run's own provider declarations name (``apiKeyEnv`` in the
+    worker context's ``provider_config``): whatever they are called, they are credentials.
+    The spine hands them on to node commands by name, for each node's worker."""
+    try:
+        providers = (json.loads(env.get("REFACTORY_WORKER_CONTEXT") or "{}") or {}).get("provider_config")
+    except (ValueError, AttributeError):
+        return set()
+    if not isinstance(providers, dict):
+        return set()
+    return {str(entry["apiKeyEnv"]) for entry in providers.values()
+            if isinstance(entry, dict) and isinstance(entry.get("apiKeyEnv"), str)}
+
+
 def drop_credentials(env: dict[str, str]) -> dict[str, str]:
     """Return *env* without credential-like entries or URL-embedded passwords.
 
     Used by both runtimes to strip a package op's environment before it runs.
-    Platform ops (``refactory_dsh.*``) are not stripped.
+    Platform ops (``refactory_dsh.*``) are not stripped. A provider's declared key
+    variable (`declared_key_variables`) goes too, whatever its name.
     """
+    declared = declared_key_variables(env)
     out: dict[str, str] = {}
     for name, value in env.items():
-        if is_credential_name(name):
+        if is_credential_name(name) or name in declared:
             continue
         if _CREDENTIAL_USERINFO_RE.search(value):
             continue
@@ -1644,7 +1660,7 @@ def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
         import shutil
 
         shutil.rmtree(scratch, ignore_errors=True)
-        raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
+        raise shielded_package._refused_type()(shielded_package.refusal(name, why))
     forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
     if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
         forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))

@@ -224,6 +224,14 @@ export function apply(ctx: Context): void {
       PATH: ambientPath === '' ? pythonBin : `${pythonBin}:${ambientPath}`,
       REFACTORY_PYTHON_BIN: `${pythonBin}/python`,
     }
+    // A provider that names its own key variable (`apiKeyEnv` in the run's provider_config,
+    // refactory.workers.json) authenticates each node's worker from that variable. DSH does
+    // not hand credential-shaped names on to the commands it starts, so a key the person
+    // only exported would never reach a worker: the declared variable is handed on by name.
+    for (const name of declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT)) {
+      const value = process.env[name]
+      if (value !== undefined && value !== '') commandEnv[name] = value
+    }
 
     ctx.provide(GRAPH_STARTUP_SERVICE, {
       task: 'Drive the workflow graph subject to the person\'s current steering. BEFORE the first wf_next, '
@@ -261,6 +269,31 @@ export function apply(ctx: Context): void {
     } satisfies GraphStartupValues)
   })
   parseCmdline(ctx, program)
+}
+
+/**
+ * The key variables the run's own provider declarations name: each `apiKeyEnv` of the
+ * worker context's `provider_config`. Names only; none when the context has no such
+ * declaration or cannot be read.
+ * @param context - the JSON of `REFACTORY_WORKER_CONTEXT`, when the run has one.
+ * @returns the declared variable names, each once.
+ */
+export function declaredKeyVariables(context: string | undefined): string[] {
+  if (!context) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(context)
+  } catch {
+    return []
+  }
+  const providers = (parsed as { provider_config?: unknown } | null)?.provider_config
+  if (providers === null || typeof providers !== 'object') return []
+  const names = new Set<string>()
+  for (const entry of Object.values(providers as Record<string, unknown>)) {
+    const name = (entry as { apiKeyEnv?: unknown } | null)?.apiKeyEnv
+    if (typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) names.add(name)
+  }
+  return [...names]
 }
 
 export { STATE_FILES }

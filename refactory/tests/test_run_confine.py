@@ -1783,6 +1783,8 @@ def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
     home = tmp_path / "users" / "fakehome"
     home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    # The account's home: the one this arm goes through entry by entry.
+    monkeypatch.setattr(run_confine, "_homes", lambda: [home])
     deep_creds = [c for c in run_confine.CREDENTIALS if "/" in c]
     for cred in (*deep_creds, ".enmaas-key", ".env"):
         (home / cred).parent.mkdir(parents=True, exist_ok=True)
@@ -1792,6 +1794,8 @@ def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
     (home / ".local" / "share" / "icons").mkdir(parents=True, exist_ok=True)
     (home / ".local" / "share" / "icons" / "app.png").write_text("img\n")
     (tmp_path / "beside.txt").write_text("x\n")
+    elsewhere = tmp_path / "elsewhere" / "dsh-home"
+    elsewhere.mkdir(parents=True)
 
     covered = run_confine._credential_paths()
     # However many entries the folders above this test's hold (a shared /tmp holds thousands).
@@ -1806,6 +1810,12 @@ def test_deep_credential_paths_excluded_from_grants(tmp_path, monkeypatch):
                  home / ".local" / "share" / "icons", tmp_path / "beside.txt"):
         assert any(Path(grant) == kept or Path(grant) in kept.parents for grant in grants), kept
     assert "/" not in grants and str(home) not in grants
+    # A covered path outside the account's home is not hidden by this arm, and is said:
+    # going to it entry by entry would list folders whose contents change between runs.
+    said: list[str] = []
+    wider = run_confine._read_grants([*covered, str(elsewhere)], said)
+    assert str(elsewhere) in said
+    assert any(Path(grant) == elsewhere or Path(grant) in elsewhere.parents for grant in wider)
     # A folder outside the homes with too many entries to name is granted whole, and said;
     # a home never is.
     monkeypatch.setattr(run_confine, "GRANT_ENTRIES", 0)
@@ -2302,6 +2312,39 @@ def test_symlink_inside_checkout_is_followed(tmp_path, monkeypatch):
 
 
 # ── provider API key grant ──────────────────────────────────────────────────
+
+
+def test_a_confined_agent_on_any_other_provider_gets_the_key_its_declaration_names(tmp_path, monkeypatch, capsys):
+    """A provider that is not one of the built-in ones (a ``provider_config`` entry of
+    ``refactory.workers.json`` with ``apiKeyEnv``) has its key granted to a confined agent
+    as a built-in's is: in the worker's environment and among the granted names. Declared
+    and not set anywhere, the run says which variable, before DSH's own MISSING_CREDENTIAL;
+    a provider that declares none needs none.
+
+    Mutation: return None for a provider outside PROVIDER_KEY_BY_ROUTE → no key is granted
+    and DSH fails with MISSING_CREDENTIAL at the first agent."""
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    home = tmp_path / "dsh-home"
+    (home / "profiles").mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (("/bin/bash", "shield", "refactory-shield", "bwrap"), ""))
+    confinement = _confined(tmp_path)
+    route = {"worker_backend": "dsh", "provider": "my-gateway", "model": "m"}
+    how = {"route": route, "runtime_root": ROOT, "workdir": confinement.run, "cwd": None,
+           "confine": False, "env": None}
+    monkeypatch.setenv("FOO_KEY", "placeholder-not-a-key")
+    call = run_confine.apply(confinement, api_key_env="FOO_KEY", **how)
+    assert call.env["FOO_KEY"] == "placeholder-not-a-key"
+    assert "FOO_KEY" in call.env[GRANTED_ENV].split(":")
+    monkeypatch.delenv("FOO_KEY")
+    with pytest.raises(RuntimeError, match="needs FOO_KEY for provider 'my-gateway'"):
+        run_confine.apply(confinement, api_key_env="FOO_KEY", **how)
+    assert run_confine._confined_api_key(route) is None  # nothing declares a key: none needed
 
 
 def test_confined_agent_gets_provider_api_key(tmp_path, monkeypatch):

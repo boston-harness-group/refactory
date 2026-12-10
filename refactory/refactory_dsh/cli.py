@@ -927,7 +927,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Dispatch one verb onto the module that owns it."""
+    """Dispatch one verb onto the module that owns it. A refusal to run or load
+    model-written code where nothing can shield it (`run_confine.ConfinementRefused`) is
+    said as its own text, on any verb, never as a traceback."""
+    from refactory_dsh.run_confine import ConfinementRefused
+
+    try:
+        return _main(argv)
+    except ConfinementRefused as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     if argv == ["--version"]:
