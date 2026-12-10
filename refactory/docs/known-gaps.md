@@ -22,13 +22,24 @@ do in the meantime.
 - **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
   Landlock. Where user namespaces are also off, Landlock alone can't turn the
   network off, and it can't block unix sockets, so a running ssh-agent stays
-  usable to the package's code and agents' commands. Key files and credential
-  variables are still hidden. *Meanwhile:* install bubblewrap
+  usable to the package's code and agents' commands. Agents' commands can also
+  read files under `/tmp`, including a key file kept there. Key files elsewhere
+  and credential variables are still hidden. *Meanwhile:* install bubblewrap
   (`apt install bubblewrap` or `dnf install bubblewrap`).
+- **Create's builder checks its package with less protection.** When create's
+  builder runs its own package check from its shell, the package is loaded
+  there with your key files hidden and credential variables dropped, but its
+  writes and network are only what the agent's own sandbox allows. Create's
+  checks after the build use the full wall. *Meanwhile:* nothing to do; the
+  full wall applies to every run of the finished package.
 - **A built package's agents get the run's model key.** The agents in a package
   create built need the run's own model key to call the model, so it is passed to
   them, and their shell commands can read it. Your other keys are still hidden.
   *Meanwhile:* use a model key you can rotate, with a spending limit.
+- **A custom provider's key must be a variable.** In `refactory.workers.json`,
+  `apiKeyEnv` must be the name of an environment variable, such as
+  `MYPROVIDER_KEY`. A stored-key reference such as `@scope/name` is refused.
+  *Meanwhile:* export the key under a plain variable name.
 - **`refactory mode card` runs the package's code.** Reading the card of a
   package folder, or of a mode by name, loads the package in your own process,
   without the wall. *Meanwhile:* for a package create built, read `CONTRACT.md`

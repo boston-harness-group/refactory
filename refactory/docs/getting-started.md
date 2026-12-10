@@ -177,7 +177,7 @@ Walled off means:
 - the package's code writes only inside its run folder;
 - the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
 
-The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, and unix sockets such as a running ssh-agent stay reachable; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
+The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, unix sockets such as a running ssh-agent stay reachable, and agents' commands can read files under `/tmp`; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
 
 ```text
 refactory did not run my_pack: a model wrote its code, and nothing on this machine can keep that code and its agents away from your keys and inside the run folder <run folder> (neither bubblewrap nor DSH's Landlock launcher can confine a command on this machine). Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; or set REFACTORY_WORKSPACE_SANDBOX=unconfined to run it with your account's full access
@@ -196,7 +196,7 @@ To run without the wall anyway, set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Th
 refactory: run warning: REFACTORY_WORKSPACE_SANDBOX=unconfined is set: my_pack's code and agents run with your account's full access and can read your keys
 ```
 
-Packages that create or edit did not build in this release (your own, the ones that ship with refactory, and packages built by an earlier release) run as before. macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
+Packages create built with an earlier release (their `.origin.json` says `"trust": "generated"`) and a run's delivered draft (`"draft": true`) are code a model wrote too. They are now walled off the same way, and refused where no wall is possible unless you set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Unchanged: the packages refactory ships, a package with no `.origin.json`, a package added with `refactory package add` or `import`, and a package you promoted (`"trust": "trusted"`). macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
 
 ## 5. Stay involved
 
