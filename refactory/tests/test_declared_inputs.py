@@ -401,6 +401,7 @@ def test_plan_declared_inputs_appear_in_gate_text_and_check_runs(
                    "knobs": ["input_dir"], "writes": ["report.json"], "produces": ["rows"]}],
         "edges": [], "start": "analyse", "score": "rows",
         "inputs": ["input_dir"],
+        "samples": {"input_dir": str(plates)},
         "findings": {},
     })
     # Simulate the review gate context.
@@ -427,7 +428,8 @@ def test_plan_declared_inputs_appear_in_gate_text_and_check_runs(
             return (self.workdir / name).exists()
 
     ctx = Ctx()
-    ctx.write_json("brief.json", {"name": NAME, "brief": "analyse plates",
+    # The brief names the sample the input takes, so the plan's input has a value (V22).
+    ctx.write_json("brief.json", {"name": NAME, "brief": f"analyse the plates in {plates}",
                                   "requires_input": []})
     (ctx.workdir / "strategy.json").write_text(strategy)
 
