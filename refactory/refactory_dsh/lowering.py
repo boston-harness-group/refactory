@@ -181,6 +181,9 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
         _fr.update((node.renames or {}).get("fact_reads") or {})
         if _fr:
             entry["fact_renames"] = _fr
+        _kr = dict((node.renames or {}).get("knobs") or {})
+        if _kr:
+            entry["knob_renames"] = _kr
         if node_id in blind:
             entry["blind_reloops"] = blind[node_id]
         verdicts = sorted({condition for gate, _target, condition in reloops if gate == node_id})

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Spine, validateGraph } from '../src/spine.ts'
 import { dataCommandOf } from '../src/execute.ts'
@@ -213,7 +214,7 @@ function dataConfig(overrides: Partial<Config> = {}): Config {
     steerCommand: '',
     steerArgs: [],
     workdir: scratch(),
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -223,6 +224,7 @@ async function mount(shell: object, overrides: Partial<Config> = {}): Promise<Co
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   root.provide('shell', shell)
   await root.plugin(spinePlugin, dataConfig(overrides))
   return root
@@ -431,6 +433,7 @@ describe('driving the loader commands around each pass', () => {
     const root = new Context()
     await root.plugin(SystemPrompt)
     await root.plugin(ToolRuntime)
+    await root.plugin(NativeToolExecutor)
     root.provide('shell', loaderShell([], []))
     await expect(root.plugin(spinePlugin, dataConfig({ dataCommand: '' })))
       .rejects.toThrow(/no item loader is configured/)
@@ -438,6 +441,7 @@ describe('driving the loader commands around each pass', () => {
     const other = new Context()
     await other.plugin(SystemPrompt)
     await other.plugin(ToolRuntime)
+    await other.plugin(NativeToolExecutor)
     other.provide('shell', loaderShell([], []))
     await expect(other.plugin(spinePlugin, dataConfig({ executeCommands: false })))
       .rejects.toThrow(/node commands are disabled/)

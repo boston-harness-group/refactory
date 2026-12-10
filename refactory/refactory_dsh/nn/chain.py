@@ -224,6 +224,10 @@ class Chain:
             component_graphs[comp.name] = comp_graph
             _namespace_and_merge(graph, comp_graph, comp, all_ids)
 
+        _auto_expose_component_knobs(
+            self._owner, self._components, self._compiled_modes,
+        )
+
         for node in self._bare_nodes:
             if node.id in all_ids:
                 raise ChainError(
@@ -433,6 +437,14 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
         if orig != ns:
             original_key = inv_facts.get(orig, orig)
             fact_renames[original_key] = ns
+    old_knob_map = dict(old_renames.get("knobs") or {})
+    inv_knobs = {v: k for k, v in old_knob_map.items() if v is not None}
+    knob_renames: dict[str, str | None] = {}
+    for orig, ns in zip(node.knobs, new_knobs):
+        if orig != ns:
+            original_key = inv_knobs.get(orig, orig)
+            knob_renames[original_key] = ns
+
     built_renames: dict[str, dict[str, str | None]] = {}
     if file_renames:
         built_renames["files"] = file_renames
@@ -440,6 +452,8 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
         built_renames["reads"] = read_renames
     if fact_renames:
         built_renames["facts"] = fact_renames
+    if knob_renames:
+        built_renames["knobs"] = knob_renames
 
     # Nested chains: compose the provenance path.
     if node.provenance:
@@ -471,6 +485,50 @@ def _namespace_node(node: Node, prefix: str, comp: Component) -> Node:
         renames=built_renames or None,
         provenance=provenance,
     )
+
+
+def _auto_expose_component_knobs(
+    owner: "Mode",
+    components: list[Component],
+    compiled_modes: dict[str, "Mode"],
+) -> None:
+    """Expose each component's declared knobs on the chain mode.
+
+    Every knob a component mode declares appears as ``<comp>__<knob>`` on the
+    chain, with the component's own default, range and frozen flag, unless the
+    chain's ``declare()`` already has that name or the component's explicit
+    ``knobs`` mapping overrides it.
+    """
+    chain_declared = set(owner._knobs)
+    for comp in components:
+        mode = compiled_modes[comp.name]
+        comp_knobs = mode.parameters()
+        for name, knob in comp_knobs.items():
+            if name.endswith("__system_prompt"):
+                continue
+            if name in comp.knobs:
+                bad = comp.knobs[name]
+                if bad not in chain_declared:
+                    raise ChainError(
+                        f"component {comp.name!r} maps knob {name!r} to "
+                        f"{bad!r}, but the chain does not declare {bad!r}"
+                    )
+                continue
+            ns_name = _prefixed_id(comp.name, name)
+            if ns_name in chain_declared:
+                continue
+            owner._knobs[ns_name] = {
+                "value": knob.default,
+                "spec": knob.spec(),
+            }
+
+        for src_knob in comp.knobs:
+            if src_knob not in comp_knobs:
+                known = ", ".join(sorted(comp_knobs)) or "none"
+                raise ChainError(
+                    f"component {comp.name!r} maps knob {src_knob!r} but "
+                    f"that component does not declare it; declared: {known}"
+                )
 
 
 def _add_intra_component_reads(graph: Graph) -> None:

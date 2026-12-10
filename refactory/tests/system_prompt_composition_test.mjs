@@ -56,7 +56,7 @@ const handle = await harness.create('system-prompt-test', {
   provider: 'scripted', model: 'scripted-model',
 }, { cwd: request.cwd })
 try {
-  handle.followup(createUserMessage({ content: [{ type: 'text', text: request.task }] }))
+  handle.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: request.task }] }))
   await handle.whenIdle()
   assert.ok(finalRequest, 'no request reached the DSH LLM provider boundary')
   const system = finalRequest.messages.find(message => message.role === 'system')

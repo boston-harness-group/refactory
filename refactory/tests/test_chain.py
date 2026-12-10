@@ -1424,6 +1424,33 @@ def _done_op(ctx):
     return "done"
 
 
+def _knob_reading_op(ctx):
+    """Op that reads a knob by its bare name and writes it as a fact."""
+    val = ctx.knob("my_knob")
+    ctx.write_text("knob_out.txt", str(val))
+    ctx.set_fact("knob_value", str(val))
+    return "done"
+
+
+class _KnobOpMode(nn.Mode):
+    """Mode with an op that reads a knob by bare name."""
+    name = "knob_op_mode"
+
+    @classmethod
+    def declare(cls):
+        return {"my_knob": nn.Knob("hello-from-knob", "str")}
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("work", "op",
+                       call="test_chain:_knob_reading_op",
+                       knobs=("my_knob",),
+                       writes=("knob_out.txt",),
+                       produces=("knob_value",)))
+        g.start = "work"
+        return g
+
+
 class _RealCleanMode(nn.Mode):
     """A realistic mode with a data node and an agent node with a template."""
     name = "real_clean"
@@ -2520,6 +2547,268 @@ class TestBetweenAndConnect:
         assert result.exit_ok, f"run failed: {result.error}"
         assert "item_scores" in result.facts
         assert len(result.facts["item_scores"]) == 2
+
+
+class _AutoKnobChainMode(nn.Mode):
+    """Chain that declares NO knobs — component knobs auto-exposed."""
+    name = "auto_knob_chain"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("clean", "pkg/real_clean"))
+        chain.add(Component("summarize", "pkg/real_summarize",
+                            wire={"question": "clean.question",
+                                  "raw_data": "clean.raw_data"}))
+        return chain.compile(component_modes={
+            "clean": _RealCleanMode(),
+            "summarize": _RealSummarizeMode(),
+        })
+
+
+class _KnobOpChainMode(nn.Mode):
+    """Chain with a component whose op reads a knob by bare name."""
+    name = "knob_op_chain"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("comp", "pkg/knob_op"))
+        return chain.compile(component_modes={
+            "comp": _KnobOpMode(),
+        })
+
+
+class TestAutoExposeKnobs:
+    """Component knobs are auto-exposed on the chain without hand-copying."""
+
+    def test_auto_exposed_knob_values(self):
+        """Chain with no declare() still has component knobs prefixed."""
+        mode = _AutoKnobChainMode()
+        vals = mode.values()
+        assert "clean__clean_instruction" in vals
+        assert vals["clean__clean_instruction"] == "fix it"
+        assert "summarize__summarize_instruction" in vals
+        assert vals["summarize__summarize_instruction"] == "summarize it"
+
+    def test_explicit_override_still_works(self):
+        """Component(..., knobs={...}) maps to chain-level knob as before."""
+        mode = _RealChainMode()
+        vals = mode.values()
+        assert "clean_instruction" in vals
+        assert vals["clean_instruction"] == "fix it"
+
+    def test_rendered_prompt_matches_component(self, tmp_path):
+        """The agent prompt renders with the component's own knob value,
+        byte for byte, on the walker."""
+        from tests_support import FakeModel
+        mode = _AutoKnobChainMode()
+        capture: list[str] = []
+        _inner = FakeModel(["cleaned"] * 10)
+        class _CapModel:
+            def complete(self, prompt, **kw):
+                capture.append(prompt)
+                return _inner.complete(prompt, **kw)
+            def with_tool_policy(self, *a, **kw):
+                return self
+        model = _CapModel()
+        result = mode.run(tmp_path / "walker", model=model)
+        assert result.exit_ok, f"run failed: {result.error}"
+        prompts_with_knob = [p for p in capture if "fix it" in p]
+        assert prompts_with_knob, \
+            f"no prompt contained the component's default knob value 'fix it'; " \
+            f"captured: {capture}"
+
+    @needs_spine
+    def test_spine_rendered_prompt(self, tmp_path):
+        """The spine renders templates with auto-exposed knob values."""
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+
+    def test_bad_knob_map_refused(self):
+        """Mapping a knob the component doesn't declare is refused."""
+        chain = Chain(_owner())
+        chain.add(Component("clean", "pkg/real_clean",
+                            knobs={"nonexistent": "some_knob"}))
+        with pytest.raises(ChainError, match="does not declare"):
+            chain.compile(component_modes={"clean": _RealCleanMode()})
+
+
+    def test_chain_declared_overrides_auto_expose(self):
+        """A chain that declares the namespaced name takes precedence over
+        the auto-exposed component default."""
+        class _OverrideChainMode(nn.Mode):
+            name = "override_chain"
+            @classmethod
+            def declare(cls):
+                return {"clean__clean_instruction": nn.Knob("OVERRIDE", "str")}
+            def build(self):
+                chain = Chain(self)
+                chain.add(Component("clean", "pkg/real_clean"))
+                return chain.compile(component_modes={
+                    "clean": _RealCleanMode(),
+                })
+        mode = _OverrideChainMode()
+        vals = mode.values()
+        assert vals["clean__clean_instruction"] == "OVERRIDE"
+
+    def test_agent_delivery_renders_with_knob_renames(self, tmp_path):
+        """The production spine path (agent_delivery.main) renders a chain
+        component's template through knob renames — the same path as
+        `refactory run --headless`."""
+        from refactory_dsh.nn.executor import RunContext, render
+        from refactory_dsh import lowering
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        workdir = tmp_path / "spine_ad"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        from refactory_dsh.run import declarations
+        node_id = "clean__process"
+        _decl = declarations(workdir, node_id)
+        ctx = RunContext(workdir, knobs=knob_values)
+        ctx.fact_renames = dict(_decl.get("fact_renames") or {})
+        ctx.knob_renames = dict(_decl.get("knob_renames") or {})
+        graph = mode.graph()
+        agent = graph.nodes[node_id]
+        prompt = agent.prompt_template
+        rendered = render(prompt, ctx)
+        assert "{{clean_instruction}}" not in rendered, \
+            f"template not rendered: {rendered!r}"
+        assert "fix it" in rendered, \
+            f"knob value missing from rendered prompt: {rendered!r}"
+
+    def test_op_reads_knob_by_bare_name_walker(self, tmp_path):
+        """An op in a chain component reads a knob by bare name on the walker."""
+        chain_mode = _KnobOpChainMode()
+        from tests_support import FakeModel
+        result = chain_mode.run(tmp_path / "walker_op_knob", model=FakeModel([]))
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert result.facts.get("comp__knob_value") == "hello-from-knob"
+
+    def test_op_reads_knob_by_bare_name_spine(self, tmp_path):
+        """An op in a chain component reads a knob by bare name on the spine
+        (build_op_context path)."""
+        from refactory_dsh import lowering
+        from refactory_dsh.run import build_op_context
+        chain_mode = _KnobOpChainMode()
+        state = chain_mode.state_dict()
+        workdir = tmp_path / "spine_op_knob"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        ctx = build_op_context(workdir, "comp__work", knobs=knob_values)
+        assert ctx.knob("my_knob") == "hello-from-knob", \
+            f"bare knob unresolved on spine; knob_renames={ctx.knob_renames}"
+
+    def test_spine_worker_preserves_renames_after_refill(self):
+        """worker_node.py re-creates RunContext when feedback_keys refill;
+        both fact_renames and knob_renames must survive the re-creation."""
+        from refactory_dsh.nn.executor import RunContext, render
+        ctx = RunContext("/tmp/dummy", knobs={"clean__inst": "hello"})
+        ctx.fact_renames = {"accuracy": "clean__accuracy"}
+        ctx.knob_renames = {"inst": "clean__inst"}
+        _saved_fr = ctx.fact_renames
+        _saved_kr = ctx.knob_renames
+        ctx2 = RunContext("/tmp/dummy", knobs=ctx.knobs,
+                          facts={**ctx.facts, "refilled": True})
+        ctx2.fact_renames = _saved_fr
+        ctx2.knob_renames = _saved_kr
+        assert ctx2.knob_renames == {"inst": "clean__inst"}
+        assert ctx2.fact_renames == {"accuracy": "clean__accuracy"}
+        assert ctx2.knob("inst") == "hello"
+        rendered = render("{{inst}}", ctx2)
+        assert rendered == "hello"
+
+
+class TestAutoExposeKnobReverts:
+
+    def test_revert_auto_expose(self):
+        """Without auto-expose, the chain has no clean__clean_instruction
+        in values(), and the template cannot resolve."""
+        mode = _AutoKnobChainMode()
+        vals = mode.values()
+        assert "clean__clean_instruction" in vals, \
+            "without auto-expose, clean__clean_instruction would be missing"
+        params = mode.parameters()
+        knob = params["clean__clean_instruction"]
+        assert knob.default == "fix it", \
+            "without auto-expose, the default would be lost"
+
+    def test_revert_agent_delivery_no_renames(self, tmp_path):
+        """Without loading declarations in agent_delivery, the bare knob
+        name is unresolvable and the template stays literal."""
+        from refactory_dsh.nn.executor import RunContext, render
+        from refactory_dsh import lowering
+        mode = _AutoKnobChainMode()
+        state = mode.state_dict()
+        workdir = tmp_path / "spine_ad_revert"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        ctx_bare = RunContext(workdir, knobs=knob_values)
+        graph = mode.graph()
+        prompt = graph.nodes["clean__process"].prompt_template
+        rendered = render(prompt, ctx_bare)
+        assert "{{clean_instruction}}" in rendered, \
+            "without renames, the bare knob name would stay literal"
+
+    def test_revert_spine_worker_refill(self):
+        """Without carrying renames across RunContext re-creation,
+        bare knob names are unresolvable after a feedback refill."""
+        from refactory_dsh.nn.executor import RunContext, render
+        ctx = RunContext("/tmp/dummy", knobs={"clean__inst": "hello"})
+        ctx.knob_renames = {"inst": "clean__inst"}
+        ctx_bare = RunContext("/tmp/dummy", knobs=ctx.knobs,
+                              facts={**ctx.facts, "refilled": True})
+        assert ctx_bare.knob("inst") is None, \
+            "without carrying renames, the bare knob resolves to None"
+        assert render("{{inst}}", ctx_bare) == "{{inst}}", \
+            "without carrying renames, the template stays unresolved"
+
+    def test_revert_build_op_context_no_knob_renames(self, tmp_path):
+        """Without knob_renames in build_op_context, the spine op path
+        cannot resolve a bare knob name."""
+        from refactory_dsh import lowering
+        from refactory_dsh.nn.executor import RunContext
+        chain_mode = _KnobOpChainMode()
+        state = chain_mode.state_dict()
+        workdir = tmp_path / "spine_op_revert"
+        workdir.mkdir(parents=True)
+        lowering.write_declarations(state, workdir)
+        knob_values = {
+            name: entry.get("value")
+            for name, entry in state.get("knobs", {}).items()
+        }
+        ctx = RunContext(workdir, knobs=knob_values)
+        from refactory_dsh.run import declarations
+        _decl = declarations(workdir, "comp__work")
+        ctx.fact_renames = dict(_decl.get("fact_renames") or {})
+        assert ctx.knob("my_knob") is None, \
+            "without knob_renames in build_op_context, bare knob is None"
+
+    def test_revert_knob_renames(self):
+        """Without knob renames, a component's template {{clean_instruction}}
+        would not resolve to clean__clean_instruction."""
+        mode = _AutoKnobChainMode()
+        graph = mode.graph()
+        node = graph.nodes["clean__process"]
+        renames = node.renames or {}
+        assert "knobs" in renames, \
+            "without knob renames, the runtime could not resolve bare knob names"
+        assert renames["knobs"].get("clean_instruction") == "clean__clean_instruction"
 
 
 class TestItemFieldWireReverts:

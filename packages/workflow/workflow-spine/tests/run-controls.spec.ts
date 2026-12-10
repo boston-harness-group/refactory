@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as spinePlugin from '../src/index.ts'
 import { computeGraphRevision } from '../src/index.ts'
@@ -121,7 +122,7 @@ function pluginConfig(graph: WorkflowGraph, overrides: Partial<Config> = {}): Co
     dataCommand: '',
     steerCommand: '',
     steerArgs: [],
-    ceoDeny: [],
+    ceoDeny: [], subagentAllow: [],
     ...overrides,
   }
 }
@@ -130,6 +131,7 @@ async function mount(graph: WorkflowGraph, overrides: Partial<Config> = {}): Pro
   const root = new Context()
   await root.plugin(SystemPrompt)
   await root.plugin(ToolRuntime)
+  await root.plugin(NativeToolExecutor)
   await root.plugin(spinePlugin, pluginConfig(graph, overrides))
   return root
 }

@@ -74,7 +74,41 @@ API_FILE = "api.md"
 REFERENCE_FILE = "reference.md"
 SURVEY_FILE = "survey.md"
 
-API = """\
+def _node_kinds_section() -> str:
+    """Generated from graph.py and declarations.py: one line per node kind."""
+    from refactory_dsh.nn.graph import NODE_KINDS, MAX_PARALLELISM
+    from refactory_dsh.nn.fork import MAX_WORKERS
+    from refactory_dsh.nn.declarations import KINDS as MEM_KINDS, RETENTIONS
+
+    _KIND_LINE = {
+        "op": "op — runs a `call` function; may use threads or ProcessPoolExecutor.",
+        "agent": "agent — runs a model session with `prompt_template`; "
+                 "per-node `route` overrides model/effort/output cap.",
+        "gate": "gate — returns a verdict (one of its out-edges' conditions); "
+                "kinds: fn, user, agent.",
+        "fork": "fork — starts concurrent branches listed in `targets` "
+                f"(up to {MAX_WORKERS} at once); `optional_targets` tolerate failure.",
+        "join": "join — waits for all `sources` to finish before continuing.",
+        "data": "data — runs a subgraph (`subgraph_entry`→`subgraph_exit`) "
+                "once per item; `parallelism` > 1 runs items concurrently "
+                f"(up to {MAX_PARALLELISM}); bind a `parallelism_knob` to "
+                "control it at run time.",
+    }
+    for kind in NODE_KINDS:
+        if kind not in _KIND_LINE:
+            raise ValueError(f"node kind {kind!r} has no API line in _node_kinds_section")
+
+    lines = ["Node kinds:"]
+    for kind in NODE_KINDS:
+        lines.append(f"  {_KIND_LINE[kind]}")
+    lines.append(
+        f"Memory — declare with nn.Memory(namespace, kind={'/'.join(MEM_KINDS)}, "
+        f"retention={'/'.join(RETENTIONS)}) in the mode's memory() method."
+    )
+    return "\n".join(lines)
+
+
+_API_BODY = """\
 You are writing a package for the refactory mode library. The API is:
 
     from refactory_dsh import nn
@@ -255,21 +289,29 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
+API = _API_BODY + "\n" + _node_kinds_section() + "\n"
+
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
-API_FACT = (
-    f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
-    "you plan, design or write code against it. It covers: a package's "
-    "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
-    "`invariants()` (which protect required deliverables score() does not measure) and "
-    "`insertable()`; operations as plain functions of the run context, and what the "
-    "context offers; missing input as an error, never a reason to invent one; parsing an "
-    "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
-    "libraries in `requirements.txt` (refactory builds and manages the environment); "
-    "`repo_change`'s steps for a mode that changes a repository; the generated-package "
-    "namespace; confined execution of model-written code; and the rules the validator "
-    "enforces."
-)
+def _api_fact() -> str:
+    from refactory_dsh.nn.graph import NODE_KINDS
+    kinds = ", ".join(NODE_KINDS)
+    return (
+        f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
+        "you plan, design or write code against it. It covers: a package's "
+        "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
+        "`invariants()` (which protect required deliverables score() does not measure) and "
+        "`insertable()`; operations as plain functions of the run context, and what the "
+        "context offers; missing input as an error, never a reason to invent one; parsing an "
+        "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
+        "libraries in `requirements.txt` (refactory builds and manages the environment); "
+        "`repo_change`'s steps for a mode that changes a repository; the generated-package "
+        "namespace; confined execution of model-written code; every node kind ("
+        f"{kinds}) with their required fields and concurrency limits, Memory "
+        "declarations, and per-node route; and the rules the validator enforces."
+    )
+
+API_FACT = _api_fact()
 
 
 def _slug(text: str, *, words: int = 3) -> str:
@@ -3864,7 +3906,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         results.append({"name": case.get("name"), "expect": case.get("expect"),
                         "mode": entry["mode"], "knobs": entry["samples"],
                         "workdir": str(entry["workdir"].resolve()),
-                        "elapsed_s": result.elapsed_s})
+                        "elapsed_s": result.elapsed_s,
+                        "model_calls": result.payload.get("model_calls") if result.payload else None,
+                        "iterations": result.payload.get("iterations") if result.payload else None})
     try:
         if check_input:
             input_guard.check(ctx.workdir, at=guard)

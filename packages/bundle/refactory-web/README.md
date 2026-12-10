@@ -103,7 +103,7 @@ dsh plugin --profile refactory --dump-config   # the rows above are present, no 
 `refactory/` rather than the caller's working directory, and that the layer still
 carries every row the deleted `@deepseek-ai__dsh-web-app` pnpm patch supplied.
 `tests/composition.spec.ts` composes the full GUI profile layer order (every
-bundle in `PROFILE_TEMPLATES.web.bundles`, then `refactory`, then `refactory-web`)
+bundle in `PROFILE_TEMPLATES.web.bundles` (from `@deepseek-ai/dsh-official-bundles`), then `refactory`, then `refactory-web`)
 with DSH's own `composeEntries` and verifies that the `client-hmr` row is disabled
 after composition, that no patches were skipped, and that a user-layer
 `disabled: false` re-enables it.

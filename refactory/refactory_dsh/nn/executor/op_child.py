@@ -179,6 +179,8 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
         for pkg_name, pkg_paths in args_dict.get("_package_paths", {}).items():
             pkg = importlib.import_module(pkg_name)
             pkg.__path__ = list(pkg_paths)
+            if pkg_name == "refactory_packages" and pkg_paths:
+                os.environ["_REFACTORY_WORKSPACE_PATHS"] = os.pathsep.join(pkg_paths)
         importlib.invalidate_caches()
         # SWEEP-3: Run ops in the run directory, matching the spine (execute.ts:204).
         # Set REFACTORY_PROJECT so project_for_nodes() still resolves to the
@@ -213,6 +215,7 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             ctx.read_renames = dict(args_dict.get("read_renames") or {})
             ctx.write_renames = dict(args_dict.get("write_renames") or {})
             ctx.fact_renames = dict(args_dict.get("fact_renames") or {})
+            ctx.knob_renames = dict(args_dict.get("knob_renames") or {})
             ctx.snippet = args_dict.get("snippet")
 
             # Open the same shared ledger the parent holds, so an op that records usage

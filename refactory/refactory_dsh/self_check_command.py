@@ -3,11 +3,11 @@
 A thin wrapper: the script import probe (`probe_script_imports`, shared with
 ``design_ops._script_import_probe``), then the mode's check:
 
-- **Package mode:** structural check (``refactory-package-check``), then the full
-  package check (`package_check.check`) with the default samples: smoke,
-  empty-input run, adversarial cases, input probe — the same code path and
-  the same sample count as the post-stop self-check.  A failure exits non-zero
-  with the same fix-up message the post-stop check would produce (``stage_says``).
+- **Package mode:** the structural check (``refactory-package-check``): the package's
+  files, README, graph and contracts. It never runs the mode: running the mode needs a
+  model, a sandbox and case folders, which the builder's shell does not have and must
+  not reach. The run runs the full package check itself, once per attempt, after the
+  builder stops (`design_ops._package_self_check`).
 
 - **Design mode:** ``refactory-targeted-tests`` (test selection, run with proper
   output showing test names and assertions, exit 2 when untargetable).
@@ -29,6 +29,12 @@ from typing import Any
 
 COMMAND = "refactory-self-check"
 CONTEXT = "self-check.json"
+
+#: What a package builder's passing self-check says comes next: the mode runs only in
+#: the run's own check, after the builder stops.
+RUN_CHECKS_NEXT = ("This checked the package's structure and imports; it did not run the "
+                   "mode. Test what you changed with the package's own tests. When you stop, "
+                   "the run runs the mode on the brief's samples and its cases.")
 
 
 # ── shared: used by both this command and design_ops._script_import_probe ──
@@ -133,9 +139,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     """Put `COMMAND` on the PATH of the clone that ``prepared`` describes.
 
     The context carries what `main` needs: the acceptance kind, the workspace
-    root (where the other commands' context files live), the checkout path,
-    the base commit (for the import probe), the run directory (for the full
-    package check on one sample), and the smoke settings the run was given.
+    root (where the other commands' context files live), the checkout path and
+    the base commit (for the import probe).
     """
     root = Path(root)
     context: dict[str, Any] = {
@@ -143,10 +148,6 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "workspace_root": str(root),
         "path": str(prepared["path"]),
         "base": str(prepared.get("base") or ""),
-        "run_dir": str(Path(workdir).resolve()),
-        "name": str(facts.get("name") or ""),
-        "smoke_timeout_s": int(facts.get("smoke_timeout_s")
-                               or facts.get("self_check_timeout_s") or 300),
     }
     (root / CONTEXT).write_text(json.dumps(context, default=str))
     from refactory_dsh.targeted_tests import BIN
@@ -166,96 +167,11 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         env["PATH"] = f"{directory}:{ambient}" if ambient else str(directory)
 
 
-def _run_sample(context: dict[str, Any]) -> int:
-    """The full package check: ``package_check.check`` with the default samples.
-
-    Runs exactly the same code path as the post-stop self-check: structure,
-    smoke on all samples, empty-input run, adversarial cases, input probe,
-    including the reach scan.  Reports failures with ``stage_says`` — the same
-    message the fix-up would carry — so a builder who sees PASSED here will not
-    be sent back after stop.
-    """
-    import os
-    import shutil
-    import traceback
-    import uuid
-
-    name = str(context.get("name") or "")
-    clone = Path(context["path"])
-    project_str = str(context.get("project") or "")
-    run_dir = Path(context.get("run_dir") or "")
-    timeout_s = int(context.get("smoke_timeout_s") or 300)
-
-    if not name:
-        print(f"{COMMAND}: no package name in the context.")
-        return 2
-    if not project_str:
-        from refactory_dsh import package_check
-        ws_root = Path(context.get("workspace_root") or "")
-        pc_ctx = ws_root / package_check.CONTEXT
-        if pc_ctx.exists():
-            pc = json.loads(pc_ctx.read_text())
-            project_str = str(pc.get("project") or "")
-    if not project_str:
-        print(f"{COMMAND}: cannot determine the project path.")
-        return 2
-
-    started = time.monotonic()
-    print(f"{COMMAND}: running the full package check "
-          f"(timeout {timeout_s}s)...", flush=True)
-
-    try:
-        from refactory_dsh import package_check
-        from refactory_dsh.nn.executor.context import RunContext
-
-        os.environ["REFACTORY_PROJECT"] = project_str
-        check_dir = clone / ".refactory" / "self-check-run" / uuid.uuid4().hex
-        check_dir.mkdir(parents=True, exist_ok=True)
-        brief_src = run_dir / "brief.json" if run_dir.is_dir() else None
-        if brief_src and brief_src.is_file():
-            shutil.copy2(brief_src, check_dir / "brief.json")
-        ctx = RunContext(
-            check_dir,
-            facts={"name": name, "artifact": str(clone)},
-            knobs={"smoke_timeout_s": timeout_s},
-            enforce_writes=False,
-        )
-        attempt = uuid.uuid4().hex
-        result = package_check.check(ctx, attempt=attempt)
-
-        elapsed = round(time.monotonic() - started, 1)
-        stage = str((result.payload or {}).get("stage") or "")
-        if result.ok:
-            score = (ctx.read_json("smoke.json", {}) or {}).get("score")
-            print(f"\n{COMMAND}: PASSED ({elapsed}s, score {score})")
-            return 0
-        detail = package_check.stage_says(ctx, stage)
-        print(f"\n{COMMAND}: FAILED ({elapsed}s):")
-        print(f"  {detail}")
-        receipt = ctx.read_json(
-            package_check._RECEIPTS.get(stage, ""), {}) or {}
-        stderr_tail = str(receipt.get("stderr") or "")[-2000:]
-        if stderr_tail.strip():
-            print(f"\nStderr:\n{stderr_tail}")
-        tail = str(result.stdout or "")[-2000:]
-        if tail.strip() and tail.strip() != detail.strip():
-            print(f"\nOutput tail:\n{tail}")
-        print(f"\n{COMMAND}: fix the above and run `{COMMAND}` again.")
-        return 1
-    except Exception:
-        elapsed = round(time.monotonic() - started, 1)
-        print(f"\n{COMMAND}: CRASHED ({elapsed}s):")
-        traceback.print_exc()
-        return 1
-
-
 def main(argv: list[str] | None = None) -> int:
     """Run the import probe, then the mode's check.
 
-    Package mode: structural check (``refactory-package-check``), then the full
-    package check (``package_check.check``) with the default samples: structure,
-    smoke, empty-input, adversarial cases, input probe.  A failure exits
-    non-zero with the same fix-up message the post-stop check would produce.
+    Package mode: the structural check (``refactory-package-check``). The mode itself
+    runs only in the run's full package check, after the builder stops.
 
     Design mode: ``refactory-targeted-tests`` (test selection, run with
     proper output showing test names and assertions, exit 2 when
@@ -263,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser(
         prog=COMMAND, description="Run the import probe, the structural check "
-        "and the full package check (package mode), or the "
+        "(package mode), or the "
         "targeted tests (design mode).")
     parser.add_argument("context", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -308,11 +224,8 @@ def main(argv: list[str] | None = None) -> int:
             if code != 2:
                 print(f"\n{COMMAND}: FAILED ({elapsed:.1f}s): fix the above and run `{COMMAND}` again.")
             return code
-
-        # Stage 3: run the mode on one sample in a sandbox.
-        pc_context = json.loads(ctx_file.read_text()) if ctx_file.exists() else {}
-        merged = {**context, "project": pc_context.get("project", "")}
-        return _run_sample(merged)
+        print(f"{COMMAND}: PASSED ({elapsed:.1f}s). {RUN_CHECKS_NEXT}")
+        return 0
 
     from refactory_dsh import targeted_tests
 

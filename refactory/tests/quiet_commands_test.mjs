@@ -39,6 +39,8 @@ const ctx = new Context()
 await testkit.mountAgentLoopTestDependencies(ctx)
 const configOf = id => entries.find(row => row.id === id)?.config ?? {}
 await ctx.plugin(await load('dsh-subprocess-local'), {})
+// DSH 0.2.2's bash tool also needs the working-directory service dsh-base mounts.
+testkit.provideWorkingDirectoryFixture(ctx, request.cwd)
 await ctx.plugin(await load('dsh-shell-env'), { dshHome: join(request.cwd, '.dsh-home'), ...configOf('shell-env') })
 await ctx.plugin(await load('dsh-bash-local'), { cwd: request.cwd, ...configOf('bash-sandbox') })
 await ctx.plugin(await load('dsh-tool-bash'), configOf('tool-bash'))
@@ -78,7 +80,7 @@ const harness = await testkit.mountAgentLoopTestHarness(ctx)
 const handle = await harness.create('quiet-commands-test', { provider: 'scripted', model: 'scripted-model' },
   { cwd: request.cwd })
 try {
-  handle.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }] }))
+  handle.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] }))
   await handle.whenIdle()
   console.log(JSON.stringify({ config: quietRow.config, results }))
 } finally {

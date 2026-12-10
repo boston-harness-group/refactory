@@ -386,6 +386,8 @@ def declarations(workdir: Path, node_id: str) -> dict[str, Any]:
                 result["write_renames"] = dict(entry["write_renames"])
             if isinstance(entry.get("fact_renames"), dict):
                 result["fact_renames"] = dict(entry["fact_renames"])
+            if isinstance(entry.get("knob_renames"), dict):
+                result["knob_renames"] = dict(entry["knob_renames"])
             if isinstance(entry.get("verdict"), dict):
                 result["verdict"] = dict(entry["verdict"])
             return result
@@ -457,6 +459,7 @@ def build_op_context(
     ctx.read_renames = dict(declared.get("read_renames") or {})
     ctx.write_renames = dict(declared.get("write_renames") or {})
     ctx.fact_renames = dict(declared.get("fact_renames") or {})
+    ctx.knob_renames = dict(declared.get("knob_renames") or {})
     # A code or verdict node's declaration (`refactory_dsh.snippet`), as the walker hands it.
     ctx.snippet = declared.get("snippet")
     return ctx
