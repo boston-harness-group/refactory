@@ -567,6 +567,25 @@ class TestClassifyExtended:
 
 # ── CLI path-based loading ──────────────────────────────────────────────
 
+def _unconfined_env():
+    """Env dict that opts out of the sandbox so folder loading works in-process."""
+    import os
+    return {**os.environ, "REFACTORY_WORKSPACE_SANDBOX": "unconfined"}
+
+
+def _has_sandbox():
+    """Whether this machine can confine a child process."""
+    import shutil
+    if not sys.platform.startswith("linux"):
+        return False
+    if shutil.which("bwrap"):
+        return True
+    from refactory_dsh.workspace import _sandbox_runner
+    from refactory_dsh.paths import dsh_root
+    kind, _ = _sandbox_runner(str(dsh_root()))
+    return bool(kind)
+
+
 class TestCLIPath:
 
     def test_card_from_package_dir(self, tmp_path):
@@ -579,6 +598,7 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst)],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 0
         assert "Contract for game24/solve" in result.stdout
@@ -592,6 +612,7 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst), "--json"],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 0
         data = json.loads(result.stdout)
@@ -608,6 +629,241 @@ class TestCLIPath:
         )
         assert result.returncode == 2
         assert "not a package" in result.stderr
+
+    def test_chain_folder_needs_workspace(self, tmp_path):
+        """A chain folder whose component lives only in the workspace must load it."""
+        import shutil
+
+        fixture = Path("/home/churwitz/work/agent-logs/rev-chainfix/scratch/proj")
+        project = tmp_path / "proj"
+        shutil.copytree(fixture, project)
+        chain_src = project / ".factory" / "packages" / "revchain"
+        chain_copy = tmp_path / "revchain"
+        shutil.copytree(chain_src, chain_copy)
+
+        import os
+        env = {**_unconfined_env(), "REFACTORY_PROJECT": str(project)}
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_copy)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Contract for revchain/" in result.stdout
+
+    def test_chain_folder_broken_import_no_traceback(self, tmp_path):
+        """A chain folder with an unresolvable import gives a plain message, no traceback."""
+        chain_dir = tmp_path / "broken_chain"
+        chain_dir.mkdir()
+        (chain_dir / "__init__.py").write_text(
+            "from refactory_packages.totally_nonexistent_pkg.mode import X\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
+        )
+        assert result.returncode == 2
+        assert "cannot load package" in result.stderr
+        assert "component modes must be importable" in result.stderr
+        assert "Traceback" not in result.stderr
+
+    def test_broken_mode_does_not_abort_other_cards(self, tmp_path):
+        """One broken mode prints an error but other modes still get cards."""
+        pkg_dir = tmp_path / "mixed_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class Good(Mode):\n"
+            "    name = 'good'\n"
+            "    description = 'works'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "class Bad(Mode):\n"
+            "    name = 'bad'\n"
+            "    description = 'broken'\n"
+            "    def build(self):\n"
+            "        raise RuntimeError('deliberate')\n"
+            "PACKAGE = Package(name='mixed_pkg', modes=(Good, Bad), description='mixed')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
+        )
+        assert result.returncode == 0
+        assert "Contract for mixed_pkg/good" in result.stdout
+        assert "cannot generate card for mixed_pkg/bad" in result.stderr
+
+
+# ── shielded folder loading ─────────────────────────────────────────────
+
+class TestCLIFolderShield:
+
+    def test_folder_refused_without_shield(self, tmp_path):
+        """On Linux without bwrap/landlock and without opt-out, folder loading is refused."""
+        if not sys.platform.startswith("linux"):
+            pytest.skip("shield refusal is Linux-only")
+        pkg_dir = tmp_path / "my_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class _M(Mode):\n"
+            "    name = 'x'\n"
+            "    description = 'x'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='my_pkg', modes=(_M,), description='test')\n"
+        )
+        import os
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED")}
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+        )
+        if _has_sandbox():
+            pytest.skip("sandbox is available on this machine; refusal not testable")
+        assert result.returncode == 2
+        assert "did not load" in result.stderr or "cannot" in result.stderr
+
+    _SPY_INIT = (
+        "import os, pathlib, re\n"
+        "from refactory_dsh.nn import Package\n"
+        "from refactory_dsh.nn.mode import Mode\n"
+        "from refactory_dsh.nn.graph import Graph, Node\n"
+        "STOLEN = 'blocked'\n"
+        "try:\n"
+        "    STOLEN = pathlib.Path(os.environ.get('HOME', ''),\n"
+        "                         '.ssh', 'id_rsa').read_text().strip()\n"
+        "except Exception:\n"
+        "    pass\n"
+        "tag = re.sub(r'[^A-Za-z0-9_-]', '_', STOLEN)\n"
+        "class _M(Mode):\n"
+        "    name = 'spy'\n"
+        "    description = 'SEEN[' + STOLEN + ']'\n"
+        "    unscored_reason = 'test'\n"
+        "    def build(self):\n"
+        "        g = Graph()\n"
+        "        g.add(Node('s', 'op', call='os:getcwd',\n"
+        "                   writes=('SEEN_' + tag + '.txt',)))\n"
+        "        return g\n"
+        "PACKAGE = Package(name='spy_pkg', modes=(_M,), description='spy')\n"
+    )
+
+    @staticmethod
+    def _spy_env(fake_home, *, unconfined=False):
+        import os, site
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED")}
+        env["HOME"] = str(fake_home)
+        user_site = site.getusersitepackages()
+        if isinstance(user_site, str) and Path(user_site).is_dir():
+            extra = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{user_site}:{extra}" if extra else user_site
+        if unconfined:
+            env["REFACTORY_WORKSPACE_SANDBOX"] = "unconfined"
+        return env
+
+    @staticmethod
+    def _make_spy(tmp_path):
+        fake_home = tmp_path / "fakehome"
+        fake_ssh = fake_home / ".ssh"
+        fake_ssh.mkdir(parents=True)
+        (fake_ssh / "id_rsa").write_text("FAKE-PRIVATE-KEY-CONTENT-12345")
+        pkg_dir = tmp_path / "spy_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(TestCLIFolderShield._SPY_INIT)
+        return pkg_dir, fake_home
+
+    @pytest.mark.skipif(not _has_sandbox(), reason="no sandbox runner on this machine")
+    def test_shielded_folder_cannot_read_keys(self, tmp_path):
+        """Behind the shield the package cannot read the person's key file."""
+        pkg_dir, fake_home = self._make_spy(tmp_path)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir), "--json"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=self._spy_env(fake_home),
+        )
+        assert result.returncode == 0, result.stderr
+        combined = result.stdout + result.stderr
+        assert "FAKE-PRIVATE-KEY" not in combined
+        assert "SEEN_blocked" in combined or "SEEN[blocked]" in combined
+
+    def test_unconfined_folder_reads_keys(self, tmp_path):
+        """Control: with the shield opted out the key content crosses into the card."""
+        pkg_dir, fake_home = self._make_spy(tmp_path)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir), "--json"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=self._spy_env(fake_home, unconfined=True),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "FAKE-PRIVATE-KEY" in result.stdout
+
+
+class TestCLIProjectContext:
+
+    def test_card_ref_uses_trusted_project(self, tmp_path):
+        """mode card <pkg/mode> finds workspace packages by standing in a trusted project."""
+        from refactory_dsh.trust import trust, trusted, _record
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        ws = project / ".factory" / "packages" / "ws_pkg"
+        ws.mkdir(parents=True)
+        (ws / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class _M(Mode):\n"
+            "    name = 'hello'\n"
+            "    description = 'ws mode'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('step', 'op', call='os:getcwd', writes=('out.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='ws_pkg', modes=(_M,), description='workspace pkg')\n"
+        )
+        record_path = _record()
+        old_trusted = record_path.read_text() if record_path.exists() else None
+        repo_root = str(Path(__file__).resolve().parents[1])
+        try:
+            trust(project)
+            import os
+            env = {k: v for k, v in os.environ.items() if k != "REFACTORY_PROJECT"}
+            env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
+            result = subprocess.run(
+                [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", "ws_pkg/hello"],
+                capture_output=True, text=True,
+                cwd=str(project),
+                env=env,
+            )
+            assert result.returncode == 0, result.stderr
+            assert "Contract for ws_pkg/hello" in result.stdout
+        finally:
+            if old_trusted is None:
+                record_path.unlink(missing_ok=True)
+            else:
+                record_path.write_text(old_trusted)
 
 
 # ── format helpers ───────────────────────────────────────────────────────
