@@ -86,7 +86,7 @@ It says what it understood in one line, for example
 `Understood: approve, with 1 correction ("use Decimal"). Going ahead.`, and acts at once. It
 asks first (`Do that? (yes/no)`) when it is not sure, when your reply points two ways ("looks
 good but redo the design"), when it is conditional or doubtful ("I'd approve if...", "not sure
-about the cache", a question mark), when a correction is not your own clause, or when the step
+about the cache", "approve?"), when a correction is not your own clause, or when the step
 costs work: a send-back, a pause or a draft. Only an explicit yes does it: at the question
 that is a second question; in the panel, its Yes button; with `steer` or the run's chat, a
 reply of `yes`, or `refactory steer --confirm <id>` (`--decline <id>` drops it). Saying the same
@@ -117,6 +117,16 @@ At the approval question: an approval with corrections goes ahead and the correc
 into the design (as `--verdict gate_strategy=proceed --note ...`); a send-back redoes it with
 your words as the feedback (as `reloop`); a correction with no approval is noted, and the
 question is put again showing what you have corrected so far, applied when you approve. A
+question ("why does it cache?", "what happens on an empty file") gets one answer and never
+decides anything: a reply that ends in "?" or starts with what, why, how, can, does or will, and
+says no approval or send-back, is a question. One model call with no tools reads `design.md`,
+`brief.json` and `strategy-review.txt` as text and answers in at most about 120 words, citing the
+section of the design it relies on, or saying plainly that the design does not cover it; it gets
+120 s. The answer is printed, recorded in the intent ledger (so the reviews and the delivery see
+the question and its answer, as information, not a requirement), and the same question is put
+again showing your questions and their answers. When it fails or runs late you see
+`Couldn't answer that: <why>; ask again or send it back.` and the question keeps waiting. An
+approval followed by a question ("approve, but why X?") goes ahead, with the question noted. A
 pause is never a halt: nothing is deleted. `steer` continues a spine run it answered (as
 `--resume` does), and prints the main that continues a walked run. Every reply and what became
 of it is in `.refactory/replies.jsonl`; a live terminal prints each one's line, whichever way
