@@ -186,10 +186,11 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     # file tools cannot write outside it (`workers.permission_patch`).
     _confine_to_run = not tool_policies.no_effect(tool_policy) and not spec.get('workspace')
     if _confine_to_run:
-        _run_tmp = Path(workdir) / ".refactory" / "agent" / "tmp"
-        _run_tmp.mkdir(parents=True, exist_ok=True)
-        _run_env: dict[str, str | None] | None = {
-            "TMPDIR": str(_run_tmp), "TMP": str(_run_tmp), "TEMP": str(_run_tmp)}
+        # Its temporary folder is the run's own (`run_confine.agent_tmp`), where a
+        # confined agent may write: never inside ``.refactory``, read only to it.
+        from refactory_dsh import run_confine
+
+        _run_env: dict[str, str | None] | None = run_confine.agent_environment(workdir)
     else:
         _run_env = None
 

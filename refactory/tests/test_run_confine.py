@@ -1151,6 +1151,97 @@ def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
     assert mark not in result["stdout"] + result["stderr"]
 
 
+@needs_node
+@pytest.mark.parametrize("arm", ["as-this-machine", "landlock-only"])
+def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkeypatch, arm):
+    """Both runtimes hand an agent that works in the run its temporary folder from one
+    place (`run_confine.agent_environment`), and that place is writable behind the shield:
+    through DSH's own provider, with the runner and environment `apply` gives the worker,
+    ``mktemp -d``, Python's ``tempfile`` and pytest's ``tmp_path`` all work, and nothing is
+    denied. It was ``<run>/.refactory/agent/tmp``, inside the folder the shield makes read
+    only to a built mode's agent, so each failed with "Read-only file system" and the
+    mode was blamed for reaching outside its run.
+
+    Mutation: hand the agent ``<run>/.refactory/agent/tmp`` again → mktemp fails."""
+    kind = _runner()
+    if arm == "landlock-only":
+        if kind != "landlock" and workspace._landlock_launcher(ROOT) is None:
+            pytest.skip("needs DSH's Landlock launcher")
+        monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
+        monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    elif not kind:
+        pytest.skip("needs bubblewrap or DSH's Landlock launcher")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    home = tmp_path / "dsh-home"
+    (home / "profiles").mkdir(parents=True)
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    run = _run_folder(tmp_path / "runs" / "me")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    handed = run_confine.agent_environment(run)
+    call = run_confine.apply(run_confine.find(run), route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=run, cwd=None, confine=False, env=handed)
+    assert call.runner, "a shield here"
+    tmp = run / ".agent" / "tmp"
+    assert call.env["TMPDIR"] == call.env["TMP"] == call.env["TEMP"] == str(tmp) and tmp.is_dir()
+    (run / "test_tmp.py").write_text("def test_it(tmp_path):\n    (tmp_path / 'x').write_text('x')\n")
+    commands = ['d="$(mktemp -d)" && echo x > "$d/x" && echo "made $d"',
+                'python3 -c "import tempfile, pathlib; d = tempfile.mkdtemp(); '
+                'pathlib.Path(d, \'x\').write_text(\'x\'); print(\'made\', d)"',
+                # What it was handed before: inside the folder that is read only to it.
+                'mkdir -p .refactory/agent/tmp/x']
+    if not str(Path(sys.executable).resolve()).startswith(("/tmp/", "/var/tmp/")) \
+            and not sys.executable.startswith("/tmp/"):
+        # (The shield gives a command a /tmp of its own: an interpreter kept there is not seen.)
+        commands.insert(2, f"{sys.executable} -m pytest -q -p no:cacheprovider test_tmp.py")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(call.runner),
+                                   "env": {name: value for name, value in call.env.items() if value is not None}}))
+    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request), "provider"],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-3000:]
+    results = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    for result in results[:-1]:
+        assert result["status"] == 0, result
+        assert "Read-only" not in result["stderr"] and "denied" not in result["stderr"], result
+    assert f"made {tmp}" in results[0]["stdout"] and f"made {tmp}" in results[1]["stdout"]
+    if arm == "as-this-machine" and kind == "bwrap":
+        assert results[-1]["status"] != 0, "the run's .refactory stays read only to the agent"
+
+
+def test_a_denial_of_a_folder_refactory_gave_the_agent_is_refactorys_fault_not_the_modes(tmp_path, monkeypatch):
+    """When the sandbox denies an agent the temporary folder or cache refactory itself
+    handed it (wherever that is, now or as it once was inside ``.refactory``), the scan
+    says so as refactory's own fault and the build stops: it is never a "reached outside
+    its run folder" finding sent back to the builder. A denial anywhere else, the run's
+    own records included, is still the mode's agent's doing.
+
+    Mutation: add every denial as a finding → the builder is told its mode reached outside."""
+    from refactory_dsh import authoring_evidence
+
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: recorded.append(entry))
+    run = _run_folder(tmp_path / "runs" / "me")
+    denied = "[sandbox: file access denied under workspace-write mode]"
+    for folder in (run / ".agent" / "tmp", run / ".refactory" / "agent" / "tmp"):
+        _log(run, {"tool": "bash", "arguments": {"command": "mktemp -d"},
+                   "denied": f"mktemp: failed to create directory via template '{folder}/tmp.XXXXXXXXXX': "
+                             f"Read-only file system\n{denied}"})
+        with pytest.raises(reach_scan.PlatformDenied) as fault:
+            reach_scan.scan(run)
+        said = str(fault.value)
+        assert str(folder) in said and "a fault in refactory, not in the mode" in said
+        assert "reached outside" not in said
+        ctx = nn.RunContext(tmp_path / f"create-{folder.parent.name}")
+        with pytest.raises(create_ops.BuildLoopStop, match="a fault in refactory"):
+            create_ops.smoke_failure(ctx, fault.value)
+        assert recorded[-1]["status"] == "platform_error", "never recorded as the code's failure"
+    _log(run, {"tool": "bash", "arguments": {"command": f"echo x > {run}/.refactory/confine.json"},
+               "denied": f"bash: {run}/.refactory/confine.json: Read-only file system\n{denied}"})
+    assert ["denied by the sandbox" in found for found in reach_scan.findings(run)] == [True]
+
+
 # ── the tool-call scan ────────────────────────────────────────────────────────
 
 def _log(run: Path, *entries: dict[str, Any]) -> None:

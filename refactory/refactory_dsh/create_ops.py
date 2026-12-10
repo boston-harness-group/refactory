@@ -3687,6 +3687,12 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                               "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})
         return "repair", detail
+    if isinstance(exc, reach_scan.PlatformDenied):
+        # Refactory's own fault (its sandbox denied the agent a folder refactory gave
+        # it): no repair of the mode can fix it, and the builder is never told it did wrong.
+        evidence.record(ctx, {"status": "platform_error", "detail": str(exc),
+                              "revision": ctx.read_json("revision.json", None)})
+        raise BuildLoopStop(str(exc)) from exc
     if isinstance(exc, input_guard.InputCopyFailed):
         # The person's input, not the mode's code: no repair can fix it, and its text
         # quotes their paths, so it is never classified by its words.

@@ -1558,10 +1558,11 @@ class Executor:
         _confine_to_run = (not tool_policies.no_effect(tool_policy)
                            and not node.workspace)
         if _confine_to_run:
-            _run_tmp = Path(self.ctx.workdir) / ".refactory" / "agent" / "tmp"
-            _run_tmp.mkdir(parents=True, exist_ok=True)
-            _run_env: dict[str, str | None] | None = {
-                "TMPDIR": str(_run_tmp), "TMP": str(_run_tmp), "TEMP": str(_run_tmp)}
+            # Its temporary folder is the run's own (`run_confine.agent_tmp`), where a
+            # confined agent may write: never inside ``.refactory``, read only to it.
+            from refactory_dsh import run_confine as _run_confine
+
+            _run_env: dict[str, str | None] | None = _run_confine.agent_environment(self.ctx.workdir)
         else:
             _run_env = None
 

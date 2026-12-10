@@ -67,6 +67,40 @@ class ReachedOutside(ValueError):
             + _remediation(self.findings))
 
 
+class PlatformDenied(RuntimeError):
+    """The sandbox denied the mode's agent a folder refactory itself gave it (its temporary
+    folder, its caches): refactory's fault, not the mode's, so it is never a finding sent
+    back to the builder."""
+
+    def __init__(self, denials: list[str], *, run: Path | str = ""):
+        self.denials = list(denials)
+        self.run = str(run)
+        super().__init__(
+            "refactory's sandbox denied the mode's agent a folder refactory itself gave it"
+            + (f" in the run {self.run}" if self.run else "") + f": {'; '.join(self.denials[:SHOWN])}. "
+            "This is a fault in refactory, not in the mode: nothing about it was sent back "
+            "to the builder. Please report it with the run folder")
+
+
+def _platform_folders(run: Path) -> list[Path]:
+    """The folders of ``run`` that refactory gives an agent to write: its temporary folder
+    and caches (`run_confine.AGENT`), and where its temporary folder once was."""
+    from refactory_dsh.run_confine import AGENT, OLD_AGENT
+
+    return [run / AGENT, run / OLD_AGENT]
+
+
+def _platform_denial(entry: dict[str, Any], run: Path) -> str:
+    """The path of refactory's own that a denied call was denied, or ""."""
+    args = entry.get("arguments") or {}
+    text = " ".join([str(entry.get("denied") or ""), *_path_strings(args)])
+    for raw in _ABSOLUTE.findall(text):
+        path = _resolved(raw.rstrip(".:'\""))
+        if any(_inside(path, folder) for folder in _platform_folders(run)):
+            return str(path)
+    return ""
+
+
 _SUBPROCESS_RE = re.compile(
     r"(?:python3?\s+-c|subprocess\.run|subprocess\.call|subprocess\.check_call"
     r"|subprocess\.check_output|subprocess\.Popen|os\.system)",
@@ -243,7 +277,8 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
 
     A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
     write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
-    ``/tmp`` writes stay findings."""
+    ``/tmp`` writes stay findings. Raises `PlatformDenied` when the sandbox denied the
+    agent a folder refactory itself gave it: that is not the mode's to answer for."""
     from refactory_dsh.run_confine import find
 
     run = Path(run).resolve()
@@ -255,6 +290,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
         return [], []
     found: list[str] = []
     noted: list[str] = []
+    platform: list[str] = []
 
     def add(text: str) -> None:
         if text not in found:
@@ -275,7 +311,11 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
             add(f"{_describe(entry)} was refused ({entry['refused']})")
             continue
         if entry.get("denied"):
-            add(f"{_describe(entry)} was denied by the sandbox")
+            owned = _platform_denial(entry, run)
+            if owned:
+                platform.append(f"{_describe(entry)} was denied {owned}")
+            else:
+                add(f"{_describe(entry)} was denied by the sandbox")
             continue
         args = entry.get("arguments") or {}
         cwd = Path(str(entry.get("cwd") or run))
@@ -306,6 +346,8 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 else:
                     add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
                         "run (use $TMPDIR)")
+    if platform:
+        raise PlatformDenied(platform, run=run)
     return found, noted
 
 
