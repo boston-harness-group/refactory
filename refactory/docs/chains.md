@@ -225,8 +225,8 @@ full naming rules for authors of advanced chains.
 ## Limits in this release
 
 - **The outer loop and edit mode refuse chains.** To improve a chain, improve
-  one of its stages, then run the chain again. `refactory edit --revise
-  pipeline/pipeline` prints:
+  one of its stages, then run the chain again. `refactory edit "make it better"
+  --revise pipeline/pipeline` prints:
 
   ```text
   refactory: pipeline/pipeline is a chain of textstats/count, verdict/judge. In this release the outer loop and edit mode work on single modes, not chains. Optimize or edit a stage's own mode, e.g. `refactory edit --revise textstats/count`, then run the chain again.

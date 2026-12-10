@@ -21,10 +21,10 @@ do in the meantime.
   `refactory optimize`.
 - **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
   Landlock. Where user namespaces are also off, Landlock alone can't turn the
-  network off, and key files outside your home folder (for example a DSH home
-  under `/tmp`) are not hidden. Variables that look like credentials are still
-  dropped. *Meanwhile:* install bubblewrap (`apt install bubblewrap` or
-  `dnf install bubblewrap`).
+  network off, and it can't block unix sockets, so a running ssh-agent stays
+  usable to the package's code and agents' commands. Key files and credential
+  variables are still hidden. *Meanwhile:* install bubblewrap
+  (`apt install bubblewrap` or `dnf install bubblewrap`).
 - **A built package's agents get the run's model key.** The agents in a package
   create built need the run's own model key to call the model, so it is passed to
   them, and their shell commands can read it. Your other keys are still hidden.

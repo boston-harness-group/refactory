@@ -177,7 +177,7 @@ Walled off means:
 - the package's code writes only inside its run folder;
 - the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
 
-The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, and key files outside your home folder (for example a DSH home under `/tmp`) are not hidden; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
+The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, and unix sockets such as a running ssh-agent stay reachable; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
 
 ```text
 refactory did not run my_pack: a model wrote its code, and nothing on this machine can keep that code and its agents away from your keys and inside the run folder <run folder> (neither bubblewrap nor DSH's Landlock launcher can confine a command on this machine). Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; or set REFACTORY_WORKSPACE_SANDBOX=unconfined to run it with your account's full access
