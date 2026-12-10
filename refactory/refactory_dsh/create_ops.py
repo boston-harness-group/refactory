@@ -3884,11 +3884,19 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     described_by_mode = {identifier: described}
     package_root = root.resolve()
-    platform_owned = Path(os.path.abspath(own_inputs)) if own_inputs is not None else None
+    # The platform's own folder, as spelled and resolved alike (REFACTORY_HOME or the home
+    # folder may lie behind a link, and a case's knob values arrive resolved). A case's
+    # path itself is never resolved here: a link swapped in under the folder keeps its
+    # spelling, so it is still the platform's, copied by ``copy_own``, never followed.
+    platform_roots = ({Path(os.path.abspath(own_inputs)), Path(own_inputs).resolve()}
+                      if own_inputs is not None else set())
+
+    def under_own(value: Any) -> bool:
+        spelled = Path(os.path.abspath(str(value)))
+        return any(spelled.is_relative_to(own) for own in platform_roots)
 
     def owned(inp: Any) -> bool:
-        return platform_owned is not None and Path(os.path.abspath(inp.path)).is_relative_to(
-            platform_owned)
+        return under_own(inp.path)
 
     # Each case's inputs; the person's are guarded in one window, the package's fixtures
     # and the platform's own inputs are only copied (and checked through their copies).
@@ -3900,6 +3908,12 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         samples = {**_smoke_samples(ctx), **adversarial.knob_values(case, root)}
         inputs = input_guard.resolve(mode, person, described_by_mode[mode], samples=samples,
                                      declared=declared, run_root=ctx.workdir)
+        # A knob whose case value is the platform's keeps that value as given, whatever
+        # resolving it found (a link put in its place since).
+        own_values = {knob: value for knob, value in adversarial.knob_values(case, root).items()
+                      if under_own(value)}
+        inputs = [input_guard.DeclaredInput("knob", inp.name, Path(own_values[inp.name]))
+                  if inp.kind == "knob" and inp.name in own_values else inp for inp in inputs]
         # Every fixture runs from a copy, as an input does, declared input or not.
         named = {inp.name for inp in inputs if inp.kind == "knob"}
         inputs += [input_guard.DeclaredInput("knob", knob, Path(value))

@@ -52,14 +52,15 @@ UNAVAILABLE_LINE = re.compile(r"(?im)^\s*UNAVAILABLE:.*$")
 
 #: The text refactory's own runner writes when an agent's shell cannot run a mode (X29):
 #: its refusal (`workspace.TOOL_SHELL_REFUSAL` and the line for any other shell), or,
-#: before it, the profile error a shell without a profile got (`dsh_profile.requirement`:
-#: "ProfileError: the DSH profile 'graph' does not exist at ..."). Only these mark an
+#: before it, the profile error a shell without a profile printed ("ProfileError: the DSH
+#: profile 'graph' does not exist at ..."). Not the reason alone ("the DSH profile 'graph'
+#: does not exist at ... This is machine setup ...", `dsh_profile.NOT_A_RUNS_FIX`): a
+#: run's own machine-setup problem still stops the run. Only these mark an
 #: ``UNAVAILABLE:`` as the runner's: the run itself has the model and runs QA's cases
 #: (`qa_cases`), so it never stops the run (d1_g1_1209_1710 halted on one) and is said as
 #: "QA's live run did not happen". Anything else, a 401 or a crash included, is not.
 RUNNER_UNAVAILABLE = re.compile(
-    r"ProfileError: the DSH profile|the DSH profile '[\w-]+' does not exist|"
-    r"This shell cannot run a mode: it has no model")
+    r"ProfileError: the DSH profile|This shell cannot run a mode: it has no model")
 
 #: A judge's ``UNAVAILABLE:`` must-fix item that is about a live run of the built mode
 #: (QA's, `qa_cases`, or one it tried): the mode failed there, which the builder can fix,

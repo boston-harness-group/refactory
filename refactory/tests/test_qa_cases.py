@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -570,6 +571,65 @@ def test_a_link_planted_in_the_platforms_copy_never_reaches_a_real_run(
                    if f.is_file() and not f.is_symlink())
 
 
+@pytest.mark.parametrize("swap", ["", "file", "folder"], ids=["no-swap", "swap-file", "swap-folder"])
+@pytest.mark.parametrize("linked_home", [False, True], ids=["home", "linked-home"])
+def test_the_platforms_copy_is_the_platforms_however_its_home_is_spelled(
+        tmp_path, project, plates, monkeypatch, linked_home, swap):  # noqa: F811 - fixtures
+    """The reviewer's real-path test (#970, at 6f02382599): refactory's home behind a link.
+    Its paths arrive resolved; compared by spelling they were taken for the person's
+    input, so (no swap) the copy's cleanup failed the build as a write into the person's
+    input, and (swap) the link-following copy brought the key in. Now neither: the copy is
+    never `input_guard.copy`'s, and a swapped link is refused."""
+    from refactory_dsh import input_guard
+
+    home = tmp_path / ("linkhome" if linked_home else "rhome")
+    if linked_home:
+        (tmp_path / "realhome").mkdir()
+        home.symlink_to(tmp_path / "realhome")
+    monkeypatch.setenv("REFACTORY_HOME", str(home))
+    monkeypatch.setattr(run_confine, "shield_unavailable", lambda route, root=None: "")
+    secret = tmp_path / "outside" / "secret.key"
+    secret.parent.mkdir()
+    secret.write_text("SECRET-TOKEN\n")
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _qa_wrote(ctx, plates)
+    real_load = qa_cases.load
+
+    def load(cases):
+        found = real_load(cases)
+        if swap == "file":
+            for path in Path(cases).rglob("*.csv"):
+                path.unlink()
+                path.symlink_to(secret)
+        elif swap == "folder":  # the knob's own folder, which resolving would follow
+            folder = Path(found[0]["knobs"]["input_dir"])
+            shutil.rmtree(folder)
+            (secret.parent / "p1.csv").write_text("well,value\nSECRET-TOKEN,1\n")
+            folder.symlink_to(secret.parent)
+        return found
+
+    monkeypatch.setattr(qa_cases, "load", load)
+    real_copy, guarded = input_guard.copy, []
+
+    def copy(inputs, dest, **kwargs):
+        guarded.extend(str(inp.path) for inp in inputs)
+        return real_copy(inputs, dest, **kwargs)
+
+    monkeypatch.setattr(input_guard, "copy", copy)
+    result = package_check.check(ctx, attempt="a1", beside_reviews=True)
+    assert result.ok, result.stdout
+    store = run_confine.inputs_store()
+    assert not [path for path in guarded
+                if Path(path).is_relative_to(store) or Path(path).is_relative_to(store.resolve())]
+    [row] = ctx.read_json(qa_cases.RECEIPT)["cases"]
+    if swap:
+        assert row["status"] == "not_run" and "is a link" in row["error"], row
+    else:
+        assert (row["status"], row["ok"]) == ("ran", True), row
+    assert not [path for path in (ctx.workdir / qa_cases.RUNS).rglob("*")
+                if path.is_file() and "SECRET-TOKEN" in path.read_text(errors="ignore")]
+
+
 @pytest.mark.parametrize(("attempt", "beside"), [("a1" + package_check.SELF_CHECK, True),
                                                   ("a1", False)])
 def test_no_qa_job_in_a_self_check_or_a_check_not_beside_the_reviews(
@@ -689,6 +749,22 @@ def test_a_judges_live_run_crash_phrased_unavailable_goes_back(tmp_path):
     ctx = _judged(tmp_path, "# QA\ncase1 crashed\n", judgment)
     verdict = design_ops.gate_judges(ctx)
     assert verdict == "reloop" and "No module named 'rdkit'" in verdict.reason
+
+
+def test_the_runs_own_machine_setup_problem_still_stops_and_d1_g1_still_proceeds(tmp_path):
+    """The RC's agent-facing profile text ("does not exist at ... This is machine setup ...
+    stop and report it", `dsh_profile.NOT_A_RUNS_FIX`) is not the runner's refusal: it
+    stops the run. d1_g1's "ProfileError: the DSH profile ..." line still does not."""
+    from refactory_dsh import design_ops
+    from tests_support import overwatch_judgment
+
+    setup = ("UNAVAILABLE: the DSH profile 'graph' does not exist at /home/someone/.dsh/"
+             f"profiles/graph. {dsh_profile.NOT_A_RUNS_FIX}")
+    ctx = _judged(tmp_path / "setup", f"# QA\n{setup}\n", overwatch_judgment("pass"))
+    with pytest.raises(ValueError, match="validation unavailable: UNAVAILABLE: the DSH profile"):
+        design_ops.gate_judges(ctx)
+    assert design_ops.gate_judges(_judged(tmp_path / "d1_g1", D1_G1_QA,
+                                          overwatch_judgment("pass"))) == "proceed"
 
 
 def test_an_unavailable_dependency_of_the_artifact_still_stops_the_run(tmp_path):

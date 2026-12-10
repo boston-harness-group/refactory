@@ -444,4 +444,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     statuses = {row["status"] for row in rows}
     status = ("ran" if "ran" in statuses else "timed_out" if "timed_out" in statuses
               else "error")
-    return _write(ctx, {"status": status, "mode": identifier, "cases": rows})
+    reason = {} if status == "ran" else {
+        "reason": "no case ran to its end: " + "; ".join(
+            f"{row['id']}: {row['status']}: {row['error']}" for row in rows)}
+    return _write(ctx, {"status": status, "mode": identifier, "cases": rows, **reason})
