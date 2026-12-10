@@ -267,7 +267,9 @@ def _strip_pytest_prefix(args: Sequence[str]) -> list[str]:
 def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None = None,
               *, python: str | None = None, judge: Sequence[str] | None = None,
               inactivity_s: int | None = None) -> TestOutcome:
-    """Run ``python -m pytest <args>`` in ``cwd`` and classify every test (module docstring).
+    """Run ``python -m pytest <args>`` in ``cwd`` and sort every test into passed, failed (an
+    assertion), crashed (any other error), skipped or xfailed. The module docstring has
+    the rules.
 
     ``args`` are pytest arguments (paths, flags, node ids), not a full command: this
     function already prepends ``python -m pytest``. A ``python ... -m pytest`` prefix in

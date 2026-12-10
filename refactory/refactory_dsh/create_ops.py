@@ -104,6 +104,66 @@ def _node_kinds_section() -> str:
     return "\n".join(lines)
 
 
+#: The `refactory_dsh.outcomes` names a built mode calls, which api.md lists with their real
+#: arguments (`_outcomes_section`): a builder that saw `run_tests` only in an example
+#: guessed `timeout_s=` and lost a build (c2_rc4_1210_0550). Every `outcomes.<name>` the
+#: API's text uses must be here (test_create_api).
+OUTCOMES_HELPERS = ("run_tests", "run_script", "claim_from_tests", "claim_from_script",
+                    "record_claim", "not_reproducible", "Unreachable")
+#: What those helpers return, listed by their fields and properties.
+OUTCOMES_RESULTS = ("TestOutcome", "ScriptOutcome", "ClaimRun")
+
+
+def _call_signature(obj) -> str:
+    """``obj``'s parameters as code calls them (names, defaults, ``*``), without
+    annotations, and its return type."""
+    import inspect
+
+    signature = inspect.signature(obj)
+    bare = signature.replace(
+        parameters=[p.replace(annotation=inspect.Parameter.empty)
+                    for p in signature.parameters.values()],
+        return_annotation=inspect.Signature.empty)
+    returns = signature.return_annotation
+    if inspect.isclass(obj) or returns is inspect.Signature.empty:
+        return str(bare)
+    return f"{bare} -> {returns if isinstance(returns, str) else inspect.formatannotation(returns)}"
+
+
+def _first_sentence(obj) -> str:
+    """The first sentence of ``obj``'s docstring, on one line, in api.md's backticks."""
+    import inspect
+    import re
+
+    paragraph = (inspect.getdoc(obj) or "").split("\n\n", 1)[0]
+    text = " ".join(paragraph.split()).replace("``", "`")
+    match = re.match(r"(.+?\.)(\s|$)", text)
+    return match.group(1) if match else text
+
+
+def _outcomes_section() -> str:
+    """Generated from outcomes.py: each helper's real signature and the first sentence of
+    its docstring, and the fields of what they return, so api.md cannot drift from the code."""
+    import dataclasses
+
+    from refactory_dsh import outcomes
+
+    lines = ["Outcomes helpers (`from refactory_dsh import outcomes`), generated from the code; "
+             "pass only these arguments:"]
+    for name in OUTCOMES_HELPERS:
+        obj = getattr(outcomes, name)
+        lines.append(f"  outcomes.{name}{_call_signature(obj)} — {_first_sentence(obj)}")
+    lines.append(f"  `stage` is outcomes.BEFORE ({outcomes.BEFORE!r}) or outcomes.AFTER "
+                 f"({outcomes.AFTER!r}).")
+    for name in OUTCOMES_RESULTS:
+        cls = getattr(outcomes, name)
+        public = [field.name for field in dataclasses.fields(cls) if not field.name.startswith("_")]
+        public += [attr for attr, value in vars(cls).items()
+                   if isinstance(value, property) and not attr.startswith("_")]
+        lines.append(f"  {name}: {', '.join(public)}.")
+    return "\n".join(lines)
+
+
 _API_BODY = """\
 You are writing a package for the refactory mode library. The API is:
 
@@ -248,8 +308,10 @@ in a target or input folder itself, nor makes one writable.
 A mode acting on a claim (a bug report, a defect: brief.json's `claim`) keeps its checks
 of the claim with `refactory_dsh.outcomes` and acts on what `record_claim` returns:
 
-    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,
-                                   outcomes.claim_from_tests(run_tests([...], cwd=copy)))
+    from refactory_dsh import outcomes
+
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(
+        outcomes.run_tests([...], cwd=copy)))
     if not before.holds:
         return outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
 
@@ -258,6 +320,7 @@ script the agent writes is recorded on its first version. The package check runs
 once with `record_claim` forced to return holds=False: it must end not reproducible, write
 nothing and, when the reproduction was given, call no model. A before-check that says the
 claim holds without running anything is a placebo and is refused.
+Every outcomes helper's arguments are listed under "Outcomes helpers" at the end.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
@@ -302,7 +365,8 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
-API = _API_BODY + "\n" + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
+API = (_API_BODY + "\n" + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
+       + _outcomes_section() + "\n")
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.

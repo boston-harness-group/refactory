@@ -64,3 +64,74 @@ def test_api_node_references_resolve_in_workspace(example_package, node_id, tmp_
         ctx = nn.RunContext(tmp_path, knobs={"rounds": 5}, facts={})
         assert operation(ctx) == {"a": 5}
         assert ctx.read_json("a.json") == {"value": 5}
+
+
+# api.md lists the outcomes helpers' real arguments, generated from outcomes.py: a builder
+# that saw `run_tests` only in an example guessed `timeout_s=` and lost a build
+# (c2_rc4_1210_0550).
+
+def _helper_line(name):
+    lines = [line for line in create_ops.API.splitlines()
+             if line.startswith(f"  outcomes.{name}(")]
+    assert len(lines) == 1, (name, lines)
+    return lines[0]
+
+
+def test_api_md_gives_run_tests_its_real_arguments():
+    """The builder reads `inactivity_s`, not a guessed `timeout_s`, and every parameter
+    each listed helper takes is on its line."""
+    import inspect
+
+    from refactory_dsh import outcomes
+
+    line = _helper_line("run_tests")
+    assert line.startswith("  outcomes.run_tests(args, cwd, env=None, *, python=None, "
+                           "judge=None, inactivity_s=None) -> TestOutcome — ")
+    assert "timeout_s" not in create_ops.API
+    for name in create_ops.OUTCOMES_HELPERS:
+        signature = _helper_line(name).split(" — ", 1)[0]
+        for parameter in inspect.signature(getattr(outcomes, name)).parameters:
+            assert f"{parameter}" in signature, (name, parameter)
+
+
+def test_api_md_outcomes_section_is_generated_from_the_signatures(monkeypatch):
+    """Changing a helper's signature or docstring changes api.md's text: it is generated,
+    not written out, and API carries the generated section."""
+    from refactory_dsh import outcomes
+
+    assert create_ops._outcomes_section() in create_ops.API
+
+    def run_tests(args, cwd, *, deadline_s=30):
+        """Run the tests until the deadline. More detail here."""
+
+    monkeypatch.setattr(outcomes, "run_tests", run_tests)
+    section = create_ops._outcomes_section()
+    assert "  outcomes.run_tests(args, cwd, *, deadline_s=30) — Run the tests until the " \
+           "deadline.\n" in section
+    assert "inactivity_s=None) -> TestOutcome" not in section
+    assert "More detail here" not in section
+    assert len(create_ops._outcomes_section()) <= 2500  # api.md stays short
+
+
+def test_every_outcomes_name_api_md_uses_is_listed():
+    """Each `outcomes.<name>` the API's prose and examples use, and each outcomes function
+    named bare there, has its own line in the generated section (constants: the stage line)."""
+    import inspect
+    import re
+
+    from refactory_dsh import outcomes
+
+    section = create_ops._outcomes_section()
+    body = create_ops.API.replace(section, "")
+    used = set(re.findall(r"outcomes\.([A-Za-z_]\w*)", body))
+    functions = {name for name, obj in vars(outcomes).items()
+                 if inspect.isfunction(obj) and obj.__module__ == outcomes.__name__
+                 and not name.startswith("_")}
+    used |= {name for name in functions if re.search(rf"\b{name}\b", body)}
+    assert {"record_claim", "claim_from_tests", "run_tests", "not_reproducible",
+            "Unreachable", "BEFORE"} <= used
+    for name in used:
+        if name.isupper():
+            assert f"outcomes.{name} (" in section, name
+        else:
+            _helper_line(name)
