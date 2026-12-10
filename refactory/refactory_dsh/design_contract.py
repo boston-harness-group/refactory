@@ -208,6 +208,70 @@ def section_body(text: str, heading: str) -> str:
     return "\n".join(body)
 
 
+#: Section headings that mark the boundary of the gate-visible document.
+#: Everything after section 7 (Review results) is not shown at the gate.
+_GATE_END_SECTIONS = (
+    TECHNICAL_DETAILS, CHANGES, TESTS, "Success check", ASK_MAPPING,
+    FAILURE_TRACE, RULE_AND_SITES, GUARDEDNESS_EXEMPTIONS,
+    SITE_REVERT_EXEMPTIONS, ANTI_PATTERNS, DOCS, "Core",
+    "Behaviour changes", "Runtime coverage", "Knobs",
+    CORRECTIONS,
+)
+
+
+def gate_visible_text(text: str, review_results: str = "") -> str:
+    """The portion of design.md shown at the approval gate: title, status line,
+    and sections 1 through 7, with original markdown formatting preserved.
+
+    Section 7 (Review results) is replaced with *review_results* when given.
+    A one-line section 8 (Technical details) is appended.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    in_section_7 = False
+    section_7_replaced = False
+    past_gate = False
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            heading_text = stripped[3:].strip()
+            numbered = _NUMBERED_PREFIX.match(stripped)
+            bare = stripped[numbered.end():] if numbered else heading_text
+            if any(_names_match(bare, end) for end in _GATE_END_SECTIONS):
+                if not any(_names_match(bare, r) for r in
+                           (REVIEW_RESULTS, "Review results")):
+                    past_gate = True
+            if _names_match(bare, REVIEW_RESULTS) or _names_match(bare, "Review results"):
+                in_section_7 = True
+                if review_results:
+                    out.append(stripped)
+                    out.append("")
+                    out.append(review_results.rstrip())
+                    section_7_replaced = True
+                    continue
+            elif in_section_7:
+                in_section_7 = False
+                section_7_replaced = False
+
+        if in_section_7 and section_7_replaced:
+            if stripped.startswith("## "):
+                in_section_7 = False
+                section_7_replaced = False
+            else:
+                continue
+
+        if past_gate:
+            break
+        out.append(line)
+
+    while out and not out[-1].strip():
+        out.pop()
+    out.append("")
+    out.append("Technical details: design-spec.md in the run folder.")
+    return "\n".join(out)
+
+
 def _bullets(lines: list[str]) -> list[str]:
     """Return lines starting with ``- `` or ``* ``."""
     result: list[str] = []
@@ -783,7 +847,10 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
     return (
         "Your design.md is a HUMAN-FIRST document: the person reads it to decide "
         "whether to approve the design. Lead with what is built and how, then the "
-        "technical details. It must contain, in this order:\n\n"
+        "technical details. Sections 1-7 are for the person: NO backticked dotted "
+        "names (`module.function`) or function calls (`func(...)`) in those sections. "
+        "Use plain language; save code names for ## Changes, ## Tests and "
+        "design-spec.md. It must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
         f"3. {said['how_it_works']}\n\n"

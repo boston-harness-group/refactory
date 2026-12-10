@@ -52,8 +52,7 @@ def test_gate_reads_changes_from_design_md():
 
 
 def test_card_reads_human_sections_from_design_md():
-    """design_card shows Summary, How it works, Requirements/What the tool needs,
-    Success check, Acceptance criteria, Decisions, Scope from design.md."""
+    """design_card shows sections 1-7 from design.md as-is (gate_visible_text)."""
     from refactory_dsh.design_ops import design_card
 
     design = (
@@ -71,16 +70,21 @@ def test_card_reads_human_sections_from_design_md():
              "design_review_findings": "",
              "design_review_advisory": "", "design_review_blocking": ""}
     card = design_card(facts, design)
-    assert "What it will build: A tool." in card
-    assert "How it works:" in card
-    assert "What it needs:" in card
-    assert "What you asked for, and how it is handled:" in card
-    assert "Decisions for you:" in card
-    assert "What it won't do:" in card
+    assert "# Title" in card
+    assert "## Summary" in card
+    assert "A tool." in card
+    assert "## How it works" in card
+    assert "## What the tool needs" in card
+    assert "## Acceptance criteria" in card
+    assert "## Decisions for you" in card
+    assert "## Scope" in card
+    assert "## Changes" not in card
+    assert "## Tests" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
 def test_card_reads_numbered_sections():
-    """design_card reads sections with numbered headings (## 1. Summary)."""
+    """design_card reads numbered sections (## 1. Summary) as-is."""
     from refactory_dsh.design_ops import design_card
 
     design = (
@@ -98,12 +102,15 @@ def test_card_reads_numbered_sections():
              "design_review_findings": "",
              "design_review_advisory": "", "design_review_blocking": ""}
     card = design_card(facts, design)
-    assert "What it will build: A numbered tool." in card
-    assert "How it works:" in card
-    assert "What it needs:" in card
-    assert "What you asked for, and how it is handled:" in card
-    assert "Decisions for you:" in card
-    assert "What it won't do:" in card
+    assert "## 1. Summary" in card
+    assert "A numbered tool." in card
+    assert "## 2. How it works" in card
+    assert "## 3. Requirements" in card
+    assert "## 4. Acceptance criteria" in card
+    assert "## 5. Decisions for you" in card
+    assert "## 6. Scope" in card
+    assert "## Changes" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
 def test_delivery_reads_summary_changes_from_design_md():
@@ -220,13 +227,14 @@ def test_approval_footer_shows_approve_change_ask_stop():
     from refactory_dsh.create import CreateMode
 
     notes = CreateMode().build().nodes["gate_strategy"].notes
-    facts = {"design_card": "What it will build: test",
+    facts = {"design_card": "# Title\n\n## Summary\n\ntest",
              "delivery": "it is built and installed",
-             "requires_input": "",
-             "decisions_count": "2 (section 5)"}
+             "decisions_count": "2 (section 5)",
+             "change_budget": "3"}
     rendered = render(notes, SimpleNamespace(knobs={}, facts=facts))
     assert "approve        build it as designed" in rendered
     assert "change ..." in rendered
+    assert "(3 left)" in rendered
     assert "ask ..." in rendered
     assert "stop           end the run" in rendered
     assert "Decisions waiting: 2 (section 5)" in rendered

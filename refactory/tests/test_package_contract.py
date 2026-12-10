@@ -70,8 +70,8 @@ def test_the_card_renders_the_draft_in_plain_words(tmp_path):
     ]
 
 
-def test_the_design_gate_appends_takes_and_gives_to_the_card(tmp_path):
-    """At the existing gate, after the design's own card and its success check, once."""
+def test_the_design_gate_shows_design_sections_on_the_card(tmp_path):
+    """The card shows sections 1-7 from design.md as written (gate_visible_text)."""
     from refactory_dsh.nn import RunContext
     from tests_support import DESIGN_ANSWER
 
@@ -81,12 +81,11 @@ def test_the_design_gate_appends_takes_and_gives_to_the_card(tmp_path):
     ctx.write_json(package_contract.DRAFT, DRAFT)
     create_ops.gate_package_design_review(ctx)
     card = ctx.facts["design_card"]
-    assert card.startswith("What it will build: ")
-    assert card.index("Success check") < card.index("Takes and gives:")
-    assert ("Takes and gives:\n- takes: the number to count to (`target`, integer)\n"
-            "- gives: the best count (`best.json`, json)") in card, card
-    create_ops.gate_package_design_review(ctx)
-    assert ctx.facts["design_card"].count("Takes and gives:") == 1
+    assert "# Count to a target" in card
+    assert "## Summary" in card
+    assert "## What the tool needs" in card
+    assert "## Changes" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
 def test_a_missing_draft_is_said_on_the_card(tmp_path):
@@ -374,8 +373,8 @@ def test_draft_task_includes_access_schema():
     assert '"network"' in package_contract.DRAFT_TASK
 
 
-def test_gate_renders_access_in_card(tmp_path):
-    """gate_package_design_review appends Access to the card from the draft's field."""
+def test_gate_validates_access_field(tmp_path):
+    """gate_package_design_review validates access from the draft's field."""
     from refactory_dsh.nn import RunContext
     from tests_support import DESIGN_ANSWER
 
@@ -385,10 +384,8 @@ def test_gate_renders_access_in_card(tmp_path):
     ctx.write_text("design.md", DESIGN_ANSWER)
     ctx.write_json(package_contract.DRAFT, draft_with_access)
     create_ops.gate_package_design_review(ctx)
-    card = ctx.facts["design_card"]
-    assert "Access:" in card
-    assert "STRIPE_KEY" in card
-    assert "network: yes" in card
+    findings = ctx.facts.get("design_review_findings", "")
+    assert "access" not in findings.lower() or "missing" not in findings.lower()
 
 
 def test_gate_reports_missing_access_as_finding(tmp_path):

@@ -987,6 +987,12 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
             advisories.append(
                 "the design's title is the run name; it must say what the change does"
             )
+        code_names = _code_names_in_gate_sections(design_text)
+        if code_names:
+            advisories.append(
+                "sections 1-7 are for the person, not the builder — "
+                "remove code names: " + ", ".join(code_names[:5])
+            )
 
     # ── advisory 4: where the design cites each pitfall ──
     # Quoted, never judged (dm-262): whether a line answers its pitfall is the person's
@@ -1052,6 +1058,8 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
         n = _decisions_count(design_text)
         ctx.set_fact("decisions_count",
                      f"{n} (section 5)" if n else "none")
+        ctx.set_fact("change_budget", str(
+            _APPROVAL_MAX_ITERATIONS - int(ctx.facts.get("_gate_strategy_uses", 0) or 0)))
         finish.after_design_review(ctx, passed=True)
         return "proceed"
 
@@ -1076,6 +1084,8 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     n = _decisions_count(design_text)
     ctx.set_fact("decisions_count",
                  f"{n} (section 5)" if n else "none")
+    ctx.set_fact("change_budget", str(
+        _APPROVAL_MAX_ITERATIONS - int(ctx.facts.get("_gate_strategy_uses", 0) or 0)))
     finish.after_design_review(ctx, passed=False)
     return "proceed"
 
@@ -1465,7 +1475,27 @@ def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
     return [f"Other advisories: {len(advisories)}", *shown]
 
 
+_CODE_NAME_RE = _re.compile(
+    r'`([^`]*(?:\.\w+\(|[a-z_]\w*\.[a-z_]\w*)[^`]*)`')
+
+def _code_names_in_gate_sections(design_text: str) -> list[str]:
+    """Backticked dotted names or calls in sections 1-7 (the human-facing part)."""
+    from refactory_dsh import design_contract
+    gate_text = design_contract.gate_visible_text(design_text)
+    found: list[str] = []
+    for m in _CODE_NAME_RE.finditer(gate_text):
+        content = m.group(1)
+        if content.startswith("refactory ") or content == "refactory":
+            continue
+        if content.startswith("pytest ") or content.startswith("python "):
+            continue
+        found.append(f"`{content}`")
+    return found
+
+
 _CARD_SECTION_MAX_LINES = 10
+
+_APPROVAL_MAX_ITERATIONS = 4
 
 
 def _card_line(line: str) -> str:
@@ -1506,94 +1536,52 @@ def _decisions_count(design_text: str) -> int:
 
 
 def design_card(facts: dict, design_text: str = "") -> str:
-    """The approval gate's card: design.md's human-first sections, then review status.
+    """The approval gate's card: design.md sections 1-7 as written, then one line
+    for section 8.
 
-    '' while `design_review_status` has not been set. Otherwise, in order:
-
-    1. What it will build — the Summary in full (trimmed only past 800 chars).
-    2. How it works — the ``## How it works`` section (diagram, steps, example).
-    3. What it needs — ``## Requirements`` or ``## What the tool needs``.
-    4. How success is checked — ``## Success check`` (optional, kept for compat).
-    5. Acceptance criteria — ``## Acceptance criteria and your requests`` or
-       ``## Acceptance criteria``.
-    6. Decisions for you — ``## Decisions for you`` or ``## Decisions made for you``.
-    7. What it won't do — ``## Scope`` or ``## Non-goals``.
-    8. Takes and gives — from the design contract, when present.
-    9. The review status, advisories, pitfalls and codespec card.
-    10. Full design: design.md in the run directory.
+    '' while `design_review_status` has not been set.  Otherwise the title,
+    status line and sections 1 through 7 of design.md are printed as-is
+    (markdown preserved, no truncation, no renaming).  Section 7 (Review
+    results) is filled from the actual reviews.  One line names design-spec.md.
     """
     status = design_review_status(facts)
     if not status:
         return ""
     from refactory_dsh import design_contract
 
-    lines: list[str] = []
-
-    # 1. What it will build: the full Summary.
-    summary = " ".join(design_contract.parse(design_text).summary.split()) if design_text else ""
-    if summary:
-        shown = summary if len(summary) <= 800 else summary[:797] + "..."
-        lines.append(f"What it will build: {shown}")
-
+    review_table = _review_results_table(facts)
     if design_text:
-        # 2. How it works: the new human-first section (diagram + steps + example).
-        _card_section(design_text, "How it works", "How it works:", lines)
+        return design_contract.gate_visible_text(design_text, review_results=review_table)
+    return review_table
 
-        # 3. Requirements (new name) or What the tool needs (old name).
-        if design_contract.has_non_empty_section(design_text, "Requirements"):
-            _card_section(design_text, "Requirements", "What it needs:", lines)
-        else:
-            _card_section(design_text, "What the tool needs", "What it needs:", lines)
 
-        # 4. How success is checked (optional, for packages that have it).
-        _card_section(design_text, "Success check", "How success is checked:", lines)
-
-        # 5. Acceptance criteria (new or old heading).
-        if design_contract.has_non_empty_section(design_text, "Acceptance criteria and your requests"):
-            _card_section(design_text, "Acceptance criteria and your requests",
-                          "What you asked for, and how it is handled:", lines)
-        else:
-            _card_section(design_text, "Acceptance criteria",
-                          "What you asked for, and how it is handled:", lines)
-
-        # 6. Decisions for you: try new heading first, fall back to old.
-        if design_contract.has_non_empty_section(design_text, "Decisions for you"):
-            _card_section(design_text, "Decisions for you",
-                          "Decisions for you:", lines)
-        else:
-            _card_section(design_text, "Decisions made for you",
-                          "Decisions for you:", lines)
-
-        # 7. What it won't do: try Scope first, fall back to Non-goals.
-        if design_contract.has_non_empty_section(design_text, "Scope"):
-            _card_section(design_text, "Scope", "What it won't do:", lines)
-        else:
-            _card_section(design_text, "Non-goals", "What it won't do:", lines)
-
-    # 8. Takes and gives: from the contract, when present.
-    takes_gives = str(facts.get("takes_gives") or "").strip()
-    if takes_gives:
-        lines.append(f"Takes and gives:\n{takes_gives}")
-
-    # 9. Review status, advisories, pitfalls, codespec.
-    head, *rest = status.splitlines()
-    lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
-    lines.extend(rest)
-    lines.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
-    coverage = str(facts.get("pitfall_coverage") or "").strip()
-    if coverage and coverage != PITFALLS_SKIPPED:
-        first, *entries = coverage.splitlines()
-        if first.strip() == "Pitfall citations:":
-            entries = [entry.strip() for entry in entries if entry.strip()]
-            lines.append(f"Pitfalls: {len(entries)}")
-            lines.extend(f"- {entry}" for entry in entries)
-        else:
-            lines.append(f"Pitfalls: {coverage}")
-
-    # 10. Pointer to the full document.
-    lines.append("Full design: design.md in the run directory")
-
-    return card_text(lines)
+def _review_results_table(facts: dict) -> str:
+    """Section 7's review-results table, filled from the run's review facts."""
+    status = design_review_status(facts)
+    if not status:
+        return ""
+    head = status.splitlines()[0]
+    if head == "Design review: PASS":
+        result, words = "passed", "nothing blocks the build"
+    elif head.startswith("Design review: FAIL"):
+        result, words = "gaps", head.split(", ", 1)[1] if ", " in head else "see below"
+    else:
+        result, words = head.split(": ", 1) if ": " in head else ("—", head)
+    rows = [
+        "| Review | Result | In plain words |",
+        "|--------|--------|----------------|",
+        f"| Design review | {result} | {words} |",
+    ]
+    rest = status.splitlines()[1:]
+    for line in rest:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("Scale:"):
+            rows.append(f"| Scale | — | {line.split(':', 1)[1].strip()} |")
+        elif "advisory" in line.lower():
+            rows.append(f"| Notes | — | {line} |")
+    return "\n".join(rows)
 
 
 def card_text(lines: list[str]) -> str:

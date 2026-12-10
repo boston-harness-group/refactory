@@ -674,7 +674,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
-                                    "decisions_count",
+                                    "decisions_count", "change_budget",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -691,7 +691,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "  After you approve: {{delivery}}; delivery.md there says more.\n\n"
                 "  approve        build it as designed       "
                 "(add a note to answer a decision: approve 1b)\n"
-                "  change ...     say what to change; the design is revised and shown again\n"
+                "  change ...     say what to change; the design is revised and shown again"
+                " ({{change_budget}} left)\n"
                 "  ask ...        ask anything about the design; asking decides nothing\n"
                 "  stop           end the run; nothing is built or installed"
             ),

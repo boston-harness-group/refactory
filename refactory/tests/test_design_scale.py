@@ -926,61 +926,43 @@ def _card(design: str, *, attempts: int = 1) -> FakeCtx:
 
 
 def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfalls():
-    """The design gate's card was markdown under a '## Unresolved design review findings'
-    heading, with every pitfall's coverage dumped below it (dm-163). It is plain text now:
-    what the design builds, the review, the scale, the advisories with unverified claims
-    first, then one short line per pitfall, each item a paragraph of its own so the
-    question card keeps them apart, and nothing the old card carried is lost."""
+    """The design card shows sections 1-7 from design.md as written
+    (gate_visible_text), with review results filled from the actual reviews.
+    Advisories and pitfalls are in separate facts, not in the card itself."""
     from types import SimpleNamespace
 
     from refactory_dsh.nn.executor import render
 
     ctx = _card(_CARD_DESIGN)
-    assert ctx.facts["design_card"] == (
-        "What it will build: The tool prints the name it built. Nothing else changes. "
-        "A third sentence the card leaves out.\n\n"
-        "How it works:\n"
-        "- A box diagram and step explanations.\n\n"
-        "What it needs:\n"
-        "- none \u2014 no numerical work.\n\n"
-        "Design review: PASS, nothing blocks the build\n\n"
-        "Scale: scoped \u2014 one file\n\n"
-        "Unverified claims (high, advisory): 1\n"
-        "- unverified claim: `nope.py` does not exist\n\n"
-        "Other advisories: 1\n"
-        "- high-risk pitfall(s) the design does not mention: PIT-001\n\n"
-        "Pitfalls: 2\n"
-        "- PIT-001 (high): not mentioned\n"
-        "- PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"\n\n"
-        "Full design: design.md in the run directory")
+    card = ctx.facts["design_card"]
+    assert "# Make the tool print what it built" in card
+    assert "## Summary" in card
+    assert "The tool prints the name it built." in card
+    assert "## How it works" in card
+    assert "## What the tool needs" in card
+    assert "## Changes" not in card
+    assert "## Tests" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
     notes = DesignMode().build().nodes["gate_strategy"].notes
     facts = {**ctx.facts, "delivery": "this run opens a draft pull request",
-             "decisions_count": "none"}
+             "decisions_count": "none", "change_budget": "4"}
     shown = render(notes, SimpleNamespace(knobs={}, facts=facts))
     assert "Your approval. Nothing is built until you answer." in shown
     assert "approve        build it as designed" in shown
     assert "this run opens a draft pull request" in shown
     assert shown.startswith(ctx.facts["design_card"])
 
-    # Out of rewrites, the unresolved section is named on the card.
+    # Out of rewrites, the card still shows sections 1-7 as-is.
     failed = _card(_CARD_DESIGN.replace("## Changes\n\n- `tool.py` \u2014 print the built name\n\n", ""),
                    attempts=0)
-    card_parts = failed.facts["design_card"].split("\n\n")
-    assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
-                             "A third sentence the card leaves out.")
-    assert card_parts[1] == ("How it works:\n"
-                             "- A box diagram and step explanations.")
-    assert card_parts[2] == ("What it needs:\n"
-                             "- none — no numerical work.")
-    assert card_parts[3] == ("Design review: FAIL, 1 unresolved\n"
-                             "- the design is missing the section the build needs, or it is empty: ## Changes")
+    failed_card = failed.facts["design_card"]
+    assert "# Make the tool print what it built" in failed_card
+    assert "## Summary" in failed_card
+    assert "Technical details: design-spec.md in the run folder." in failed_card
 
-    # A design with no Anti-patterns section: its pitfalls are listed all the same.
-    card = _card(_CARD_DESIGN.split("## Anti-patterns")[0]).facts["design_card"]
-    assert card.split("\n\n")[-2] == ("Pitfalls: 2\n- PIT-001 (high): not mentioned\n"
-                                       "- PIT-002 (low): not mentioned")
-    assert card.split("\n\n")[-1] == "Full design: design.md in the run directory"
-    assert not any(line.startswith("#") for line in card.splitlines()), "no markdown heading"
+    # A design with no Anti-patterns section: pitfalls are still tracked in facts.
+    ctx_no_ap = _card(_CARD_DESIGN.split("## Anti-patterns")[0])
+    assert "PIT-001" in ctx_no_ap.facts.get("pitfall_coverage", "")
 
 
 # ── the gate card shows the design's substance ────────────────────────────────
@@ -1011,44 +993,23 @@ _FULL_DESIGN = (
 
 
 def test_card_shows_all_design_sections_in_order():
-    """The card presents the design's substance: summary, changes, success check,
-    decisions, non-goals, then review status and pitfalls, in that order."""
+    """The card shows sections 1-7 from design.md as written, stopping before
+    ## Changes.  Review results, advisories and pitfalls are in separate facts."""
     ctx = _card(_FULL_DESIGN)
     card = ctx.facts["design_card"]
-    paragraphs = card.split("\n\n")
-
-    assert paragraphs[0] == ("What it will build: The logger drops messages when the "
-                             "buffer is full. This replaces the fixed buffer with a ring "
-                             "buffer so nothing is lost.")
-
-    how_para = paragraphs[1]
-    assert how_para.startswith("How it works:")
-    assert "RingBuffer" in how_para
-
-    success_para = paragraphs[2]
-    assert success_para.startswith("How success is checked:")
-    assert "no messages dropped under load" in success_para
-    assert "writes_test: the overflow regression test" in success_para
-
-    decisions_para = paragraphs[3]
-    assert decisions_para.startswith("Decisions for you:")
-    assert "Ring size defaults to 4096" in decisions_para
-    assert "lock-free ring" in decisions_para
-
-    nongoals_para = paragraphs[4]
-    assert nongoals_para.startswith("What it won't do:")
-    assert "Compression of old messages" in nongoals_para
-
-    assert "Design review: PASS" in card
-    assert "Full design: design.md in the run directory" in paragraphs[-1]
-
-    for line in card.splitlines():
-        assert not line.startswith("#"), f"markdown heading in card: {line}"
-        assert "```" not in line, f"code block in card: {line}"
+    assert "# Rewrite the logger" in card
+    assert "## Summary" in card
+    assert "The logger drops messages" in card
+    assert "## How it works" in card
+    assert "RingBuffer" in card
+    assert "## Success check" not in card
+    assert "## Changes" not in card
+    assert "## Non-goals" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
-def test_card_truncates_long_sections():
-    """A section with more than 10 lines is truncated with a marker."""
+def test_card_preserves_all_lines_in_gate_sections():
+    """All lines in sections 1-7 are preserved, no truncation."""
     long_how = "\n".join(f"- Step {i}: do thing {i}" for i in range(15))
     design = (
         "# Big change\n\n## Summary\n\nA big change.\n\n"
@@ -1058,10 +1019,9 @@ def test_card_truncates_long_sections():
     )
     ctx = _card(design)
     card = ctx.facts["design_card"]
-    assert "... (5 more lines in the full design)" in card
     assert "Step 0" in card
-    assert "Step 9" in card
-    assert "Step 10" not in card
+    assert "Step 14" in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
 def test_card_renders_cleanly_without_optional_sections():
@@ -1073,12 +1033,10 @@ def test_card_renders_cleanly_without_optional_sections():
     )
     ctx = _card(minimal)
     card = ctx.facts["design_card"]
-    assert "What it will build: Fixes a typo." in card
-    assert "How it works:" not in card
-    assert "Decisions for you:" not in card
-    assert "What it won't do:" not in card
-    assert "How success is checked:" not in card
-    assert "Full design:" in card
+    assert "# Small fix" in card
+    assert "Fixes a typo." in card
+    assert "## Changes" not in card
+    assert "Technical details: design-spec.md in the run folder." in card
 
 
 def test_gui_and_terminal_see_the_same_card():
@@ -1091,7 +1049,7 @@ def test_gui_and_terminal_see_the_same_card():
     # Design mode's gate
     design_notes = DesignMode().build().nodes["gate_strategy"].notes
     facts = {**ctx.facts, "delivery": "this run opens a draft pull request",
-             "decisions_count": "none"}
+             "decisions_count": "none", "change_budget": "4"}
     rendered = render(design_notes, SimpleNamespace(knobs={}, facts=facts))
     assert rendered.startswith(ctx.facts["design_card"])
     assert "Your approval. Nothing is built until you answer." in rendered
@@ -1618,14 +1576,17 @@ def test_card_shows_both_scales(tmp_path):
 
     for extra, line in cases:
         facts = {**base, **extra}
-        assert design_review_status(facts).splitlines()[1] == line
-        assert line in design_card(facts).split("\n\n")
+        status = design_review_status(facts)
+        assert status.splitlines()[1] == line
+        card = design_card(facts)
+        scale_text = line.split("Scale: ", 1)[1] if "Scale: " in line else line
+        assert scale_text in card
 
-    # And on a run: the card the person approves shows both.
+    # And on a run: the review status fact shows both scales.
     run, _model = _design_run(tmp_path, "Fix main in app.py.",
                               [SCOPED_PLAN, "one plan", DESIGN_DOC_ANSWER],
                               sizer=[_sizing()], to_gate=True)
-    assert f"(before research: scoped — {ONE_FUNCTION})" in run.facts["design_card"]
+    assert "(before research: scoped" in run.facts.get("design_review_status", "")
 
 
 def test_a_graph_without_the_sizer_runs_as_today(tmp_path):

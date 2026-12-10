@@ -485,8 +485,7 @@ def answer_question(run_root: Path, question: str, *, ask: str = "", model: Any 
 
 
 def _still_waiting(gate: str, labels: list[str]) -> str:
-    offered = " / ".join(labels) if labels else "approve it, or send it back"
-    return f"The question {gate} is asked again, and still waits for your answer ({offered})."
+    return "Nothing was decided. Still waiting: approve / change / ask / stop."
 
 
 def _answer_at_gate(root: Path, reading: Reading, place: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -510,12 +509,18 @@ def _answer_at_gate(root: Path, reading: Reading, place: dict[str, Any]) -> tupl
         why = str(exc)
         ledger.note("info", f"{_asked_at(reading.gate)}{question}\n"
                             f"It could not be answered there ({why}); it decided nothing.", source=reading.source)
-        return f"Couldn't answer that: {why}; ask again or send it back. {again}", {
+        return f"Couldn't answer that: {why}.\n{again}", {
             "question": question, "answer_error": why}
     ledger.note("info", f"{_asked_at(reading.gate)}{question}\n"
                         f"Answered there from the design (an answer, not a decision or a requirement): {answer}",
                 source=reading.source)
-    return f"Answer: {answer}\n{again}", {"question": question, "answer": answer}
+    import re as _re
+    see_match = _re.search(r'\(design\.md,\s*"([^"]+)"\)', answer)
+    answer_body = _re.sub(r'\s*\(design\.md,\s*"[^"]+"\)\s*\.?\s*', '', answer).strip()
+    if not answer_body.endswith(('.', '!', '?', ')')):
+        answer_body += '.'
+    see_line = f"\n  See: {see_match.group(1)} (design.md)." if see_match else ""
+    return f"Answer: {answer_body}{see_line}\n{again}", {"question": question, "answer": answer}
 
 
 def _asked_at(gate: str) -> str:
