@@ -448,6 +448,26 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
         if not module.startswith("refactory_dsh."):
             raise ValueError(f"{request['answer_with']!r} is not one of refactory's own functions")
         return getattr(importlib.import_module(module), function)(request)
+    if request["do"] == "read_tools":
+        from refactory_dsh.toolchain import DECLARATION, _load_declaration
+
+        path = registry.where(request["name"], project)
+        if path is None:
+            return {"tools": None}
+        decl_path = path / DECLARATION
+        if not decl_path.exists():
+            return {"tools": None}
+        module = _load_declaration(request["name"], decl_path)
+        declared = getattr(module, "TOOLS", None)
+        if declared is None:
+            return {"tools": None}
+        tools = tuple(declared)
+        return {"tools": [
+            {"name": t.name, "kind": t.kind, "probe": t.probe, "install": t.install,
+             "why": t.why, "version_args": list(t.version_args), "optional": t.optional,
+             "env": list(t.env)}
+            for t in tools
+        ]}
     package = registry.load(request["name"], project)
     if request["do"] == "resolve":
         from refactory_dsh.nn.resolve import ResolutionError, resolve

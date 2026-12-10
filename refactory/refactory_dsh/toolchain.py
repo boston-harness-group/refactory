@@ -244,6 +244,11 @@ def read_tools(package: str, project: Path | None = None) -> tuple[Tool, ...]:
         raise ToolDeclError(f"no package {package!r} in either root")
     if not path.exists():
         return ()
+    from refactory_dsh import shielded_package
+
+    package_dir = path.parent
+    if shielded_package.wanted(package_dir):
+        return _read_tools_shielded(package, project, package_dir)
     declared = getattr(_load_declaration(package, path), "TOOLS", None)
     if declared is None:
         raise ToolDeclError(
@@ -261,6 +266,27 @@ def read_tools(package: str, project: Path | None = None) -> tuple[Tool, ...]:
     if repeated:
         raise ToolDeclError(f"{path}: {repeated} are declared more than once")
     return tools
+
+
+def _read_tools_shielded(package: str, project: Path | None, package_dir: Path) -> tuple[Tool, ...]:
+    """Read a model-written package's tools.py behind the shield, getting back only data."""
+    from refactory_dsh import shielded_package
+
+    try:
+        answer = shielded_package.ask(package, project, package_dir, {"do": "read_tools"})
+    except RuntimeError as exc:
+        raise ToolDeclError(str(exc)) from None
+    tools_data = answer.get("tools")
+    if tools_data is None:
+        return ()
+    return tuple(
+        Tool(name=t["name"], kind=t.get("kind", "binary"), probe=t["probe"],
+             install=t["install"], why=t["why"],
+             version_args=tuple(t.get("version_args") or ()),
+             optional=t.get("optional", False),
+             env=tuple(tuple(pair) for pair in (t.get("env") or ())))
+        for t in tools_data
+    )
 
 
 # ── deciding whether this machine has them ─────────────────────────────────
