@@ -489,10 +489,10 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
                 _stages = chain_stages_from_class(_cls)
                 if _stages is not None:
                     raise GraphOpError(refuse_chain(identifier, _stages)) from None
-                raise
-            _stages = chain_stages(_graph)
-            if _stages:
-                raise GraphOpError(refuse_chain(identifier, _stages))
+            else:
+                _stages = chain_stages(_graph)
+                if _stages:
+                    raise GraphOpError(refuse_chain(identifier, _stages))
             outcome = attempt(located, edit)
             if outcome.ok and not dry_run:
                 _write(outcome)

@@ -212,6 +212,26 @@ class TestChainClassDetection:
         _NotAChain()
         assert not is_chain_class(_NotAChain)
 
+    def test_broken_subclass_of_chain_not_detected(self):
+        """A subclass that overrides build() without Chain is not a chain,
+        even if the parent is."""
+        class _ChainBase(nn.Mode):
+            name = "chain_base"
+            def build(self):
+                c = Chain(self)
+                c.add(Component("a", "s/x"))
+                return c.compile(component_modes={"a": _StepA()})
+        _ChainBase()
+        assert is_chain_class(_ChainBase)
+
+        class _BrokenSub(_ChainBase):
+            name = "broken_sub"
+            def build(self):
+                raise RuntimeError("broken")
+        with pytest.raises(RuntimeError):
+            _BrokenSub()
+        assert not is_chain_class(_BrokenSub)
+
 
 # ── entry point: outer loop (Loop.__init__) ─────────────────────────────
 
@@ -355,11 +375,39 @@ class TestReviseRefusesChain:
             assert code == 2
             assert "is a chain" in capsys.readouterr().err
 
+    def test_edit_broken_nonchain_carries_on(self, capsys):
+        """A non-chain mode whose build() raises does not crash edit --revise."""
+        from refactory_dsh.cli import main as cli_main
+
+        class _BrokenNormal(nn.Mode):
+            name = "broken_normal"
+            def build(self):
+                raise RuntimeError("broken build")
+        with patch("refactory_dsh.registry.resolve", return_value=(MagicMock(), _BrokenNormal)), \
+             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")):
+            code = cli_main(["edit", "--revise", "pkg/broken_normal", "fix the bug"])
+            captured = capsys.readouterr().err
+            assert "chain" not in captured.lower()
+
 
 # ── entry point: graph-op (broken component) ──────────────────────────
 
 
 class TestGraphOpBrokenChain:
+
+    def _make_graph_op_mocks(self, cls):
+        pkg_mock = MagicMock()
+        pkg_mock.mode.return_value = cls
+        mod_mock = MagicMock()
+        mod_mock.PACKAGE = pkg_mock
+        located = MagicMock()
+        located.package = "pkg"
+        located.mode = cls.name
+        located.root = Path("/tmp")
+        located.source_file = Path("/tmp/mode.py")
+        located.class_name = cls.__name__
+        located.module_package = "pkg"
+        return mod_mock, located
 
     def test_graph_op_refuses_chain_with_missing_component(self):
         """graph-op refuses a chain even when compile() can't load components."""
@@ -372,30 +420,41 @@ class TestGraphOpBrokenChain:
                 c.add(Component("a", "missing/pkg"))
                 return c.compile()
 
-        pkg_mock = MagicMock()
-        pkg_mock.mode.return_value = _BrokenChain
-        mod_mock = MagicMock()
-        mod_mock.PACKAGE = pkg_mock
-
-        with patch("refactory_dsh.graph_op.locate") as locate, \
+        mod_mock, located = self._make_graph_op_mocks(_BrokenChain)
+        with patch("refactory_dsh.graph_op.locate", return_value=located), \
              patch("refactory_dsh.graph_op._require_own_workspace"), \
              patch("refactory_dsh.graph_op._require_trust"), \
              patch("refactory_dsh.graph_op._locked") as locked, \
-             patch("refactory_dsh.graph_op._mode_class") as mode_class, \
+             patch("refactory_dsh.graph_op._mode_class", return_value=located), \
              patch("importlib.import_module", return_value=mod_mock):
-            located = MagicMock()
-            located.package = "pkg"
-            located.mode = "broken"
-            located.root = Path("/tmp")
-            located.source_file = Path("/tmp/mode.py")
-            located.class_name = "_BrokenChain"
-            located.module_package = "pkg"
-            locate.return_value = located
-            mode_class.return_value = located
             locked.return_value.__enter__ = lambda s: True
             locked.return_value.__exit__ = lambda s, *a: None
             with pytest.raises(GraphOpError, match="is a chain of"):
                 apply("pkg/broken", "insert", {})
+
+    def test_graph_op_broken_nonchain_carries_on(self):
+        """A non-chain mode whose build() raises does not get a chain refusal;
+        execution passes through to attempt()."""
+        from refactory_dsh.graph_op import GraphOpError, apply
+
+        class _BrokenNormal(nn.Mode):
+            name = "broken_normal"
+            def build(self):
+                raise RuntimeError("broken build")
+
+        mod_mock, located = self._make_graph_op_mocks(_BrokenNormal)
+        with patch("refactory_dsh.graph_op.locate", return_value=located), \
+             patch("refactory_dsh.graph_op._require_own_workspace"), \
+             patch("refactory_dsh.graph_op._require_trust"), \
+             patch("refactory_dsh.graph_op._locked") as locked, \
+             patch("refactory_dsh.graph_op._mode_class", return_value=located), \
+             patch("importlib.import_module", return_value=mod_mock):
+            locked.return_value.__enter__ = lambda s: True
+            locked.return_value.__exit__ = lambda s, *a: None
+            with pytest.raises(Exception) as exc_info:
+                apply("pkg/broken_normal", "insert", {})
+            assert "chain" not in str(exc_info.value).lower(), \
+                "broken non-chain should not get a chain refusal"
 
 
 # ── entry point: adopt ──────────────────────────────────────────────────

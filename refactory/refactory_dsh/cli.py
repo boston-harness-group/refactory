@@ -249,8 +249,6 @@ def cmd_ceo(args: argparse.Namespace) -> int:
                 _stages = chain_stages(_revise_cls().graph())
             except Exception:
                 _stages = chain_stages_from_class(_revise_cls)
-                if _stages is None:
-                    raise
         if _stages:
             print(f"refactory: {refuse_chain(args.revise, _stages)}", file=sys.stderr)
             return 2

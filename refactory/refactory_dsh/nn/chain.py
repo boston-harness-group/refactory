@@ -76,14 +76,15 @@ def chain_stages_from_class(cls: type) -> list[str] | None:
 
     Returns the stage list when the class has been marked (even if ``compile()``
     then failed on a component import), or ``None`` when the class was never
-    compiled as a chain.
+    compiled as a chain.  Checks the class's own ``__dict__`` so a subclass
+    does not inherit a parent's marker.
     """
-    return getattr(cls, "_chain_stages", None)
+    return cls.__dict__.get("_chain_stages")
 
 
 def is_chain_class(cls: type) -> bool:
     """True when ``Chain.compile()`` has marked this class as a chain."""
-    return getattr(cls, "_chain_stages", None) is not None
+    return "_chain_stages" in cls.__dict__
 
 
 def refuse_chain(mode_id: str, stages: list[str], *, verb: str = "edit") -> str:
