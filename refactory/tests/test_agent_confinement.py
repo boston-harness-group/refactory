@@ -89,12 +89,12 @@ class TestSpineConfinement:
         client = DshModelClient(permission_mode="skip")
         workdir = tmp_path / "run"
         workdir.mkdir()
-        env = {"TMPDIR": str(workdir / ".refactory" / "agent" / "tmp"),
-               "TMP": str(workdir / ".refactory" / "agent" / "tmp"),
-               "TEMP": str(workdir / ".refactory" / "agent" / "tmp")}
+        from refactory_dsh import run_confine
+
+        env = run_confine.agent_environment(workdir)
         client.complete("test prompt", workdir=workdir, cwd=workdir, confine=True, env=env)
         for name in ("TMPDIR", "TMP", "TEMP"):
-            assert seen_env[name].startswith(str(workdir))
+            assert seen_env[name] == str(workdir / ".agent" / "tmp")
 
 
 # ── worker_node integration ───────────────────────────────────────────────────
@@ -109,10 +109,12 @@ class TestWorkerNodeConfinement:
         case is tested at the DshModelClient level in TestSpineConfinement)."""
         monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
         confine_values: list[bool] = []
+        handed: list[dict[str, Any]] = []
         orig_complete = DshModelClient.complete
 
         def spy_complete(self_client, prompt, **kw):
             confine_values.append(kw.get("confine", False))
+            handed.append(dict(kw.get("env") or {}))
             return orig_complete(self_client, prompt, **kw)
 
         monkeypatch.setattr(DshModelClient, "complete", spy_complete)
@@ -142,6 +144,15 @@ class TestWorkerNodeConfinement:
             pass
         assert any(confine_values), \
             "worker_node must pass confine=True for non-workspace agent with tools"
+        # Its temporary folder is the one a confined agent may write (`run_confine.
+        # agent_tmp`), made before the agent starts: never inside the run's
+        # ``.refactory``, which the shield makes read only to it.
+        from refactory_dsh import run_confine
+
+        tmp = run_confine.agent_tmp(workdir)
+        assert handed and all(env == dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(tmp)) for env in handed)
+        assert tmp.is_dir() and meta not in tmp.parents
+        assert tmp == run_confine.Confinement(workdir, "test", "test").tmp()
 
     def test_authoring_agent_confined(self, tmp_path, monkeypatch):
         """An authoring-loop agent (no confine.json) IS confined — authoring
@@ -228,7 +239,7 @@ class TestWalkerConfinement:
                 return "ok"
 
         run_dir = Path("/tmp/test-run")
-        env = {"TMPDIR": "/tmp/test-run/.refactory/agent/tmp"}
+        env = {"TMPDIR": "/tmp/test-run/.agent/tmp"}
         result = _ask_model(MockClient(), "prompt", system="", workdir=run_dir,
                             confine=True, cwd=run_dir, env=env)
         assert result == "ok"

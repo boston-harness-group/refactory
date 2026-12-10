@@ -57,6 +57,27 @@ FOLDER = Path(".refactory") / "confine"
 TOOL_LOG = "tool-calls.jsonl"
 #: The agent's own temporary folder and package caches, in the run, outside ``.refactory``.
 AGENT = Path(".agent")
+#: Where refactory itself once put an agent's temporary folder, inside ``.refactory``,
+#: which the shield makes read only to a built mode's agent (`reach_scan` still knows it).
+OLD_AGENT = Path(".refactory") / "agent"
+
+
+def agent_tmp(run: Path | str) -> Path:
+    """The temporary folder of the agents of the run in ``run``: the one place both
+    runtimes and `Confinement.environment` take it from. In the run, so a confined agent
+    may write it, and outside ``.refactory``, which is read only to it."""
+    return Path(run) / AGENT / "tmp"
+
+
+def agent_environment(run: Path | str) -> dict[str, str | None]:
+    """``TMPDIR``, ``TMP`` and ``TEMP`` for an agent confined to the run in ``run``
+    (`agent_tmp`), with the folder made: what the walker and the spine's worker node hand
+    an agent that works in the run itself."""
+    tmp = agent_tmp(run)
+    tmp.mkdir(parents=True, exist_ok=True)
+    return dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(tmp))
+
+
 #: The runs this process started confined, for the whole process and every process it
 #: starts (a spine run's node commands): the record's copy the agent cannot reach, so a
 #: run whose record went missing stays confined (C45 review).
@@ -137,7 +158,7 @@ class Confinement:
     granted_secrets: tuple[str, ...] = ()
 
     def tmp(self) -> Path:
-        return self.run / AGENT / "tmp"
+        return agent_tmp(self.run)
 
     def environment(self) -> dict[str, str | None]:
         """The agent's environment: a temporary folder and package caches in the run.
