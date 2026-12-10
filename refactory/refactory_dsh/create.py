@@ -243,9 +243,8 @@ def _outcome_fields(cls: type) -> str:
 #: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
 #: the mode, or change the case only with a dispute note, which the reviewers rule on.
 DISPUTE_NOTE = (
-    "A case that finds a defect: fix the mode. Change or drop it only if it is wrong, with "
-    "`disputes/<id>.json` `{\"case\", \"why\", \"evidence\": <mode output vs the case's "
-    "claim>}`; the reviewers accept or reject it."
+    "Change a case that found a defect only with `disputes/<id>.json`: case, why, mode "
+    "output vs its claim."
 )
 
 
@@ -317,8 +316,8 @@ BUILT_TOOL_RULES = (
     "{% if revision_of %}"
     "An edit keeps its package's existing `adversarial_samples.json` "
     "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
-    "asks for it or the edit changes what the existing cases test. "
-    "\n{% endif %}"
+    "asks for it or the edit changes what the existing cases test. " + DISPUTE_NOTE + "\n"
+    "{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
     "a crashing check for a check writer, an "
@@ -331,9 +330,9 @@ BUILT_TOOL_RULES = (
     "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
     "harness has no scoring logic of its own, and no case can tempt a false success. "
     "The package check runs each "
-    "on copies and sends back a mode that claims success on one. New cases may still be "
-    "added.\n"
-    "{% endif %}" + DISPUTE_NOTE + "\n"
+    "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
+    + " New cases may still be added.\n"
+    "{% endif %}"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
     "on import (the mode must not report success on a check that crashed), an unrelated "
