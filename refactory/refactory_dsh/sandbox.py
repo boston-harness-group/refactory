@@ -1552,8 +1552,17 @@ def smoke(
         " (mode.state_dict().get('knobs') or {}).items() if isinstance(entry, dict)}\n"
         "except Exception:\n"
         "    knobs = None\n"
+        # What the mode's code declares (`declare()`), not what the run held: the run's
+        # input knobs point at copies, and a `state_dict()` may say anything. The
+        # frozen-knob check of an edit compares these with the original's.
+        "try:\n"
+        "    declared_knobs = {name: {'default': knob.default, 'frozen': bool(knob.frozen)}"
+        " for name, knob in mode.declare().items()}\n"
+        "except Exception:\n"
+        "    declared_knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
+        " 'declared_knobs': declared_knobs,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
         " 'changed_is_diff': changed_is_diff,"

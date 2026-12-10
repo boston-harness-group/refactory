@@ -61,8 +61,9 @@ _EMPTY_SOURCE = {"jsonl": "items.jsonl", "csv": "items.csv"}
 #: The longest describing the mode may take, within the smoke budget.
 DESCRIBE_TIMEOUT_S = 180
 
-#: The statuses a person is warned about: the check did not judge the mode.
-UNJUDGED = ("inconclusive", "not_applicable")
+#: The statuses a person is warned about: the check did not judge the mode, or (an edit)
+#: the revision reported on empty input as the mode it revises does (`against_original`).
+UNJUDGED = ("inconclusive", "not_applicable", "as_original")
 
 #: System locations: a default pointing under one names a tool, not input.
 _SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/opt", "/etc", "/Library", "/System",
@@ -444,9 +445,42 @@ def run(
             "knobs": planned["knobs"], "sources": planned["sources"]}
 
 
+def against_original(receipt: dict[str, Any], original: dict[str, Any],
+                     revision: str) -> dict[str, Any]:
+    """An edit's finding, judged against the mode it revises on the same empty input.
+
+    ``receipt`` is the revision's run, a finding; ``original`` the same run of
+    ``revision``. The edit is sent back only when it is worse than its original:
+
+    * the original stopped (``pass``): the finding stands -- the revision lost the stop;
+    * the original exited 0 too (``finding``): ``as_original``, an advisory note and no
+      send-back -- the edit did not cause it, and fixing it is outside what was asked;
+    * the original could not be judged: the finding stands, as for a new mode, since
+      nothing shows the original behaved the same.
+
+    The original's run is kept under ``original`` either way.
+    """
+    kept = {key: original.get(key) for key in ("mode", "status", "reason", "workdir",
+                                                "exit_ok", "error", "produced")}
+    judged = {**receipt, "original": kept}
+    if original.get("status") == "finding":
+        return {**judged, "status": "as_original", "reason": (
+            f"with its input empty the revision exited 0, as the mode it revises "
+            f"({revision}) does on the same empty input; not sent back, since the edit "
+            f"did not cause it. {receipt.get('reason')}")}
+    if original.get("status") == "pass":
+        return {**judged, "reason": (f"{receipt.get('reason')}. The mode it revises "
+                                     f"({revision}) stops on the same empty input")}
+    return {**judged, "reason": (f"{receipt.get('reason')}. (The mode it revises, "
+                                 f"{revision}, could not be judged on the same input: "
+                                 f"{original.get('reason')})")}
+
+
 def warning(receipt: dict[str, Any] | None) -> str:
     """The line a person reads when the check did not judge the mode; empty otherwise."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
+    if receipt["status"] == "as_original":
+        return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")
     return f"the empty-input check was {status} for {receipt.get('mode')}: {receipt.get('reason')}"

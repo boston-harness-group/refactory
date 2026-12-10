@@ -264,6 +264,12 @@ def _changes_a_repository(installed: Path) -> bool:
         return False
 
 
+def smoke_scored(workdir: Path) -> bool:
+    """Whether the run's smoke ran a scored mode: False only when ``smoke.json`` says
+    ``"scored": false`` (an unscored mode, whose smoke score is a placeholder)."""
+    return _json(Path(workdir) / "smoke.json").get("scored") is not False
+
+
 def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -> str:
     """The self-check, the check and the smoke, in one line."""
     from refactory_dsh.invocations import SELF_CHECK_RECORD
@@ -282,16 +288,25 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         pass
     if entries:
         last = entries[-1]
-        fixups = sum(1 for entry in entries if entry.get("outcome") == "fixup")
+        # Each record is one build the self-check judged; every kind of fix-up counts
+        # (``fixup``, ``fixup_inline``, ``import_error_fixup``…): ea2 built 7 times, 6 of
+        # them fix-ups, and the line said "after 2 fix-ups".
+        builds = len(entries)
+        fixups = sum(1 for entry in entries if "fixup" in str(entry.get("outcome") or ""))
         attempt = last.get("attempt")
         parts.append(f"self-check {'passed' if last.get('outcome') == 'pass' else last.get('outcome')}"
                      + (f" on attempt {attempt}" if attempt else "")
-                     + (f" after {fixups} fix-up{'s' if fixups != 1 else ''}" if fixups else ""))
+                     + f" after {builds} build{'s' if builds != 1 else ''}"
+                     + (f" ({fixups} fix-up{'s' if fixups != 1 else ''})" if fixups else ""))
     check = _json(workdir / "check-record.json")
     if check.get("status"):
         parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
     smoke = facts.get("smoke_score", created.get("smoke_score"))
-    if smoke is not None:
+    if smoke is not None and not smoke_scored(workdir):
+        # An unscored mode's smoke score is a placeholder 0.0, not a result.
+        parts.append("the smoke ran (not scored)" if facts.get("smoke_ok", True)
+                     else "the smoke failed")
+    elif smoke is not None:
         if smoke == 1.0 and facts.get("smoke_ok", True):
             parts.append("all checks passed")
         elif facts.get("smoke_ok", True):

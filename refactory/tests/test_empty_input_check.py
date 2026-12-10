@@ -944,3 +944,82 @@ def test_a_knob_holding_long_text_is_not_a_path(tmp_path):
 
     assert empty_input._as_path("the total is off by a cent " * 300, tmp_path) is None
     assert empty_input._as_path("a\x00b", tmp_path) is None
+
+
+# ── an edit is judged against the mode it revises ──────────────────────────────────────
+#
+# ea2: the original growth_curves mode already exited 0 on an empty folder; the check sent
+# the edit back anyway, and the builder added a `raise` nobody asked for, which the edit's
+# grader marked out of bounds. An edit is sent back only when it is worse than its original.
+
+
+def _edit_check(tmp_path: Path, project: Path, plates: Path, *, original: str, revised: str,
+                revision_of: str | None = f"{NAME}/plate") -> Ctx:
+    """`check_empty_input` as the package check runs it in an edit: the original package
+    in the person's project, the revision (same name) in a view of the attempt's commit."""
+    _install(project, NAME, plate_files(NAME, original))
+    view = tmp_path / "view"
+    view.mkdir()
+    _install(view, NAME, plate_files(NAME, revised))
+    facts = {"name": NAME, "package_path": str(registry.workspace_root(view) / NAME)}
+    if revision_of:
+        facts["revision_of"] = revision_of
+    ctx = Ctx(tmp_path / "run", facts)
+    ctx.workdir.mkdir()
+    ctx.write_json("brief.json", {"requires_input": ["input_dir"]})
+    ctx.knobs.update({"sample_knobs": json.dumps([f"input_dir={plates}"]),
+                      "smoke_timeout_s": 120})
+    ctx.view = view
+    return ctx
+
+
+def _originals(ctx: Ctx) -> list[Path]:
+    return sorted(ctx.workdir.glob("smoke-empty-input/original-*"))
+
+
+def test_an_edit_that_loses_the_originals_stop_is_sent_back(tmp_path, project, plates):
+    """The original stops on empty input and the revision exits 0: worse, a finding."""
+    ctx = _edit_check(tmp_path, project, plates, original=REFUSES, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "pass", receipt["original"]
+    assert "holds no CSV files" in receipt["original"]["error"]
+    assert f"The mode it revises ({NAME}/plate) stops on the same empty input" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "finding"
+    assert len(_originals(ctx)) == 1
+
+
+def test_an_edit_that_behaves_as_its_original_is_advisory(tmp_path, project, plates, capfd):
+    """The original exits 0 on empty input too: the edit did not cause it, so a note and a
+    run warning, never a send-back that pushes the builder outside what was asked."""
+    ctx = _edit_check(tmp_path, project, plates, original=REPORTS_NONE, revised=FABRICATES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "as_original", receipt
+    assert receipt["original"]["status"] == "finding"
+    assert receipt["exit_ok"] is True
+    assert "as the mode it revises" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "as_original"
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_edit_that_stops_runs_no_original(tmp_path, project, plates):
+    """A revision that stops passes as before; the original is not run for it."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=REFUSES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "pass" and "original" not in receipt
+    assert _originals(ctx) == []
+
+
+def test_create_has_no_original_and_its_finding_is_unchanged(tmp_path, project, plates):
+    """Create (no `revision_of`): the same fabricating mode is a finding, as before, and
+    nothing else is run, even with a fabricating package of the same name in the project."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES,
+                      revision_of=None)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["status"] == "finding"
+    assert "original" not in raised.value.receipt
+    assert "revises" not in raised.value.receipt["reason"]
+    assert _originals(ctx) == []

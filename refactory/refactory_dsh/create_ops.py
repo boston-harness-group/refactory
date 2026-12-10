@@ -3437,6 +3437,7 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
+        revised_declared=result.payload.get("declared_knobs"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view),
         model_calling=bool(agent_nodes))
@@ -3714,6 +3715,10 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
                       agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
+    In an edit (``revision_of``), a revision that reports anyway is refused only when the
+    mode it revises stops on the same empty input (`empty_input.against_original`): one
+    that behaves as its original did is an advisory note, not a send-back.
+
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
     for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
     written it yet (the package check runs the two at once); else the smoke's.
@@ -3765,6 +3770,17 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
+    revision = str(ctx.facts.get("revision_of") or "").strip()
+    if revision and receipt.get("status") == "finding":
+        # An edit is judged against the mode it revises, on the same empty input, inside
+        # this same input-guard window (ea2: the original already exited 0 on an empty
+        # folder, and the send-back made the builder add a `raise` nobody asked for).
+        receipt = empty_input.against_original(receipt, empty_input.run(
+            revision, ctx.workdir / "smoke-empty-input" / f"original-{uuid.uuid4().hex}",
+            run_root=ctx.workdir, project=person, samples=samples, declared=declared,
+            model=_calls_a_model(person, revision), timeout_s=timeout_s,
+            model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
+        ), revision)
     try:
         if check_input:
             input_guard.check(ctx.workdir, at=guard)
@@ -4103,35 +4119,54 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
             if source[name] != revised_knobs[name]]
 
 
-def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
-    """Frozen knobs whose defaults the revision changed, each as ``name old → new``.
+def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
+    """A mode's knobs as its code declares them (`nn.Mode.declare`): each name's
+    ``default`` and whether it is ``frozen``. The shape the sandboxed smoke reports for the
+    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_changes` compare
+    alike. ``mode`` is an instance, as `nn.Mode` itself calls ``declare`` (an author may
+    write it as a plain method)."""
+    return {name: {"default": knob.default, "frozen": bool(knob.frozen)}
+            for name, knob in mode.declare().items()}
+
+
+def _frozen_knob_changes(source: Any, revised: Any) -> list[str]:
+    """Frozen knobs whose declared defaults the revision changed, each as ``name old → new``.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
     must not move it, and an edit must not change its default unless the person asked.
+
+    Both sides are what the code declares (`declared_knobs`): ``source`` the original's,
+    ``revised`` the revision's, as its smoke reported them. Never the values a run held:
+    every run points its input knobs at copies of the inputs, so those always differ from
+    the defaults (ea2: ``plates_dir`` sent back on every build), and never ``state_dict()``,
+    which a mode may override to report anything. Frozen is the original's word: the
+    revision cannot release a knob by unfreezing it, and a knob it newly freezes was not
+    frozen in what it revises.
     """
-    if not isinstance(revised_knobs, dict):
+    if not isinstance(source, dict) or not isinstance(revised, dict):
         return []
-    knobs = state.get("knobs") or {}
-    source = {name: entry.get("value") for name, entry in knobs.items()
-              if isinstance(entry, dict)}
-    source = json.loads(json.dumps(source, default=str))
-    frozen = {name for name, entry in knobs.items()
-              if isinstance(entry, dict)
-              and (entry.get("spec") or {}).get("frozen")}
+
+    def default(entry: Any) -> Any:
+        # Compared as JSON, the form the revision's declaration came back in.
+        return json.loads(json.dumps((entry or {}).get("default"), default=str))
 
     def shown(value: Any) -> str:
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
+    frozen = {name for name, entry in source.items()
+              if isinstance(entry, dict) and entry.get("frozen")}
     return sorted(
-        f"{name} ({shown(source[name])} → {shown(revised_knobs[name])})"
-        for name in frozen & set(revised_knobs) & set(source)
-        if source[name] != revised_knobs[name]
+        f"{name} ({shown(default(source[name]))} → {shown(default(revised[name]))})"
+        for name in frozen & set(revised)
+        if isinstance(revised[name], dict)
+        and default(source[name]) != default(revised[name])
     )
 
 
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
+    revised_declared: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
@@ -4140,6 +4175,9 @@ def _revision(
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
+    ``revised_knobs`` are the knob values the revision's smoke ran with (the comparison's
+    "not like for like" note); ``revised_declared`` its knobs as its code declares them
+    (the smoke's ``declared_knobs``), which the frozen-knob check reads.
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
     is where the checked package is (`_checked_package`), which the provenance goes into.
 
@@ -4252,7 +4290,7 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(state, revised_knobs)
+    frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared)
     if frozen_changed and not allowed:
         raise ValueError(
             f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
@@ -4384,6 +4422,21 @@ def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
     if view is not None:
         return str(registry.workspace_root(Path(view)) / name)
     return str(ctx.facts.get("package_path") or "")
+
+
+def _calls_a_model(project: Path, identifier: str) -> bool:
+    """Whether the mode ``identifier`` in ``project`` has an agent node; False, warned of,
+    when it cannot be loaded (its run then says why it could not run)."""
+    from refactory_dsh import registry, target_guard
+
+    try:
+        with registry.LOAD_LOCK:
+            _package, mode_class = registry.resolve(project, identifier)
+            return any(node.kind == "agent" for node in mode_class().build().nodes.values())
+    except Exception as exc:  # noqa: BLE001 - said, and the run itself reports the failure
+        target_guard.warn(f"could not read {identifier}'s agent nodes, so its run gets no "
+                          f"model: {type(exc).__name__}: {exc}")
+        return False
 
 
 def _agent_nodes(name: str, project: Path | None = None, *, strict: bool = False) -> list[str]:
