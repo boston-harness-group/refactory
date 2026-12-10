@@ -1021,6 +1021,14 @@ def review_design(ctx: Any) -> str:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
             notes.append("a repair that changed more than the wiring was set aside")
+    # A required knob declared with no default gets the contract's placeholder, in code,
+    # before the validator reads the knobs (`fill_required_placeholders`).
+    # Its note is kept with the others across a repair (``strategy_declared``).
+    raw, filled = fill_required_placeholders(raw)
+    if filled:
+        notes += filled
+        ctx.write_text("strategy.json", raw)
+        ctx.set_fact("strategy", raw)
     form, wiring = _review_parts(raw)
     # C46: a fact an agent names that a node of the strategy provably produces (it calls a
     # platform op that declares it) is declared in code, with no model call.
@@ -1047,8 +1055,9 @@ def review_design(ctx: Any) -> str:
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
     sends = (wiring and sent < binding) or (form and sent < allowed)
-    # C46: a send-back for wiring alone (the graph validator's V-rules) is first a small
-    # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
+    # C46: a send-back for wiring alone (the graph validator's V-rules a repair can fix,
+    # `_repairable`) is first a small repair (`repair_strategy`), not a whole synthesis: the
+    # problems name the node to fix. Any other problem goes straight to the send-back.
     # One repair per strategy the synthesis writes; review checks the repaired one again,
     # and a repair that does not fix it falls back to the send-back below.
     if sends and not repaired and _repairable(wiring) and not (form and sent < allowed):
@@ -1319,10 +1328,62 @@ def auto_declare(raw: str) -> tuple[str, list[str]]:
 _V_RULE = re.compile(r"V\d+\b")
 
 
+#: A required knob's placeholder default, by kind: what the person replaces at run start
+#: (`nn.knob.check_required_knobs`, which refuses it blank; `package_contract` tells the
+#: builder ``nn.Knob("", "str", required=True, ...)``). A kind with no entry has none.
+REQUIRED_PLACEHOLDERS: dict[str, Any] = {"str": ""}
+
+
+def fill_required_placeholders(raw: str) -> tuple[str, list[str]]:
+    """Give each REQUIRED knob a strategy declares with a null default its kind's contract
+    placeholder (`REQUIRED_PLACEHOLDERS`), in code: a required knob has no default of its
+    own, and `nn.Knob` refuses null, so the validator would never see it declared (V7). A
+    knob that is not required, or whose kind has no placeholder, is left as written, for
+    the review to report. Returns the strategy (as JSON) and one note per knob filled."""
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except ValueError:
+        return raw, []
+    knobs = payload.get("knobs") if isinstance(payload, dict) else None
+    notes: list[str] = []
+    for knob in knobs if isinstance(knobs, list) else ():
+        if not (isinstance(knob, dict) and knob.get("required") is True
+                and knob.get("default") is None):  # null, or left out (the review reads None)
+            continue
+        kind = str(knob.get("kind", "float"))
+        if kind not in REQUIRED_PLACEHOLDERS:
+            continue
+        knob["default"] = REQUIRED_PLACEHOLDERS[kind]
+        notes.append(f"required knob `{knob.get('name')}` had no default; given the contract's "
+                     f"placeholder {json.dumps(knob['default'])}")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+#: The validator's rules a repair can fix by changing only `WIRING_FIELDS`: a read no
+#: path writes (V6: drop or rename the read) and an input no earlier node produces (V15:
+#: add the fact to an earlier node's ``produces``, or drop the read). Any other rule names
+#: a field the repair may not change (V7: a node's ``knobs`` or the strategy's knob list,
+#: often a knob whose spec is invalid, so the validator never saw it declared; V3, V5: the
+#: edges), so a repair for it cannot succeed and the full send-back goes first.
+_REPAIRABLE_RULES = frozenset({"V6", "V15"})
+#: V15's two forms that need a field outside `WIRING_FIELDS`: a no-tools agent's
+#: ``writes`` and an op's or gate's ``required_reads`` (`nn.validate`'s own words).
+_UNREPAIRABLE_V15 = ("declares tool_policy", "as required_reads")
+
+
 def _repairable(wiring: list[str]) -> bool:
-    """Whether a small repair may fix the wiring: only the validator's V-rules, none of
-    them a graph that does not build or a review that crashed."""
-    return bool(wiring) and all(_V_RULE.match(problem) for problem in wiring)
+    """Whether a small repair may fix the wiring: every problem is a validator rule a
+    change to the nodes' `WIRING_FIELDS` can fix (`_REPAIRABLE_RULES`), none of them a
+    graph that does not build, a review that crashed, or a rule only another field fixes."""
+    def fixable(problem: str) -> bool:
+        rule = _V_RULE.match(problem)
+        if rule is None or rule.group() not in _REPAIRABLE_RULES:
+            return False
+        return not (rule.group() == "V15" and any(form in problem for form in _UNREPAIRABLE_V15))
+
+    return bool(wiring) and all(fixable(problem) for problem in wiring)
 
 
 def _producer_hints(raw: str) -> list[str]:
