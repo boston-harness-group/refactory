@@ -396,7 +396,9 @@ def test_the_code_shield_covers_keys_and_lets_the_run_be_written(tmp_path, monke
     assert runner is not None and why == ""
     script = runner.index(str(Path(run_confine.__file__).with_name("run_shield.sh")))
     kind, cover, keep, network = runner[script + 2], runner[script + 6], runner[script + 7], runner[script + 8]
-    assert (kind, keep, network) == ("bwrap", "", "none")
+    # (Nothing kept read only but refactory's own checkout, where that lies under /tmp.)
+    assert (kind, network) == ("bwrap", "none")
+    assert [part for part in keep.split(":") if part and not part.startswith("+")] == []
     assert str(home / ".enmaas-key") in cover.split(":")
     profile = list(runner[script + 10:])
     assert profile[-1] == "--" and profile[-4:-1] == ["--bind", str(run.resolve()), str(run.resolve())]
