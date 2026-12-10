@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -214,7 +215,15 @@ def _load(name: str, project: Path | None = None) -> Package:
         from refactory_dsh import package_env
 
         package_env.ensure(built)
-        package = shielded_package.load(name, project, built)
+        try:
+            package = shielded_package.load(name, project, built)
+        except PackageError as exc:
+            # Behind the shield the same one-line refusal comes back wrapped in the
+            # shield's own words; the person reads it once, as it was written.
+            text, inner = str(exc), f"PackageError: package {name!r} can't load: "
+            if inner not in text:
+                raise
+            raise PackageError(text[text.index(inner) + len("PackageError: "):]) from None
         if package.name != name:
             raise PackageError(
                 f"package {name!r} declares the name {package.name!r}; they must agree"
@@ -223,8 +232,13 @@ def _load(name: str, project: Path | None = None) -> Package:
     try:
         module = importlib.import_module(f"{ROOT_PACKAGE}.{name}")
     except ImportError as exc:
+        if getattr(exc, "name", None) == f"{ROOT_PACKAGE}.{name}" and where(name, project) is None:
+            raise PackageError(f"there is no package {name!r} here; `refactory list` shows "
+                               "what's here") from exc
         raise PackageError(f"cannot import package {name!r}: {exc}"
                            f"{_declared_import_hint(name, project, exc)}") from exc
+    except Exception as exc:  # noqa: BLE001 -- one broken package must not break the rest
+        raise PackageError(_broken_package(name, exc)) from exc
     from refactory_dsh import package_env
 
     # Its own libraries, built here, outside any sandbox, before a step needs them.
@@ -239,6 +253,22 @@ def _load(name: str, project: Path | None = None) -> Package:
             f"package {name!r} declares the name {package.name!r}; they must agree"
         )
     return _with_provenance(package, project)
+
+
+def _broken_package(name: str, exc: BaseException) -> str:
+    """One line for a package whose own code fails while it is read: what failed, at
+    which file and line, and what to do (a syntax error is the usual case)."""
+    import traceback
+
+    if isinstance(exc, SyntaxError):
+        where_ = f"{exc.filename}:{exc.lineno}" if exc.filename else "its code"
+        what = f"SyntaxError at {where_} ({exc.msg})"
+    else:
+        frames = traceback.extract_tb(exc.__traceback__)
+        place = f" at {frames[-1].filename}:{frames[-1].lineno}" if frames else ""
+        what = f"{type(exc).__name__}{place} ({exc})"
+    return (f"package {name!r} can't load: {what}; fix it, or remove the package "
+            f"(`refactory package remove {name}`)")
 
 
 def _declared_import_hint(name: str, project: Path | None, exc: ImportError) -> str:
@@ -585,6 +615,9 @@ def render_catalogue(project: Path) -> str:
 
 SMOKE_ITEMS = 3
 
+#: How long a smoke's model call waits for an unreachable endpoint (`DshModelClient.with_network_wait`).
+SMOKE_NETWORK_WAIT_S = 60.0
+
 
 def _smoke_receipt(name: str, project: Path | None = None) -> dict[str, Any]:
     """The internal smoke's receipt from ``.origin.json``, recorded at delivery."""
@@ -635,7 +668,13 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     elif client is None:
         from refactory_dsh.model import DshModelClient
 
-        client = DshModelClient()
+        # The route a run in this project gets: its refactory.workers.json included.
+        client = DshModelClient(project=Path(project))
+
+    if model and callable(getattr(client, "with_network_wait", None)):
+        # A smoke is a quick check: an endpoint that cannot be reached is said in a
+        # minute, not after the two hours a long run waits out an outage.
+        client = client.with_network_wait(SMOKE_NETWORK_WAIT_S)
 
     receipt = _smoke_receipt(package.name, Path(project))
     split = receipt.get("split") or {}
@@ -675,6 +714,11 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
             sample = smoke_sample(mode, Path(tmp), smoke_items,
                                   holdout=holdout, parts_manifest=parts_manifest)
         result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
+        records = [record for record in (getattr(result, "item_records", None) or [])
+                   if isinstance(record, dict)]
+        if not records:
+            records = _item_records_file(Path(tmp))
+        crashed = _smoke_crash(records) if model else ""
         if result.exit_ok and not item_scores:
             for record in getattr(result, "item_records", None) or []:
                 if isinstance(record, dict) and record.get("id") and record.get("score") is not None:
@@ -683,7 +727,18 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
                 _collect_item_scores(Path(tmp), item_scores)
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
-    if result.exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
+    exit_ok, error = result.exit_ok, result.error
+    if not exit_ok and error and model:
+        # "data: all 3 items failed" says that, not why: the first item's own error does.
+        first = next((str(record["error_text"]) for record in records if record.get("error_text")), "")
+        line = next((part.strip() for part in first.splitlines() if part.strip()), "")[:400]
+        if line:
+            error = f"{error}; first error: {line}"
+    if exit_ok and crashed:
+        # A crashed model step is recorded as a missing answer scored 0, which the run
+        # counts as finished; a smoke that never reached a model has not passed.
+        exit_ok, error = False, crashed
+    if exit_ok and smoke_state(package.name, Path(project)) != SMOKE_PASSED:
         root = where(package.name, Path(project))
         if root is not None and (root / ORIGIN).is_file():
             record_smoke(root, SMOKE_PASSED)
@@ -692,8 +747,8 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     return {
         "mode": identifier,
         "package": package.name,
-        "exit_ok": result.exit_ok,
-        "error": result.error,
+        "exit_ok": exit_ok,
+        "error": error,
         "score": result.score,
         "score_note": (f"{format(round(float(result.score), 6), 'g')} raw: the mode's own score"
                        if isinstance(result.score, (int, float)) and not isinstance(result.score, bool)
@@ -706,6 +761,57 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         **({"note": "no smoke receipt on this package; using default split"}
            if no_receipt and model else {}),
     }
+
+
+#: What a crashed step's error says when the model can never be reached as configured:
+#: no key, or no route for the provider. A transport failure or spent retries is not
+#: this: a short outage on one item must not fail a smoke the others passed.
+_SMOKE_SETUP = re.compile(r"MISSING_CREDENTIAL|NO_ADAPTER|no adapter registered|credential|api key",
+                          re.IGNORECASE)
+#: Why a step went missing that is the model's own failed answer, not a crash: it ran out
+#: of output room, of turns or of time (`items.missing_steps` causes).
+_SMOKE_OWN_ANSWER = frozenset({"output_limit", "turn_cap", "timeout", "declared_timeout", "backstop"})
+
+
+def _smoke_crash(records: list[dict[str, Any]]) -> str:
+    """Why a smoke with a model failed although its run finished, or ``""``: every sampled
+    item's model step crashed, or any item crashed with a credential or route error.
+    An item the Task graded -- a score of 0 from a real answer included -- is no crash, nor
+    is one whose missing step ran out of output, turns or time (the model's own answer).
+    The answer names the first such error's first line."""
+    from refactory_dsh.items import NO_ANSWER
+
+    def crash_texts(record: dict[str, Any]) -> list[str]:
+        if record.get("error_text"):
+            return [str(record["error_text"])]
+        if not str(record.get("fail_reason") or "").startswith(NO_ANSWER):
+            return []
+        return [str(info.get("error") or info.get("cause") or "crashed")
+                for info in (record.get("missing_steps") or {}).values()
+                if isinstance(info, dict) and info.get("cause") not in _SMOKE_OWN_ANSWER]
+
+    crashed = [(record, texts) for record in records if (texts := crash_texts(record))]
+    setup = [text for _record, texts in crashed for text in texts if _SMOKE_SETUP.search(text)]
+    every = bool(records) and len(crashed) == len(records)
+    if not setup and not every:
+        return ""
+    first = (setup or crashed[0][1])[0]
+    line = next((part.strip() for part in first.splitlines() if part.strip()), first)[:400]
+    if setup:
+        return (f"the smoke did not reach a working model: {len(crashed)} of {len(records)} "
+                f"sampled items failed before the model answered, with a key or provider "
+                f"error; first error: {line}")
+    return (f"every sampled item's model step crashed, so the smoke never got an answer; "
+            f"first error: {line}")
+
+
+def _item_records_file(workdir: Path) -> list[dict[str, Any]]:
+    """The run's ``item_records.json``, or ``[]``."""
+    try:
+        found = json.loads((Path(workdir) / "item_records.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [record for record in found if isinstance(record, dict)] if isinstance(found, list) else []
 
 
 def _collect_item_scores(workdir: Path, item_scores: dict[str, float]) -> None:
@@ -1019,7 +1125,7 @@ def main(argv: list[str] | None = None) -> int:
     import sys
 
     parser = argparse.ArgumentParser(
-        prog="python -m refactory_dsh.registry",
+        prog="refactory package",
         description="List packages of modes, or describe one mode.",
     )
     parser.add_argument(
@@ -1042,7 +1148,9 @@ def main(argv: list[str] | None = None) -> int:
     project = Path(args.project)
 
     def fail(message: str) -> int:
-        print(json.dumps({"error": message}), file=sys.stderr)
+        # JSON only for a caller that asked for it; a person reads the sentence.
+        print(json.dumps({"error": message}) if args.json else f"refactory: {message}",
+              file=sys.stderr)
         return 2
 
     try:
@@ -1086,12 +1194,18 @@ def main(argv: list[str] | None = None) -> int:
 
                 try:
                     # The smoke's agent nodes call a model: settle its route first (dm-258).
-                    client = require_model_choice(DshModelClient(), interactive=sys.stdin.isatty())
-                except ModelChoiceError as exc:
+                    # Resolved for the package's project, as `refactory run` resolves it:
+                    # the flags-free route, the project's refactory.workers.json, the
+                    # environment and the stored choice.
+                    client = require_model_choice(DshModelClient(project=project),
+                                                  interactive=sys.stdin.isatty())
+                except (ModelChoiceError, ValueError) as exc:  # no route, or an invalid workers file
                     print(f"refactory: {exc}", file=sys.stderr)
                     return 1
             result = smoke(project, args.target, model=bool(args.model), client=client)
             print(json.dumps(result, indent=2, default=str))
+            if not result["exit_ok"] and result.get("error"):
+                print(f"refactory: smoke failed: {result['error']}", file=sys.stderr)
             return 0 if result["exit_ok"] else 1
         if args.verb == "add":
             if not args.target:

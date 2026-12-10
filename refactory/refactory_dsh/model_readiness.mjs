@@ -12,7 +12,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const [repo, ...rest] = process.argv.slice(2)
 const keyedProviders = rest[0] === '--keyed-providers'
-const [requestedProvider, requestedModel] = keyedProviders ? [] : rest
+// Every route the headless composition serves, keyed or not: `model set` checks a
+// provider name against it before storing a choice no run could use.
+const allRoutes = rest[0] === '--routes'
+// Whether one credential reference is set (store, environment or a dotenv), never its
+// value: `doctor` checks a `refactory.workers.json` provider's apiKeyEnv with it.
+const describeRef = rest[0] === '--describe-ref' ? rest[1] : undefined
+const [requestedProvider, requestedModel] = keyedProviders || allRoutes || describeRef !== undefined ? [] : rest
 const fibers = []
 let stage = 'installed DSH modules'
 let provider = requestedProvider || '(runtime default)'
@@ -73,7 +79,10 @@ try {
   // defaults, exactly as the plugin itself reads it.
   stage = 'model settings'
   const read = value => (typeof value?.get === 'function' ? value.get() : value)
-  if (keyedProviders) {
+  if (describeRef !== undefined) {
+    const info = await ctx.credentials.describe(credentialRef(describeRef))
+    console.log(JSON.stringify({ status: 'described', configured: info.configured === true, source: info.source ?? null }))
+  } else if (keyedProviders || allRoutes) {
     // Every route the headless composition serves that names a stored key. A family
     // the composition does not mount is skipped; one whose configuration is dynamic
     // cannot be read here, and the whole answer is then unavailable rather than short.
@@ -99,15 +108,25 @@ try {
         routes.push({ provider: route, ref: profile?.apiKeyEnv, models: profile?.models })
       }
     }
+    if (allRoutes) {
+      // Each route with the key reference it names and whether that key is set (never its value).
+      const rows = []
+      for (const route of routes) {
+        const ref = typeof route.ref === 'string' && route.ref !== '' ? route.ref : null
+        const configured = ref === null ? null : (await ctx.credentials.describe(credentialRef(ref))).configured === true
+        rows.push({ provider: route.provider, ref, configured })
+      }
+      console.log(JSON.stringify({ status: 'routes', providers: rows }))
+    }
     const providers = []
-    for (const route of routes) {
+    for (const route of allRoutes ? [] : routes) {
       if (typeof route.ref !== 'string' || route.ref === '') continue
       const info = await ctx.credentials.describe(credentialRef(route.ref))
       if (info.configured !== true) continue
       const first = Array.isArray(route.models) ? route.models[0]?.id : undefined
       providers.push({ provider: route.provider, model: typeof first === 'string' ? first : '' })
     }
-    console.log(JSON.stringify({ status: 'keyed-providers', providers }))
+    if (!allRoutes) console.log(JSON.stringify({ status: 'keyed-providers', providers }))
   } else {
     // The route is the one the caller names. There is no profile default to fall back to:
     // a run with no chosen model is refused before it gets here (dm-258).
@@ -133,7 +152,9 @@ try {
       ready, provider, model, authenticated: false,
       credential: { reference: ref ?? null, ...info },
       status: hasCredentialReference ? (ready ? 'configured' : 'missing-credential') : 'native-auth-unverified',
-      ...(ready ? {} : { error: `Sandbox model credential ${ref} is not configured for ${provider}. Save it through DSH Settings → Models in the configured DSH home; exported keys are intentionally scrubbed. Authentication has not been tested.` }),
+      // The same words as the README: the DSH home's .env, or Settings → Models. A key
+      // exported in the shell reaches the run's own DSH but not its sandboxed steps.
+      ...(ready ? {} : { error: `${provider} needs the key ${ref}, and none is saved. Add ${ref}=<your key> to ${join(home, '.env')} (or save it in Settings → Models), then run \`refactory doctor\` again. A key only exported in your shell reaches a run's own model calls but not create's sandboxed checks, which never see your shell's keys; the .env reaches both. Authentication has not been tested.` }),
     }))
     if (!ready) process.exitCode = 1
   }

@@ -1920,13 +1920,13 @@ def _root_for(args: argparse.Namespace, project: Path) -> Path:
     if len(found) > 1:
         raise ConsoleError(
             f"ambiguous run {args.run!r}: {', '.join(str(path) for path in sorted(found))}. "
-            "Pass the absolute run directory returned by start, or --runs-root."
+            "Pass the run directory `refactory optimize` or `refactory run` printed, or the same --runs-root."
         )
     if not found:
         locations = ', '.join(str(path.resolve()) for path in candidates)
         raise ConsoleError(
             f"run {args.run!r} does not exist (checked {locations}). "
-            "Pass the absolute run directory returned by start, or the same --runs-root. "
+            "Pass the run directory `refactory optimize` or `refactory run` printed (its --runs-root or --workdir). "
             "This action does not create a run."
         )
     return found.pop()
@@ -2018,7 +2018,7 @@ def runtime_context(project: Path, *, provider: str = "", model: str = "") -> di
             result = {"ready": None, "status": "diagnostic-unavailable"}
     messages = {
         "configured": "Local credential configuration is present. Authentication, quota, and network access have not been tested.",
-        "missing-credential": "Nested model credentials are missing. Save the provider key through Settings → Models in the DSH home shown before authoring.",
+        "missing-credential": "The provider's key is not saved. Add it as <KEY>=<your key> to the .env in the DSH home shown (dsh_home), or save it in Settings → Models; a key only exported in your shell reaches a run's own model calls but not create's sandboxed checks.",
         "invalid-configuration": "Local model configuration is invalid. Inspect refactory doctor and the selected DSH profile/settings before authoring.",
         "native-auth-unverified": "Provider-native authentication has not been verified. Normal execution performs its own checks.",
         "diagnostic-unavailable": "This runtime could not be inspected. Readiness is unverified; normal execution performs its own checks.",

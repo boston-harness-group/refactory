@@ -73,7 +73,7 @@ from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
 )
-from refactory_dsh.paths import project_for_nodes, project_root
+from refactory_dsh.paths import project_for_nodes
 from refactory_dsh.workers import StepRoutes
 
 from refactory_dsh.loop.config import EXIT_INTERRUPTED, EpochSummary, EvaluationInterrupted, HOLDOUT_FILE, INCIDENT_RERUNS, INCIDENT_RERUN_DIR, INTERRUPTED_RETRY_WAITS_S, INTERRUPTION_CAP, JOURNAL, LoopConfig, LoopError, NOT_APPLIED, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, OVERFIT_THRESHOLD, PENDING, PORTFOLIOS, SEED_WINNER_NOTE, SELECTIONS, SMOKE_CODE, _UNSET, _candidate_rank_key, _cost_per_item, _item_sources, _new_steps, _speed_per_item, _tiebreak_key, _tiebreak_reason, _train_key, _values_before, default_selection, gap_standard_error, item_time_spread, opaque_item_key, single_parent
@@ -132,7 +132,11 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     from refactory_dsh import profiles, strategies
     # `refactory optimize`'s own short list: every other setting comes from a profile.
     profiles.add_cli_arguments(parser)
-    parser.set_defaults(project=str(project_root()), runs_root=".factory/loop")
+    # The project `refactory run` and `package smoke` use (`person_project`): a trusted
+    # project you stand in, so a package create installed there, and its workers file,
+    # are found; else REFACTORY_PROJECT or this checkout.
+    from refactory_dsh.paths import person_project
+    parser.set_defaults(project=str(person_project()), runs_root=".factory/loop")
     parser.add_argument("--resolved-config", default="", help="exact resolved snapshot prepared by the console")
     args = parser.parse_args(argv)
     project = Path(args.project)
@@ -192,7 +196,8 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except (profiles.ProfileError, ValueError, OSError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        # On stderr, as a sentence: stdout's one JSON object is the result, never an error.
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     try:
         loop = strategies.create(
@@ -206,7 +211,7 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         print(json.dumps({"error": str(exc), "resumable": True}), file=sys.stderr)
         return EXIT_INTERRUPTED
     except LoopError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     audit = report.get("holdout") or {}
     # One line a person reads without opening the run directory. On stderr, because

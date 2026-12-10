@@ -250,10 +250,11 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
     if step == "proposal_failed":
         # Shown without --verbose: a round that never reached the model must not
         # read as one that proposed nothing.
+        # The message, not the exception class it was raised as, when there is one.
         detail = " ".join(str(record.get("detail") or "").split())[:200]
         return (
             f"epoch {epoch} · proposal failed · {record.get('optimizer', '?')} · "
-            f"{record.get('error', '?')}" + (f": {detail}" if detail else "")
+            f"{detail or record.get('error', '?')}"
         )
     if not verbose:
         return None
@@ -300,10 +301,17 @@ class Printer:
     def __init__(self, stream: TextIO | None = None, *, verbose: bool = False) -> None:
         self.stream = stream if stream is not None else sys.stderr
         self.verbose = verbose
+        self._last_failure = ""
 
     def __call__(self, record: dict[str, Any]) -> None:
-        """Print one event, unless the selected level hides it."""
+        """Print one event, unless the selected level hides it. A proposal that failed with
+        the error the one before it printed says so in a word: each error is read once."""
         line = render(record, verbose=self.verbose)
+        if line is not None and record.get("step") == "proposal_failed":
+            if line == self._last_failure:
+                line = f"epoch {record.get('epoch', '?')} · proposal failed · the same error as above"
+            else:
+                self._last_failure = line
         if line is not None:
             print(line, file=self.stream, flush=True)
 

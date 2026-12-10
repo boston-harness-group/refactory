@@ -276,7 +276,8 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         if result[key] not in choices:
             if key == "edit_preset" and result[key] in _REMOVED_PRESETS:
                 raise ProfileError(_REMOVED_PRESETS[result[key]])
-            raise ProfileError(f"unknown {key}: {result[key]}")
+            raise ProfileError(f"unknown {key} {result[key]!r}; the known ones are: "
+                               f"{', '.join(sorted(map(str, choices)))}")
     picker = result.get("parent_picker") or ""
     if picker:
         try:

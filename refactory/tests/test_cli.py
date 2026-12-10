@@ -48,9 +48,13 @@ def test_doctor_reports_every_prerequisite():
     assert result.returncode in (0, 1), result.stdout + result.stderr
     for wanted in (
         "python", "uv", "node", "DSH profile 'graph'",
-        "packages of modes", "sandbox model configuration",
+        "packages of modes", "run model",
     ):
         assert wanted in result.stdout, f"doctor does not check {wanted!r}"
+    # The sealed home's stored provider has no route there, so doctor says so instead of
+    # probing a key no run could use; on a home that routes it, the key is checked.
+    assert ("sandbox model configuration" in result.stdout
+            or "No provider 'fakeprov' is defined" in result.stdout), result.stdout
     verdict = result.stdout.splitlines()[-1]
     assert verdict.startswith("refactory doctor: "), verdict
     assert "ready" in verdict or "problem(s)" in verdict, verdict
@@ -328,7 +332,8 @@ def test_ceo_refuses_a_creation_that_names_no_class_of_work(monkeypatch, capsys)
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
     assert cli.main(["run", "an idea", "--mode", "create", "--name", "x"]) == 2
     assert seen == [], "a refused creation must not reach the runtime"
-    assert "class of work" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "--task module:Class" in err and "--single" in err
 
 
 def test_check_name_rejects_uppercase_and_spaces():
@@ -481,13 +486,15 @@ def test_doctor_confirms_a_configured_key_and_names_a_missing_one(tmp_path, monk
     cmd_doctor(Namespace(provider="otherprov", model="other-model", run=None))
     missing = capsys.readouterr().out
     assert row(missing).split()[0] == "MISS", row(missing)
-    assert "REFACTORY_TEST_KEY_UNSET is not configured for otherprov" in row(missing)
+    assert "otherprov needs the key REFACTORY_TEST_KEY_UNSET, and none is saved" in row(missing)
 
     # DeepSeek's own route is a different plugin, whose key reference has a default.
     cmd_doctor(Namespace(provider="deepseek-official", model="deepseek-flash", run=None))
     deepseek = capsys.readouterr().out
     assert row(deepseek).split()[0] == "MISS", row(deepseek)
-    assert "DEEPSEEK_API_KEY is not configured for deepseek-official" in row(deepseek)
+    assert "deepseek-official needs the key DEEPSEEK_API_KEY, and none is saved" in row(deepseek)
+    assert f"DEEPSEEK_API_KEY=<your key> to {home / '.env'}" in row(deepseek)
+    assert "RuntimeError" not in row(deepseek)
     assert PLACEHOLDER_KEY not in configured + missing + deepseek
 
 

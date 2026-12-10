@@ -482,8 +482,31 @@ def _provider_error(error: str) -> str | None:
     return None
 
 
+def _route_error(error: str) -> str | None:
+    """DSH's refusal of a route, in plain words: a provider no route serves
+    (``NO_ADAPTER``) or a key set nowhere (``MISSING_CREDENTIAL``); None otherwise."""
+    import re
+
+    adapter = re.search(r'NO_ADAPTER: no adapter registered for provider "([^"]+)"', error)
+    if adapter:
+        return (f"no provider {adapter.group(1)!r} is defined. Declare it under provider_config in "
+                "the refactory.workers.json the run reads (see Models), or choose a defined one "
+                "with `refactory model set`, then continue the run")
+    missing = re.search(r"MISSING_CREDENTIAL: .*?(?:store|export) ([A-Z][A-Z0-9_]*)", error)
+    if missing:
+        from refactory_dsh.dsh_profile import model_home
+
+        name = missing.group(1)
+        return (f"the key {name} is not set. Add {name}=<your key> to {model_home() / '.env'} "
+                "(or save it in Settings → Models), then continue the run")
+    return None
+
+
 def _plain_error(error: str) -> str:
     """Translate internal error phrasing to plain language."""
+    route = _route_error(error)
+    if route is not None:
+        return route
     provider = _provider_error(error)
     if provider is not None:
         return provider

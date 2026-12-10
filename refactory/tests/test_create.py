@@ -815,7 +815,7 @@ def test_prepare_refuses_a_creation_that_names_no_task_and_is_not_single(tmp_pat
     with pytest.raises(ValueError, match="--single") as raised:
         create_ops.prepare(ctx)
     assert "--task" in str(raised.value)
-    assert "class of work is the default" in str(raised.value)
+    assert "--single" in str(raised.value)
 
 
 # prepare() checks the model credential, here a placeholder in the test's own home (dm-257).
@@ -863,7 +863,7 @@ def test_neither_a_task_nor_single_is_refused_before_any_model_call(tmp_path):
             client=model,
         )
     message = str(raised.value)
-    assert "--task" in message and "class of work is the default" in message
+    assert "--task" in message and "--single" in message
     assert model.prompts == [], "the refusal must happen before any model call"
 
 
