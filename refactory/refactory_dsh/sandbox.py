@@ -192,29 +192,22 @@ def is_credential_name(name: str) -> bool:
     return False
 
 
-#: What a variable's own name must say, when only a tool's prefix made it credential-like,
-#: for the file it names to count as a credential.
-_CREDENTIAL_FILE_WORDS = ("KEY", "CONFIG", "IDENTITY")
+#: A CI runner's own command files: GitHub Actions points these variables at files it
+#: replaces between steps, which hold no key. Their names match a credential prefix
+#: (``GITHUB_``), and the files they name are not credentials.
+RUNNER_FILE_VARIABLES = frozenset({
+    "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE",
+    "GITHUB_EVENT_PATH",
+})
 
 
 def names_a_credential_file(name: str) -> bool:
-    """Whether the file a variable called ``name`` points at is a credential to hide.
-
-    Narrower than `is_credential_name`, which decides what is dropped from an
-    environment: dropping a variable too many costs nothing, hiding a file too many
-    breaks whoever needs it. A tool's prefix alone is not enough (``GITHUB_OUTPUT``,
-    ``GITHUB_ENV`` and ``GITHUB_PATH`` name a CI runner's command files, which hold no
-    key and are replaced between steps): the name itself has to say secret, key or
-    configuration (``AWS_SHARED_CREDENTIALS_FILE``, ``AWS_CONFIG_FILE``,
-    ``GOOGLE_APPLICATION_CREDENTIALS``, ``KUBECONFIG``, ``NETRC``)."""
-    if not is_credential_name(name):
-        return False
-    upper = name.upper()
-    if name in _CREDENTIAL_EXACT or any(word in upper for word in _CREDENTIAL_SUBSTRINGS):
-        return True
-    if any(name.endswith(suffix) or f"{suffix}_" in name for suffix in _CREDENTIAL_SUFFIXES):
-        return True
-    return any(word in upper for word in _CREDENTIAL_FILE_WORDS)
+    """Whether the file a variable called ``name`` points at is a credential to hide:
+    every credential-like variable (`is_credential_name`: ``GOOGLE_APPLICATION_CREDENTIALS``,
+    ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``KRB5CCNAME``, ``KRB5_KTNAME``,
+    ``AZURE_CLIENT_CERTIFICATE_PATH`` ...) except a CI runner's own command files
+    (`RUNNER_FILE_VARIABLES`)."""
+    return is_credential_name(name) and name not in RUNNER_FILE_VARIABLES
 
 
 #: A URL with embedded ``user:password`` credentials.

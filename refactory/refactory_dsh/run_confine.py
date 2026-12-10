@@ -707,8 +707,8 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
     - each file a credential variable names (``GOOGLE_APPLICATION_CREDENTIALS``,
       ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...:
       `sandbox.names_a_credential_file`), unless the package was granted that variable
-      (``granted``). Files only, and not on a tool's prefix alone: ``GITHUB_WORKSPACE``
-      names a whole checkout, ``GITHUB_OUTPUT`` a CI runner's command file;
+      (``granted``). Files only (``GITHUB_WORKSPACE`` names a whole checkout), and not
+      a CI runner's own command files (``GITHUB_OUTPUT``, `sandbox.RUNNER_FILE_VARIABLES`);
     - where originals of inputs are kept, and what the process that started this one
       found in its environment (`COVERED_ENV`, `_named_by_environment`).
     """

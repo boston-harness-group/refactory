@@ -1049,9 +1049,9 @@ directly in the home named like a key (`.env`, `.env.*`, `.*-key`, `.*_key`, `.*
 `.credentials.yaml` (a DSH home wherever it is kept), whole; the `.env` of any other
 folder directly in the home; the DSH homes the environment names; and each file a
 credential variable names (`GOOGLE_APPLICATION_CREDENTIALS`, `AWS_SHARED_CREDENTIALS_FILE`,
-`KUBECONFIG`, ...) unless the package was granted that variable (`SECRETS`). A tool's
-prefix alone does not count for files: the command files a CI runner names in
-`GITHUB_OUTPUT` or `GITHUB_ENV` are left alone. A covered file
+`KUBECONFIG`, ...) unless the package was granted that variable (`SECRETS`). The command
+files a CI runner names in `GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_STATE`,
+`GITHUB_STEP_SUMMARY` and `GITHUB_EVENT_PATH` are left alone. A covered file
 reads empty and a covered folder is empty. A key kept somewhere else (a file with an
 ordinary name, a `.env` deeper in a project) is not covered: keep keys where the rule
 finds them.

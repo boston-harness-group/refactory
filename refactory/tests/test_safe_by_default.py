@@ -297,14 +297,16 @@ def test_key_files_are_found_by_name_and_by_the_variables_that_name_them(tmp_pat
 
 def test_a_ci_runners_command_files_are_not_credentials_and_the_list_has_one_order(
         tmp_path, monkeypatch):
-    """A tool's prefix alone does not make the file a variable names a credential: a CI
-    runner points GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE and
-    GITHUB_STEP_SUMMARY at command files it replaces between steps, and covering them
-    made the walker's and the spine's cover lists differ. The list is the same in the
-    same order whatever order the environment is read in, and names nothing a covered
+    """A CI runner points GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE,
+    GITHUB_STEP_SUMMARY and GITHUB_EVENT_PATH at command files it replaces between steps:
+    those are not credentials and are not covered. The file every other credential-like
+    variable names is: a Kerberos ticket cache and keytabs, a certificate with its key.
+    The list is the same in the same order whatever order the environment is read in (it
+    once made the walker's and the spine's lists differ), and names nothing a covered
     folder already hides.
 
-    Mutation: use is_credential_name for files again → the runner's files are covered;
+    Mutation: use is_credential_name for files → the runner's files are covered; require
+    more than a tool's prefix → the ticket cache and the certificate are not covered;
     drop the sort in _credential_paths → the two orders differ."""
     home = tmp_path / "home"
     (home / "kept-dsh" / "sessions").mkdir(parents=True)
@@ -320,7 +322,10 @@ def test_a_ci_runners_command_files_are_not_credentials_and_the_list_has_one_ord
         runner[name].write_text("")
     real = {"AWS_SHARED_CREDENTIALS_FILE": tmp_path / "aws-credentials",
             "AWS_CONFIG_FILE": tmp_path / "aws-config", "KUBECONFIG": tmp_path / "kube",
-            "ZZ_SERVICE_TOKEN_FILE": tmp_path / "a-token", "NETRC": tmp_path / "netrc"}
+            "ZZ_SERVICE_TOKEN_FILE": tmp_path / "a-token", "NETRC": tmp_path / "netrc",
+            "KRB5CCNAME": tmp_path / "krb5cc", "KRB5_KTNAME": tmp_path / "keytab",
+            "KRB5_CLIENT_KTNAME": tmp_path / "client-keytab",
+            "AZURE_CLIENT_CERTIFICATE_PATH": tmp_path / "azure-cert.pem"}
     for path in real.values():
         path.write_text("x\n")
     monkeypatch.setenv("HOME", str(home))

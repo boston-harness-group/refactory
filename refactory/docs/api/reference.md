@@ -914,7 +914,7 @@ Running code we did not write.
 - **`mark_activity`** — Leave the mark `_run_watched` reads as work: the time, in ``path``.
 - **`missing_init`** — Why a package root has no `__init__.py`, and what it holds instead.
 - **`model_readiness`** — Check the model path after the same scrub/HOME rewrite as real smoke.
-- **`names_a_credential_file`** — Whether the file a variable called ``name`` points at is a credential to hide.
+- **`names_a_credential_file`** — Whether the file a variable called ``name`` points at is a credential to hide:
 - **`output_tail`** — The last *n* non-empty lines of each stream, each line labelled with its stream.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.
