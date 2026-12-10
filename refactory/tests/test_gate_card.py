@@ -280,7 +280,7 @@ def test_the_ask_mapping_is_shown_when_the_design_has_one(tmp_path):
                        "pytest test fails on the code as it is today because of the described "
                        "bug; tested: yes (smoke)")
     assert asks[4] == ('- "should not fix the bug itself and must not change any existing code '
-                       'or tests" → a check confirms only the new test file added; tested: '
+                       'or tests" → a check confirms only the new test file was added; tested: '
                        "yes (adversarial)")
     # Code would be left over: the person is pointed at the technical details.
     assert asks[3] == ('- "will pass once it\'s fixed" → see Technical details; tested: '
@@ -447,7 +447,10 @@ def test_what_it_wont_do_comes_from_the_plan(tmp_path):
     card = _card(tmp_path)
     wont = _paragraph(card, design_ops.WONT_DO_LABEL).splitlines()
     plan = json.loads(PLAN)
-    assert wont[1:1 + len(plan["will_not"])] == [f"- {item}" for item in plan["will_not"]]
+    # The plan's will_not, in order, each with its code names said in words.
+    assert wont[1] == f"- {plan['will_not'][0]}"
+    assert wont[2].startswith("- provide semantic verification that the test targets")
+    assert wont[3].startswith("- bundle the user's invoicekit sample repo")
     # The asks that forbid something are in the ask mapping, not said twice.
     assert len(wont) == 1 + len(plan["will_not"])
     assert "- you asked:" not in card
@@ -534,9 +537,19 @@ def test_the_asks_and_choices_carry_no_code_names(tmp_path):
     from refactory_dsh.plan_walkthrough import code_problem
 
     card = _card(tmp_path)
-    for label in (design_ops.ASK_MAPPING_LABEL, "Choices made for you:"):
+    for label in (design_ops.ASK_MAPPING_LABEL, "Choices made for you:", design_ops.WONT_DO_LABEL):
         for line in _paragraph(card, label).splitlines()[1:]:
             assert code_problem(_plain_part(line)) == "", line
+    choices = _paragraph(card, "Choices made for you:").splitlines()[1:]
+    # A name that cannot be said is never cut out mid-sentence: the item is reworded whole.
+    assert choices[2] == "- A choice about the test file (details in Technical details)"
+    assert choices[3] == "- A choice about package fixtures (details in Technical details)"
+    assert choices[1] == "- The fix patch is optional"
+    wont = _paragraph(card, design_ops.WONT_DO_LABEL).splitlines()[1:]
+    assert "without a fix patch — a known limitation" in wont[1]
+    assert wont[2] == "- bundle the user's invoicekit sample repo as a fixture"
+    # A check's phrase keeps a verb.
+    assert "a check confirms only the new test file was added;" in card
 
 
 def test_the_originals_are_in_the_technical_details(tmp_path):
@@ -546,8 +559,8 @@ def test_the_originals_are_in_the_technical_details(tmp_path):
     assert asks.startswith('- asks, as the design maps them: "will pass once it\'s fixed" '
                            "→ `judge` with `fix_patch`: records AFTER, checks all_passed | ")
     assert asks.endswith("more in design.md")
-    choices = next(line for line in technical.splitlines() if line.startswith("- choices, as"))
-    assert choices.startswith("- choices, as the design words them: Test file defaults to "
+    choices = next(line for line in technical.splitlines() if line.startswith("- choices and"))
+    assert choices.startswith("- choices and limits, as the design words them: Test file defaults to "
                               "`tests/test_repro.py` | Package fixtures use `calc.py`")
     assert "`bug_report` is a file path, `bug` is a fallback" in choices
 
