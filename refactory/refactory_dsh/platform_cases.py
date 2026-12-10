@@ -801,10 +801,20 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
         receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
                                       for case in findings)
     ctx.write_json(RECEIPT, receipt)
-    try:
-        force_remove(Path(ran.get("root") or ""))
-    except OSError:
-        pass
+
+    def remove(path: Path) -> None:
+        try:
+            force_remove(path)
+        except OSError:
+            pass
+
+    # Held instead while the package check records its stages, for it to keep when this
+    # was its critical path (`check_timings`).
+    from refactory_dsh import check_timings
+
+    check_timings.release("platform", Path(ran.get("root") or ""), remove, cases=[
+        entry for key in ("first", "holds") for entry in ((ran.get(key) or {}).get("results")
+                                                          or [])])
     return receipt
 
 

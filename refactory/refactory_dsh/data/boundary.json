@@ -12,6 +12,7 @@
     "refactory_dsh.agent_json",
     "refactory_dsh.attempt_processes",
     "refactory_dsh.budgets",
+    "refactory_dsh.check_timings",
     "refactory_dsh.code_edits",
     "refactory_dsh.control",
     "refactory_dsh.delegation",

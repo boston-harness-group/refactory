@@ -1727,10 +1727,15 @@ def smoke(
     # much, so the limit no longer ends one early, as `DEFAULT_CPU_S` did once a smoke
     # could run for hours. What is past it is runaway.
     kwargs.setdefault("cpu_s", math.ceil(kwargs["backstop_s"]) * (os.cpu_count() or 1))
-    return run_sandboxed(
+    result = run_sandboxed(
         code, workdir=Path(workdir), env=dict(os.environ), forwarded=forwarded,
         inactivity=True, nested_watch=model, **kwargs,
     )
+    # The package check's record of its stages' model requests (`check_timings`).
+    from refactory_dsh import check_timings
+
+    check_timings.count_run(result, Path(workdir))
+    return result
 
 
 def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],

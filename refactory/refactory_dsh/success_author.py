@@ -646,7 +646,12 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(receipt, indent=2) + "\n")
     # Recorded: the attempt's runs and subjects go (the cases and their results stay).
-    force_remove(folder / "runs" / (commit or "none"))
+    # The runs are held instead while the package check records its stages, for it to
+    # keep when this was its critical path (`check_timings`).
+    from refactory_dsh import check_timings
+
+    check_timings.release("authored", folder / "runs" / (commit or "none"), force_remove,
+                          cases=list((ran or {}).get("results") or []) if ready else [])
     force_remove(folder / "subjects")
     if expected_findings:
         raise ExpectedAnswerFinding(expected_findings[0]["reason"])

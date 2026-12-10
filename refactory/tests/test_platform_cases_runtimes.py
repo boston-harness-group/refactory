@@ -96,6 +96,18 @@ def test_a_crash_counted_as_caught_is_advice_for_the_judges_on_each_runtime(worl
     records = [json.loads(line) for line in
                (world.run / "self-check-record.jsonl").read_text().splitlines()]
     assert [(r["outcome"], r.get("stage")) for r in records] == [("pass", "pass")]
+    # Each package check's stages, timed, with one critical path (`check_timings`): the
+    # self-check's in its record, the check beside the reviews' in the check record.
+    check = json.loads((world.run / "check-record.json").read_text())
+    for timings, stages in ((records[0]["timings"], {"structure", "prepass", "smoke",
+                                                      "empty-input", "verdicts"}),
+                            # It stood on the self-check's smoke: only what that did not run.
+                            (check["timings"], {"structure", "reuse", "platform",
+                                                "verdicts"})):
+        names = [t["stage"] for t in timings]
+        assert stages <= set(names), names
+        assert sum(t["critical_path"] for t in timings) == 1, timings
+        assert all(t["seconds"] >= 0 and t["model_requests"] >= 0 for t in timings)
     receipt = json.loads((world.run / "platform-cases.json").read_text())
     statuses = {case["family"]: case["status"] for case in receipt["cases"]}
     assert statuses["crash"] == "finding" and receipt["advisory"] is True, receipt

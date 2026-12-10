@@ -483,6 +483,32 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
 
 
 def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
+    """The whole package check (`_check`), timed stage by stage (`check_timings`): its
+    result's payload carries the record as ``timings``, and after a pass the critical-path
+    stage's case folder is kept. The record never changes what the check finds or says."""
+    from refactory_dsh import check_timings, platform_cases
+
+    try:
+        recorder = check_timings.start(ctx.workdir,
+                                       cases=platform_cases.cases_root(ctx.workdir),
+                                       receipts=_RECEIPTS, remove=platform_cases.force_remove)
+    except Exception:  # noqa: BLE001 - the record never stops the check
+        recorder = check_timings.Off()
+    result = None
+    try:
+        with check_timings.recording(recorder):
+            result = _check(ctx, attempt=attempt, beside_reviews=beside_reviews)
+        return result
+    finally:
+        try:
+            timings = recorder.finish(ctx, passed=bool(result is not None and result.ok))
+        except Exception:  # noqa: BLE001 - the record never stops the check
+            timings = []
+        if timings and result is not None and isinstance(result.payload, dict):
+            result.payload["timings"] = timings
+
+
+def _check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
     The structural check first; then, for a self-check, a fail-fast prepass: the smoke on
@@ -498,13 +524,14 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     ``beside_reviews`` (the check in the review fork, `design_ops.check_beside_reviews`):
     the QA director's own live runs run here too (`qa_cases`), as QA runs beside it.
     """
-    from refactory_dsh import adversarial, create_ops
+    from refactory_dsh import adversarial, check_timings, create_ops
     from refactory_dsh.budgets import BudgetExhausted
     from refactory_dsh.run import BuildLoopStop
     from refactory_dsh.sandbox import SandboxResult
 
     attempt = attempt or uuid.uuid4().hex
     started = time.monotonic()
+    structure_stage = check_timings.begin("structure")
     view = attempt_view(ctx, attempt)
 
     def result(ok: bool, detail: str, **payload: Any) -> SandboxResult:
@@ -524,13 +551,15 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     name = str(ctx.facts["name"])
     package_env.ensure(registry.workspace_root(view) / name)
     literal = literal_advice(ctx, view)
+    structure_stage.close()
     self_check = attempt.endswith(SELF_CHECK)
     guard = view.parent / f"{attempt}.guard"
     # Fail-fast prepass: a self-check runs the smoke on one sample first. A crash here
     # returns the fix-up in seconds, before the full check would spend minutes on every
     # stage. The full check re-runs the smoke with all samples when the prepass passes.
     if self_check:
-        prepass_exc = _prepass_smoke(ctx, view, guard)
+        with check_timings.stage("prepass"):
+            prepass_exc = _prepass_smoke(ctx, view, guard)
         if prepass_exc is not None:
             prepass_elapsed = round(time.monotonic() - started, 3)
             action, detail = create_ops.smoke_failure(ctx, prepass_exc,
@@ -539,7 +568,10 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
                 raise BuildLoopStop(detail) from prepass_exc
             return result(False, detail, stage="smoke",
                           prepass=True, prepass_elapsed_s=prepass_elapsed)
-    reused = None if self_check else _reusable(ctx, guard)
+    reused = None
+    if not self_check:
+        with check_timings.stage("reuse"):
+            reused = _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
     if reused is not None:
@@ -676,8 +708,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     in `STAGES` order."""
     import threading
 
-    from refactory_dsh import (claim_check, create_ops, hygiene, input_guard, platform_cases,
-                               qa_cases, sandbox, success_author)
+    from refactory_dsh import (check_timings, claim_check, create_ops, hygiene, input_guard,
+                               platform_cases, qa_cases, sandbox, success_author)
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
@@ -688,20 +720,23 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         smoke_done.set()  # the self-check's smoke, restored: its change is there already
     # The success author's cases run where the advice does, once it was started.
     authored = advice and bool(success_author.status(success_author.root(ctx.workdir)))
-    try:
-        agent_nodes = create_ops._agent_nodes(name, view, strict=True)
-    except ValueError as exc:
-        return "smoke", exc, ""
-    identifier, described = "", None
-    if smoke:
-        found = sandbox.describe_package(name, project=view)
-        if found.ok and found.payload.get("ids"):
-            identifier = str(found.payload["ids"][0])
-            timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
-            described = create_ops.describe_for_guard(identifier, view, timeout_s=timeout_s)
-    else:
-        record = ctx.read_json("smoke.json", {}) or {}
-        identifier, described = str(record.get("mode") or ""), record.get("described")
+    with check_timings.stage("describe"):
+        try:
+            agent_nodes = create_ops._agent_nodes(name, view, strict=True)
+        except ValueError as exc:
+            return "smoke", exc, ""
+        identifier, described = "", None
+        if smoke:
+            found = sandbox.describe_package(name, project=view)
+            if found.ok and found.payload.get("ids"):
+                identifier = str(found.payload["ids"][0])
+                timeout_s = int(ctx.knob("smoke_timeout_s",
+                                         sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+                described = create_ops.describe_for_guard(identifier, view,
+                                                          timeout_s=timeout_s)
+        else:
+            record = ctx.read_json("smoke.json", {}) or {}
+            identifier, described = str(record.get("mode") or ""), record.get("described")
 
     key = claim_check.new_key()
 
@@ -783,6 +818,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         failures["adversarial"] = ValueError(
             "the reused smoke did not say which mode it ran, so the adversarial cases could "
             "not run")
+    # What follows the runs (the input checked, the verdicts) is timed to the check's end.
+    check_timings.begin("verdicts")
     # The person's input, against each window, once every run has ended.
     for stage in STAGES:
         for window in (guard / name for name in _STAGE_WINDOWS.get(stage, (stage,))):
@@ -889,11 +926,14 @@ def _pool(ctx: Any, jobs: dict[str, Any], ran: list[str], outcomes: dict[str, An
 
     if not jobs:
         return
+    from refactory_dsh import check_timings
+
     cancel = threading.Event()
     token = sandbox.CANCEL.set(cancel)
     try:
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            futures = {pool.submit(contextvars.copy_context().run, job): stage
+            futures = {pool.submit(contextvars.copy_context().run,
+                                   check_timings.wrap(stage, job)): stage
                        for stage, job in jobs.items()}
             ran.extend(jobs)
             pending = set(futures)

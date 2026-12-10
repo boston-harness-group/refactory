@@ -2186,6 +2186,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             "check_mode": "full",
             "targeted_command": targeted_command,
             **({"reused_from": outcome["reused_from"]} if outcome.get("reused_from") else {}),
+            **_package_timings(result, package),
         })
         return "proceed"
 
@@ -2417,6 +2418,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         _cr_fail["reasons"] = _judge_reasons
     if _base_reset_list:
         _cr_fail["base_reset"] = _base_reset_list
+    _cr_fail.update(_package_timings(result, package))
     ctx.write_json("check-record.json", _cr_fail)
 
     if beside_reviews:
@@ -2660,6 +2662,13 @@ def _prepare_attempt(ctx: Any) -> Any:
     return verdict
 
 
+def _package_timings(result: Any, package: bool) -> dict[str, Any]:
+    """The package check's stage record for its check record (`check_timings`); {} for a
+    test check, or a package check that recorded none."""
+    timings = (getattr(result, "payload", None) or {}).get("timings") if package else None
+    return {"timings": list(timings)} if timings else {}
+
+
 def _fixups_used(ctx: Any) -> int:
     """The self-check fix-ups this attempt has had; while it is above 0, emit amends the attempt."""
     return int(ctx.facts.get("self_check_fixup_count") or 0)
@@ -2812,7 +2821,9 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "ran": [name], "cut": [], "commands": [name],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
-        "duration_s": elapsed, "timings": [], "stage": stage,
+        # Each stage of the package check: its time, its model requests, the critical
+        # path (`check_timings`).
+        "duration_s": elapsed, "timings": list(payload.get("timings") or []), "stage": stage,
         **({"prepass_failed": True, "prepass_elapsed_s": prepass_elapsed}
            if prepass_failed else {})}
     if result.ok:
