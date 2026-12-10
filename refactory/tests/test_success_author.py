@@ -708,8 +708,8 @@ def test_the_author_starts_before_the_first_build_of_a_package_only(acceptance, 
     targets = {(e.source, e.target, e.condition) for e in graph.edges}
     if present:
         assert ("pick_corrections", "start_success_author", "skip") in targets
-        assert ("apply_corrections", "start_success_author", None) in targets or \
-            ("apply_corrections", "start_success_author", "") in targets
+        assert ("show_corrections", "start_success_author", None) in targets or \
+            ("show_corrections", "start_success_author", "") in targets
         assert any(s == "start_success_author" and t == "emit" for s, t, _c in targets)
     else:
         assert any(s == "pick_corrections" and t == "emit" for s, t, _c in targets)
