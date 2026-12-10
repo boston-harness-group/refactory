@@ -4328,7 +4328,7 @@ def _front_prompts(tmp_path, cls, revision):
     ctx = RunContext(tmp_path, knobs={"data_node": False}, facts={})
     facts = {**create_ops._binding_metadata(["pkg.tasks:T"], True), "api": create_ops.API_FACT,
              "reference": create_ops.write_reference(ctx, revision, ""),
-             "survey": create_ops.survey(ctx)["survey"]}
+             "survey": create_ops.survey(ctx)["survey"], "revision_of": revision}
     graph = cls().build()
     return {node: render(graph.nodes[node].prompt_template, RunContext(tmp_path, facts=facts))
             for node in FRONT}
@@ -4344,19 +4344,23 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
     from refactory_dsh.build_loop import BUILDER_CHECKLIST
-    from refactory_dsh.create import BUILT_TOOL_RULES
+    from refactory_dsh.create import BUILT_TOOL_RULES, EDIT_SCOPE, REVISION_CLAIMS
     from refactory_dsh.package_contract import DRAFT_TASK
 
     # The design prompt carries design's layout contract, which the build loop's steps read
     # (`design_contract.prompt_contract`), about 1.2k of its size, and create's the contract
     # draft task (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded.
     # The builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
+    # An edit's design also carries the claims form and the scope rule it shares with the
+    # builder (`create.REVISION_CLAIMS`, `create.EDIT_SCOPE`), counted apart the same way.
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000, "design": 4000,
               "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
-        size = len(prompt) - (len(DRAFT_TASK) if node == "design" and DRAFT_TASK in prompt else 0)
+        shared = (DRAFT_TASK, REVISION_CLAIMS, EDIT_SCOPE) if node == "design" else ()
+        size = len(prompt) - sum(len(text) for text in shared if text in prompt)
         assert size < bounds[node], (node, size)
+        assert (EDIT_SCOPE in prompt) == (edit and node in ("design", "emit")), node
         assert "def check_identity" not in prompt, node
     if edit:
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
