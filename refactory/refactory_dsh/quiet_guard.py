@@ -9,6 +9,12 @@ work, as a silent model is: a hung test, a ``find /``, a long run piped through 
 It is stopped, and the agent reads why in the command's output (`STOPPED`). A command
 that keeps printing runs as long as it needs.
 
+A search of a whole home folder or of ``/`` (``find ~``, ``grep -r x /home/lab``) is
+refused before it starts (`wide_search`, `REFUSED`): it prints nothing for many minutes
+and would only be stopped at the window (c2/d1_rc3_1209_2344 lost 10 min a find looking
+for a reference package whose source was in the run directory). A ``find`` bounded by
+``-maxdepth`` of `SHALLOW` or less, and any search of a narrower folder, runs as before.
+
 The command stays in this process's group, which DSH started it in and stops as one, so
 a SIGKILL DSH sends ends the command too. This process stops the command by signalling
 every other member of that group (`_end_group`), never itself or anything outside it; a
@@ -24,6 +30,7 @@ from __future__ import annotations
 
 import os
 import selectors
+import shlex
 import signal
 import subprocess
 import sys
@@ -35,6 +42,14 @@ STOPPED = ("\n[refactory: your command printed nothing for {quiet} and was stopp
            "through tail or head prints nothing until it ends.]\n")
 #: The exit code of a stopped command: `timeout`'s.
 STOPPED_EXIT = 124
+#: What the agent reads when its search of a whole home folder or of / was refused.
+REFUSED = ("\n[refactory: refused without running: a search of {path} (a whole home folder or "
+           "the filesystem root) prints nothing for many minutes; search a narrow folder "
+           "instead (the run folder, the package, the repository).]\n")
+#: The exit code of a refused command: a usage error's.
+REFUSED_EXIT = 2
+#: The deepest ``find -maxdepth`` that may still start at a home folder or at /.
+SHALLOW = 3
 #: How long the rest of the command's group gets to exit on SIGTERM before SIGKILL.
 GRACE_S = 2.0
 #: How long, after the command's own process exits, output from a background process it
@@ -96,6 +111,141 @@ def _end_group(proc: subprocess.Popen) -> None:
     proc.poll()
 
 
+#: Words that may come before a command without changing what it searches.
+_PREFIXES = frozenset({"sudo", "time", "nice", "nohup", "command", "exec", "env", "builtin",
+                       "then", "do", "else", "elif", "if", "while", "until", "!", "{"})
+#: grep's options that take the next word as their value.
+_GREP_VALUED = frozenset({"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "--file",
+                          "--max-count", "--after-context", "--before-context", "--context",
+                          "--include", "--exclude", "--exclude-dir", "--exclude-from",
+                          "--directories", "--devices", "--label"})
+
+
+def _segments(command: str) -> list[list[str]]:
+    """The simple commands of ``command`` as words, redirections left out; [] when it does
+    not parse (then nothing is refused)."""
+    lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = [[]]
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif token and all(c in "();<>|&" for c in token):
+            if "<" in token or ">" in token:
+                skip = True  # a redirection's target is no argument
+            else:
+                segments.append([])
+        else:
+            segments[-1].append(token)
+    return [words for words in segments if words]
+
+
+def _is_wide(arg: str) -> str:
+    """``arg`` as a path when it names a whole home folder or the filesystem root, else ""."""
+    home = os.environ.get("HOME", "")
+    for name in ("${HOME}", "$HOME"):
+        if arg == name or arg.startswith(name + "/"):
+            arg = home + arg[len(name):]
+    if arg.startswith("~"):
+        arg = os.path.expanduser(arg)
+    if "$" in arg or "`" in arg:
+        return ""
+    path = os.path.normpath(os.path.join(os.getcwd(), arg))
+    if os.path.basename(path) == "*":  # /home/* and ~/* sweep what their folder holds
+        path = os.path.dirname(path)
+    try:
+        import pwd
+        own = os.path.normpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError):
+        own = ""
+    for candidate in {path, os.path.realpath(path)}:
+        if (candidate in ("/", "/home", "/Users", "/root", own)
+                or os.path.dirname(candidate) in ("/home", "/Users")):
+            return candidate
+    return ""
+
+
+def _find_roots(words: list[str]) -> list[str] | None:
+    """The folders a ``find`` starts from, or None when ``-maxdepth`` keeps it shallow."""
+    rest = words[1:]
+    while rest and rest[0] in ("-H", "-L", "-P") or rest and rest[0].startswith("-O"):
+        rest = rest[1:]
+    if rest[:1] == ["-D"]:
+        rest = rest[2:]
+    roots = []
+    while rest and not rest[0].startswith(("-", "(", "!", ",")):
+        roots.append(rest.pop(0))
+    for flag, value in zip(rest, rest[1:]):
+        if flag == "-maxdepth" and value.isdigit() and int(value) <= SHALLOW:
+            return None
+    return roots or ["."]
+
+
+def _grep_roots(words: list[str]) -> list[str]:
+    """The paths a recursive grep searches ([] when it is not recursive)."""
+    recursive = words[0] == "rgrep"
+    pattern_given = False
+    positional: list[str] = []
+    rest = iter(words[1:])
+    for word in rest:
+        if word == "--":
+            positional.extend(rest)
+            break
+        if word.startswith("--"):
+            name = word.split("=", 1)[0]
+            recursive |= name in ("--recursive", "--dereference-recursive")
+            pattern_given |= name in ("--regexp", "--file")
+            if name in _GREP_VALUED and "=" not in word:
+                next(rest, None)
+        elif word.startswith("-") and len(word) > 1:
+            for i, letter in enumerate(word[1:], 1):
+                recursive |= letter in "rR"
+                if f"-{letter}" in _GREP_VALUED:
+                    pattern_given |= letter in "ef"
+                    if i == len(word) - 1:
+                        next(rest, None)
+                    break
+        else:
+            positional.append(word)
+    if not recursive:
+        return []
+    paths = positional if pattern_given else positional[1:]
+    return paths or ["."]
+
+
+def wide_search(command: str) -> str:
+    """The home folder or root a ``find`` or recursive ``grep`` in ``command`` would sweep
+    whole, or "" when it searches nothing that wide."""
+    for words in _segments(command):
+        while words and (words[0] in _PREFIXES or "=" in words[0].split("/", 1)[0]
+                         and words[0][:1].isalpha()):
+            words = words[1:]
+        if words[:1] == ["timeout"]:
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+            words = words[1:]
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        if name == "find":
+            roots = _find_roots(words) or []
+        elif name in ("grep", "egrep", "fgrep", "rgrep"):
+            roots = _grep_roots(words)
+        else:
+            continue
+        for root in roots:
+            wide = _is_wide(root)
+            if wide:
+                return wide
+    return ""
+
+
 def _write(fd: int, data: bytes) -> None:
     while data:
         try:
@@ -109,6 +259,11 @@ def _code(returncode: int) -> int:
 
 
 def run(window_s: float, argv: list[str]) -> int:
+    if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh") and argv[1] == "-c":
+        wide = wide_search(argv[2])
+        if wide:
+            _write(2, REFUSED.format(path=wide).encode())
+            return REFUSED_EXIT
     if os.getpgrp() != os.getpid():
         # Not started as a group's leader (DSH starts it as one): make the group, so
         # ending it reaches nothing outside the command.

@@ -581,6 +581,12 @@ CODESPEC_REVIEW = (
 REFERENCE_LINE = ("Read `reference.md` in the run directory first and adapt its pattern; "
                   "don't search other checkouts.\n\n")
 
+#: The research director's one line on `reference.md`: the reference package's source is
+#: there whole, so a search of the disk for it is wasted (c2/d1_rc3_1209_2344: 10-20 min
+#: in a home-wide ``find``).
+REFERENCE_WHOLE = ("`reference.md` in the run directory holds the reference package's whole "
+                   "source; it is not elsewhere on disk to search for. ")
+
 CREATE_EMIT_PROMPT = (
     BUILDER_CHECKLIST
     + "Write the package `{{name}}` as complete, runnable Python.\n\n"
@@ -858,6 +864,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 + "between three and five questions, each one answerable from this "
                 "checkout, from the reference package or from the API (the survey, "
                 "the reference package and the API are provided in the source context above). "
+                + REFERENCE_WHOLE
                 + RESEARCH_DIRECTOR_SPAWN + RESEARCH_DIRECTOR_WRITE
                 + "## What was wrong with the last plan\n{{research_review}}\n\n"
                 "## The plan's shape\n" + CREATE_RESEARCH_SCHEMA + "\n"

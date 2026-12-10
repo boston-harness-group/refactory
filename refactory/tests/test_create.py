@@ -4227,6 +4227,24 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
 
 
+@pytest.mark.parametrize("edit", [False, True])
+def test_the_research_director_is_told_the_reference_is_whole_in_reference_md(tmp_path, monkeypatch,
+                                                                             edit):
+    """c2/d1_rc3_1209_2344: the research director looked for the reference package with a
+    home-wide find (10-20 min, stopped by the quiet guard) while its whole source was in
+    `reference.md`. Its prompt says so, once."""
+    from refactory_dsh.edit import EditMode
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
+                             "sympy_pack/exact" if edit else "")
+    research = prompts["research_director"]
+    assert research.count(create_module.REFERENCE_WHOLE) == 1
+    assert "`reference.md` in the run directory holds the reference package's whole source" \
+        in research and "not elsewhere on disk" in research
+    assert len(create_module.REFERENCE_WHOLE) <= 200
+
+
 def test_create_uses_designs_front_wording_with_its_own_addendum():
     """The research and strategy directors and the cover-every-ask line are design's text,
     shared; create adds a short addendum, and its synthesis reads the acceptance baseline

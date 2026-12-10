@@ -259,6 +259,66 @@ def test_a_command_that_closes_its_output_and_goes_quiet_is_still_stopped(tmp_pa
     assert elapsed < 10
 
 
+# ── a search of a whole home folder or of / is refused at once (`quiet_guard.wide_search`) ──
+
+REFUSED = "a whole home folder or the filesystem root) prints nothing for many minutes"
+
+
+@pytest.mark.parametrize("command", [
+    "touch ran.txt; find / -name refactory-no-such-file 2>/dev/null | head -5",
+    "touch ran.txt; find ~ -path '*fix_pack*' -name '*.py' -type f 2>/dev/null | head -20",
+    "touch ran.txt\ngrep -rn refactory-no-such-text $HOME",
+])
+def test_a_search_of_a_whole_home_folder_or_root_is_refused_without_running(tmp_path, command,
+                                                                            monkeypatch):
+    # c2_rc3_1209_2344's research director ran `find /home/lab -path '*fix_pack*' ...` twice:
+    # nothing printed for 10 min each time, then the window stopped it. Now it never starts,
+    # and the agent reads one plain line. The window here is long: only a refusal is quick.
+    monkeypatch.setenv("HOME", "/home/someone")
+    elapsed, done = _guard(tmp_path, command, window=120)
+    assert done.returncode == quiet_guard.REFUSED_EXIT == 2, done
+    assert REFUSED in done.stderr and done.stderr.count("\n") <= 2 and done.stdout == ""
+    assert elapsed < 5
+    assert not (tmp_path / "ran.txt").exists(), "the refused command ran"
+
+
+@pytest.mark.parametrize("command, wide", [
+    ("find /home/lab -path '*/fix_pack/mode.py' -type f 2>/dev/null | head -5", "/home/lab"),
+    ("X=1 timeout 30 find / -name x", "/"),
+    ("for d in a b; do grep -R --include=*.py NETWORK /home/lab; done", "/home/lab"),
+    ("find /home/*/ -name x", "/home"),
+    ("grep -rA3 foo /", "/"),
+    # A narrow search, inside the run, the package or a checkout below the home folder:
+    ("find . -name '*.py'", ""),
+    ("find /home/lab/rdsh-proof6 -path '*fix_pack*' -name '*.py'", ""),
+    ("grep -rn NETWORK /home/lab/rdsh-proof6/refactory/refactory_dsh/ --include=*.py", ""),
+    ("grep -n foo /home/lab", ""),            # not recursive: one file at most
+    ("grep -r / src", ""),                    # the / is grep's pattern
+    ("find ~ -maxdepth 2 -name '*.toml'", ""),  # shallow
+    ("find /home/lab -maxdepth 6 -name x", "/home/lab"),
+    ("ls ~ && cat ~/notes.txt", ""),
+    ("pytest -q tests/ 2>&1 | tail -5", ""),
+])
+def test_only_a_search_of_a_whole_home_folder_or_root_is_wide(command, wide, monkeypatch):
+    monkeypatch.setenv("HOME", "/home/lab")
+    assert quiet_guard.wide_search(command) == wide
+
+
+def test_a_narrow_find_in_the_run_and_a_long_printing_builder_run_are_untouched(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mode.py").write_text("NETWORK = False\n")
+    elapsed, done = _guard(tmp_path, f"find {tmp_path} -name '*.py'; grep -rn NETWORK .; "
+                           "find . -path '*pkg*' -type f", window=30)
+    assert done.returncode == 0 and "refactory:" not in done.stderr, done
+    assert done.stdout.count("mode.py") == 3 and elapsed < 5
+    # A builder's test run: long, printing all along, with searches of its own workspace.
+    elapsed, done = _guard(tmp_path, "for i in 1 2 3 4 5 6 7 8; do echo tick; sleep 0.4; "
+                           "grep -rc NETWORK pkg; done; find . -name mode.py", window=1)
+    assert done.returncode == 0 and done.stdout.count("tick") == 8, done
+    assert "refactory:" not in done.stderr and elapsed > 3
+    assert quiet_guard.wide_search("for i in 1 2; do echo tick; grep -rc NETWORK pkg; done") == ""
+
+
 def _patch(tmp_path: Path, **overrides) -> list[dict]:
     patch = tmp_path / "patch.yml"
     settings = dict(workspace_root=tmp_path, tool_home=tmp_path / ".refactory", quiet_command_s=7)
@@ -344,7 +404,8 @@ def bash(command):
     return {{'code': done.returncode, 'out': done.stdout, 'err': done.stderr,
              'elapsed': time.monotonic() - started}}
 answer = {{'window': entry['config']['windowS'], 'silent': bash('echo started; sleep 60'),
-           'chatty': bash('for i in 1 2 3 4 5 6 7 8 9 10; do echo tick; sleep 0.4; done')}}
+           'chatty': bash('for i in 1 2 3 4 5 6 7 8 9 10; do echo tick; sleep 0.4; done'),
+           'wide': bash("touch wide-ran; find / -path '*fix_pack*' -name '*.py' 2>/dev/null | head -5")}}
 pathlib.Path('answer.txt').write_text(json.dumps(answer))
 """
 
@@ -384,3 +445,6 @@ def test_a_silent_command_is_stopped_on_both_runtimes(tmp_path, runtime):
     assert silent["code"] == 124 and silent["out"] == "started\n"
     assert "printed nothing for 2 s and was stopped" in silent["err"] and silent["elapsed"] < 10
     assert chatty["code"] == 0 and chatty["out"].count("tick") == 10 and chatty["elapsed"] > 3
+    wide = answer["wide"]
+    assert wide["code"] == 2 and REFUSED in wide["err"] and wide["elapsed"] < 5, wide
+    assert not (run / "wide-ran").exists()
