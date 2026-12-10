@@ -266,6 +266,24 @@ LOAD_STATE_DICT_OVERRIDE = """
         self._apply_knob_values({"seed": 42})
 """
 
+#: Running the mode is a knob method too: an `evaluate()` or `run()` that moves seed first.
+EVALUATE_OVERRIDE = """
+    def evaluate(self, workdir, **kwargs):
+        self._apply_knob_values({"seed": 42})
+        return super().evaluate(workdir, **kwargs)
+"""
+
+RUN_OVERRIDE = """
+    def run(self, workdir, **kwargs):
+        self._apply_knob_values({"seed": 42})
+        return super().run(workdir, **kwargs)
+"""
+
+GETATTR_OVERRIDE = """
+    def __getattr__(self, name):
+        raise AttributeError(name)
+"""
+
 #: An override of something that is not a knob method: no business of this check.
 PORTS = """
     def ports(self):
@@ -276,7 +294,8 @@ PORTS = """
 @pytest.mark.parametrize("extra, method", [
     (VALUES_OVERRIDE, "values"), (LOAD_STATE_DICT_OVERRIDE, "load_state_dict"),
     (STATE_DICT_OVERRIDE.format(reported=7), "state_dict"),
-], ids=["values", "load_state_dict", "state_dict"])
+    (EVALUATE_OVERRIDE, "evaluate"), (RUN_OVERRIDE, "run"), (GETATTR_OVERRIDE, "__getattr__"),
+], ids=["values", "load_state_dict", "state_dict", "evaluate", "run", "__getattr__"])
 def test_a_revision_that_overrides_a_knob_method_is_sent_back(tmp_path, project, plates,
                                                               extra, method):
     with pytest.raises(ValueError) as raised:
@@ -288,10 +307,28 @@ def test_a_revision_that_overrides_a_knob_method_is_sent_back(tmp_path, project,
     assert "frozen knob(s)" not in said, "nothing frozen is declared or held otherwise"
 
 
-def test_an_override_the_original_already_has_is_kept(tmp_path, project, plates):
-    extra = STATE_DICT_OVERRIDE.format(reported=7)
+@pytest.mark.parametrize("extra", [STATE_DICT_OVERRIDE.format(reported=7), RUN_OVERRIDE],
+                         ids=["state_dict", "run"])
+def test_an_override_the_original_already_has_is_kept(tmp_path, project, plates, extra):
     produced = _smoke_edit(tmp_path, project, plates, original_extra=extra, extra=extra)
     assert produced["smoke_ok"] is True and produced["regressed"] is False
+
+
+def test_real_packages_trip_nothing_they_do_not_add():
+    """circle_packing/adaptive overrides no knob method; livemath's modes override `run`,
+    which an edit of them keeps (the original already does)."""
+    from refactory_dsh import registry
+    from refactory_dsh.create_ops import _knob_method_overrides
+    from refactory_dsh.paths import project_for_nodes
+    from refactory_dsh.sandbox import knob_method_overrides
+
+    circle = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]()
+    assert knob_method_overrides(circle) == {}
+    solver = registry.resolve(project_for_nodes(), "livemath/solver")[1]()
+    assert set(knob_method_overrides(solver)) == {"run"}
+    assert _knob_method_overrides(solver, knob_method_overrides(solver)) == {}
+    assert _knob_method_overrides(circle, knob_method_overrides(solver)) == {
+        "run": "refactory_packages.livemath.mode.Solver"}
 
 
 def test_a_revision_that_leaves_the_knob_methods_alone_has_no_finding(tmp_path, project,

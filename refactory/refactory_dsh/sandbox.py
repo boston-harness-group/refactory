@@ -1276,16 +1276,18 @@ def smoke_wall_s(timeout_s: float) -> float:
     return smoke_backstop_s(timeout_s) + STOP_GRACE_S + 5
 
 
-#: The mode's own methods that report or set knob values (`nn.Mode`). An edit's frozen-knob
-#: check reads values through them, so a revision that overrides one where the original
-#: did not can hide a frozen knob's real value (ea2's builder shipped a `state_dict()`
-#: override): `knob_method_overrides`.
-KNOB_METHODS = ("values", "load_state_dict", "state_dict", "_apply_knob_values", "k")
+#: The mode's own methods that report or set knob values, or run the mode with them
+#: (`nn.Mode`), and attribute lookup itself. An edit's frozen-knob check reads values
+#: through them, so a revision that overrides one where the original did not can hide a
+#: frozen knob's real value (ea2's builder shipped a `state_dict()` override):
+#: `knob_method_overrides`.
+KNOB_METHODS = ("values", "load_state_dict", "state_dict", "_apply_knob_values", "k",
+                "evaluate", "run", "graph", "__getattribute__", "__getattr__")
 
 
 def _library(module: Any) -> bool:
     name = str(module or "")
-    return name == "refactory_dsh" or name.startswith("refactory_dsh.")
+    return name in ("refactory_dsh", "builtins") or name.startswith("refactory_dsh.")
 
 
 def knob_method_overrides(mode: Any) -> dict[str, str]:
@@ -1293,7 +1295,13 @@ def knob_method_overrides(mode: Any) -> dict[str, str]:
     resolves instead: a method defined on the mode's class or a base outside
     ``refactory_dsh`` (or a library class whose method was replaced from outside it), or
     an attribute of that name set on the instance itself. Found from where each name
-    resolves, never from the source text. ``mode`` is an instance or a class."""
+    resolves, never from the source text. ``mode`` is an instance or a class.
+
+    Known limit: metaprogramming is not caught. A metaclass or ``__getattribute__`` trick
+    on another class, a patch of a library class made where this does not look (another
+    module's function, a closure), or values moved by the ops at run time all pass this
+    check; the reviews judge the diff for those.
+    """
     cls = mode if isinstance(mode, type) else type(mode)
     found: dict[str, str] = {}
     for name in KNOB_METHODS:
@@ -1305,7 +1313,9 @@ def knob_method_overrides(mode: Any) -> dict[str, str]:
             continue
         member = vars(owner)[name]
         function = getattr(member, "fget", None) or getattr(member, "__func__", None) or member
-        if not _library(owner.__module__) or not _library(getattr(function, "__module__", "")):
+        defined_in = getattr(function, "__module__", None)
+        if not _library(owner.__module__) or (defined_in is not None
+                                              and not _library(defined_in)):
             found[name] = f"{owner.__module__}.{owner.__qualname__}"
     return found
 
