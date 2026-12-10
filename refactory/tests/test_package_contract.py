@@ -134,8 +134,86 @@ def test_a_give_without_a_format_fails_the_check(tmp_path, monkeypatch):
     problems = _check(tmp_path, monkeypatch, files, draft)
     assert [problem for problem in problems if "no format" in problem] == [
         f"{NAME}/counter gives `best.out` with no format: give it an extension the card "
-        "knows (.json, .md, .txt, .patch, .csv, ...) or declare it as `nn.Port('best', "
-        "'best.out', media_type=<its media type>)`"], problems
+        "knows (.json, .jsonl, .csv, .txt, .md, .yaml, .yml, .xml, .html, .py, .js, .ts, "
+        ".toml, .patch, .diff) or declare it as `nn.Port('best', 'best.out', "
+        "media_type=<its media type>)`"], problems
+
+
+#: The formats a card shows today; a format dropped from `nn.contract.FORMATS` is a change
+#: to every package's card, so this list changes with it on purpose.
+CARD_FORMATS = {"csv", "html", "javascript", "json", "jsonl", "markdown", "patch", "python",
+                "text", "toml", "typescript", "xml", "yaml"}
+
+
+#: Every media type the card reads a format from: those packages already declare, and the
+#: common aliases (`text/x-diff`, `text/x-patch`, `text/yaml`, ...).
+CARD_MEDIA = {
+    "application/json": "json", "application/x-ndjson": "jsonl", "text/csv": "csv",
+    "text/plain": "text", "text/markdown": "markdown", "text/html": "html",
+    "application/xml": "xml", "text/xml": "xml", "application/toml": "toml",
+    "text/x-diff": "patch", "text/x-patch": "patch", "text/x-python": "python",
+    "application/yaml": "yaml", "text/yaml": "yaml", "text/javascript": "javascript",
+    "text/x-typescript": "typescript",
+}
+
+
+def _card_format(port: str, path: str) -> str:
+    """The format the generated card shows for *path*, written by a step and declared by
+    the port the check's advice gives (*port*, its text, evaluated as the builder writes it)."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn.contract import Contract
+
+    declared = eval(port, {"nn": nn})  # the advice's own text, `nn.Port(...)`
+
+    class Writer(nn.Mode):
+        name = "writer"
+
+        def build(self):
+            graph = nn.Graph()
+            graph.add(nn.Node("write", "op", call="x:y", writes=(path,)))
+            return graph
+
+        def ports(self):
+            return (declared,)
+
+    card = Contract.from_mode(Writer, "pkg")
+    return next(give.format for give in card.gives if give.name == path)
+
+
+def test_following_the_advice_gives_every_format_the_card_knows():
+    """For each format, the port the check advises makes the card show that format, from
+    the media type alone (the file's extension says nothing), so the advice can always
+    satisfy the check."""
+    assert set(package_contract.formats()) == CARD_FORMATS
+    for fmt in sorted(CARD_FORMATS):
+        port = package_contract._port_hint("out.bin", fmt)
+        assert "<its media type>" not in port, (fmt, port)
+        assert _card_format(port, "out.bin") == fmt, (fmt, port)
+
+
+def test_every_known_media_type_and_the_diff_extension_give_their_format():
+    """The media types packages declare in practice, aliases included (#963's edit run
+    declared `fix.diff` as text/x-diff and was sent back on every build)."""
+    from refactory_dsh.nn.contract import _format_of
+
+    assert _card_format("nn.Port('fix', 'fix.diff', media_type='text/x-diff')",
+                        "fix.diff") == "patch"
+    for media, fmt in CARD_MEDIA.items():
+        assert _format_of("out.bin", media) == fmt, media
+    assert _format_of("fix.diff") == "patch"
+
+
+def test_a_diff_declared_as_the_advice_says_passes_the_check(tmp_path, monkeypatch):
+    """The check itself, on a package giving `fix.diff` as the approved patch."""
+    files = _package(ports=PORTS.replace("'best', 'best.json', media_type='application/json'",
+                                         "'fix', 'fix.diff', media_type='text/x-diff'"))
+    files["mode.py"] = files["mode.py"].replace("'best.json'", "'fix.diff'")
+    files["ops.py"] = files["ops.py"].replace(
+        "ctx.write_json('best.json', {'best': ctx.knob('target', 3)})",
+        "ctx.write_text('fix.diff', '')")
+    draft = json.loads(json.dumps(DRAFT))
+    draft["modes"][0]["gives"] = [{"name": "fix.diff", "what": "the fix", "format": "patch"}]
+    assert _contract(_check(tmp_path, monkeypatch, files, draft)) == []
 
 
 def test_a_take_the_mode_has_no_input_for_fails_the_check(tmp_path, monkeypatch):

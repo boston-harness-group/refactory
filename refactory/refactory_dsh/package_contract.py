@@ -35,23 +35,18 @@ DELIVERY_HEADING = "## What it takes and gives"
 #: The card's heading on the approval card.
 HEADING = "Takes and gives:"
 
-#: A media type the card reads each format from, for the builder's port (the card takes a
-#: format from a known media type first, then from the file's extension: these say
-#: nothing of their own, so the extension decides).
-_PORT_MEDIA = {
-    "json": "application/json", "jsonl": "application/x-ndjson", "csv": "text/csv",
-    "text": "text/plain", "markdown": "text/markdown", "html": "text/html",
-    "xml": "application/xml", "toml": "application/toml", "patch": "text/x-diff",
-    "python": "text/x-python", "yaml": "application/yaml", "javascript": "text/javascript",
-    "typescript": "text/x-typescript",
-}
-
-
 def formats() -> tuple[str, ...]:
-    """The formats a card can show for a file (`nn.contract`)."""
-    from refactory_dsh.nn.contract import _EXT_FORMAT, _MEDIA_FORMAT
+    """The formats a card can show for a file (`nn.contract.FORMATS`)."""
+    from refactory_dsh.nn.contract import FORMATS
 
-    return tuple(sorted({*_EXT_FORMAT.values(), *_MEDIA_FORMAT.values()}))
+    return tuple(sorted(FORMATS))
+
+
+def _extensions() -> str:
+    """The file extensions a card knows (`nn.contract.FORMATS`), for the check's advice."""
+    from refactory_dsh.nn.contract import FORMATS
+
+    return ", ".join(ext for _, exts in FORMATS.values() for ext in exts)
 
 
 #: The planner's job (create's ``design`` step and the merged ``plan``): the draft, written
@@ -181,7 +176,9 @@ def card_lines(workdir: Path | str) -> list[str]:
 
 
 def _port_hint(name: str, fmt: str) -> str:
-    media = _PORT_MEDIA.get(fmt, "")
+    from refactory_dsh.nn.contract import PORT_MEDIA
+
+    media = PORT_MEDIA.get(fmt, "")
     port = Path(name).stem.replace("-", "_").replace(".", "_") or "output"
     if not port[0].isalpha():
         port = f"out_{port}"
@@ -269,8 +266,7 @@ def problems(draft: dict[str, Any], package: str, cards: dict[str, Any],
                 else:
                     found.append(
                         f"{identifier} gives `{name}` with no format: give it an extension "
-                        "the card knows (.json, .md, .txt, .patch, .csv, ...) or declare it "
-                        f"as `{port}`")
+                        f"the card knows ({_extensions()}) or declare it as `{port}`")
             elif fmt in known and built_format != fmt:
                 found.append(
                     f"{identifier} gives `{name}` as {built_format}, but the approved "
