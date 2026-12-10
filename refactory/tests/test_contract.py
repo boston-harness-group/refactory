@@ -609,6 +609,75 @@ class TestCLIPath:
         assert result.returncode == 2
         assert "not a package" in result.stderr
 
+    def test_chain_folder_loads_component_modes(self, tmp_path):
+        """A chain package folder that imports from an installed package must work."""
+        chain_dir = tmp_path / "my_chain"
+        chain_dir.mkdir()
+        (chain_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_packages.game24.mode import Solve\n"
+            "PACKAGE = Package(name='my_chain', modes=(Solve,), "
+            "description='chain test')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 0
+        assert "Contract for my_chain/solve" in result.stdout
+
+    def test_chain_folder_broken_import_no_traceback(self, tmp_path):
+        """A chain folder with an unresolvable import gives a plain message, no traceback."""
+        chain_dir = tmp_path / "broken_chain"
+        chain_dir.mkdir()
+        (chain_dir / "__init__.py").write_text(
+            "from refactory_packages.totally_nonexistent_pkg.mode import X\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
+        assert result.returncode == 2
+        assert "cannot load package" in result.stderr
+        assert "component modes must be importable" in result.stderr
+        assert "Traceback" not in result.stderr
+
+
+class TestCLIProjectContext:
+
+    def test_card_ref_uses_person_project(self, tmp_path):
+        """mode card <pkg/mode> finds workspace packages via REFACTORY_PROJECT."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        ws = project / ".factory" / "packages" / "ws_pkg"
+        ws.mkdir(parents=True)
+        (ws / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class _M(Mode):\n"
+            "    name = 'hello'\n"
+            "    description = 'ws mode'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('step', 'op', call='os:getcwd', writes=('out.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='ws_pkg', modes=(_M,), description='workspace pkg')\n"
+        )
+        import os
+        env = {**os.environ, "REFACTORY_PROJECT": str(project)}
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", "ws_pkg/hello"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Contract for ws_pkg/hello" in result.stdout
+
 
 # ── format helpers ───────────────────────────────────────────────────────
 

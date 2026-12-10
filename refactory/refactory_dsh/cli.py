@@ -1089,9 +1089,15 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 
 
 def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
-    """Generate contract cards for a package directory that may not be installed."""
+    """Generate contract cards for a package directory that may not be installed.
+
+    Chain packages import component modes from the project's workspace, so the
+    project's workspace packages must be importable before the folder is loaded.
+    """
     from refactory_dsh.nn.contract import Contract
     from refactory_dsh.nn.package import Package
+    from refactory_dsh import registry
+    from refactory_dsh.paths import person_project
 
     pkg_dir = pkg_dir.resolve()
     init = pkg_dir / "__init__.py"
@@ -1103,19 +1109,31 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
         return 2
 
     import importlib
+    import refactory_packages
 
     pkg_name = pkg_dir.name
     parent = str(pkg_dir.parent)
 
-    import refactory_packages
+    project = person_project()
+    registry.install_workspace(project)
+
     old_path = list(refactory_packages.__path__)
     try:
-        refactory_packages.__path__.insert(0, parent)
+        if parent not in refactory_packages.__path__:
+            refactory_packages.__path__.insert(0, parent)
         mod_name = f"refactory_packages.{pkg_name}"
         for key in list(sys.modules):
             if key == mod_name or key.startswith(mod_name + "."):
                 del sys.modules[key]
         module = importlib.import_module(mod_name)
+    except ImportError as exc:
+        print(
+            f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+            f"If this is a chain package, its component modes must be importable.\n"
+            f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+            file=sys.stderr,
+        )
+        return 2
     except Exception as exc:
         print(f"refactory: cannot load package at {pkg_dir}: {exc}", file=sys.stderr)
         return 2
@@ -1132,7 +1150,14 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
 
     cards = []
     for mode_cls in package.modes:
-        cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+        try:
+            cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+        except Exception as exc:
+            print(
+                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
     if as_json:
         print(json.dumps([c.to_dict() for c in cards], indent=2))
     else:
@@ -1156,8 +1181,8 @@ def _cmd_mode_card_from_ref(mode_ref: str, as_json: bool) -> int:
             file=sys.stderr,
         )
         return 2
-    from refactory_dsh.paths import project_root
-    project = project_root()
+    from refactory_dsh.paths import person_project
+    project = person_project()
     try:
         package = registry.load(package_name, project)
         mode_cls = package.mode(mode_name)
