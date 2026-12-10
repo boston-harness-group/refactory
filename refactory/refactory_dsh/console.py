@@ -1753,6 +1753,9 @@ def _resume_argv(args: argparse.Namespace) -> list[str]:
 def _forward(module: str, argv: list[str]) -> dict[str, Any]:
     """Run another entry point's ``main`` and return its output as this verb's payload.
 
+    An exit of `EXIT_DELIVERED_DRAFT` is a failure here until the verb, which knows the
+    run folder, finds the draft that run recorded (`_as_draft`).
+
     The console's contract is one JSON object on stdout, and the forwarded entry
     points print their own JSON. Capturing and re-parsing keeps that contract for a
     caller that only knows the console, and a non-JSON line is returned as text
@@ -1789,8 +1792,10 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
         return {"verb": module, "exit_code": code, "ok": True, "outcome": "done, unverified",
                 "unverified": True, "unverified_note": note, "result": payload, "stderr": stderr}
     if code == EXIT_DELIVERED_DRAFT:
-        return {"verb": module, "exit_code": code, "ok": False, "outcome": "draft",
-                "result": payload, "stderr": stderr}
+        # A draft only if the run says so (`_as_draft`); exit 4 alone is a failure.
+        return {"verb": module, "exit_code": code, "ok": False, "result": payload, "stderr": stderr,
+                "error": f"{module} exited {code}, the code of a delivered draft, but its run "
+                         "recorded no draft"}
     if code != 0 and not (isinstance(payload, dict) and payload.get("error")):
         # The authoring entry points report a handled refusal as its own JSON on
         # *stderr* and print nothing on stdout. Capturing stdout alone made the
@@ -1822,6 +1827,33 @@ def _error_from(stderr: str) -> str:
         if isinstance(loaded, dict) and isinstance(loaded.get("error"), str):
             return loaded["error"].strip()
     return text
+
+
+def _as_draft(payload: dict[str, Any], root: Path) -> dict[str, Any]:
+    """A forwarded run's payload, as a delivered draft when it exited
+    `EXIT_DELIVERED_DRAFT` and the run at ``root`` recorded one (`ending.delivered_draft`).
+
+    The run finished and delivered its best attempt as a draft (nothing installed, or a
+    draft pull request): a finished run, flagged, never the console's failure, with the
+    run's own draft line, read from the run (`ending.draft_summary`): that it is a draft,
+    where it is and how to take it, whichever runtime ran it."""
+    from refactory_dsh import ending
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+
+    if not (isinstance(payload, dict) and payload.get("exit_code") == EXIT_DELIVERED_DRAFT
+            and ending.delivered_draft(root)):
+        return payload
+    drafted = {key: value for key, value in payload.items() if key != "error"}
+    return {**drafted, "ok": True, "outcome": "draft", "draft": True,
+            "draft_note": ending.draft_summary(root)}
+
+
+def _walked_root(args: argparse.Namespace, verb: str) -> Path:
+    """The run folder a walker's main uses: the one resumed, the one given, else its
+    default (``.factory/<verb>/<name>``, as `create.main`, `edit.main` and `design.main`)."""
+    if getattr(args, "resume", None):
+        return Path(args.resume)
+    return Path(getattr(args, "workdir", None) or f".factory/{verb}/{args.name}")
 
 
 def _forward_error(payload: dict[str, Any]) -> str:
@@ -2262,7 +2294,6 @@ def main(argv: list[str] | None = None) -> int:
             for key in ("role_routes", "node_routes"):
                 if getattr(args, key, None):
                     forwarded += ["--" + key.replace("_", "-"), json.dumps(getattr(args, key))]
-            payload = _forward("interactive", forwarded)
             # The captured child output is diagnostic text; the run directory is
             # the durable structured answer:
             # where it is, how it ended and what it recorded -- and it is the
@@ -2274,6 +2305,7 @@ def main(argv: list[str] | None = None) -> int:
                 from refactory_dsh.interactive import default_workdir
 
                 root = default_workdir(args.mode)
+            payload = _as_draft(_forward("interactive", forwarded), root)
             if root.is_dir():
                 recorded_facts = _read_json(root / "facts.json")
                 payload["run"] = {
@@ -2326,7 +2358,7 @@ def main(argv: list[str] | None = None) -> int:
                 # A resume keeps what its run was saved with: only what the person gave
                 # goes on, and the walker's main refuses anything that would change it.
                 forwarded = _resume_argv(args)
-            payload = _forward("create", forwarded)
+            payload = _as_draft(_forward("create", forwarded), _walked_root(args, "create"))
             review = _design_review(project, args.name)
             if review:
                 # The approaches it considered, not just the package it produced.
@@ -2354,7 +2386,7 @@ def main(argv: list[str] | None = None) -> int:
                 # A resume keeps what its run was saved with: only what the person gave
                 # goes on, and the walker's main refuses anything that would change it.
                 forwarded = _resume_argv(args)
-            payload = _forward("edit", forwarded)
+            payload = _as_draft(_forward("edit", forwarded), _walked_root(args, "edit"))
         elif args.verb == "design":
             forwarded = ["--name", args.name, "--brief", args.brief]
             if not args.finish:
@@ -2394,7 +2426,7 @@ def main(argv: list[str] | None = None) -> int:
                 # A resume keeps what its run was saved with: only what the person gave
                 # goes on, and the walker's main refuses anything that would change it.
                 forwarded = _resume_argv(args)
-            payload = _forward("design", forwarded)
+            payload = _as_draft(_forward("design", forwarded), _walked_root(args, "design"))
         else:  # pragma: no cover - argparse rejects an unknown verb first
             raise ConsoleError(f"unknown verb {args.verb!r}")
     except (ValueError, ConsoleError, LoopError, PackageError, AdoptionError, SteeringError) as error:
@@ -2403,10 +2435,6 @@ def main(argv: list[str] | None = None) -> int:
     except ModelChoiceError as error:  # a run with no model to use (dm-258)
         print(json.dumps({"error": str(error)}), file=sys.stdout)
         return 1
-    if isinstance(payload, dict) and payload.get("outcome") == "draft":
-        print(json.dumps(payload, indent=2, default=str))
-        from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
-        return EXIT_DELIVERED_DRAFT
     if isinstance(payload, dict) and payload.get("ok") is False:
         # The forwarded call failed and said why; the caller gets the reason at the top
         # level as well, because that is where every console consumer looks for it.

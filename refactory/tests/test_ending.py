@@ -395,7 +395,7 @@ def test_run_summary_is_plain_not_json(tmp_path):
     workdir = tmp_path / "run"
     workdir.mkdir()
     (workdir / "facts.json").write_text(json.dumps({
-        "name": "my_tool", "files": ["a.py", "b.py", "c.py"],
+        "name": "my_tool", "install_result": "installed", "files": ["a.py", "b.py", "c.py"],
         "smoke_score": 1.0, "smoke_ok": True,
         "package_path": "/tmp/pkg/my_tool",
     }))

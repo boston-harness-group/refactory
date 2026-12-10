@@ -482,6 +482,13 @@ export interface RefactorySingleRun {
   readonly unverified?: true
   /** The run's one-line ending for an unverified run: how many findings, and the first. */
   readonly unverified_note?: string
+  /**
+   * The run finished by delivering its best attempt as a draft: a package kept aside,
+   * not installed, or a draft pull request. Exit 4 from the CLI. Absent otherwise.
+   */
+  readonly draft?: true
+  /** The run's one-line draft ending: that it is a draft, where it is, how to take it. */
+  readonly draft_note?: string
 }
 
 /** One run to start: the mode, where the run lives, and its settings. */

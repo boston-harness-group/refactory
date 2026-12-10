@@ -284,6 +284,10 @@ export function renderResult(args: Args, value: unknown): ContentBlock[] {
         // Done, unverified (C60): finished, but the independent verifier did not pass it.
         lines.push(`It finished, but its result is not verified: ${scalar(data.unverified_note) || 'the independent verifier did not pass it'}. Read reviews/verification-unresolved.md in the run directory.`)
       }
+      if (data.draft === true) {
+        // Delivered a draft (exit 4): finished, but nothing was installed or finished.
+        lines.push(`It delivered a draft, not a finished result: ${scalar(data.draft_note) || 'see the run directory'}.`)
+      }
       const single = isRecord(data.run) ? data.run : {}
       if (typeof single.workdir === 'string') {
         lines.push(`Run directory: ${single.workdir}. Read it with action "status", or "artifacts" for what it left.`)
@@ -322,6 +326,11 @@ export function renderResult(args: Args, value: unknown): ContentBlock[] {
     case 'design': {
       // These forward to another entry point; its own JSON is the answer, and on a
       // failure the reason it wrote — stderr included — is the only useful part.
+      if (data.draft === true) {
+        // Delivered a draft (exit 4): the run's own draft line says where it is and how to install it.
+        lines.push(`${args.action} delivered a draft, not a finished result (exit ${scalar(data.exit_code)}): ${scalar(data.draft_note)}`)
+        break
+      }
       lines.push(`${args.action} ${data.ok === true ? 'succeeded' : 'failed'} (exit ${scalar(data.exit_code)}).`)
       const inner = isRecord(data.result) ? data.result : {}
       const reason = typeof inner.error === 'string' && inner.error !== ''

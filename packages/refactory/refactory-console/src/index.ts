@@ -597,8 +597,10 @@ export class RefactoryConsole extends TypertRemoteService {
     const progress = isRecord(single) ? authoring(single.authoring) : null
     // Done, but the independent verifier did not pass the result (C60): finished, flagged.
     const unverified = result.ok && answer.ok === true && answer.unverified === true
+    // Finished with a draft delivered (exit 4): a finished run, flagged, not a failure.
+    const draft = result.ok && answer.ok === true && answer.draft === true
     const failed = !result.ok || answer.ok === false
-      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0 && !unverified)
+      || (typeof answer.exit_code === 'number' && answer.exit_code !== 0 && !unverified && !draft)
     const failure = !result.ok ? result.error
       : typeof answer.error === 'string' ? answer.error : `the run of "${mode}" failed (exit ${String(answer.exit_code)})`
     const stopped = progress !== null && ['failed', 'refused', 'halted'].includes(progress.spine)
@@ -626,6 +628,10 @@ export class RefactoryConsole extends TypertRemoteService {
       ...(unverified ? {
         unverified: true,
         unverified_note: typeof answer.unverified_note === 'string' ? answer.unverified_note : '',
+      } : {}),
+      ...(draft ? {
+        draft: true,
+        draft_note: typeof answer.draft_note === 'string' ? answer.draft_note : '',
       } : {}),
     }
   }
