@@ -298,10 +298,46 @@ def test_a_search_of_a_whole_home_folder_or_root_is_refused_without_running(tmp_
     ("find /home/lab -maxdepth 6 -name x", "/home/lab"),
     ("ls ~ && cat ~/notes.txt", ""),
     ("pytest -q tests/ 2>&1 | tail -5", ""),
+    # A cd earlier in the same command moves what a relative path names, until its
+    # subshell ends:
+    ("cd / && find . -name x", "/"),
+    ("cd ~ && grep -rl foo .", "/home/lab"),
+    ("cd; find . -name x", "/home/lab"),
+    ("cd /home && find lab -name x", "/home/lab"),
+    ("(cd / && find . -name x)", "/"),
+    ("pushd / >/dev/null; grep -r foo", "/"),
+    ("cd /home/lab/rdsh-proof6 && find . -name x", ""),
+    ("(cd / && ls); find . -name x", ""),
+    ("cd $SOMEWHERE && find . -name x", ""),  # unknown: not refused
+    # A heredoc's body is text, not commands; the command after it still is one:
+    ("cat > s.sh <<'EOF'\nfind ~ -name x\ngrep -r foo /\nEOF\nbash -n s.sh", ""),
+    ("cat <<-EOF > a\n\tfind /\n\tEOF\nfind ~ -name y", "/home/lab"),
+    ("python - <<EOF\nprint('find /')\nEOF", ""),
 ])
-def test_only_a_search_of_a_whole_home_folder_or_root_is_wide(command, wide, monkeypatch):
+def test_only_a_search_of_a_whole_home_folder_or_root_is_wide(command, wide, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", "/home/lab")
+    monkeypatch.chdir(tmp_path)
     assert quiet_guard.wide_search(command) == wide
+
+
+@pytest.mark.parametrize("cwd, wide", [("/", "/"), ("/home", "/home"), (None, "")])
+def test_a_relative_search_is_judged_from_the_folder_the_command_runs_in(cwd, wide, monkeypatch,
+                                                                        tmp_path):
+    monkeypatch.chdir(cwd or tmp_path)
+    assert quiet_guard.wide_search("find . -name x") == wide
+    assert quiet_guard.wide_search("grep -rn foo") == wide
+
+
+def test_a_cd_to_the_root_then_a_find_is_refused_and_a_heredoc_is_not(tmp_path, monkeypatch):
+    # Through the guard: agents write `cd / && find .`; a heredoc that writes a script with
+    # a find in it is no search.
+    monkeypatch.setenv("HOME", "/home/someone")
+    elapsed, done = _guard(tmp_path, "touch ran.txt; cd / && find . -name refactory-nope 2>/dev/null",
+                           window=120)
+    assert done.returncode == 2 and REFUSED in done.stderr and elapsed < 5
+    assert not (tmp_path / "ran.txt").exists()
+    _elapsed, done = _guard(tmp_path, "cat > s.sh <<'EOF'\nfind ~ -name x\nEOF\ncat s.sh", window=30)
+    assert (done.returncode, done.stdout) == (0, "find ~ -name x\n"), done
 
 
 def test_a_narrow_find_in_the_run_and_a_long_printing_builder_run_are_untouched(tmp_path):

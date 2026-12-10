@@ -14,6 +14,9 @@ refused before it starts (`wide_search`, `REFUSED`): it prints nothing for many 
 and would only be stopped at the window (c2/d1_rc3_1209_2344 lost 10 min a find looking
 for a reference package whose source was in the run directory). A ``find`` bounded by
 ``-maxdepth`` of `SHALLOW` or less, and any search of a narrower folder, runs as before.
+A ``cd`` earlier in the command moves where a relative path starts (``cd / && find .``);
+a heredoc's body is text and is not checked. This is a time guard, not a security
+boundary: ``rg``, ``fd``, prefixes with options and paths in variables are not judged.
 
 The command stays in this process's group, which DSH started it in and stops as one, so
 a SIGKILL DSH sends ends the command too. This process stops the command by signalling
@@ -29,6 +32,7 @@ Standard library only: it runs under ``-I`` in the target's environment.
 from __future__ import annotations
 
 import os
+import re
 import selectors
 import shlex
 import signal
@@ -121,41 +125,93 @@ _GREP_VALUED = frozenset({"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--reg
                           "--directories", "--devices", "--label"})
 
 
-def _segments(command: str) -> list[list[str]]:
-    """The simple commands of ``command`` as words, redirections left out; [] when it does
-    not parse (then nothing is refused)."""
-    lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=True)
+#: A heredoc's start: ``<<WORD``, ``<<-WORD``, ``<<'WORD'`` or ``<<"WORD"`` (not ``<<<``).
+_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
+
+
+def _without_heredocs(command: str) -> str:
+    """``command`` with each heredoc's body left out: its lines are text, not commands."""
+    kept: list[str] = []
+    pending: list[str] = []
+    for line in command.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        kept.append(line)
+        pending = [match.group(3) for match in _HEREDOC.finditer(line)]
+    return "\n".join(kept)
+
+
+def _home() -> str:
+    return os.environ.get("HOME", "")
+
+
+def _path(arg: str, cwd: str | None) -> str | None:
+    """``arg`` as a normalised absolute path from ``cwd``; None when that cannot be told (a
+    variable, or a relative path from an unknown folder)."""
+    for name in ("${HOME}", "$HOME"):
+        if arg == name or arg.startswith(name + "/"):
+            arg = _home() + arg[len(name):]
+    if arg.startswith("~"):
+        arg = os.path.expanduser(arg)
+    if "$" in arg or "`" in arg or (cwd is None and not arg.startswith("/")):
+        return None
+    return os.path.normpath(os.path.join(cwd or "/", arg))
+
+
+def _segments(command: str) -> list[tuple[list[str], str | None]]:
+    """The simple commands of ``command`` as words (redirections and heredoc bodies left
+    out), each with the folder it runs in: a ``cd`` or ``pushd`` moves the commands after it,
+    until the subshell it ran in, ``( … )``, ends. [] when it does not parse (then nothing
+    is refused)."""
+    lexer = shlex.shlex(_without_heredocs(command).replace("\n", ";"), posix=True,
+                        punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
     except ValueError:
         return []
-    segments: list[list[str]] = [[]]
+    segments: list[tuple[list[str], str | None]] = []
+    cwd: str | None = os.getcwd()
+    outer: list[str | None] = []
+    words: list[str] = []
+
+    def close() -> None:
+        nonlocal cwd, words
+        if words[:1] in (["cd"], ["pushd"]):
+            target = [word for word in words[1:] if not word.startswith("-") or word == "-"]
+            cwd = _path(target[0], cwd) if target and target[0] != "-" else (
+                None if target else os.path.normpath(_home() or "/"))
+        elif words:
+            segments.append((words, cwd))
+        words = []
+
     skip = False
-    for token in tokens:
+    for token in tokens + [";"]:
         if skip:
             skip = False
         elif token and all(c in "();<>|&" for c in token):
             if "<" in token or ">" in token:
                 skip = True  # a redirection's target is no argument
-            else:
-                segments.append([])
+                continue
+            close()
+            for c in token:
+                if c == "(":
+                    outer.append(cwd)
+                elif c == ")" and outer:
+                    cwd = outer.pop()
         else:
-            segments[-1].append(token)
-    return [words for words in segments if words]
+            words.append(token)
+    return segments
 
 
-def _is_wide(arg: str) -> str:
-    """``arg`` as a path when it names a whole home folder or the filesystem root, else ""."""
-    home = os.environ.get("HOME", "")
-    for name in ("${HOME}", "$HOME"):
-        if arg == name or arg.startswith(name + "/"):
-            arg = home + arg[len(name):]
-    if arg.startswith("~"):
-        arg = os.path.expanduser(arg)
-    if "$" in arg or "`" in arg:
+def _is_wide(arg: str, cwd: str | None) -> str:
+    """``arg``, run from ``cwd``, as a path when it names a whole home folder or the
+    filesystem root, else ""."""
+    path = _path(arg, cwd)
+    if path is None:
         return ""
-    path = os.path.normpath(os.path.join(os.getcwd(), arg))
     if os.path.basename(path) == "*":  # /home/* and ~/* sweep what their folder holds
         path = os.path.dirname(path)
     try:
@@ -221,7 +277,7 @@ def _grep_roots(words: list[str]) -> list[str]:
 def wide_search(command: str) -> str:
     """The home folder or root a ``find`` or recursive ``grep`` in ``command`` would sweep
     whole, or "" when it searches nothing that wide."""
-    for words in _segments(command):
+    for words, cwd in _segments(command):
         while words and (words[0] in _PREFIXES or "=" in words[0].split("/", 1)[0]
                          and words[0][:1].isalpha()):
             words = words[1:]
@@ -240,7 +296,7 @@ def wide_search(command: str) -> str:
         else:
             continue
         for root in roots:
-            wide = _is_wide(root)
+            wide = _is_wide(root, cwd)
             if wide:
                 return wide
     return ""

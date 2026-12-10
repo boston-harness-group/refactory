@@ -567,6 +567,15 @@ def record_perspectives(ctx: Any) -> dict[str, Any]:
 
 
 _RESEARCH_SOURCE_FILES = ("survey.md", "api.md", "reference.md", "graph-context.md")
+#: The research director's one line on `REFERENCE_FILE`, when it holds a package's source
+#: (an extended or revised package's, or a worked example's; not the skeleton): a search
+#: of the disk for that package is wasted (c2/d1_rc3_1209_2344: 10-20 min in a home-wide
+#: ``find`` for the worked example's package).
+REFERENCE_WHOLE = ("`reference.md` in the run directory holds the reference package's "
+                   "source: read it there; don't search the disk for the package.")
+#: How a package's source in `REFERENCE_FILE` starts each file (`_reference`,
+#: `examples.source`).
+_SOURCE_FILE_MARK = "# --- "
 
 
 def prepare_research(ctx: Any) -> dict[str, Any]:
@@ -580,7 +589,10 @@ def prepare_research(ctx: Any) -> dict[str, Any]:
     parts: list[str] = []
     for name in _RESEARCH_SOURCE_FILES:
         if ctx.exists(name):
-            parts.append(f"## {name}\n\n{ctx.read_text(name)}")
+            text = ctx.read_text(name)
+            if name == REFERENCE_FILE and _SOURCE_FILE_MARK in text:
+                text = f"{REFERENCE_WHOLE}\n\n{text}"
+            parts.append(f"## {name}\n\n{text}")
     return {"source_context": "\n\n---\n\n".join(parts) if parts else ""}
 
 
