@@ -414,9 +414,9 @@ def task_from(
     # -- validate custom scorer before writing --
     if ":" in scorer:
         from refactory_dsh.task import TaskError
-        from refactory_dsh.tasks import _resolve_scorer
+        from refactory_dsh.tasks import resolve_scorer
         try:
-            _resolve_scorer(scorer, card_dir=out_path.parent)
+            resolve_scorer(scorer, card_dir=out_path.parent)
         except TaskError as exc:
             print(f"refactory: {exc}", file=sys.stderr)
             return 1

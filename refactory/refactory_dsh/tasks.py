@@ -674,7 +674,7 @@ _SCORERS: dict[str, Callable] = {
 }
 
 
-def _resolve_scorer(
+def resolve_scorer(
     name: str,
     scorer_options: dict[str, Any] | None = None,
     *,
@@ -818,7 +818,7 @@ def load_card(path: str | Path) -> Task:
         )
 
     scorer_options = card.get("scorer_options")
-    scorer = _resolve_scorer(scorer_name, scorer_options, card_dir=path.parent.resolve())
+    scorer = resolve_scorer(scorer_name, scorer_options, card_dir=path.parent.resolve())
 
     ds = _CardDataset(rows, inputs=inputs, answer=answer, id_field=id_field, kind=kind)
     card_cls = type("CardTask", (Task,), {"graded_files": ("answer.txt",)})
