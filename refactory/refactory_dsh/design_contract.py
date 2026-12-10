@@ -588,12 +588,13 @@ PACKAGE_WORDING = {
         "words>`, then `- <kind>: <what>` per output, a kind one of changes_code, "
         "writes_test, writes_check, writes_report, writes_files.\n"
         "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
-        "Test |`, one row per ask, quoting the brief verbatim.\n"
+        "Test | In plain words |`, one row per ask, quoting the brief verbatim; the last "
+        "column has no code names.\n"
         "- `## Behaviour changes` — for a revision: each behaviour of the package a user "
         "will see change.\n"
         "- `## Decisions made for you` — each decision the brief left open and what "
-        "was chosen, one bullet per decision. Shown to the person at the approval "
-        "gate.\n"),
+        "was chosen, one bullet per decision, in plain words, then ` — in code: ` and "
+        "where it lives. Shown to the person at the approval gate.\n"),
 }
 
 
@@ -620,7 +621,8 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "- `## Failure trace` — for a failure the brief reports, a file:line chain "
             "from the symptom to the root cause.\n"
             "- `## Ask mapping` — a table `| Ask (quoted from brief) | Design section | "
-            "Test |`, one row per ask, quoting the brief verbatim.\n"
+            "Test | In plain words |`, one row per ask, quoting the brief verbatim; the last "
+            "column has no code names.\n"
             "- `## Rule and sites` — the rule the change makes or corrects, then each place "
             "in the code that applies or restates it, as a bullet citing file and line, "
             "marked [changed] or [left: <reason>].\n"
@@ -641,8 +643,8 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "- `## Runtime coverage` — which runtimes run the changed code, and how each "
             "is covered.\n"
             "- `## Decisions made for you` — each decision the brief left open and what "
-            "was chosen, one bullet per decision. Shown to the person at the approval "
-            "gate.\n"
+            "was chosen, one bullet per decision, in plain words, then ` — in code: ` and "
+            "where it lives. Shown to the person at the approval gate.\n"
             "- `## Knobs` — each open decision mapped to a declared knob with its range "
             "and whether it is frozen.\n"),
         **(wording or {}),

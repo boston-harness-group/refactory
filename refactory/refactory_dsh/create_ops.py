@@ -1323,9 +1323,11 @@ def package_card(ctx: Any) -> str:
             strategy = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
         except ValueError:
             strategy = None
+    contract = package_contract.read(ctx.workdir)[0]
     return design_card(
         ctx.facts, design_text,
-        walkthrough=plan_walkthrough.card_lines(raw, package_contract.read(ctx.workdir)[0]),
+        walkthrough=plan_walkthrough.card_lines(raw, contract),
+        names=plan_walkthrough.names(raw, contract),
         takes_gives=package_contract.plain_lines(ctx.workdir, _required_inputs(ctx)),
         success=success_check.card(success_check.read(ctx.workdir)).splitlines(),
         wont_do=[str(item) for item in (strategy or {}).get("will_not") or () if str(item)]

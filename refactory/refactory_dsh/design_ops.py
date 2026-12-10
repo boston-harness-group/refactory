@@ -1597,15 +1597,41 @@ def _output_words(line: str) -> list[str]:
     return [item for item in said if item]
 
 
-def _choice_line(line: str) -> str:
-    """A decision as one line: its bold lead when it has one, else its first sentence."""
-    text = line.strip().removeprefix("- ")
-    found = _re.match(r"\*\*(.+?)\*\*", text)
-    if found:
-        return "- " + found.group(1).strip()
-    from refactory_dsh.plan_walkthrough import clause_cut
+#: Where a decision says where it lives in the code (the design layout asks for it).
+IN_CODE = " \u2014 in code: "
 
-    return "- " + clause_cut(text, 160)
+
+def _choice_line(line: str, names: dict[str, dict[str, str]],
+                 originals: list[tuple[bool, str]]) -> str:
+    """A decision as one plain line: its plain part (before `IN_CODE`) when it has no
+    code, else its bold lead (or first clause) with each name said in words (an input as
+    "the bug report", an output as the contract says it) and any other code name pointed
+    at the technical details. The code-level text goes to *originals*."""
+    from refactory_dsh.plan_walkthrough import clause_cut, code_problem
+
+    text = line.strip().removeprefix("- ")
+    plain, sep, _code = text.partition(IN_CODE)
+    if sep and plain.strip() and not code_problem(plain):
+        originals.append((False, text))
+        return "- " + plain.strip()
+    found = _re.match(r"\*\*(.+?)\*\*", text)
+    lead = found.group(1).strip() if found else clause_cut(text, 160)
+    takes, gives = names.get("takes", {}), names.get("gives", {})
+
+    def said(match: _re.Match) -> str:
+        token = match.group(0).strip("`")
+        if token in gives:
+            return f"the {gives[token]}"
+        if token in takes or (token.replace("_", "").isalpha() and match.group(0).startswith("`")
+                              and "." not in token and "/" not in token):
+            return "the " + token.replace("_", " ")
+        return f"({SEE_TECHNICAL})"
+
+    plain = _CODE_TOKEN.sub(said, lead)
+    plain = _re.sub(r"\bthe the\b", "the", plain)
+    if plain != lead:  # reworded: the design's own words go to the technical details
+        originals.append((SEE_TECHNICAL in plain, lead))
+    return "- " + plain[:1].upper() + plain[1:]
 
 
 #: The card's label for the design's ``## Ask mapping`` table.
@@ -1619,27 +1645,76 @@ def _table_cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def _ask_rows(design_text: str) -> list[tuple[str, str, str]]:
-    """The design's ``## Ask mapping`` table as (ask, how it is handled, test) rows."""
+def _ask_rows(design_text: str) -> list[tuple[str, str, str, str]]:
+    """The design's ``## Ask mapping`` table as (ask, design section, test, in plain words)
+    rows; the last is '' for a table of three columns."""
     from refactory_dsh import design_contract
 
     rows = [line for line in design_contract.section_body(design_text, "Ask mapping").splitlines()
             if line.strip().startswith("|")]
-    found: list[tuple[str, str, str]] = []
+    found: list[tuple[str, str, str, str]] = []
     for row in rows[1:]:
         cells = _table_cells(row)
         if all(set(cell) <= set("-: ") for cell in cells):
             continue  # the header's separator
-        ask, handled, *rest = [*cells, ""]
-        found.append((ask, handled, rest[0] if rest else ""))
+        ask, handled, *rest = [*cells, "", ""]
+        found.append((ask, handled, rest[0], rest[1]))
     return found
 
 
-def _ask_mapping(design_text: str, lines: list[str]) -> None:
-    """Append the design's ``## Ask mapping`` as one line per ask: what the person asked
-    for, then where the design handles it and how that is tested. A section that is not a
-    table is shown as it is."""
+#: A code token in a design's text: backticked, a call, a file name, a snake_case or
+#: dotted name.
+_CODE_TOKEN = _re.compile(r"`[^`]*`|\b[\w.]+\([^)]*\)|\b[\w/.-]+\.[a-z]{1,5}\b"
+                          r"|\b\w+_\w+\b|\b[a-z]\w*\.[a-z]\w*\b")
+
+#: What the card says for an ask or choice it cannot put in plain words.
+SEE_TECHNICAL = "see Technical details"
+
+
+def _tested(cell: str) -> str:
+    """An ask's test in a word: ``yes (smoke)``, ``yes (adversarial)`` or ``not tested``."""
+    said = cell.strip().lower().lstrip("(")
+    for kind in ("smoke", "adversarial", "empty input"):
+        if said.startswith(kind.split()[0]):
+            return f"yes ({kind})"
+    if not said or any(word in said for word in ("structurally", "not tested", "none", "\u2014")):
+        return "not tested"
+    return "yes"
+
+
+def _handled_plainly(cell: str, names: dict[str, dict[str, str]]) -> str:
+    """How the design handles an ask, in plain words, from its code-level cell: a readable
+    tail after its last colon (said as a check's when a check is named), else the named
+    steps as sentences and the named inputs as the contract says them; '' when code would
+    be left over."""
+    from refactory_dsh.plan_walkthrough import code_problem
+
+    steps, takes = names.get("steps", {}), names.get("takes", {})
+    tokens = [token.strip("`").split("(")[0] for token in _re.findall(r"`[^`]*`", cell)]
+    tail = cell.rsplit(": ", 1)[1].strip().rstrip(".") if ": " in cell else ""
+    if len(tail.split()) >= 3 and not code_problem(tail):
+        check = any(steps.get(token, "").startswith("a check") for token in tokens)
+        return ("a check confirms " if check else "") + tail
+    if _CODE_TOKEN.search(_re.sub(r"`[^`]*`", "", cell)):
+        return ""
+    said = list(dict.fromkeys(steps[token] for token in tokens if token in steps))
+    inputs = list(dict.fromkeys(takes[token] for token in tokens if token in takes))
+    parts = [", and ".join(said)] if said else []
+    if inputs:
+        parts.append("it takes the " + " and the ".join(inputs))
+    plain = "; ".join(parts)
+    return plain if plain and not code_problem(plain) else ""
+
+
+def _ask_mapping(design_text: str, lines: list[str], names: dict[str, dict[str, str]],
+                 originals: list[tuple[bool, str]]) -> None:
+    """Append the design's ``## Ask mapping`` in plain words, one line per ask: what the
+    person asked for, how it is handled (the row's own plain column when it passes the
+    code check, else `_handled_plainly`, else `SEE_TECHNICAL`) and whether it is tested.
+    Each row's code-level text goes to *originals* for the technical details. A section
+    that is not a table is shown as it is."""
     from refactory_dsh import design_contract
+    from refactory_dsh.plan_walkthrough import code_problem
 
     body = design_contract.section_body(design_text, "Ask mapping")
     if not body:
@@ -1647,8 +1722,12 @@ def _ask_mapping(design_text: str, lines: list[str]) -> None:
     if len([line for line in body.splitlines() if line.strip().startswith("|")]) < 2:
         _card_section(design_text, "Ask mapping", ASK_MAPPING_LABEL, lines)
         return
-    asks = [f"- {ask} \u2192 {handled or '(not said)'}" + (f"; tested: {tested}" if tested else "")
-            for ask, handled, tested in _ask_rows(design_text)]
+    asks = []
+    for ask, handled, tested, plain in _ask_rows(design_text):
+        if not plain or code_problem(plain):
+            plain = _handled_plainly(handled, names)
+        asks.append(f"- {ask} \u2192 {plain or SEE_TECHNICAL}; tested: {_tested(tested)}")
+        originals.append((not plain, f"{ask} \u2192 {handled}"))
     if not asks:
         return
     lines.append(ASK_MAPPING_LABEL)
@@ -1681,7 +1760,7 @@ def _wont_do(design_text: str, wont_do: list[str], lines: list[str]) -> None:
 TECHNICAL_HEADING = "Technical details:"
 
 #: The most lines under `TECHNICAL_HEADING` (C42: the card stays short).
-TECHNICAL_MAX_LINES = 6
+TECHNICAL_MAX_LINES = 7
 
 #: How many files the technical details describe one line each; the rest are named.
 TECHNICAL_FILES_SHOWN = 2
@@ -1716,6 +1795,21 @@ def _file_entries(design_text: str) -> list[tuple[str, str]]:
     return entries
 
 
+def _items_line(label: str, items: list[tuple[bool, str]]) -> str:
+    """One technical-details line of code-level items: those the card could not say
+    plainly first, then the rest, whole items only, as many as fit, and how many more."""
+    ordered = [text.rstrip(".") for unsaid, text in items if unsaid] + [
+        text.rstrip(".") for unsaid, text in items if not unsaid]
+    line, shown = f"{label}: ", 0
+    for text in ordered:
+        candidate = line + (" | " if shown else "") + text
+        if shown and len(candidate) > TECHNICAL_LINE_MAX - 30:
+            break
+        line, shown = candidate, shown + 1
+    more = len(ordered) - shown
+    return line + (f" | \u2026 {more} more in design.md" if more else "")
+
+
 def technical_lines(design_text: str, extra: list[str] = ()) -> list[str]:
     """The card's ``Technical details`` section: the files the design changes (each with
     what it does when there are at most `TECHNICAL_FILES_SHOWN`, else all on one line by
@@ -1744,7 +1838,8 @@ FULL_DESIGN_POINTER = "Full design: design.md in the run directory"
 
 def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = (),
                 takes_gives: list[str] = (), success: list[str] = (),
-                wont_do: list[str] = (), technical: list[str] = ()) -> str:
+                wont_do: list[str] = (), technical: list[str] = (),
+                names: dict[str, dict[str, str]] | None = None) -> str:
     """The approval gate's card, human first: what a person needs to decide, then the
     reviews, then a short technical section (dm-163).
 
@@ -1813,15 +1908,18 @@ def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = 
         lines.extend(success)
     if design_text:
         # 5. Choices made for you.
+        asked: list[tuple[bool, str]] = []
+        chosen: list[tuple[bool, str]] = []
         choices = [line for line in _section_as_written(design_text, "Decisions made for you")
                    if not line.startswith("  ")]
         if choices:
             lines.append("Choices made for you:")
-            lines.extend(_choice_line(line) for line in choices[:_CARD_SECTION_MAX_LINES])
+            lines.extend(_choice_line(line, names or {}, chosen)
+                         for line in choices[:_CARD_SECTION_MAX_LINES])
         # 6. What it won't do.
         _wont_do(design_text, list(wont_do), lines)
         # 7. What was asked, and how the design handles it.
-        _ask_mapping(design_text, lines)
+        _ask_mapping(design_text, lines, names or {}, asked)
 
     # 8. Review status, findings, pitfalls, codespec.
     head, *rest = status.splitlines()
@@ -1854,6 +1952,11 @@ def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = 
 
     detail = ([f"needs, as the design says: {clause_cut(needs_detail, TECHNICAL_LINE_MAX - 40)}"]
               if needs_detail else [])
+    # The asks' and choices' code-level wording, as the design has it, one line each.
+    for label, items in (("asks, as the design maps them", asked if design_text else []),
+                         ("choices, as the design words them", chosen if design_text else [])):
+        if items:
+            detail.append(_items_line(label, items))
     lines.extend(technical_lines(design_text, [*detail, *technical]))
 
     return card_text(lines)

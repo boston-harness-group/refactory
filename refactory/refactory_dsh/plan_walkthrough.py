@@ -120,6 +120,14 @@ _CODE = (
 )
 
 
+def code_problem(text: str) -> str:
+    """What code *text* carries, as `plain_problem` names it ('' when none)."""
+    for pattern, what in _CODE:
+        if pattern.search(str(text or "")):
+            return f"it has {what}"
+    return ""
+
+
 def plain_problem(text: str) -> str:
     """Why *text* is not a plain ``does`` line for a person ('' when it is)."""
     text = " ".join(str(text or "").split())
@@ -127,10 +135,7 @@ def plain_problem(text: str) -> str:
         return "it is empty"
     if len(text) > MAX_DOES:
         return f"it is longer than {MAX_DOES} characters"
-    for pattern, what in _CODE:
-        if pattern.search(text):
-            return f"it has {what}"
-    return ""
+    return code_problem(text)
 
 
 def _contract_words(contract: Any) -> tuple[dict[str, str], set[str]]:
@@ -353,6 +358,33 @@ def sources(raw: str, contract: Any = None) -> dict[str, str]:
         return {}
     context = _context(_payload(raw) or {}, plan[0], plan[1], contract)
     return {str(node["id"]): step_what(node, context)[1] for node in plan[0]}
+
+
+def names(raw: str, contract: Any = None) -> dict[str, dict[str, str]]:
+    """The plan's names in a person's words, for the card's plain asks and choices
+    (`design_ops.design_card`): ``steps`` (a step as a sentence: "the agent writes the
+    test file", "a check confirms ..."), ``takes`` (an input as the contract names it) and
+    ``gives`` (an output file as the contract names it). Empty without a plan."""
+    plan = _plan(raw)
+    words, gives = _contract_words(contract)
+    found: dict[str, dict[str, str]] = {
+        "steps": {}, "gives": {name: words[name] for name in gives if name in words},
+        "takes": {name: what.split(", ", 1)[0] for name, what in words.items()
+                  if name not in gives}}
+    if plan is None:
+        return found
+    context = _context(_payload(raw) or {}, plan[0], plan[1], contract)
+    for node in plan[0]:
+        what = step_what(node, context)[0]
+        kind = str(node.get("kind") or "")
+        if kind == "agent":
+            said = f"the agent {what}"
+        elif kind == "gate":
+            said = "a check confirms " + what.removeprefix("checks: ").removeprefix("checks ")
+        else:
+            said = f"a step {what}"
+        found["steps"][str(node["id"])] = said
+    return found
 
 
 def _main_path(start: str, edges: list[tuple[str, str, str]]) -> list[str]:

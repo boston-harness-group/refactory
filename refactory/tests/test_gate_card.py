@@ -169,10 +169,12 @@ def test_every_former_section_is_up_top_or_in_technical_details(tmp_path):
     for line in outputs:
         for item in re.findall(r"— ([^,`]+)", line):
             assert item.strip().rstrip(".") in success, item
-    # Each choice by its lead; what the tool needs in plain words, its asides moved down.
-    for lead in re.findall(r"^- \*\*(.+?)\*\*", design_contract.section_body(
-            DESIGN, "Decisions made for you"), re.M):
-        assert f"- {lead}" in card, lead
+    # Each choice in plain words up top; its code-level lead in the technical details.
+    leads = re.findall(r"^- \*\*(.+?)\*\*", design_contract.section_body(
+        DESIGN, "Decisions made for you"), re.M)
+    assert len(_paragraph(card, "Choices made for you:").splitlines()) == 1 + len(leads)
+    for lead in leads:
+        assert lead.rstrip(".") in _paragraph(card, design_ops.TECHNICAL_HEADING), lead
     assert "- Libraries: none; Programs: git; Services: none" in card
     files = re.findall(r"^- `([^`]+)`", design_contract.section_body(DESIGN, "Changes"), re.M)
     assert len(files) == 12
@@ -273,9 +275,16 @@ def test_the_ask_mapping_is_shown_when_the_design_has_one(tmp_path):
     card = _card(tmp_path)
     asks = _paragraph(card, design_ops.ASK_MAPPING_LABEL).splitlines()
     assert len(asks) == 1 + 6
-    assert asks[1] == ('- "takes a python repo and a plain-english bug report" → `target` '
-                       "and `bug_report` knobs in `prepare`; tested: Smoke: "
-                       "target=fixtures/c1/repo, bug_report=fixtures/c1/reports/B1.txt")
+    assert asks[2] == ('- "writes a pytest test that fails right now because of the bug" → '
+                       "the agent writes the test file, and a check confirms the generated "
+                       "pytest test fails on the code as it is today because of the described "
+                       "bug; tested: yes (smoke)")
+    assert asks[4] == ('- "should not fix the bug itself and must not change any existing code '
+                       'or tests" → a check confirms only the new test file added; tested: '
+                       "yes (adversarial)")
+    # Code would be left over: the person is pointed at the technical details.
+    assert asks[3] == ('- "will pass once it\'s fixed" → see Technical details; tested: '
+                       "not tested")
     assert "|" not in "\n".join(asks)
     without = DESIGN[:DESIGN.index("## Ask mapping")] + DESIGN[DESIGN.index("## Decisions"):]
     assert design_ops.ASK_MAPPING_LABEL not in _card(tmp_path / "b", design=without)
@@ -511,3 +520,77 @@ def test_the_needs_detail_is_cut_at_a_clause(tmp_path):
 def test_a_notes_clause_is_made_readable_or_dropped(text, said):
     context = {"writers": {"emit.txt": "emit", "out.txt": "me"}, "knobs": {"bug_report"}}
     assert plan_walkthrough.readable(text, context, "me") == said
+
+
+# ── plain asks and choices ───────────────────────────────────────────────────────────
+
+
+def _plain_part(line: str) -> str:
+    """A card line without the brief's quoted ask (the person's own words)."""
+    return re.sub(r'^- "[^"]*" → ', "- ", line)
+
+
+def test_the_asks_and_choices_carry_no_code_names(tmp_path):
+    from refactory_dsh.plan_walkthrough import code_problem
+
+    card = _card(tmp_path)
+    for label in (design_ops.ASK_MAPPING_LABEL, "Choices made for you:"):
+        for line in _paragraph(card, label).splitlines()[1:]:
+            assert code_problem(_plain_part(line)) == "", line
+
+
+def test_the_originals_are_in_the_technical_details(tmp_path):
+    technical = _paragraph(_card(tmp_path), design_ops.TECHNICAL_HEADING)
+    asks = next(line for line in technical.splitlines() if line.startswith("- asks, as"))
+    # The ask the card could not say plainly comes first, as the design maps it.
+    assert asks.startswith('- asks, as the design maps them: "will pass once it\'s fixed" '
+                           "→ `judge` with `fix_patch`: records AFTER, checks all_passed | ")
+    assert asks.endswith("more in design.md")
+    choices = next(line for line in technical.splitlines() if line.startswith("- choices, as"))
+    assert choices.startswith("- choices, as the design words them: Test file defaults to "
+                              "`tests/test_repro.py` | Package fixtures use `calc.py`")
+    assert "`bug_report` is a file path, `bug` is a fallback" in choices
+
+
+def test_a_designs_own_plain_words_win(tmp_path):
+    design = DESIGN.replace(
+        "| Ask (quoted from brief) | Design section | Test |\n|---|---|---|",
+        "| Ask (quoted from brief) | Design section | Test | In plain words |\n|---|---|---|---|")
+    design = design.replace(
+        "| Smoke: test fails by assertion on today's code |",
+        "| Smoke: test fails by assertion on today's code | the agent writes the test, and a "
+        "check confirms it fails on today's code |")
+    design = design.replace(
+        "| Smoke: verdict.json records test run |",
+        "| Smoke: verdict.json records test run | runs `pytest` |")
+    design = design.replace(
+        "- **`fix_patch` is optional.**",
+        "- the fix patch is optional — in code: `fix_patch` knob, default empty. **x**")
+    card = _card(tmp_path, design=design)
+    asks = _paragraph(card, design_ops.ASK_MAPPING_LABEL)
+    assert ('"writes a pytest test that fails right now because of the bug" → the agent '
+            "writes the test, and a check confirms it fails on today's code; tested: yes "
+            "(smoke)") in asks
+    # A plain column with code in it falls back to the plan's words.
+    assert ('"check its work by running the test against the current code" → a check '
+            "confirms the generated pytest test") in asks
+    assert "- the fix patch is optional\n" in _paragraph(card, "Choices made for you:") + "\n"
+
+
+@pytest.mark.parametrize("cell, said", [
+    ("Smoke: target=fixtures/c1/repo", "yes (smoke)"),
+    ("Adversarial: judge rejects changes", "yes (adversarial)"),
+    ("(verified structurally; fix_patch is optional)", "not tested"),
+    ("", "not tested"),
+    ("Empty input: refuses", "yes (empty input)"),
+])
+def test_how_an_ask_is_tested_in_a_word(cell, said):
+    assert design_ops._tested(cell) == said
+
+
+def test_the_design_prompt_asks_for_plain_words():
+    from refactory_dsh import design_contract
+
+    text = design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
+    assert "Test | In plain words |" in text
+    assert "then ` — in code: ` and where it lives" in text
