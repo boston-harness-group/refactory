@@ -122,7 +122,7 @@ describe('a user gate at the terminal (dm-255)', () => {
   ])('puts %s\'s %s to the person and routes their proceed', (snapshot, gate, ask, next) => {
     // The facts the design review leaves for the card (`design_card`) and the prompt's others.
     const facts = { design_card: 'Design: CARD-SUMMARY\n\nDesign review: PASS, nothing blocks the build',
-      delivery: 'it is delivered', requires_input: '(none)' }
+      delivery: 'it is delivered', requires_input: '(none)', decisions_count: '0', change_budget: '3' }
     const outcome = terminal(fromGate(snapshot, gate), { chat: true, answer: 'proceed', facts })
     expect(outcome.error).toBeUndefined()
     expect(outcome.verdict).toMatchObject({ status: 'routed', gate, verdict: 'proceed', answered_by: 'user' })
@@ -137,7 +137,8 @@ describe('a user gate at the terminal (dm-255)', () => {
   /** What the reply judge answers: the reading of the person's words. */
   const reading = (action: string, corrections: string[] = [], confidence = 'high') =>
     ({ action, corrections, question: '', confidence, mixed: false, understood: action })
-  const FACTS = { design_card: 'Design: CARD-SUMMARY', delivery: 'it is delivered', requires_input: '(none)' }
+  const FACTS = { design_card: 'Design: CARD-SUMMARY', delivery: 'it is delivered', requires_input: '(none)',
+    decisions_count: '0', change_budget: '3' }
 
   it.each([['default_pack-create'], ['default_pack-design']])(
     'reads an approval with a correction typed in words at %s\'s gate_strategy, and routes it', (snapshot) => {

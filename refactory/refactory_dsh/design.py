@@ -694,7 +694,8 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "  change ...     say what to change; the design is revised and shown again"
                 " ({{change_budget}} left)\n"
                 "  ask ...        ask anything about the design; asking decides nothing\n"
-                "  stop           end the run; nothing is built or installed"
+                "  stop           end the run; nothing is built or installed\n\n"
+                "Approve the design before the artifact is written?"
             ),
             gate_reads=("design.md", "delivery.md"),
         )
