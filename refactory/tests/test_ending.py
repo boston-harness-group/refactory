@@ -84,7 +84,7 @@ def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
     installed = project / ".factory" / "packages" / "looped_counter"
     assert said[0] == ("refactory: Done. Package looped_counter installed "
                        "(self-check passed after 2 builds (1 fix-up) · the check passed · "
-                       "checks scored 3.0).")
+                       "checks scored 3).")
     assert said[1] == f"  Run it: cd {project} && refactory run looped_counter/counter --knob target=3"
     assert said[2] == f"  Installed at: {installed}"
     assert said[3].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
@@ -251,7 +251,7 @@ def test_a_regressed_edit_shows_its_scores_and_says_regressed(tmp_path):
         "revision_of": "looped_counter/counter", "before_score": 3.0, "after_score": 2.0,
         "regressed": True})
     compared = [line for line in ending.ending(run).splitlines() if "Compared" in line]
-    assert compared == ["  Compared: score before 3.0, after 2.0 -- regressed"]
+    assert compared == ["  Compared: before: 3 · after: 2 · regressed"]
 
 
 def test_a_design_draft_says_draft_and_why_its_check_failed(tmp_path):
@@ -375,8 +375,8 @@ def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):
     assert "not scored" in run_summary(run)
     # A scored mode's 0.0 is still said.
     _write(run / "smoke.json", {"ok": True, "score": 0.0, "scored": True})
-    assert "checks scored 0.0" in ending.ending(run)
-    assert "checks scored 0.0" in run_summary(run)
+    assert "checks scored 0" in ending.ending(run)
+    assert "checks scored 0" in run_summary(run)
 
 
 def test_driver_moved_reads_as_plain_language(tmp_path):
