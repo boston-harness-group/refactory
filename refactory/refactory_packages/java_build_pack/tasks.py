@@ -120,6 +120,7 @@ class JavaBuildTask(Task):
     """Small Java source trees, each with its entry point and the output it must print."""
 
     name = "java_build"
+    item_fields = ("main_class", "main_args")
     graded_files = ("build.sh",)
     grader_fields: tuple[str, ...] = ()
 

@@ -717,6 +717,8 @@ def test_evaluate_on_dsh_exit_zero_no_facts_message(tmp_path, monkeypatch):
         name = "test"
         def score(self, result):
             return 0.0
+        def graph(self):
+            return None
 
     ended = DshRun(facts={}, workdir=run, returncode=0,
                    stdout="", stderr="", duration_s=1.0)
@@ -1691,8 +1693,16 @@ def test_a_mode_that_raises_is_not_reported_as_a_measured_zero(monkeypatch, tmp_
     ctx = RunContext(workdir, knobs={}, facts={"name": NAME}, task={})
     ctx._declared = ("smoke.json",)
     ctx._declared_facts = ("smoke_score", "smoke_ok")
-    with pytest.raises(ValueError, match="did not finish a run with a model"):
+    with pytest.raises(ValueError, match="did not finish a run with a model") as raised:
         create_ops.smoke(ctx)
+    # The builder's evidence (c1_g1: four rounds lost guessing from the error line alone):
+    # the failure names the sample run's folder, which holds what each step wrote.
+    # Mutation: dropping the folder from the message fails this.
+    message = str(raised.value)
+    assert "what each step wrote is in the run directory's smoke/" in message
+    named = message.rsplit("the run directory's ", 1)[1].rstrip(")")
+    assert (workdir / named).is_dir() and str(tmp_path) not in message, (
+        "the folder is named relative to the run directory, never by its host path")
 
 
 def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):
@@ -4200,15 +4210,18 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
                              "sympy_pack/exact" if edit else "")
     from refactory_dsh.build_loop import BUILDER_CHECKLIST
     from refactory_dsh.create import BUILT_TOOL_RULES
+    from refactory_dsh.package_contract import DRAFT_TASK
 
     # The design prompt carries design's layout contract, which the build loop's steps read
-    # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
-    # rules for an honest built tool (C33), about 1.7k of its size.
+    # (`design_contract.prompt_contract`), about 1.2k of its size, and create's the contract
+    # draft task (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded.
+    # The builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
     bounds = {"research_director": 6000,
-              "synthesize_strategy": 12000, "design": 4500,
+              "synthesize_strategy": 12000, "design": 4000,
               "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
-        assert len(prompt) < bounds[node], (node, len(prompt))
+        size = len(prompt) - (len(DRAFT_TASK) if node == "design" and DRAFT_TASK in prompt else 0)
+        assert size < bounds[node], (node, size)
         assert "def check_identity" not in prompt, node
     if edit:
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()

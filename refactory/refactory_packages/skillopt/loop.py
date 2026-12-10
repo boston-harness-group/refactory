@@ -291,7 +291,6 @@ class SkillOptLoop(OuterLoop):
         # run whose optimizer never answered says so (Loop._proposer_health).
         self._trace.listener = run.record_proposal_round
         self.proposer.trace = self._trace
-        self.proposer.edit_route = getattr(run._loop, "edit_route", None)
         self.final.record = self._trace.record_decision
         # SkillOpt's env is the adapter the run's env names (envs/base.py:288-296
         # derives it from the adapter's module path); here it is the package that

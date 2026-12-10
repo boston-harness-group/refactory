@@ -60,6 +60,12 @@ class TestSpineConfinement:
     def test_non_workspace_agent_without_confine_gets_danger(self, tmp_path, monkeypatch):
         """An agent without confine=True still gets danger-full-access (baseline)."""
         monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+        # Off Linux, as before. On Linux a call with tools and no workspace now works in its
+        # own folder under the credential cover (test_run_confine's
+        # test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover).
+        from refactory_dsh import run_confine
+
+        monkeypatch.setattr(run_confine, "_linux", lambda: False)
         seen: list[list[dict[str, Any]]] = []
         monkeypatch.setattr(DshModelClient, "_run_completion", _capture_patch(seen))
         client = DshModelClient(permission_mode="skip")
@@ -257,6 +263,12 @@ class TestMutationChecks:
         """Without confine=True, workspace_root is None → danger-full-access.
         This verifies the mutation: removing confine=True breaks confinement."""
         monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+        # Off Linux, as before. On Linux a call with tools and no workspace now works in its
+        # own folder under the credential cover (test_run_confine's
+        # test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover).
+        from refactory_dsh import run_confine
+
+        monkeypatch.setattr(run_confine, "_linux", lambda: False)
         seen_with: list[list[dict[str, Any]]] = []
         seen_without: list[list[dict[str, Any]]] = []
 
@@ -280,6 +292,12 @@ class TestMutationChecks:
     def test_cwd_required_for_workspace_write(self, tmp_path, monkeypatch):
         """Without cwd, _confine is False even with confine=True."""
         monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+        # Off Linux, as before. On Linux a call with tools and no workspace now works in its
+        # own folder under the credential cover (test_run_confine's
+        # test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover).
+        from refactory_dsh import run_confine
+
+        monkeypatch.setattr(run_confine, "_linux", lambda: False)
         seen: list[list[dict[str, Any]]] = []
         monkeypatch.setattr(DshModelClient, "_run_completion", _capture_patch(seen))
         client = DshModelClient(permission_mode="skip")

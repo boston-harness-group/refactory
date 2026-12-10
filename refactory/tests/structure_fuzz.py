@@ -191,25 +191,15 @@ class Applier:
     """Applies edits to one seed's states exactly as the outer loop's attempt does."""
 
     def __init__(self, seed: Seed) -> None:
-        import inspect
-
         self.seed = seed
         mode = seed.mode()
         self.seed_state = mode.state_dict()
-        self._code_state = mode.state_dict()
         self.invariants = mode.invariants()
         self.protected = tuple(mode.edit_protected())
         self.graders = tuple(mode.grader_nodes())
         self.optimizer = Optimizer()
         self.optimizer.step_routes = StepRoutes(ROUTE_BASE, node_routes=ROUTE_MAPS)
         self.optimizer.answered_gates = True
-        # The seed is its mode's code (the file the class is in), never the graph.
-        self._source_file = inspect.getfile(seed.mode_class)
-        with open(self._source_file) as handle:
-            self._source = handle.read()
-        self._class_name = seed.mode_class.__name__
-        module = seed.mode_class.__module__
-        self._package = module.rsplit(".", 1)[0] if "." in module else ""
 
     def attempt(self, parent: Candidate, edit: Any, seen: set[str]) -> Candidate | list[str]:
         """`Run.attempt`'s checks, then `Optimizer.attempt` with this mode's protection.
@@ -227,16 +217,8 @@ class Applier:
         )
 
     def seed_candidate(self) -> Candidate:
-        """The seed as a candidate: its mode's code and what that code builds. A test
-        that put its own seed graph in ``seed_state`` gets that graph adopted as code."""
-        if self.seed_state != self._code_state:
-            from conftest import candidate_with_source
-
-            return candidate_with_source(self.seed_state)
-        candidate = Candidate.from_state(self.seed_state)
-        candidate.source, candidate.source_file = self._source, self._source_file
-        candidate.class_name, candidate.package = self._class_name, self._package
-        return candidate
+        """The seed as a candidate."""
+        return Candidate.from_state(self.seed_state)
 
     def replay(self, edits: list[Any]) -> tuple[list[Candidate], list[str] | None]:
         """Apply ``edits`` in order: the states accepted, and the refusal that stopped it."""
@@ -2470,13 +2452,7 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
     from refactory_dsh.nn.core_ops.placement import dead_knob_reason
     from refactory_dsh.optim import repair
 
-    from refactory_dsh.code_edits import Refusal, apply_code_op
-
     state = parent.state
-    # The candidate's code beside its state: an edit "changes nothing" when the code it
-    # makes builds what the code before it built (removing an agent's automatic
-    # system-prompt knob, which the code declares again on every build, is one).
-    code, code_state = parent.source, parent.state
     fixed: list[Any] = []
     # Knobs a protected or grading node reads hold for every edit (E-frozen), judged on
     # the parent, as the attempt path judges them.
@@ -2503,19 +2479,6 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
             return index, state, fixed
         if len(edits) > 1 and candidate_id(after) == candidate_id(state):
             return index, state, fixed  # an edit of a bundle that changes nothing
-        code_edit = edit
-        if edit.get("op") == "set_knob" and "patch" in edit:
-            # A text patch reaches the code as the text it makes (as the attempt path
-            # resolves it before patching the code).
-            code_edit = {"op": "set_knob", "name": edit.get("name"),
-                         "value": ((after.get("knobs") or {}).get(edit.get("name")) or {})
-                         .get("value")}
-        patched = apply_code_op(code, parent.class_name, code_edit, package=parent.package,
-                                knob_values=parent.run_inputs or None)
-        if not isinstance(patched, Refusal):
-            if len(edits) > 1 and candidate_id(patched.state) == candidate_id(code_state):
-                return index, state, fixed
-            code, code_state = patched.source, patched.state
         state = after
         fixed.append(edit)
     if nn_edits.protected_violation(parent.state, state, applier.protected):
@@ -2528,9 +2491,7 @@ def _first_failing(applier: Applier, parent: Candidate, edits: list[Any]
                 != (parent.state.get("knobs") or {}).get(name):
             if dead_knob_reason(name, state, parent.state) is not None:
                 return _fuzz_compound_blame(index, edit, edits, parent.state), state, fixed
-    dead = (_dead_edit(fixed, parent.state, state, source=parent.source,
-                      class_name=parent.class_name, package=parent.package,
-                      knob_values=parent.run_inputs or None)
+    dead = (_dead_edit(fixed, parent.state, state)
             if candidate_id(state) != parent.id else None)
     return dead, state, fixed
 

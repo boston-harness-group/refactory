@@ -34,10 +34,6 @@ from refactory_dsh.node_retry import (INVENTED_TOOL_CALLS, RETRY_EVENT, RetriesE
                                       attempt_walls, deliver, failure_kind, node_allowance_s,
                                       retries)
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 RULE = {"on": ["timeout"], "times": 1, "timeout_factor": 2}
 REPORT = "reviews/report.md"
 

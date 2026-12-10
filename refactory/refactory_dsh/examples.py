@@ -98,11 +98,12 @@ one of them shares.
   results back with `repo_change.report(ctx, "result.json", {...})`
   (`result/changes.patch`, `result/files/`).
 - Refuse a missing or empty input with a `ValueError` that names it.
-- Check the claim (the bug, the defect, what the brief says is there) before any model
-  call, and keep that check:
-  `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=...))`
-  (or `outcomes.claim_from_tests(run_tests(...))`). When it does not hold, end the run
-  with `outcomes.not_reproducible(ctx.workdir, before)`: no change, no model call, score 0.
+- Check the claim (the bug, the defect, what the brief says is there) and keep that check:
+  `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=..., output=<what it saw>))`
+  (or `outcomes.claim_from_tests(run_tests(...))`): before any model call when the
+  reproduction is given (a reproducer, a fix patch), on its first version when the agent
+  writes it. When `before.holds` is false, end the run with
+  `outcomes.not_reproducible(ctx.workdir, before)`: no change, score 0.
 - Decide every verdict with `refactory_dsh.outcomes` (`run_tests(..., judge=[...])`,
   `run_script`), never an exit code: a crash is never a success.
 - Check the change with the diff (`git diff --name-status <base> HEAD` in the copy): only

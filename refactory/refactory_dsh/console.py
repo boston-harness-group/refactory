@@ -113,6 +113,13 @@ def catalogue(*, project: Path | None = None) -> list[dict[str, Any]]:
             # that reshaped it would be a second answer to the same question.
             mode = klass()
             described = mode.describe()
+            from refactory_dsh.nn.contract import Contract
+            pkg_root = registry.where(package_name, project)
+            try:
+                contract = Contract.from_mode(klass, package_name, package_root=pkg_root)
+                card = contract.to_dict()
+            except Exception:
+                card = None
             found.append({
                 "id": identifier,
                 "package": package_name,
@@ -123,6 +130,7 @@ def catalogue(*, project: Path | None = None) -> list[dict[str, Any]]:
                 "trust": package.trust,
                 "smoke": smoke,
                 "scored": mode.is_scored(),
+                "contract": card,
                 # Which verb runs this mode. An unscored mode is an authoring mode:
                 # `start` refuses it, and a caller that has to fail to find that out
                 # is a caller that picked the wrong tool from the catalogue. The
@@ -1606,6 +1614,11 @@ def _parser() -> argparse.ArgumentParser:
         help="adopt even though the winner's held-out audit says it is overfit; "
              "without this, adopting an overfit winner is refused",
     )
+    take.add_argument(
+        "--flatten", action="store_true",
+        help="render the winner's build() and declare() whole, instead of writing it "
+             "as the smallest change to the searched mode's code",
+    )
 
     add(sub.add_parser("stop", help="ask a run to stop"))
 
@@ -2205,7 +2218,7 @@ def main(argv: list[str] | None = None) -> int:
             audit = holdout(run_root) or {}
             payload = adopt_winner(
                 run_root, as_name=args.as_name, project=project,
-                allow_overfit=args.allow_overfit,
+                allow_overfit=args.allow_overfit, flatten=args.flatten,
             )
             payload["holdout"] = audit or None
         elif args.verb == "stop":

@@ -269,6 +269,7 @@ _NODE_FIELDS = frozenset(
         "inputs",
         "renames",
         "sealed_script",
+        "provenance",
     }
 )
 
@@ -349,12 +350,12 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
     name it records under one the op declares, once; ``reads`` only on an op or a gate,
     each built name mapped to a file name."""
     value = node.renames
-    if not isinstance(value, Mapping) or set(value) - {"facts", "files", "reads"}:
+    if not isinstance(value, Mapping) or set(value) - {"facts", "files", "reads", "fact_reads", "knobs"}:
         raise GraphError(f"node {node.id!r}: renames is {{'facts': {{...}}, 'files': {{...}}, "
-                         "'reads': {...}}")
-    if (value.get("facts") or value.get("files")) and node.kind not in ("op", "agent"):
+                         "'reads': {...}, 'fact_reads': {...}, 'knobs': {...}}")
+    if (value.get("facts") or value.get("files")) and node.kind not in ("op", "agent", "data"):
         raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it "
-                         "returns; only an op or an agent does")
+                         "returns; only an op, agent or data node does")
     if value.get("reads") and node.kind not in ("op", "gate"):
         raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it reads; only an "
                          "op or a gate does")
@@ -366,6 +367,13 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
                          "name it is read under")
     if reads:
         out["reads"] = dict(reads)
+    fact_reads = value.get("fact_reads") or {}
+    if not isinstance(fact_reads, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in fact_reads.items()):
+        raise GraphError(f"node {node.id!r}: renames['fact_reads'] maps a bare input fact name "
+                         "to the namespaced source it reads from")
+    if fact_reads:
+        out["fact_reads"] = dict(fact_reads)
     for key, declared in (("facts", node.produces), ("files", node.writes)):
         table = value.get(key) or {}
         if not isinstance(table, Mapping) or not all(
@@ -379,6 +387,13 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
                              f"must be one of its declared {key} {list(declared)}, once")
         if table:
             out[key] = dict(table)
+    knob_map = value.get("knobs") or {}
+    if not isinstance(knob_map, Mapping) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in knob_map.items()):
+        raise GraphError(f"node {node.id!r}: renames['knobs'] maps a bare knob name to its "
+                         "namespaced name")
+    if knob_map:
+        out["knobs"] = dict(knob_map)
     return out or None
 
 
@@ -575,6 +590,11 @@ class Node:
     #: (`nn.declared_files`). Set by edits that rename a step's files (a copy of code,
     #: ``insert``'s 'takes_over'), never by a proposal.
     renames: dict[str, dict[str, str | None]] | None = None
+    #: Which chain component this node belongs to, and the mode it came from:
+    #: ``{"component": "<local name>", "mode_id": "<package/mode>"}``; None for
+    #: nodes that are not part of a component (chain-level nodes, or plain modes).
+    #: Set by `chain.compile()`, read by the outer loop to route stage-2 edits.
+    provenance: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.tool_policy is not None and self.tool_policy not in TOOL_POLICIES:
@@ -816,6 +836,7 @@ class Node:
             **({"renames": {key: dict(table) for key, table in self.renames.items()}}
                if self.renames else {}),
             **({"sealed_script": True} if self.sealed_script else {}),
+            **({"provenance": dict(self.provenance)} if self.provenance else {}),
         }
 
     @classmethod
@@ -877,6 +898,8 @@ class Node:
             knob_outputs=state.get("knob_outputs"),
             renames=state.get("renames"),
             sealed_script=bool(state.get("sealed_script", False)),
+            provenance=(dict(state["provenance"]) if isinstance(state.get("provenance"), dict)
+                        else state.get("provenance")),
         )
 
     def bound_knob(self, field_name: str) -> str:
@@ -968,13 +991,22 @@ class Node:
 
     def with_field(self, field_name: str, value: Any) -> "Node":
         """A copy with one field replaced, refusing an unknown field."""
-        if field_name not in _NODE_FIELDS:
-            raise GraphError(f"node {self.id!r} has no field {field_name!r}")
-        if field_name in ("knobs", "reads", "required_reads", "writes", "produces", "tools", "targets",
-                          "optional_targets", "sources", "inline_items", "feedback_keys",
-                          "field_bindings", "inputs") and isinstance(value, list) and field_name != "tool_policy":
-            value = tuple(value)
-        return replace(self, **{field_name: value})
+        return self.with_fields(**{field_name: value})
+
+    def with_fields(self, **fields: Any) -> "Node":
+        """A copy with these fields replaced at once, refusing an unknown field. The node
+        is checked once, with every field new, so fields that must agree (a binding and
+        the knob it names, a rename and the file it records) can change together."""
+        values: dict[str, Any] = {}
+        for field_name, value in fields.items():
+            if field_name not in _NODE_FIELDS:
+                raise GraphError(f"node {self.id!r} has no field {field_name!r}")
+            if field_name in ("knobs", "reads", "required_reads", "writes", "produces", "tools",
+                              "targets", "optional_targets", "sources", "inline_items",
+                              "feedback_keys", "field_bindings", "inputs") and isinstance(value, list):
+                value = tuple(value)
+            values[field_name] = value
+        return replace(self, **values)
 
 
 @dataclass(frozen=True)

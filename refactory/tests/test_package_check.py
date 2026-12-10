@@ -1243,16 +1243,18 @@ def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
 
 
 def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatch):
-    """The safety-net cap (8) fires when every round produces a genuinely new finding.
+    """The run-level cap fires when every round produces a genuinely new finding: inline
+    fixups count toward the run-level self_check_fixups * check_attempts budget.
 
-    Mutation guard: removing the cap makes this loop forever."""
+    Mutation guard: removing the run_used < run_cap guard makes this loop past the budget."""
     from refactory_dsh import design_ops, failfast
     from refactory_dsh.sandbox import SandboxResult
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
     monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
-    counter = iter(range(20))
+    run_cap = int(ctx.knob("self_check_fixups", 2)) * int(ctx.knob("check_attempts", 3))
+    counter = iter(range(run_cap + 10))
 
     def check(ctx, *, attempt=""):
         n = next(counter)
@@ -1261,14 +1263,40 @@ def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatc
 
     monkeypatch.setattr(package_check, "check", check)
     verdicts = []
-    for i in range(10):
+    for i in range(run_cap + 5):
         v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", f"c{i}")
         verdicts.append(v)
         if v != "fixup":
             break
-    assert verdicts[-1] == "reloop", "backstop must fire"
-    assert len(verdicts) == design_ops._INLINE_SC_CAP + 1, \
-        f"expected {design_ops._INLINE_SC_CAP} fixups then fallthrough"
+    fixup_count = sum(1 for v in verdicts if v == "fixup")
+    assert fixup_count <= run_cap, \
+        f"inline fixups ({fixup_count}) must not exceed run cap ({run_cap})"
+    assert verdicts[-1] != "fixup", "must stop issuing fixups"
+
+
+def test_inline_fixups_count_toward_run_level_budget(tmp_path, monkeypatch):
+    """Each inline fixup increments total_self_check_fixups_used, so it counts toward the
+    run-level budget (self_check_fixups * check_attempts).
+
+    Mutation guard: removing the run_used increment from the inline path makes this
+    fail — total_self_check_fixups_used stays at 0 after fixups."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+
+    def check_fail(ctx, *, attempt=""):
+        return SandboxResult(ok=False, returncode=1, stdout="smoke failed",
+                             payload={"stage": "smoke"})
+
+    monkeypatch.setattr(package_check, "check", check_fail)
+    assert int(ctx.facts.get("total_self_check_fixups_used") or 0) == 0
+    v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v == "fixup"
+    assert int(ctx.facts.get("total_self_check_fixups_used") or 0) == 1, \
+        "inline fixup must increment total_self_check_fixups_used"
 
 
 def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatch):
@@ -2460,6 +2488,35 @@ def test_uv_failure_shows_full_tail_not_last_line(tmp_path, project, monkeypatch
     assert "thread 'main' panicked" in full, "expected first line of tail"
 
 
+def test_platform_error_stops_the_run_not_a_sendback(tmp_path, project, plates, monkeypatch):
+    """A PermissionError (or any unexpected crash) in refactory's own check code must
+    stop the run with a 'platform error' message, never reach the builder as a fix-up.
+
+    Mutation guard: removing the _is_platform_error check in package_check.check makes
+    this return a failed SandboxResult instead of raising BuildLoopStop."""
+    from refactory_dsh.run import BuildLoopStop
+
+    def stages_with_platform_error(ctx, view, guard, *, smoke, only, kept, advice=False, qa=False):
+        return "authored", PermissionError(
+            "[Errno 13] Permission denied: '/tmp/refactory-cases/x/y'"), ""
+
+    monkeypatch.setattr(package_check, "_run_stages", stages_with_platform_error)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    with pytest.raises(BuildLoopStop, match="platform error in authored"):
+        package_check.check(ctx, attempt="pe1")
+
+
+def test_known_findings_are_not_platform_errors():
+    """ExpectedAnswerFinding and other known finding types remain send-backs."""
+    from refactory_dsh import success_author
+
+    assert not package_check._is_platform_error(success_author.ExpectedAnswerFinding("x"))
+    assert not package_check._is_platform_error(ValueError("x"))
+    assert package_check._is_platform_error(PermissionError("x"))
+    assert package_check._is_platform_error(OSError("x"))
+    assert package_check._is_platform_error(RuntimeError("x"))
+
+
 def test_self_check_includes_advice_stages(tmp_path, project, plates, monkeypatch):
     """D2 W14: the platform's self-check skipped authored/platform stages
     (advice=False), so a /tmp-reach finding from an authored case was only
@@ -2506,3 +2563,43 @@ def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypa
     assert main_smoke, "create_ops.smoke should have been called at least once"
     assert (main_smoke[0] / "brief.json").is_file(), (
         f"brief.json must be copied to smoke workdir {main_smoke[0]}")
+
+
+def test_every_finding_smoke_failure_repairs_is_never_a_platform_error():
+    """`_is_platform_error` lists the finding types by name; `create_ops.smoke_failure`
+    sends each typed finding back to the builder. A finding type added to one list but not
+    the other would turn a fixable defect into a run stop. This test reads every exception
+    type `smoke_failure` handles by `isinstance` and asserts none is a platform error.
+    Mutation: dropping a type (say `hygiene.Finding`) from `_is_platform_error`'s list
+    fails it."""
+    import ast
+    import importlib
+    import inspect
+
+    from refactory_dsh import create_ops, package_check
+
+    tree = ast.parse(inspect.getsource(create_ops.smoke_failure).lstrip())
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "isinstance"
+                and len(node.args) == 2):
+            kinds = node.args[1]
+            for kind in (kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]):
+                names.add(ast.unparse(kind))
+    assert {"empty_input.Finding", "adversarial.Finding", "success_author.ExpectedAnswerFinding"} <= names
+
+    def resolve(name: str):
+        if "." in name:
+            module, attr = name.rsplit(".", 1)
+            return getattr(importlib.import_module(f"refactory_dsh.{module}"), attr)
+        return getattr(create_ops, name)
+
+    import builtins
+
+    kinds = {name: resolve(name) for name in names if not hasattr(builtins, name)}
+    for name, kind in sorted(kinds.items()):
+        if not (isinstance(kind, type) and issubclass(kind, BaseException)):
+            continue
+        assert not package_check._is_platform_error(kind.__new__(kind)), (
+            f"{name} is a finding smoke_failure handles, but _is_platform_error would stop "
+            "the run on it")

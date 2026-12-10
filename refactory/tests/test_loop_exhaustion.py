@@ -33,10 +33,6 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.executor import CURRENT_ITEM, execute
 from refactory_dsh.nn.graph import GraphError
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent.parent
 NODE = shutil.which("node")

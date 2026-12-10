@@ -32,10 +32,6 @@ from refactory_packages.spreadsheetbench_v2.steps_mode import Steps
 
 import structure_fuzz_graphs as fg
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 
 def _load_probe():
     """Load scripts/probe_guard_pattern.py regardless of working directory."""

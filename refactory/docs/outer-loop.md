@@ -16,6 +16,8 @@ reference](cli.md#optimization); every other setting lives in a profile. A run w
 its full resolved configuration to `config.json` and `resolved-profile.json` in the
 run directory.
 
+Chains are not yet supported: optimize a stage's own mode and re-run the chain.
+
 Key flags:
 
 | flag | what it sets |
@@ -3062,6 +3064,7 @@ deferred, with why in `coverage.DECISIONS["deferred"]`.
 | node field: `knob_outputs` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *excluded by decision: the mode's declaration of what its op does* | - |
 | node field: `sealed_script` | `insert`, `loop`, `route`, `add_node`, `branch`, `merge`, `fallback`, `split`, `parallelize`, `map` | *excluded by decision: not a configure setting* | - |
 | node field: `renames` | `add_node`, `insert`, `split`, `branch`, `parallelize` | `insert` | - |
+| node field: `provenance` | *infrastructure flag* | *infrastructure flag* | - |
 | edge form: `plain` | `add_edge`, `insert_after`, `insert_before`, `insert` | `remove_edge`, `add_edge`, `serialize`, `remove` | `remove_edge`, `remove` |
 | edge form: `verdict` | `add_edge`, `loop`, `wrap`, `route` | `remove_edge`, `add_edge` | `remove_edge`, `remove` |
 | edge form: `reloop` | `loop`, `add_edge` | `remove_edge`, `add_edge` | `remove_edge`, `remove` |

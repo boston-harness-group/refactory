@@ -129,7 +129,7 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             # it. The IR keeps writes as a set, so their order cannot carry this.
             entry["answer_file"] = node.writes[0]
         if node.kind == "data":
-            entry["data"] = {
+            data_entry: dict[str, Any] = {
                 "subgraph_entry": node.subgraph_entry,
                 "subgraph_exit": node.subgraph_exit,
                 "task_ref": node.task_ref,
@@ -138,6 +138,9 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "inline_items": [dict(item) for item in node.inline_items],
                 "limit": node.limit,
             }
+            if node.provenance:
+                data_entry["provenance"] = node.provenance
+            entry["data"] = data_entry
             # The nodes of the per-item pass, so the loader can tell a pass's own
             # writes from the run-level files it reads through (the walker takes the
             # same set from the graph: Graph.data_body).
@@ -174,6 +177,13 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             entry["read_renames"] = dict(node.renames["reads"])
         if (node.renames or {}).get("files"):
             entry["write_renames"] = dict(node.renames["files"])
+        _fr = dict((node.renames or {}).get("facts") or {})
+        _fr.update((node.renames or {}).get("fact_reads") or {})
+        if _fr:
+            entry["fact_renames"] = _fr
+        _kr = dict((node.renames or {}).get("knobs") or {})
+        if _kr:
+            entry["knob_renames"] = _kr
         if node_id in blind:
             entry["blind_reloops"] = blind[node_id]
         verdicts = sorted({condition for gate, _target, condition in reloops if gate == node_id})

@@ -1058,37 +1058,15 @@ def report_lines(report: Mapping[str, Any] | None) -> list[str]:
 # ── offline: replay saved proposals without a run ───────────────────────────
 
 
-def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any], *,
-             source: str = "", class_name: str = "",
-             package: str = "",
-             knob_values: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """``parent_state`` with ``edits`` applied; ``None`` when one fails.
-
-    Uses the code path when the parent carries source code, the graph path otherwise
-    (a graph-route run's candidates carry no code)."""
+def _applied(parent_state: Mapping[str, Any] | None, edits: Sequence[Any]) -> dict[str, Any] | None:
+    """``parent_state`` with ``edits`` applied; ``None`` when one fails."""
     if parent_state is None:
         return None
-    if source and class_name:
-        from refactory_dsh.code_edits import Refusal, apply_code_op
-        state: Any = parent_state
-        src = source
-        try:
-            for edit in edits:
-                r = apply_code_op(src, class_name, edit, package=package,
-                                  knob_values=knob_values)
-                if isinstance(r, Refusal):
-                    return None
-                state, src = r.state, r.source
-        except Exception:  # noqa: BLE001 - an edit the code cannot take leaves no state
-            return None
-        return dict(state)
     from refactory_dsh.nn import edits as nn_edits
-    from refactory_dsh.nn.core_ops import on_graph_data
     state = parent_state
     try:
-        with on_graph_data():
-            for edit in edits:
-                state = nn_edits.apply(edit, state)
+        for edit in edits:
+            state = nn_edits.apply(edit, state)
     except Exception:  # noqa: BLE001
         return None
     return dict(state)
@@ -1118,11 +1096,7 @@ def _entry_change(entry: Mapping[str, Any]) -> tuple[list[Any], dict[str, Any] |
     edits = list(raw) if isinstance(raw, (list, tuple)) else [raw]
     state = entry.get("state")
     if state is None:
-        state = _applied(entry.get("parent_state"), edits,
-                         source=str(entry.get("parent_source") or ""),
-                         class_name=str(entry.get("parent_class_name") or ""),
-                         package=str(entry.get("parent_package") or ""),
-                         knob_values=entry.get("parent_run_inputs") or None)
+        state = _applied(entry.get("parent_state"), edits)
     return edits, state
 
 
@@ -1283,9 +1257,6 @@ def proposals_from_run(run_dir: Path) -> list[dict[str, Any]]:
             policy = item["policy"] or {}
             parent = candidates.get(str(record.get("parent")))
             parent_state = given.get("parent_state") or (parent or {}).get("state")
-            # The parent's code: journaled with the record for a parent the journal does
-            # not hold, else the parent candidate's own record.
-            code = given.get("parent_code") or parent or {}
             held = candidates.get(str(record.get("candidate")))
             edits = list(given.get("edits") or ())
             base_id = f"{record.get('candidate')}@{record.get('generation')}"
@@ -1297,11 +1268,7 @@ def proposals_from_run(run_dir: Path) -> list[dict[str, Any]]:
                 "mode_name": mode, "candidate": record.get("candidate"),
                 "parent": record.get("parent"), "edits": edits,
                 "parent_state": parent_state,
-                "state": (held or {}).get("state") or _applied(
-                    parent_state, edits, source=str(code.get("source") or ""),
-                    class_name=str(code.get("class_name") or ""),
-                    package=str(code.get("package") or ""),
-                    knob_values=code.get("run_inputs") or None),
+                "state": (held or {}).get("state") or _applied(parent_state, edits),
                 "seed_state": seed_state,
                 "rationale": str(given.get("rationale") or ""),
                 "prediction": str(given.get("prediction") or ""),

@@ -202,6 +202,24 @@ def _load(name: str, project: Path | None = None) -> Package:
         # a caller did it: a subprocess calling `load` directly is a real caller.
         install_workspace(Path(project))
         _evict_workspace(name, Path(project))
+    from refactory_dsh import shielded_package
+
+    shielded_package.install_guard()
+    built = where(name, project)
+    if shielded_package.wanted(built):
+        # A package a model wrote is never imported in this process on Linux: its top
+        # level, its modes' build() and score() run behind the shield, and what comes back
+        # is a manifest of stand-in modes (`shielded_package`). Refused where nothing can
+        # shield it, before any of its code runs.
+        from refactory_dsh import package_env
+
+        package_env.ensure(built)
+        package = shielded_package.load(name, project, built)
+        if package.name != name:
+            raise PackageError(
+                f"package {name!r} declares the name {package.name!r}; they must agree"
+            )
+        return _with_provenance(package, project)
     try:
         module = importlib.import_module(f"{ROOT_PACKAGE}.{name}")
     except ImportError as exc:

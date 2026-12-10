@@ -55,7 +55,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
         raise ValueError(f"the fix patch {str(patch)!r} does not apply to the repository")
     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(
         holds=forward, detail="the fix patch applies: the code it fixes is there" if forward
-        else "the fix patch is already applied: the defect is not in this code"))
+        else "the fix patch is already applied: the defect is not in this code",
+        output=f"git apply --check: {forward}; git apply --check --reverse: {backward}"))
     return {"name": "check_writer", "defect": defect, "check_file": check, "claim_holds": before.holds,
             "feedback": "(no check has run yet)", **located}
 

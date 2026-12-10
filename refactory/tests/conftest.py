@@ -61,6 +61,43 @@ def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)
 
 
+@pytest.fixture(scope="session")
+def _machine_shields() -> bool:
+    """Whether this machine can shield a built package's code (`run_confine.code_shield`):
+    bubblewrap or DSH's Landlock launcher on Linux. Probed once."""
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return True  # nothing is refused elsewhere
+    from refactory_dsh.paths import dsh_root
+    from refactory_dsh.workspace import _sandbox_runner
+
+    return bool(_sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))[0])
+
+
+@pytest.fixture(autouse=True)
+def _confined_runs_on_a_machine_without_a_shield(_machine_shields: bool,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux machine with no shield refuses every run of a built package
+    (`run_confine.require_shield`), which would refuse most of this suite's confined runs
+    on a developer's machine. There they run opted out, as a person on such a machine
+    chooses to; where a shield exists (CI) nothing is set and they run behind it. A test
+    of the refusal itself removes the variable."""
+    if not _machine_shields:
+        from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+        monkeypatch.setenv(*UNCONFINED_OPT_IN)
+
+
+@pytest.fixture
+def default_confinement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person chose nothing: no opt-out is set, whatever this machine can shield. For
+    tests that state what confinement does by default with a runner they stand in for."""
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
+
+
 @pytest.fixture(autouse=True)
 def _no_real_graphify(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """A design run builds no code graph with a graphify the machine happens to have: one
@@ -138,96 +175,12 @@ def _checkout_guard_leaves_this_checkout_alone(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.fixture(autouse=True)
-def _fresh_example_results() -> None:
-    """Each test starts with no kept example results (`code_edits.example_apply`), so a
-    test that swaps an operator out never reads another test's."""
-    from refactory_dsh.code_edits import clear_example_results
+def _fresh_built_states() -> None:
+    """Each test starts with no kept code-built states (`code_edits.load_mode_from_source`),
+    so a test that swaps a mode's code out never reads another test's build."""
+    from refactory_dsh.code_edits import clear_built_states
 
-    clear_example_results()
-
-
-@pytest.fixture(autouse=True)
-def _graph_reference(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A test marked ``graph_reference`` may apply operators to graph data
-    (`core_ops.on_graph_data`): the graph primitives are the independent reference the
-    code route is checked against. Every other test plans operators on code only, as
-    every run does; an operator reached with no code raises ``NoCodeToPlanOn``."""
-    if request.node.get_closest_marker("graph_reference") is None:
-        yield
-        return
-    from refactory_dsh.nn.core_ops import on_graph_data
-
-    with on_graph_data():
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _no_state_path_in_loop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The outer loop never edits graph data: in every test, while an
-    ``Optimizer.attempt`` runs, editing a state (``nn.edits.apply`` /
-    ``apply_many``) or loading a graph into a mode (``Mode.load_state_dict``
-    with a graph) raises. The code path's own loader (``load_mode_from_source``)
-    builds a mode from code, which is not a graph load. No candidate is given
-    code here: a candidate without code is refused by the loop itself."""
-    import contextvars
-    import functools
-
-    from refactory_dsh import code_edits
-    from refactory_dsh.nn import edits as nn_edits
-    from refactory_dsh.nn.mode import Mode
-    from refactory_dsh.optim.base import Optimizer
-
-    in_attempt: contextvars.ContextVar[bool] = contextvars.ContextVar("in_attempt", default=False)
-    loading: contextvars.ContextVar[bool] = contextvars.ContextVar("loading", default=False)
-    graph_route: contextvars.ContextVar[bool] = contextvars.ContextVar("graph_route", default=False)
-
-    def _refuse(what: str) -> None:
-        if in_attempt.get() and not loading.get() and not graph_route.get():
-            raise AssertionError(f"{what} during Optimizer.attempt: the outer loop must "
-                                 "patch code, never edit graph data")
-
-    def _wrap(owner: Any, name: str, check: Any) -> None:
-        orig = getattr(owner, name)
-
-        @functools.wraps(orig)
-        def wrapped(*args: Any, **kwargs: Any) -> Any:
-            check(*args, **kwargs)
-            return orig(*args, **kwargs)
-
-        monkeypatch.setattr(owner, name, wrapped)
-
-    _wrap(nn_edits, "apply", lambda *a, **k: _refuse("nn.edits.apply"))
-    _wrap(nn_edits, "apply_many", lambda *a, **k: _refuse("nn.edits.apply_many"))
-    _wrap(Mode, "load_state_dict",
-          lambda self, state, *a, **k: _refuse("Mode.load_state_dict with a graph")
-          if isinstance(state, dict) and state.get("graph") else None)
-
-    orig_load = code_edits.load_mode_from_source
-
-    @functools.wraps(orig_load)
-    def _loading(*args: Any, **kwargs: Any) -> Any:
-        token = loading.set(True)
-        try:
-            return orig_load(*args, **kwargs)
-        finally:
-            loading.reset(token)
-
-    monkeypatch.setattr(code_edits, "load_mode_from_source", _loading)
-
-    orig_attempt = Optimizer.attempt
-
-    @functools.wraps(orig_attempt)
-    def _attempt(self: Any, *args: Any, **kwargs: Any) -> Any:
-        is_graph = getattr(getattr(self, "edit_route", None), "is_graph", False)
-        token_a = in_attempt.set(True)
-        token_g = graph_route.set(is_graph)
-        try:
-            return orig_attempt(self, *args, **kwargs)
-        finally:
-            graph_route.reset(token_g)
-            in_attempt.reset(token_a)
-
-    monkeypatch.setattr(Optimizer, "attempt", _attempt)
+    clear_built_states()
 
 
 _TESTS_DIR = Path(__file__).resolve().parent
@@ -350,6 +303,17 @@ def _spawned(event: str, args: tuple[Any, ...]) -> tuple[list[Any], Any, dict[st
     return [args[0], *list(args[1] or [])], None, args[2]
 
 
+def _less_shield_cover(argv: list[Any]) -> list[Any]:
+    """``argv`` less the shield's list of paths to cover (`run_confine.shield`, the fifth
+    argument after ``refactory-shield``): naming the person's DSH home there is what keeps
+    the command out of it, not a use of it."""
+    texts = [_as_text(part) for part in argv]
+    if "refactory-shield" not in texts:
+        return argv
+    cover = texts.index("refactory-shield") + 5
+    return [part for index, part in enumerate(argv) if index != cover]
+
+
 def _runs_real_gh(argv: list[Any], env: dict[str, str] | None) -> bool:
     first = _as_text(argv[0]) if argv else None
     if not first or _REAL_GH is None:
@@ -382,7 +346,7 @@ def _check(event: str, args: tuple[Any, ...]) -> None:
             reached = f"the real gh: {' '.join(str(_as_text(part)) for part in argv)}"
         elif _SEAL["home"] and (
             _in_real_home(cwd)
-            or any(_REAL_DSH_HOME_IN_TEXT.search(_as_text(part) or "") for part in argv)
+            or any(_REAL_DSH_HOME_IN_TEXT.search(_as_text(part) or "") for part in _less_shield_cover(argv))
             or any(_REAL_DSH_HOME_IN_TEXT.search(value) for name, value in
                    (env if env is not None else os.environ).items()
                    if "DSH" in name or name.startswith("REFACTORY"))
@@ -623,11 +587,6 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "slow: test exceeds the CI time budget and runs only in nightly",
-    )
-    config.addinivalue_line(
-        "markers",
-        "graph_reference: applies operators to graph data as the independent reference "
-        "the code route is checked against (core_ops.on_graph_data); no run does",
     )
 
 
@@ -1016,17 +975,12 @@ def adopt_as_code(state: dict[str, Any]) -> tuple[str, str, str]:
     return source, "Adopted", ""
 
 
-def candidate_with_source(state: dict[str, Any]) -> Any:
-    """A Candidate that IS code: ``state`` adopted as code (`adopt_as_code`), and the
-    candidate's state what that code builds."""
+def adopted_candidate(state: dict[str, Any]) -> Any:
+    """A Candidate for ``state`` as `refactory adopt` would leave it: the state adopted as
+    code (`adopt_as_code`), and the candidate's state what that code builds."""
     from refactory_dsh.code_edits import load_mode_from_source
     from refactory_dsh.optim import Candidate
 
     source, class_name, package = adopt_as_code(state)
     _, built = load_mode_from_source(source, class_name, package=package)
-    candidate = Candidate.from_state(built)
-    candidate.source = source
-    candidate.source_file = ""
-    candidate.class_name = class_name
-    candidate.package = package
-    return candidate
+    return Candidate.from_state(built)

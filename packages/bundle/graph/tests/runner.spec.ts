@@ -52,7 +52,7 @@ interface Harness {
   exits: number[]
   out: () => string
   err: () => string
-  createOptions: Array<{ provider?: string; model?: string }>
+  createOptions: Array<{ provider?: string; model?: string; reasoningEffort?: string }>
   /** How often the runner asked the profile for its default model: never (dm-258). */
   selectionReads: () => number
   setupCalls: number
@@ -71,6 +71,7 @@ async function bench(options: {
   mode?: string
   provider?: string
   model?: string
+  effort?: string
   omit?: 'loader' | 'agents' | 'sessions' | 'agentDefaultModel' | 'graphStartup'
   createRejects?: boolean | string
   followupThrows?: unknown
@@ -152,7 +153,7 @@ async function bench(options: {
   }
   if (options.omit !== 'agents') {
     ctx.provide('agents', {
-      create: async (request: { setup?: (ctx: unknown) => void; agentOptions?: { provider?: string; model?: string } }) => {
+      create: async (request: { setup?: (ctx: unknown) => void; agentOptions?: { provider?: string; model?: string; reasoningEffort?: string } }) => {
         if (options.createRejects === true) throw new Error('no such preset')
         if (typeof options.createRejects === 'string') throw options.createRejects
         createOptions.push(request.agentOptions ?? {})
@@ -168,6 +169,7 @@ async function bench(options: {
       workdir: runDir, graph: {}, commandEnv: {},
       task: 'drive it', provider: options.provider ?? 'test-provider', model: options.model ?? 'test-model', pythonBin: '/venv/bin',
       chat: options.chat ?? false,
+      ...(options.effort === undefined ? {} : { effort: options.effort }),
       ...(options.steer === undefined ? {} : { steerCommand: options.steer.command, steerArgs: options.steer.args }),
     } as GraphStartupValues)
   }
@@ -453,6 +455,13 @@ process.stdout.write(JSON.stringify({ run: 'x', reply }))
     const harness = await bench({ provider: 'deepseek', model: 'flash' })
     expect(harness.createOptions).toEqual([{ provider: 'deepseek', model: 'flash' }])
     expect(harness.selectionReads()).toBe(0)
+  })
+
+  // DSH 0.2.2 fixes a step's selection before `agent/request` and refuses a request
+  // whose effort differs from it, so the run's effort is chosen when the CEO is created.
+  it('creates the agent at the effort the run named', async () => {
+    const harness = await bench({ provider: 'deepseek', model: 'flash', effort: 'high' })
+    expect(harness.createOptions).toEqual([{ provider: 'deepseek', model: 'flash', reasoningEffort: 'high' }])
   })
 
   // dm-258: the graph profile's own default is how a terminal run reached a provider

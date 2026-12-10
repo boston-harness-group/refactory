@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Sequence
 
-from refactory_dsh import registry
+from refactory_dsh import package_contract, registry
 from refactory_dsh.run import BuildLoopStop
 from refactory_dsh.paths import project_root, project_for_nodes, project_for_writes
 from refactory_dsh.nn import Package, PackageError, Verdict, validate_state
@@ -140,6 +140,9 @@ You are writing a package for the refactory mode library. The API is:
         def score(self, run):              # read run.facts here, never a knob
             return float(run.facts["best"])
 
+        def ports(self):                   # the outputs a person or another mode reads
+            return (nn.Port("best", "best.json", media_type="application/json"),)
+
         def invariants(self):              # what the validator must keep true
             return (nn.fact_produced("best"),)
 
@@ -246,6 +249,20 @@ The `branch_in_target` knob, off by default, makes the run's branch in the repos
 instead; declare it with `**repo_change.knobs()`, never turn it on by default. A built mode never runs `git init`, `chmod` or `git commit`
 in a target or input folder itself, nor makes one writable.
 
+A mode acting on a claim (a bug report, a defect: brief.json's `claim`) keeps its checks
+of the claim with `refactory_dsh.outcomes` and acts on what `record_claim` returns:
+
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,
+                                   outcomes.claim_from_tests(run_tests([...], cwd=copy)))
+    if not before.holds:
+        return outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
+
+A reproducer or fix patch given as input is checked this way before any agent; a test or
+script the agent writes is recorded on its first version. The package check runs the mode
+once with `record_claim` forced to return holds=False: it must end not reproducible, write
+nothing and, when the reproduction was given, call no model. A before-check that says the
+claim holds without running anything is a placebo and is refused.
+
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
 and `PACKAGE.ops`; the package name itself remains the bare name, e.g. `my_pkg`.
@@ -289,7 +306,7 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
-API = _API_BODY + "\n" + _node_kinds_section() + "\n"
+API = _API_BODY + "\n" + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
@@ -300,9 +317,9 @@ def _api_fact() -> str:
         f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
         "you plan, design or write code against it. It covers: a package's "
         "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
-        "`invariants()` (which protect required deliverables score() does not measure) and "
-        "`insertable()`; operations as plain functions of the run context, and what the "
-        "context offers; missing input as an error, never a reason to invent one; parsing an "
+        "`invariants()` (which protect required deliverables score() does not measure), "
+        "`ports()` and `insertable()`; operations as plain functions of the run context, "
+        "and what the context offers; missing input as an error, never a reason to invent one; parsing an "
         "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
         "libraries in `requirements.txt` (refactory builds and manages the environment); "
         "`repo_change`'s steps for a mode that changes a repository; the generated-package "
@@ -766,7 +783,7 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
- "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
+ "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null; then a node records it (`outcomes.record_claim`) and a branch ends `not_reproducible`>",
  "needs": {"libraries": "<and why, or 'none'>", "programs": "<external programs, or 'none'>", "services": "<and keys, or 'none'>"},
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
@@ -1120,15 +1137,23 @@ def _supersede_research(ctx: Any) -> None:
 def gate_package_design_review(ctx: Any) -> str:
     """Design's design review (`design_ops.gate_design_review`) for create and edit, with
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
-    times, whatever ``design_review_attempts`` says (its knob bound says so too)."""
+    times, whatever ``design_review_attempts`` says (its knob bound says so too). The card
+    also says how success is checked and what each mode takes and gives
+    (`package_contract.card_lines`)."""
     from refactory_dsh import success_check
     from refactory_dsh.design_ops import card_text, gate_design_review
 
     routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
     card = str(ctx.facts.get("design_card") or "")
     if card and "How success is checked:" not in card:
+        card = card.rstrip() + "\n\n" + card_text(
+            success_check.card(success_check.read(ctx.workdir)).splitlines())
+        ctx.set_fact("design_card", card)
+    # What each mode takes and gives, from the planner's contract draft: the person
+    # approves it with the design, and the build is checked against it (`check_package`).
+    if card and package_contract.HEADING not in card:
         ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
-            success_check.card(success_check.read(ctx.workdir)).splitlines()))
+            package_contract.card_lines(ctx.workdir)))
     return routed
 
 
@@ -1669,6 +1694,16 @@ def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
                         f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
                         "no `id`")
     edges = _list_field(payload, "edges", problems)
+    claim = payload.get("claim")
+    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), list) else []
+    if isinstance(claim, str) and claim.strip() in {str(name) for name in inputs}:
+        said = json.dumps(nodes).lower()
+        if "not_reproducible" not in said and "not reproducible" not in said:
+            problems.append(
+                f"the strategy acts on the claim in `{claim.strip()}` but no node has the "
+                "honest branch: name the node that calls `outcomes.record_claim(..., BEFORE, "
+                "...)` and the branch that returns `outcomes.not_reproducible` when it does "
+                "not hold (the package check runs that branch)")
     try:
         graph = Graph.from_state({
             "start": str(payload.get("start") or ""),
@@ -2320,6 +2355,7 @@ def check_package(
     requires_adversarial: bool = False,
     requires_success: dict[str, Any] | None = None,
     advice: list[str] | None = None,
+    contract_draft: dict[str, Any] | None = None,
 ) -> list[str]:
     """Everything wrong with a staged package, as a list of reasons; ``advice``, when
     given, gathers what the check could not be sure of (`hygiene.knob_advice`).
@@ -2343,6 +2379,9 @@ def check_package(
     their declaration, which ``requires_adversarial`` makes required (C33).
     ``requires_success`` (``kind``, ``condition``: the design's success check, C57) holds
     each mode that wires the generic verifier to declaring it (`verification.wire_verification`).
+    ``contract_draft`` (the approved ``design-contract.json``) holds each mode's card,
+    generated by ``refactory mode card`` in a subprocess, to what the person approved it
+    takes and gives (`package_contract.problems`); without one, no contract is checked.
     """
     from refactory_dsh import sandbox
 
@@ -2421,6 +2460,10 @@ def check_package(
     from refactory_dsh import run_inputs
     problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
                                         required=is_new))
+    if contract_draft is not None and checked.ok:
+        cards, card_errors = package_contract.cards(root, name, env_site=env_site)
+        problems.extend(package_contract.problems(contract_draft, name, cards, card_errors,
+                                                  modes or {}))
     for cap_warning in checked.payload.get("warnings") or []:
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
@@ -3363,7 +3406,12 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     if not ok:
         ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
-        raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
+        # The run's folder holds what each step wrote (its emit.txt, its outputs): the
+        # evidence a builder needs to see why its mode failed (c1_g1: four rounds lost
+        # guessing from the error line alone).
+        raise ValueError(f"the new mode did not finish a run{qualifier}: "
+                         f"{error or 'it failed without saying why'} (what each step wrote is in "
+                         f"the run directory's smoke/{Path(workdir).name})")
     try:
         _check_artifacts(workdir, samples)
     except ValueError:

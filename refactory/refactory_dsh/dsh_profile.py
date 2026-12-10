@@ -735,7 +735,18 @@ def migration_command(name: str, bundles: list[str]) -> str:
     return f"dsh plugin --profile {name} remove " + " ".join(bundles)
 
 
-def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: str | Path | None = None, checkout: Path | None = None) -> str | None:
+#: What a run says instead of the commands that create or relink a profile: its output is
+#: read by the run's agents (a create smoke's result goes to the builder and the QA agents),
+#: and one followed the commands into the person's DSH home (c2_g1_1209_1710).
+NOT_A_RUNS_FIX = (
+    "This is machine setup, done once by the person who installed re:factory "
+    "(`./install.sh`; `refactory doctor` says what is missing). A run and its agents cannot "
+    "fix it: do not create, copy or relink a DSH profile or a DSH home; stop and report it"
+)
+
+
+def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: str | Path | None = None,
+                checkout: Path | None = None, commands: bool = True) -> str | None:
     """Why DSH cannot start this target's work, and the commands that fix it.
 
     ``None`` when the profile carries the bundle. The reason is stated because the
@@ -743,43 +754,59 @@ def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: 
     bug: the profile is not derived from the bundle, so a checkout that built and
     imported its package perfectly still has no profile until somebody runs the
     command.
+
+    ``commands=False`` is for text a run's agents may read (`dsh_runtime.run_on_dsh`): the
+    same reason, then `NOT_A_RUNS_FIX` in place of the commands.
     """
     from refactory_dsh.workspace import in_tool_shell, tool_shell_refusal
 
     if in_tool_shell():
         # An agent's shell (X29): never a profile path, or a command that makes one.
         return tool_shell_refusal()
+
+    found = _requirement(name, bundle, home=home, checkout=checkout)
+    if found is None:
+        return None
+    what, fix = found
+    return f"{what}. {fix if commands else NOT_A_RUNS_FIX}"
+
+
+def _requirement(name: str, bundle: str, *, home: str | Path | None,
+                 checkout: Path | None) -> tuple[str, str] | None:
+    """`requirement` in two parts: what is wrong, and the commands that fix it."""
     entry = target(name)
     directory = profile_dir(name, home=home)
     prefix = f"DSH_HOME={shlex.quote(str(dsh_home(home)))} " if home is not None else ""
     if not (directory / "package.json").exists():
+        missing = f"the DSH profile {name!r} does not exist at {directory}"
         if entry.owned and entry.base_template is not None:
-            return (
-                f"the DSH profile {name!r} does not exist at {directory}. It is a "
+            return missing, (
+                "It is a "
                 f"re:factory-owned profile over the harness's {entry.base_template!r} "
                 "template: create it once per machine with "
                 f"`{prefix}{init_command(name)}`, then add this layer with "
                 f"`{prefix}{add_command(name, bundle)}`"
             )
         if entry.owned:
-            return (
-                f"the DSH profile {name!r} does not exist at {directory}. A DSH "
+            return missing, (
+                "A DSH "
                 "profile is machine state, not something the bundle creates: create "
                 f"it once per machine with `{prefix}{add_command(name, bundle)}`"
             )
-        return (
-            f"the DSH profile {name!r} does not exist at {directory}. re:factory does "
+        return missing, (
+            "re:factory does "
             f"not create a profile it does not own: install the {name!r} stack first, "
             f"then add the layer with `{prefix}{add_command(name, bundle)}`"
         )
     if bundle not in declared_bundles(name, home=home):
         return (
             f"the DSH profile {name!r} exists but does not carry {bundle}, so it is "
-            f"not this checkout's {name!r} profile. Add it with `{prefix}{add_command(name, bundle)}`"
-        )
+            f"not this checkout's {name!r} profile"
+        ), f"Add it with `{prefix}{add_command(name, bundle)}`"
     mismatch = checkout_mismatch(name, bundle, home=home, checkout=checkout)
     if mismatch is not None:
-        return mismatch
+        what, _, fix = mismatch.partition(". ")
+        return what, fix
     return None
 
 

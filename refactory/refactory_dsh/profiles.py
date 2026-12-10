@@ -440,6 +440,65 @@ def _card_digest(card_path: Path) -> str:
     return h.hexdigest()
 
 
+def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
+    """The settings a run's evidence is bound to (its context's ``settings`` digest)."""
+    # Bounds can be explicitly extended on resume without reusing evidence under
+    # another scoring/input/model contract. They still live in the exact snapshot.
+    fields = {k: v for k, v in settings.items() if k not in (
+        "epochs", "batch_size", "elite", "max_evaluations", "max_elapsed_s", "max_tokens",
+        "validation_reserve_s", "validation_reserve_tokens", "attempts", "history_limit", "prior_runs",
+        "max_concurrent_evaluations", "max_items_in_flight",
+        "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
+        "selection", "pool_size",
+        "paired_alpha", "test_passes",
+        # What the proposer is shown, not how anything is scored (optim.feedback,
+        # optim.analysts).
+        "run_ledger", "lessons", "step_review", "structure_guidance",
+        "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
+        # Judges proposals and shows or refuses them; it scores nothing (optim.integrity).
+        "integrity_judge",
+        # How many drafts the proposer writes per call; it scores nothing.
+        "proposal_drafts",
+        # Which ranker picks among drafts; it scores nothing.
+        "proposal_ranker")}
+    # A run that sets no settings sources digests as it did before the field existed,
+    # so a run started then still resumes; one that sets them binds its evidence to them.
+    if not fields.get("setting_sources"):
+        fields.pop("setting_sources", None)
+    # And one that keeps the bundled Claude Code as one started before it could be chosen.
+    if not fields.get("claude_executable"):
+        fields.pop("claude_executable", None)
+    # Likewise a run that leaves code nodes on (the default) digests as one started
+    # before the switch existed, so it still resumes.
+    if fields.get("allow_code_nodes", True) is True:
+        fields.pop("allow_code_nodes", None)
+    # And one that leaves tools on new steps on (the default).
+    if fields.get("new_step_tools", True) is True:
+        fields.pop("new_step_tools", None)
+    # And a run with no parent picker (the default) as one started before the setting.
+    if not fields.get("parent_picker"):
+        fields.pop("parent_picker", None)
+    if not fields.get("portfolio"):
+        fields.pop("portfolio", None)
+    return fields
+
+
+def resumable(previous: dict[str, Any], snapshot: dict[str, Any]) -> bool:
+    """Whether a run whose launch snapshot is ``previous`` may resume under ``snapshot``:
+    the same evaluation context, or the same one but for ``edit_route: "code"``, which
+    a run started before the setting was removed recorded (its default). A run on the
+    code route searched the same code with the same scoring, so its evidence carries
+    over; one recorded on the old "graph" route is not resumed."""
+    if previous.get("context_hash") == snapshot.get("context_hash"):
+        return True
+    if (previous.get("settings") or {}).get("edit_route") != "code":
+        return False
+    context = dict(snapshot.get("evaluation_context") or {})
+    fields = _evaluation_fields(snapshot.get("settings") or {})
+    context["settings"] = digest({**fields, "edit_route": "code"})
+    return digest(context) == previous.get("context_hash")
+
+
 def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None = None,
             overrides: dict[str, Any] | None = None, validate_settings: bool = True,
             recipe: dict[str, Any] | None = None, model_client: Any = None) -> dict[str, Any]:
@@ -519,44 +578,7 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                 "frozen": sorted(set(settings["frozen"]) | {k for k, v in state.get("knobs", {}).items() if (v.get("spec") or {}).get("frozen")}),
                 "training": {"holdout": settings["holdout"], "proposal_access": "training only"},
                 "termination": {k: settings[k] for k in ("epochs", "max_evaluations", "max_elapsed_s", "max_tokens", "repeats")}}
-    # Bounds can be explicitly extended on resume without reusing evidence under
-    # another scoring/input/model contract. They still live in the exact snapshot.
-    evaluation_fields = {k: v for k, v in settings.items() if k not in (
-        "epochs", "batch_size", "elite", "max_evaluations", "max_elapsed_s", "max_tokens",
-        "validation_reserve_s", "validation_reserve_tokens", "attempts", "history_limit", "prior_runs",
-        "max_concurrent_evaluations", "max_items_in_flight",
-        "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
-        "selection", "pool_size",
-        "paired_alpha", "test_passes",
-        # What the proposer is shown, not how anything is scored (optim.feedback,
-        # optim.analysts).
-        "run_ledger", "lessons", "step_review", "structure_guidance",
-        "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
-        # Judges proposals and shows or refuses them; it scores nothing (optim.integrity).
-        "integrity_judge",
-        # How many drafts the proposer writes per call; it scores nothing.
-        "proposal_drafts",
-        # Which ranker picks among drafts; it scores nothing.
-        "proposal_ranker")}
-    # A run that sets no settings sources digests as it did before the field existed,
-    # so a run started then still resumes; one that sets them binds its evidence to them.
-    if not evaluation_fields.get("setting_sources"):
-        evaluation_fields.pop("setting_sources", None)
-    # And one that keeps the bundled Claude Code as one started before it could be chosen.
-    if not evaluation_fields.get("claude_executable"):
-        evaluation_fields.pop("claude_executable", None)
-    # Likewise a run that leaves code nodes on (the default) digests as one started
-    # before the switch existed, so it still resumes.
-    if evaluation_fields.get("allow_code_nodes", True) is True:
-        evaluation_fields.pop("allow_code_nodes", None)
-    # And one that leaves tools on new steps on (the default).
-    if evaluation_fields.get("new_step_tools", True) is True:
-        evaluation_fields.pop("new_step_tools", None)
-    # And a run with no parent picker (the default) as one started before the setting.
-    if not evaluation_fields.get("parent_picker"):
-        evaluation_fields.pop("parent_picker", None)
-    if not evaluation_fields.get("portfolio"):
-        evaluation_fields.pop("portfolio", None)
+    evaluation_fields = _evaluation_fields(settings)
     route_context = runtime_identity(settings, project, model_client=model_client, uses_models=settings["optimizer"] == "autoresearch" or any(n.get("kind") == "agent" for n in (nodes.values() if isinstance(nodes, dict) else nodes) if isinstance(n, dict)))
     context = {"mode": mode_id, "seed_state": digest(state), "implementation": hashlib.sha256(source.read_bytes()).hexdigest(), "dependencies": implementations, "routing": route_context,
                "inputs": inputs, "contract": digest({k: v for k, v in contract.items() if k != "termination"}),

@@ -22,7 +22,7 @@ from refactory_dsh.nn import RunContext
 from refactory_dsh.nn.graph import Graph, GraphError, Node
 from refactory_dsh.nn.validate import validate_state
 from refactory_dsh.optim import Candidate, Proposal
-from conftest import candidate_with_source
+from conftest import adopted_candidate
 from test_livemath_blocks import needs_spine
 
 needs_sandbox = pytest.mark.skipif(not snippet.available()[0],
@@ -336,7 +336,7 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     state = _accepted([DIGEST])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
-    parent = candidate_with_source(state)
+    parent = adopted_candidate(state)
     again = applier.attempt(parent, {"op": "set_knob", "name": "digest__code",
                                      "value": f"def main(inp):\n    return {{'x': {secret!r}}}\n"},
                             {parent.id})
@@ -1566,16 +1566,9 @@ def test_the_request_describes_the_primitives_and_the_operators_give_this_graphs
         # Facts only: the operators and their examples are under the operations.
         assert "compose your own" not in text and '  {"' not in text
         assert base_mod.STRUCTURAL_LEAD not in text
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
-    seed = applier.seed_candidate()
-    # The examples are tried as patches of the candidate's code, as a request renders them.
-    token = EXAMPLE_CODE.set((seed.source, seed.class_name, seed.package, {}))
-    try:
-        ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
-                                        protected=applier.protected))
-    finally:
-        EXAMPLE_CODE.reset(token)
+    ops = "\n".join(operation_lines(edits_mod.catalogue(), nodes, edges,
+                                    protected=applier.protected))
     assert ops.count(base_mod.STRUCTURAL_LEAD) == 1
     assert '"step": "compare"' in ops  # its examples are built from this graph's ids
     assert snippet.RUN in on and snippet.RUN not in off and snippet.GATE not in off

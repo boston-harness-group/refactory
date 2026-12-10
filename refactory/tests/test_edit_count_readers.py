@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import structure_fuzz as sf
-from refactory_dsh.code_edits import Refusal, apply_code_op
+from refactory_dsh.nn import edits as nn_edits
+from refactory_dsh.nn.core_ops import on_graph_data
 from refactory_dsh.optim.base import (MAX_EDITS_PER_PROPOSAL, MAX_RAW_EDITS_PER_PROPOSAL,
                                       Proposal, proposal_refusal)
 from refactory_dsh.optim.edit_count import count, owners, readers
@@ -20,7 +21,7 @@ INSERT = {"op": "insert", "after": "hypotheses", "kind": "agent",
 
 
 def _seed(name: str) -> Any:
-    """A fuzz seed as a candidate: its mode's code and what that code builds."""
+    """A fuzz seed as a candidate: the state its mode builds."""
     return sf.Applier(sf.seeds()[name]).seed_candidate()
 
 
@@ -29,28 +30,23 @@ def _s4() -> Any:
 
 
 def _applied(edit: dict[str, Any], parent: Any) -> Any:
-    """``edit`` made as a patch of ``parent``'s code: the code and what it builds."""
-    out = apply_code_op(parent.source, parent.class_name, edit, package=parent.package)
-    assert not isinstance(out, Refusal), out
-    return SimpleNamespace(state=out.state, source=out.source,
-                           class_name=parent.class_name, package=parent.package)
+    """``edit`` applied to ``parent``'s state, as the loop applies it (on graph data)."""
+    with on_graph_data():
+        return SimpleNamespace(state=nn_edits.apply(edit, parent.state))
 
 
 def _count(edits: list[dict[str, Any]], parent: Any) -> dict[str, Any]:
-    return count(edits, parent.state, source=parent.source, class_name=parent.class_name,
-                 package=parent.package)
+    return count(edits, parent.state)
 
 
 def _refusal(edits: list[dict[str, Any]], parent: Any) -> list[str]:
     return proposal_refusal(Proposal(edit={"edits": edits}), max_edits=MAX_EDITS_PER_PROPOSAL,
-                            parent_state=parent.state, parent_source=parent.source,
-                            parent_class_name=parent.class_name,
-                            parent_package=parent.package)
+                            parent_state=parent.state)
 
 
 def _tune(parent: Any, edit: dict[str, Any], line: str) -> dict[str, Any]:
     """A set_knob of the knob of the step that reads ``edit``'s new step, found from the
-    graph its code builds after it is applied, adding ``line`` (which names no new step or
+    graph after it is applied, adding ``line`` (which names no new step or
     output)."""
     state = parent.state
     out = _applied(edit, parent).state
@@ -130,13 +126,13 @@ def test_a_knob_a_non_reader_binds_too_counts_on_its_own():
     `decide_prompt` has it, the same tune folds."""
     import copy
 
-    from conftest import candidate_with_source
+    from conftest import adopted_candidate
 
     state = copy.deepcopy(_s4().state)
     compare = state["graph"]["nodes"]["compare"]
     compare["knobs"] = [*compare.get("knobs", []), "decide_task"]
     compare["field_bindings"] = [*compare.get("field_bindings", []), ["notes", "decide_task"]]
-    shared = candidate_with_source(state)  # the test's graph, adopted as code once
+    shared = adopted_candidate(state)  # the test's graph, adopted as code once
     assert owners(shared.state, "decide_task") == {"compare", "decide_prompt"}
     tune = _tune(_s4(), BRANCH, "Give the units check the most weight.")
     assert _count([BRANCH, tune], _s4())["logical"] == 1

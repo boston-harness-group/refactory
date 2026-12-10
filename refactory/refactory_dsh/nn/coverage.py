@@ -216,6 +216,7 @@ _FIELDS: dict[str, tuple[Aspect, Aspect]] = {
     "limit": (_GRADER, _GRADER),
     "parallelism": (_GRADER, ("set_knob",)),
     "parallelism_knob": (_GRADER, _GRADER),
+    "provenance": (Gap("infrastructure flag"), Gap("infrastructure flag")),
 }
 
 

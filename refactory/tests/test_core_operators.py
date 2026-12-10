@@ -35,12 +35,8 @@ from refactory_dsh.nn.graph import Graph
 from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.optim import base as base_mod
 from refactory_dsh.optim.edit_count import count
-from conftest import candidate_with_source
+from conftest import adopted_candidate
 from test_livemath_blocks import needs_spine
-
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
 
 CODE = snippet.available()[0]
 needs_code = pytest.mark.skipif(not CODE, reason="no code-node sandbox on this machine")
@@ -53,7 +49,7 @@ needs_confinement = pytest.mark.skipif(
 
 def _apply(seed: str, edit: Any, state: dict | None = None) -> tuple[sf.Applier, Candidate | list[str]]:
     applier = sf.Applier(sf.seeds()[seed])
-    parent = (candidate_with_source(state) if state else applier.seed_candidate())
+    parent = (adopted_candidate(state) if state else applier.seed_candidate())
     return applier, applier.attempt(parent, edit, {parent.id})
 
 
@@ -888,20 +884,12 @@ LIVE_MODES = ("livemath/solver", "livemath/skill_graph")
 def test_every_operator_example_that_names_this_graphs_steps_applies_as_written(seed):
     """An operator's example names this graph's own steps only where the operator applies to
     them (else it keeps its placeholders), so a proposer copying it gets a valid edit."""
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
     ctx = _context(seed)
     applier = sf.Applier(sf.seeds()[seed])
-    seed_code = applier.seed_candidate()
-    # The examples are tried as patches of the edited candidate's code, as a request
-    # does while it renders (`ProposalContext.render` sets this).
-    token = EXAMPLE_CODE.set((seed_code.source, seed_code.class_name, seed_code.package, {}))
-    try:
-        lines = base_mod.operator_lines(ctx.catalogue, ctx.node_states, ctx.edges,
-                                        protected=applier.protected,
-                                        knob_values={k["name"]: k["value"] for k in ctx.knobs})
-    finally:
-        EXAMPLE_CODE.reset(token)
+    lines = base_mod.operator_lines(ctx.catalogue, ctx.node_states, ctx.edges,
+                                    protected=applier.protected,
+                                    knob_values={k["name"]: k["value"] for k in ctx.knobs})
     named = 0
     for line in (line for line in lines if line.startswith("- `")):
         example = json.loads(line.split(" E.g. ", 1)[1])

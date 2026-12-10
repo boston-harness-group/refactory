@@ -14,17 +14,13 @@ import json
 import pytest
 
 import structure_fuzz as sf
-from conftest import candidate_with_source, seed_candidate
+from conftest import adopted_candidate, seed_candidate
 from refactory_dsh.nn import core_ops, validate_state
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.graph import Graph
 from test_livemath_blocks import _facts, _patch_task, _spine, needs_spine
 from test_livemath_skill_graph import _StepModel
 from test_pipeline_view import _mode
-
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
 
 
 def _solver(*edits: dict) -> tuple[object, dict]:
@@ -38,24 +34,33 @@ def _solver(*edits: dict) -> tuple[object, dict]:
 
 def _attempt_on(mode, *edits: dict, parent=None):
     """`Optimizer.attempt` of ``edits`` as one proposal on ``parent`` (default: ``mode``'s
-    own code), with the mode's invariants and protection."""
+    own seed), with the mode's invariants and protection. An accepted candidate is written
+    back into the mode's code as adopt writes it, so it runs as the harness it would be."""
     from refactory_dsh.optim import Optimizer, Proposal
+    from refactory_dsh.writeback import write_back
 
     seed = parent if parent is not None else seed_candidate(mode)
-    return Optimizer().attempt(Proposal(edits=list(edits)), seed, mode.invariants(), True, (),
-                               protected=mode.edit_protected())
+    out = Optimizer().attempt(Proposal(edits=list(edits)), seed, mode.invariants(), True, (),
+                              protected=mode.edit_protected())
+    if not isinstance(out, list):
+        base = seed_candidate(mode)
+        out.source = write_back(base.source, base.class_name, base.state, out.state,
+                                package=base.package).source
+        out.class_name, out.package, out.source_file = (base.class_name, base.package,
+                                                         base.source_file)
+    return out
 
 
 def _code_mode(out):
-    """The mode an accepted candidate's code builds (its code is the harness; its state is
-    only what that code builds), checked to build exactly the candidate's state."""
+    """The mode an accepted candidate's written-back code builds, checked to build exactly
+    the candidate's state."""
     from refactory_dsh.code_edits import load_mode_from_source
+    from refactory_dsh.writeback import verify_round_trip
 
-    assert out.source, "an accepted candidate carries its code"
-    mode, built = load_mode_from_source(out.source, out.class_name, package=out.package,
-                                        source_file=out.source_file,
-                                        knob_values=out.run_inputs or None)
-    assert built == out.state, "the candidate's state is what its code builds"
+    mismatch = verify_round_trip(out.source, out.class_name, out.state, package=out.package)
+    assert mismatch is None, mismatch
+    mode, _built = load_mode_from_source(out.source, out.class_name, package=out.package,
+                                         source_file=out.source_file)
     return mode
 
 
@@ -1254,7 +1259,7 @@ def test_a_knob_is_dead_only_when_no_reader_of_it_reaches_a_step(edit):
     from refactory_dsh.optim import Optimizer, Proposal
 
     # The hand-made variant adopted as code once; from here on the candidate is that code.
-    parent = candidate_with_source(_shared_decide_task())
+    parent = adopted_candidate(_shared_decide_task())
     state = parent.state
     graph = Graph.from_state(state["graph"])
     assert "decide_task" in core_ops._dead_in(graph, graph.nodes["decide_prompt2"], state)
