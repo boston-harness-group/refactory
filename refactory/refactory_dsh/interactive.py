@@ -915,7 +915,8 @@ def run_summary(workdir: Path) -> str:
         if smoke == 1.0:
             parts.append("all checks passed")
         else:
-            parts.append(f"checks scored {smoke}")
+            from refactory_dsh.ending import plain_score
+            parts.append(f"checks scored {plain_score(smoke)}")
     detail = f" ({', '.join(parts)})" if parts else ""
 
     if installed and revision and name:
@@ -952,12 +953,23 @@ def run_warnings(workdir: Path) -> str:
 
     records, _ = live.events(Path(workdir))
     lines = list(dict.fromkeys(
-        f"  Warning: {_clean_warning(record['summary'])}" for record in records
+        _warning_line(_clean_warning(record['summary'])) for record in records
         if record.get("kind") == "run_warning" and record.get("summary")
     ))
     if not lines:
         return ""
     return "\n".join(lines)
+
+
+def _warning_line(text: str) -> str:
+    """One warning as the run's end lists it; a tip (advice a person may take, such as
+    freezing a setting) says ``Tip:``, not ``Warning:``."""
+    import re
+
+    tip = re.match(r"(?:package check \(advice\):\s*)?tip:\s*(.*)", text, flags=re.IGNORECASE | re.DOTALL)
+    if tip:
+        return f"  Tip: {tip.group(1)}"
+    return f"  Warning: {text}"
 
 
 def _clean_warning(text: str) -> str:

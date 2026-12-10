@@ -367,7 +367,8 @@ def test_a_mode_with_no_input_is_not_applicable(tmp_path, project):
     _install(project, "counter_pkg", good_files("counter_pkg"))
     receipt = _run(project, tmp_path, "counter_pkg/counter", {})
     assert receipt["status"] == "not_applicable"
-    assert "not applicable" in empty_input.warning(receipt)
+    assert "no data node reads a source_path" in receipt["reason"]
+    assert empty_input.warning(receipt) == "", "nothing to act on, so nothing is printed"
 
 
 # ── only declared input is emptied (H1, M2) ───────────────────────────────
@@ -767,9 +768,9 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
                                / "ops.py").read_text()
 
 
-def test_a_create_with_no_declared_input_warns_on_the_walker(tmp_path, project, plates):
-    """No `--input`: the check is not applicable. The walker journals it as a run warning
-    and the run's report lists it, so a person sees the check did not judge the mode."""
+def test_a_create_with_no_declared_input_records_it_but_says_nothing(tmp_path, project, plates):
+    """No `--input`: the check is not applicable. The run record keeps that and why, but
+    nothing a new user cannot act on is printed or journaled as a run warning (bench rc5)."""
     from refactory_dsh import live
 
     model = FakeModel(create_script(NAME, [render(plate_files(NAME, REFUSES))]))
@@ -781,10 +782,11 @@ def test_a_create_with_no_declared_input_warns_on_the_walker(tmp_path, project, 
     )
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert created["empty_input_check"]["status"] == "not_applicable"
-    assert any("empty-input check was not applicable" in w for w in created["warnings"])
+    assert "no data node reads a source_path" in created["empty_input_check"]["reason"]
+    assert not any("empty-input check" in w for w in created.get("warnings") or [])
     records, _ = live.events(tmp_path / "run")
-    assert any(r.get("kind") == "run_warning" and "empty-input check" in r.get("summary", "")
-               for r in records)
+    assert not any(r.get("kind") == "run_warning" and "empty-input check" in r.get("summary", "")
+                   for r in records)
 
 
 @pytest.mark.parametrize("ops, writes, declared, verdict, status", [
@@ -827,8 +829,8 @@ def test_the_smoke_and_the_check_are_judged_as_the_package_check_judges_them(
         assert evidence["validation"]["empty_input"]["status"] == "finding"
     assert outcome == verdict
     assert json.loads((run / empty_input.RECEIPT).read_text())["status"] == status
-    warned = "run warning: the empty-input check was not applicable" in capfd.readouterr().err
-    assert warned is (status == "not_applicable")
+    # A check that does not apply is kept in the receipt above, never printed.
+    assert "empty-input check was not applicable" not in capfd.readouterr().err
 
 
 def test_a_finding_unmarks_a_package_that_had_passed(tmp_path, project, plates):
