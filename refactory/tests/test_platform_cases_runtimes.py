@@ -189,3 +189,65 @@ def test_a_rewritten_failing_case_is_refused_on_each_runtime(lock_worlds, runtim
     assert f"the case {_CASE['name']!r} was changed, but {adversarial.LOCKED}" in third
     assert json.loads((world.run / adversarial.LOCKS).read_text()).keys() == {_CASE["name"]}
     assert json.loads((world.run / "create.json").read_text())["installed"] is True
+
+
+# ── a wrong case changed with a dispute note, accepted, on each runtime (rc5 C2) ───────
+
+from test_adversarial_locks import ACCEPT, C2_CASE, C2_CHANGE  # noqa: E402
+
+_C2_NOTE = {f"{adversarial.DISPUTES}/{C2_CASE['name']}.json": json.dumps({
+    "case": C2_CASE["name"], "why": "a correct mode reads swapped columns",
+    "evidence": "the mode's summary.json on the case: rows 1"})}
+DISPUTE_SCRIPT = {**runtimes.SCRIPT,
+                  "synthesize_strategy": [runtimes.strategy_answer(PLATES)],
+                  "emit": [render({**plate_files(PLATES, REFUSES),
+                                   adversarial.FILE: json.dumps([_CASE, C2_CASE]),
+                                   "fixtures/swapped/plate.csv": "value,well\n0.1,A1\n"}),
+                           render({**C2_CHANGE, **_C2_NOTE})],
+                  "overwatch": [{"text": ACCEPT, "judge": "intent_audit"}]}
+
+
+@pytest.fixture(scope="module")
+def dispute_worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, World]:
+    root = tmp_path_factory.mktemp("adversarial-disputes")
+    made, failures = {}, []
+    for runtime in RUNTIMES:
+        world = made[runtime] = World(root / runtime)
+        (world.dsh / "scenario.json").write_text(json.dumps(DISPUTE_SCRIPT))
+        plates = world.base / "plates"
+        plates.mkdir()
+        (plates / "p1.csv").write_text("well,value\nA1,0.1\nA2,0.2\n")
+        flags = ["--name", PLATES, "--single", "--workdir", str(world.run), "--omit-steering",
+                 "--knob", f"sample_knobs={json.dumps([f'input_dir={plates}'])}",
+                 "--knob", "requires_input=input_dir"]
+        if runtime == "walker":
+            done = world.call([runtimes.PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
+                               *flags, "--verdict", "gate_strategy=proceed"])
+        else:
+            done = world.call([runtimes.REFACTORY, "run", BRIEF, "--mode", "create",
+                               "--headless", *flags])
+        if done.returncode != 0:
+            log = world.base / "commands.log"
+            failures.append(f"{runtime}: exit {done.returncode}\n"
+                            f"{log.read_text()[-6000:] if log.exists() else ''}")
+    if failures:
+        pytest.fail("\n\n".join(failures), pytrace=False)
+    return made
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_wrong_case_changed_with_a_note_goes_to_the_judge_and_stands_on_each_runtime(
+        dispute_worlds, runtime):
+    """The workspace builder changes rc5 C2's wrong case with a dispute note: no refusal,
+    the judge is given it to rule on, accepts it, and the delivery says so."""
+    world = dispute_worlds[runtime]
+    records = [json.loads(line) for line in
+               (world.run / "self-check-record.jsonl").read_text().splitlines()]
+    assert [(r["outcome"], r.get("stage")) for r in records] == [
+        ("fixup_inline", "adversarial"), ("pass", "pass")]
+    judge = next(call for call in world.calls() if call["node"] == "overwatch")
+    assert f"- D1 (builder): BLOCKING: {adversarial.DISPUTES}/{C2_CASE['name']}.json" in judge["prompt"]
+    assert adversarial.rulings(world.run)[C2_CASE["name"]]["ruling"] == adversarial.ACCEPTED
+    assert json.loads((world.run / "create.json").read_text())["installed"] is True
+    delivered = (world.run / "delivery.md").read_text()
+    assert f"{C2_CASE['name']!r} changed: a correct mode reads swapped columns" in delivered

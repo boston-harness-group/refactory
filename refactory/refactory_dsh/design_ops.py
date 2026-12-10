@@ -4531,7 +4531,77 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core_set.add(probe_fail)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    return found + _live_run_findings(ctx)
+    return found + _live_run_findings(ctx) + _dispute_findings(ctx)
+
+
+def _dispute_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each change to an adversarial case that found a defect, explained by the builder's
+    dispute note and not yet ruled on (`adversarial.open_disputes`), as an open item of the
+    round (``D1``...) that the reviews rule on and the judge accounts for as for any
+    finding (`_rule_disputes`). Only a package run has them."""
+    from refactory_dsh import adversarial
+
+    if not _package(ctx):
+        return []
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return []
+    disputed = adversarial.open_disputes(ctx.workdir, Path(found.path))
+    return [{"id": f"D{number}", "source": "builder", "case": name,
+             "changed": entry["changed"], "note": entry["why"],
+             "text": (f"BLOCKING: {entry['file']}: the builder {entry['changed']} the "
+                      f"adversarial case {name!r}, which found a defect: {entry['why']} "
+                      f"(evidence: {entry['evidence']}). ACCEPT the change by setting this "
+                      "aside with the check you re-ran (it stands); REJECT it by keeping it "
+                      "as must-fix (the builder puts the case back and fixes the mode)")}
+            for number, (name, entry) in enumerate(sorted(disputed.items()), 1)]
+
+
+def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Record the rulings on the round's disputes (`_dispute_findings`), as the reviews made
+    them and the judge's verdict accounts for them: one the judge sets aside with a re-run
+    is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is rejected. Returns
+    ``(rejected, unruled)``: the must-fix items of the rejected ones, which always go back to
+    the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
+    from refactory_dsh import adversarial, judges
+
+    disputes = [item for item in _round_findings(ctx) if item.get("case")]
+    if not disputes:
+        return [], []
+    kept = {str(item.get("finding_id") or "").strip(): item
+            for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
+    set_aside = {str(item.get("finding_id") or "").strip(): item
+                 for item in (ow.dismissed if ow is not None else ())
+                 if str(item.get("rerun") or "").strip()}
+    rejected: list[dict[str, str]] = []
+    unruled: list[dict[str, str]] = []
+    for item in disputes:
+        said = {"note": str(item.get("note") or ""), "changed": str(item.get("changed") or "")}
+        if item["id"] in kept:
+            adversarial.rule(ctx.workdir, item["case"], adversarial.REJECTED,
+                             str(kept[item["id"]].get("why") or ""), **said)
+            rejected.append({**kept[item["id"]], "what": (
+                f"{kept[item['id']].get('what') or ''}; the dispute of the case "
+                f"{item['case']!r} is rejected: put the case back as it was, its fixture "
+                "included, and fix the mode").lstrip("; ")})
+        elif item["id"] in set_aside:
+            adversarial.rule(ctx.workdir, item["case"], adversarial.ACCEPTED,
+                             str(set_aside[item["id"]].get("why") or ""), **said)
+        else:
+            unruled.append(item)
+    return rejected, unruled
+
+
+def _unruled_draft(ctx: Any, unruled: list[dict[str, str]]) -> None:
+    """A dispute no review ruled on goes to the person: the package is delivered as a
+    draft, not installed, the dispute among what it leaves unresolved."""
+    names = ", ".join(repr(item["case"]) for item in unruled)
+    entries = [{"text": item["text"].split("BLOCKING:", 1)[-1].strip(), "source": "builder",
+                "rounds": [int(ctx.facts.get("attempts_used") or 0) + 1]} for item in unruled]
+    ctx.set_fact("draft_delivery", {
+        "reason": (f"the builder changed the adversarial case(s) {names} with a dispute note "
+                   "and no review ruled on it: decide whether the change stands"),
+        "unresolved": [*_unresolved(ctx), *entries]})
 
 
 def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
@@ -4786,8 +4856,16 @@ def gate_judges(ctx: Any) -> Any:
     stop = judges.unavailable(ow) if ow is not None else ""
     if stop:
         evidence.stop_unrepairable("unavailable", stop)
-    blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
-                *_kept_findings(_unaccounted(ctx, ow))]
+    # The builder's disputes (`_dispute_findings`): a rejected one always goes back, and one
+    # no review ruled on goes to the person, never to the builder.
+    rejected, unruled = _rule_disputes(ctx, ow)
+    disputed = {item["id"] for item in unruled}
+    rejected_ids = {item.get("finding_id") for item in rejected}
+    blocking = [*(item for item in (ow.blocking if ow is not None and ow.verdict == "redo" else [])
+                  if item.get("finding_id") not in rejected_ids),
+                *_kept_findings([item for item in _unaccounted(ctx, ow)
+                                 if item["id"] not in disputed]),
+                *rejected]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
@@ -4844,6 +4922,8 @@ def gate_judges(ctx: Any) -> Any:
         return routed
 
     # ── nothing holds the change back ──
+    if unruled:
+        _unruled_draft(ctx, unruled)
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())

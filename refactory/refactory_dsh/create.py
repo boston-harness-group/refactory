@@ -240,6 +240,18 @@ def _outcome_fields(cls: type) -> str:
     return ", ".join(f"`{n}`" for n in names)
 
 
+#: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
+#: the mode, or change the case only with a dispute note, which the reviewers rule on.
+DISPUTE_NOTE = (
+    "A case that finds a defect comes back to you: fix the mode, or, when the case itself "
+    "is wrong, change or drop it only with a dispute note, `disputes/<id>.json` at the "
+    "package root: `{\"case\": <its name>, \"why\": <what was wrong with it>, "
+    "\"evidence\": <the mode's actual output versus the case's claim>}`. The reviewers "
+    "rule on it: accepted, the change stands and the delivery says why; rejected, the case "
+    "goes back as it was and you fix the mode. A change with no note comes back to you."
+)
+
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
@@ -309,8 +321,7 @@ BUILT_TOOL_RULES = (
     "An edit keeps its package's existing `adversarial_samples.json` "
     "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
     "asks for it or the edit changes what the existing cases test. "
-    "A case that finds a defect is locked for the rest of the run: fix the tool, never "
-    "the case; a locked case changed or removed comes back to you.\n"
+    + DISPUTE_NOTE + "\n"
     "{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
@@ -324,9 +335,8 @@ BUILT_TOOL_RULES = (
     "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
     "harness has no scoring logic of its own, and no case can tempt a false success. "
     "The package check runs each "
-    "on copies and sends back a mode that claims success on one. A case that finds a "
-    "defect is locked for the rest of the run: fix the tool, never the case; a locked "
-    "case changed or removed comes back to you. New cases may still be added.\n"
+    "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
+    + " New cases may still be added.\n"
     "{% endif %}"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
@@ -358,7 +368,10 @@ BUILT_TOOL_REVIEW = (
     "`adversarial_samples.json` must hold one "
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
-    "off-brief case is a finding. A Python test or script verdict read from an exit code "
+    "off-brief case is a finding. A `disputes/<id>.json` explains the builder's change to "
+    "a case that found a defect: rule on each one this attempt holds in your report, "
+    "ACCEPT (the case was wrong: say why, with the command you ran) or REJECT (the case "
+    "was right: a BLOCKING finding that the mode fails it). A Python test or script verdict read from an exit code "
     "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
     "acting on a claim checks it on the original before any change (a given reproducer "
     "before any agent), keeps both checks through `outcomes`, and stops with \"not "

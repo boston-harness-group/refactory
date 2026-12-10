@@ -236,10 +236,15 @@ the run directory and the home folder, removed once the attempt's cases are reco
 The receipt is `platform-cases.json`; the `platform_cases` knob (default on) turns them
 off.
 
-A builder-declared adversarial case that found a defect is **locked** for the rest of
-the run (C58): the package check keeps its content hash in the run directory
-(`adversarial-locks.json`), and a later attempt that changes or removes it is a fix-up,
-"this case found a defect; fix the tool, not the case". New cases may still be added.
+A builder-declared adversarial case that found a defect changes only with a **dispute
+note** (C58; rc5): the package check keeps its content hash in the run directory
+(`adversarial-locks.json`), and a later attempt that changes or removes it with no note
+in `disputes/<id>.json` (`case`, `why`, `evidence`: the mode's output versus the case's
+claim) is a fix-up. A change with a note goes to the reviews as an open item the judge
+accounts for (`D1`...): accepted, it stands, and the package's card and `delivery.md` list
+it with both reasons; rejected, the builder puts the case back and fixes the mode; with no
+ruling, the package is delivered as a draft for the person. Rulings are kept in
+`adversarial-rulings.json`; `disputes/` is never installed. New cases may still be added.
 
 **The success check** (`refactory_dsh.success_check`, C55 with C57) is what the tool is
 held to: the design's `## Success check` section, a line `Condition: <the brief's success
