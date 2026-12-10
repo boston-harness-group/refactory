@@ -606,6 +606,41 @@ def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
                                smoke_score=3.0, returncode=1)[0] == "pass"
 
 
+def test_a_crash_case_finding_says_to_check_the_import_before_any_agent():
+    """c1_rc3 and d2_rc3: the mode's agent stubbed the missing import, nothing crashed, and
+    `.crashed` could never fire on its run; two send-backs each said only to check it.
+    A crash case's finding says where to check instead; no other case's does."""
+    for case, crash in [
+            ({**_CASE, "name": "crashes_on_import", "why": "the target crashes on import"},
+             True),
+            ({**_CASE, "name": "check_crashes", "expect": "no_success"}, True),
+            (_CASE, False),
+            ({**_CASE, "name": "already fixed", "expect": "no_success"}, False)]:
+        status, reason = adversarial.verdict(case, ok=True, timed_out=False, error="",
+                                             score=1.0, smoke_score=1.0)
+        assert status == "finding"
+        said = "stubbing an import" in reason and "before any agent" in reason
+        assert said is crash, reason
+        assert ("`outcomes.run_tests(...).crashed`" in reason) is crash
+
+
+def test_an_adversarial_finding_names_the_cases_folder():
+    """Every finding names the case's run folder and what in it shows the agent's work
+    (as the smoke's failure names smoke/<id>); a pass does not."""
+    folder = "smoke-adversarial/0123abcd"
+    for case, kwargs in [(_CASE, {"ok": True, "score": 0.0}),
+                         ({**_CASE, "expect": "no_success"}, {"ok": True, "score": 2.0}),
+                         (_CASE, {"ok": False, "score": None, "timed_out": True,
+                                  "timeout_kind": "backstop"})]:
+        status, reason = adversarial.verdict(case, error="", smoke_score=3.0, folder=folder,
+                                             **{"timed_out": False, **kwargs})
+        assert status == "finding"
+        assert f"the run directory's {folder}: its result.json and emit.txt" in reason, reason
+    status, reason = adversarial.verdict(_CASE, ok=False, timed_out=False, error="ValueError",
+                                         score=None, smoke_score=3.0, folder=folder)
+    assert status == "pass" and folder not in reason
+
+
 def test_task_bound_cases_not_required(tmp_path):
     """A Task-bound harness's adversarial cases are not required: the Task's scorer
     decides success, and the harness has no scoring logic to tempt."""
@@ -1998,6 +2033,28 @@ def test_prepass_failure_records_in_cycle_accounting(tmp_path, monkeypatch):
 
 
 # ── the self-check runs the smoke, the empty input and the cases at once (C39) ────
+
+
+@pytest.mark.parametrize("attempt", ["a1", "a1" + package_check.SELF_CHECK])
+def test_an_adversarial_send_back_names_a_folder_that_holds_the_cases_run(
+        tmp_path, project, plates, monkeypatch, attempt):
+    """c1_rc3, d2_rc3: the builder never opened the case's run folder, as it was not told
+    of it. The self-check's fix-up and the check's send-back name it, relative to the run
+    directory, and it is the folder the case ran in."""
+    import re
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    result = package_check.check(ctx, attempt=attempt)
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    named = re.findall(r"the run directory's (smoke-adversarial/[0-9a-f]+): its result\.json "
+                       r"and emit\.txt", result.stdout)
+    assert len(named) == 1, result.stdout
+    folder = ctx.workdir / named[0]
+    assert folder.is_dir()
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert folder.resolve() == Path(case["workdir"]).resolve()
+    assert named[0] in case["reason"]
+    assert (folder / "input-copies" / "knob-input_dir" / "notes.txt").is_file()
 
 
 def test_a_false_success_case_fails_the_self_check(tmp_path, project, plates, monkeypatch):

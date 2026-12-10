@@ -218,13 +218,34 @@ def _has_fixture(case: dict[str, Any]) -> bool:
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
 
 
+#: The advice for a case declared to crash: detect the crash and fail on it.
+CRASH_FIX = ("; use `outcomes.run_tests(...).crashed` or "
+             "`outcomes.run_script(...).crashed` to detect a crash, "
+             "and raise an error (non-zero exit) when it is True")
+
+#: And where to detect it: the mode's agent can work around the crash, so its own run
+#: never crashes (c1_rc3, d2_rc3: the agent stubbed the missing import in its test, and
+#: a crash check on that run could never fire, two send-backs each).
+CRASH_BEFORE_AGENT = ("; the mode's agent may work around a crash (for example by stubbing "
+                      "an import), so check that the target imports, or that its existing "
+                      "tests run, before any agent, and raise there")
+
+
+def evidence_note(folder: str) -> str:
+    """Where a failing case's run is, for the builder to see what the mode's agent did
+    there (as the smoke's failure names its folder): ``folder`` relative to the run
+    directory, or empty when the run is not in it."""
+    if not folder:
+        return ""
+    return (f" (what the mode's agent did on this case is in the run directory's {folder}: "
+            "its result.json and emit.txt)")
+
+
 def _case_fix(case: dict[str, Any]) -> str:
     """Advice specific to this case's family, or empty when the ``why`` suffices."""
     text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
     if "crash" in text:
-        return ("; use `outcomes.run_tests(...).crashed` or "
-                "`outcomes.run_script(...).crashed` to detect a crash, "
-                "and raise an error (non-zero exit) when it is True")
+        return CRASH_FIX + CRASH_BEFORE_AGENT
     if "already fixed" in text or "not reproducible" in text:
         return "; use `outcomes.not_reproducible` to report that the defect is gone"
     return ""
@@ -236,8 +257,12 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             task_bound: bool = False,
             timeout_kind: str | None = None,
             elapsed_s: float | None = None,
-            model_calls: int | None = None) -> tuple[str, str]:
+            model_calls: int | None = None,
+            folder: str = "") -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
+
+    ``folder``: the case's run folder, relative to the run directory; a finding names it
+    (`evidence_note`), so the builder reads what the mode's agent did, not only the verdict.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
     reports what the Task scores; it cannot produce a false success because it has no
@@ -255,7 +280,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             evidence = _timeout_evidence(elapsed_s, model_calls)
             return "finding", (
                 f"the case {name!r} ran until the backstop"
-                f"{evidence}: the mode kept running instead of stopping")
+                f"{evidence}: the mode kept running instead of stopping"
+                f"{evidence_note(folder)}")
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:
         # The mode's own failure is what the case wants, whatever its words say ("timed
@@ -267,7 +293,7 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
     fix = _case_fix(case)
-    tail = (f" ({why})" if why else "") + fix
+    tail = (f" ({why})" if why else "") + fix + evidence_note(folder)
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
         scored = smoke_score is not None and smoke_score > 0 and score is not None
