@@ -122,10 +122,9 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
             lines.append(f"  Draft kept at: {draft_path}")
-        if draft_path and project and name:
-            lines.append(f"  Install as-is: {launcher()} package add"
-                         f" {shlex.quote(draft_path)}"
-                         f" --project {shlex.quote(str(project))}")
+        install = install_draft_command(draft_path, project) if name else ""
+        if install:
+            lines.append(f"  Install as-is: {install}")
         safety = facts.get("has_safety_findings") or created.get("has_safety_findings")
         if safety:
             lines.append("  WARNING: this draft has safety findings (the mode ran on the "
@@ -155,6 +154,56 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
     lines.append(f"  Work kept: the run folder {workdir}"
                  + (f"; the attempts are commits in {repo}" if (repo / ".git").exists() else ""))
     return lines
+
+
+def install_draft_command(draft_path: str, project: Path | None) -> str:
+    """The command that installs a delivered draft as it is, or '' without both paths."""
+    if not draft_path or project is None:
+        return ""
+    return (f"{launcher()} package add {shlex.quote(draft_path)}"
+            f" --project {shlex.quote(str(project))}")
+
+
+def delivered_draft(workdir: Path) -> bool:
+    """Whether the run at ``workdir`` finished by delivering a draft, not its product: a
+    create or edit whose package was kept aside uninstalled (``install_result``
+    ``delivered-draft``), or a design whose pull request is a draft (``draft_delivery``).
+    Such a run exits `package_delivery.EXIT_DELIVERED_DRAFT` on both runtimes."""
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+
+    workdir = Path(workdir)
+    facts = _json(workdir / "facts.json")
+    created = _json(workdir / "create.json")
+    result = str(facts.get("install_result") or created.get("install_result") or "")
+    draft = facts.get("draft_delivery")
+    return result == DELIVERED_DRAFT or (isinstance(draft, dict) and bool(draft))
+
+
+def draft_summary(workdir: Path) -> str:
+    """The last line a run that delivered a draft prints: that it is a draft, where it is
+    and the command that takes it; never that anything was installed. '' for any other run."""
+    workdir = Path(workdir).resolve()
+    if not delivered_draft(workdir):
+        return ""
+    facts = _json(workdir / "facts.json")
+    config = _json(workdir / ".refactory" / "run-config.json")
+    draft = facts.get("draft_delivery")
+    if isinstance(draft, dict) and draft:
+        mode = str(config.get("mode") or "the run")
+        where = " ".join(results(workdir, facts)[:1]).removeprefix("Results: ")
+        return f"refactory: draft — {mode} delivered a draft, not a finished change" + (
+            f": {where}" if where else "")
+    created = _json(workdir / "create.json")
+    name = str(facts.get("name") or created.get("package") or "the package")
+    draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
+    project = _project(config, facts, created, name)
+    line = f"refactory: draft — {name} was not installed"
+    if draft_path:
+        line += f"; the draft is at {draft_path}"
+    install = install_draft_command(draft_path, project)
+    if install:
+        line += f"; install it as-is: {install}"
+    return line
 
 
 def _project(config: dict[str, Any], facts: dict[str, Any], created: dict[str, Any],

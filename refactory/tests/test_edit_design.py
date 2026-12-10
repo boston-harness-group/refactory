@@ -1353,6 +1353,7 @@ def test_the_run_summary_reports_what_a_revision_recorded(tmp_path):
     workdir.mkdir()
     (workdir / "facts.json").write_text(json.dumps({
         "name": "counting_revised",
+        "install_result": "installed",
         "revision_of": "counting_pack/fixed_step",
         "before_score": 0.5,
         "after_score": 1.0,

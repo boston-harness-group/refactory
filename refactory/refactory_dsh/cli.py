@@ -771,6 +771,16 @@ def _show_console_verb_help(verb: str) -> None:
     print(f"usage: refactory {verb} [options]\n\n{_VERB_HELP.get(verb, verb)}")
 
 
+#: What `refactory run`'s exit status says (docs/cli.md, "Exit codes").
+RUN_EXIT_STATUS = (
+    "Exit status: 0 done (create or edit: the package is installed); 1 an argument or "
+    "setup error; 2 the run stopped (halted, a gate, an error); 4 the run delivered its "
+    "best attempt as a draft: a create or edit package kept aside, not installed (its last "
+    "line says where and the command that installs it), or a design's draft pull request; "
+    "5 done, unverified (--unverified-ok makes it 0)."
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The command line, with one verb per question a person has."""
     parser = argparse.ArgumentParser(
@@ -790,6 +800,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Give it an idea and a mode, or name a mode to run. An authoring mode runs on "
             "DSH with your terminal attached, so the plan-approval gate reaches you."
         ),
+        epilog=RUN_EXIT_STATUS,
     )
     run_parser.add_argument("what", help="what you want, or <package>/<mode> to run")
     run_parser.add_argument(

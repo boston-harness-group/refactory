@@ -779,21 +779,31 @@ def run(
                 code = result
         except Exception:
             pass  # supervision is best-effort; don't mask the run's exit code
-    # What was made, how to run it and where it is; or why the run stopped, where its
-    # work is kept and the one command that goes on (`ending`). A run waiting at a gate
-    # says nothing more here: the gate's message above is its ending.
+    say_end(workdir, code)
+    return code
+
+
+def say_end(workdir: Path, code: int) -> None:
+    """A run's last words, once its owner exited with ``code``.
+
+    What was made, how to run it and where it is; or why the run stopped, where its
+    work is kept and the one command that goes on (`ending`). A run waiting at a gate
+    says nothing more here: the gate's message is its ending. Then the warnings its
+    steps printed, and last the one line of what it made (`run_summary`): a package
+    installed, or a draft with where it is and how to take it.
+    """
     from refactory_dsh import ending
     ending.say(workdir, stream=sys.stdout)
+    # Whatever the exit code: a warning matters most on a run that went wrong. Said
+    # before the summary, so the run's last line is what it made.
+    warned = run_warnings(workdir)
+    if warned:
+        print(warned, file=sys.stderr, flush=True)
     if code == 0:
         # Every fact the run recorded, beside the ending that reads a few of them.
         summary = run_summary(workdir)
         if summary:
-            print(summary)
-    # Whatever the exit code: a warning matters most on a run that went wrong.
-    warned = run_warnings(workdir)
-    if warned:
-        print(warned, file=sys.stderr)
-    return code
+            print(summary, flush=True)
 
 
 #: The facts worth showing a person who just ran a mode, in the order they read them.
@@ -826,12 +836,18 @@ def run_ending(code: int, workdir: Path | None, *, unverified_ok: bool = False) 
 
 
 def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
-    """A finished run's exit code: 0, or `verification.UNVERIFIED_EXIT_CODE` with the
-    run's ending saying "done, unverified" when it finished with ``verified: false`` (C60)."""
+    """A finished run's exit code: 0; `package_delivery.EXIT_DELIVERED_DRAFT` when it
+    delivered a draft rather than its product (`ending.delivered_draft`), as the walker's
+    mains do; or `verification.UNVERIFIED_EXIT_CODE` with the run's ending saying "done,
+    unverified" when it finished with ``verified: false`` (C60)."""
+    from refactory_dsh.ending import delivered_draft
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
     from refactory_dsh.verification import UNVERIFIED_EXIT_CODE, unverified, unverified_message
 
     if code != 0 or workdir is None:
         return code
+    if delivered_draft(workdir):
+        return EXIT_DELIVERED_DRAFT
     found = unverified(workdir)
     if found is None:
         return code
@@ -843,9 +859,19 @@ def run_summary(workdir: Path) -> str:
     """One plain-language line of what a finished run produced.
 
     The full facts stay in ``facts.json`` in the run folder; this line names the
-    package, how many files it has, and whether the checks passed.
+    package, how many files it has, and whether the checks passed. Only a run whose
+    ``install_result`` is ``installed`` says "installed": a run that delivered a draft
+    says so, where the draft is and the command that takes it (`ending.draft_summary`),
+    and any other run says it finished.
     """
     import json
+
+    from refactory_dsh.ending import draft_summary
+    from refactory_dsh.package_delivery import INSTALLED
+
+    draft = draft_summary(workdir)
+    if draft:
+        return draft
 
     facts = Path(workdir) / "facts.json"
     if not facts.exists():
@@ -860,6 +886,7 @@ def run_summary(workdir: Path) -> str:
     smoke = recorded.get("smoke_score")
     pr = recorded.get("pull_request") or ""
     revision = recorded.get("revision_of") or ""
+    installed = str(recorded.get("install_result") or "") == INSTALLED
 
     parts: list[str] = []
     if file_count:
@@ -875,10 +902,14 @@ def run_summary(workdir: Path) -> str:
             parts.append(f"checks scored {smoke}")
     detail = f" ({', '.join(parts)})" if parts else ""
 
-    if revision and name:
+    if installed and revision and name:
         line = f"refactory: revised {revision} as {name}{detail}"
-    elif name:
+    elif installed and name:
         line = f"refactory: package {name} installed{detail}"
+    elif name:
+        line = f"refactory: {name} finished{detail}"
+        if recorded.get("delivery_result"):
+            line += f" — {recorded['delivery_result']}"
     else:
         shown = {key: recorded[key] for key in SUMMARY_KEYS
                  if recorded.get(key) not in (None, "", [])}

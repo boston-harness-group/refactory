@@ -1789,8 +1789,13 @@ def _forward(module: str, argv: list[str]) -> dict[str, Any]:
         return {"verb": module, "exit_code": code, "ok": True, "outcome": "done, unverified",
                 "unverified": True, "unverified_note": note, "result": payload, "stderr": stderr}
     if code == EXIT_DELIVERED_DRAFT:
-        return {"verb": module, "exit_code": code, "ok": False, "outcome": "draft",
-                "result": payload, "stderr": stderr}
+        # The run finished and delivered its best attempt as a draft (nothing installed,
+        # or a draft pull request): a finished run, flagged, never the console's failure,
+        # with the run's own one-line draft ending (`ending.draft_summary`).
+        note = next((line.strip() for line in reversed([*text.splitlines(), *stderr.splitlines()])
+                     if line.strip().lower().startswith("refactory: draft")), "")
+        return {"verb": module, "exit_code": code, "ok": True, "outcome": "draft",
+                "draft": True, "draft_note": note, "result": payload, "stderr": stderr}
     if code != 0 and not (isinstance(payload, dict) and payload.get("error")):
         # The authoring entry points report a handled refusal as its own JSON on
         # *stderr* and print nothing on stdout. Capturing stdout alone made the
@@ -2402,10 +2407,6 @@ def main(argv: list[str] | None = None) -> int:
     except ModelChoiceError as error:  # a run with no model to use (dm-258)
         print(json.dumps({"error": str(error)}), file=sys.stdout)
         return 1
-    if isinstance(payload, dict) and payload.get("outcome") == "draft":
-        print(json.dumps(payload, indent=2, default=str))
-        from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
-        return EXIT_DELIVERED_DRAFT
     if isinstance(payload, dict) and payload.get("ok") is False:
         # The forwarded call failed and said why; the caller gets the reason at the top
         # level as well, because that is where every console consumer looks for it.
