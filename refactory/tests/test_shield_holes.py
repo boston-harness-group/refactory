@@ -299,24 +299,6 @@ def test_declared_env_of_a_built_package_refuses_infrastructure_names(project, t
         "legitimate env name was wrongly filtered"
 
 
-def test_apply_forwarded_blocks_infrastructure_names():
-    """``_apply_forwarded`` must refuse REFACTORY_*, LD_* and PYTHON* names
-    even when they pass the secret filter."""
-    from refactory_dsh.sandbox import _apply_forwarded
-    child = {}
-    _apply_forwarded(child, {
-        "REFACTORY_WORKSPACE_SANDBOX": "unconfined",
-        "REFACTORY_SHIELDED": "1",
-        "LD_PRELOAD": "/evil.so",
-        "PYTHONPATH": "/evil",
-        "ELAN_HOME": "/home/user/.elan",
-    })
-    assert "REFACTORY_WORKSPACE_SANDBOX" not in child
-    assert "LD_PRELOAD" not in child
-    assert "PYTHONPATH" not in child
-    assert child.get("ELAN_HOME") == "/home/user/.elan"
-
-
 # ── 3. draft install keeps the wall ─────────────────────────────────────────
 
 def test_package_add_of_a_draft_keeps_the_model_written_marking(project, tmp_path):

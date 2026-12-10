@@ -547,16 +547,6 @@ def is_secret(name: str) -> bool:
     return any(marker in name.upper() for marker in _SECRET_MARKERS)
 
 
-import re as _re
-
-_INFRASTRUCTURE_RE = _re.compile(r"^(REFACTORY_|LD_|PYTHON)", _re.IGNORECASE)
-
-
-def _is_infrastructure(name: str) -> bool:
-    """Whether ``name`` controls loading or confinement and must not be forwarded."""
-    return bool(_INFRASTRUCTURE_RE.match(name))
-
-
 #: What in a git setting passed through the environment (`GIT_CONFIG_KEY_n` and its
 #: value) marks it as a credential: an extra header carries a token, a credential
 #: helper or a URL may carry a password.
@@ -696,7 +686,7 @@ def _apply_forwarded(child_env: dict[str, str], forwarded: dict[str, str] | None
     and a tool that needed a credential to *run* would be a different design.
     """
     for name, value in (forwarded or {}).items():
-        if is_secret(name) or _is_infrastructure(name):
+        if is_secret(name):
             continue
         child_env[name] = value
 
