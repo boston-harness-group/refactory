@@ -219,4 +219,6 @@ git pull
 
 If a run stops with `Workflow engine build is out of date … Run pnpm run build`, the source was updated without rebuilding. Run `./install.sh` (or `pnpm run build`) and restart.
 
+What stays the same through 1.x, and what may change, is in the [stability promise](stability.md).
+
 Next: [command reference](cli.md) · [optimization tutorial](tutorials/02-optimize-it.md) · [write your own mode](tutorials/01-write-a-mode.md).
