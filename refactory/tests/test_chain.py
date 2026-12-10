@@ -1451,6 +1451,49 @@ class _KnobOpMode(nn.Mode):
         return g
 
 
+def _gate_check_op(ctx):
+    """Gate: set a fact and proceed."""
+    ctx.set_fact("gate_saw", True)
+    return "proceed"
+
+
+def _gate_step_op(ctx):
+    """Pre-gate step: write a file so the gate has something to read."""
+    ctx.write_text("step_out.txt", "stepped")
+    ctx.set_fact("stepped", True)
+    return "done"
+
+
+class _GateMode(nn.Mode):
+    """Minimal mode with a gate that produces a fact."""
+    name = "gate_mode"
+
+    @classmethod
+    def declare(cls):
+        return {}
+
+    def build(self):
+        g = nn.Graph()
+        g.add(nn.Node("work", "op",
+                       call="test_chain:_gate_step_op",
+                       writes=("step_out.txt",),
+                       produces=("stepped",)))
+        g.add(nn.Node("check", "gate",
+                       evaluator="test_chain:_gate_check_op",
+                       reads=("step_out.txt",),
+                       produces=("gate_saw",),
+                       max_iterations=2))
+        g.add(nn.Node("done", "op",
+                       call="test_chain:_done_op",
+                       writes=("done.json",),
+                       produces=("done",)))
+        g.connect("work", "check")
+        g.connect("check", "work", condition="retry")
+        g.connect("check", "done", condition="proceed")
+        g.start = "work"
+        return g
+
+
 class _RealCleanMode(nn.Mode):
     """A realistic mode with a data node and an agent node with a template."""
     name = "real_clean"
@@ -2565,6 +2608,18 @@ class _AutoKnobChainMode(nn.Mode):
         })
 
 
+class _GateChainMode(nn.Mode):
+    """Chain whose component has a gate that produces a fact."""
+    name = "gate_chain"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("fixed", "pkg/gate_mode"))
+        return chain.compile(component_modes={
+            "fixed": _GateMode(),
+        })
+
+
 class _KnobOpChainMode(nn.Mode):
     """Chain with a component whose op reads a knob by bare name."""
     name = "knob_op_chain"
@@ -2728,6 +2783,50 @@ class TestAutoExposeKnobs:
         assert ctx2.knob("inst") == "hello"
         rendered = render("{{inst}}", ctx2)
         assert rendered == "hello"
+
+
+class TestComponentGate:
+    """A chain whose component contains a gate compiles and runs."""
+
+    def test_compiles(self):
+        """The chain compiles without GraphError on the gate's renames."""
+        mode = _GateChainMode()
+        graph = mode.graph()
+        assert "fixed__check" in graph.nodes
+        assert graph.nodes["fixed__check"].kind == "gate"
+
+    def test_walker_gate_runs(self, tmp_path):
+        """The gate fires and produces its namespaced fact on the walker."""
+        from tests_support import FakeModel
+        mode = _GateChainMode()
+        result = mode.run(tmp_path / "walker_gate", model=FakeModel([]))
+        assert result.exit_ok, f"run failed: {result.error}"
+        assert result.facts.get("fixed__gate_saw") is True
+
+    @needs_spine
+    def test_spine_gate_runs(self, tmp_path):
+        """The gate fires and produces its namespaced fact on the spine."""
+        mode = _GateChainMode()
+        state = mode.state_dict()
+        graph = mode.build()
+        workdir = tmp_path / "spine_gate"
+        rc = _spine(graph, workdir, tmp_path, mode_state=state)
+        assert rc == 0, "spine exited non-zero"
+
+
+class TestComponentGateReverts:
+
+    def test_revert_gate_facts_renames_rejected(self):
+        """Without the validator fix, a gate with facts renames would raise
+        GraphError — the validator rejected facts renames on gates."""
+        mode = _GateChainMode()
+        graph = mode.graph()
+        gate = graph.nodes["fixed__check"]
+        assert gate.kind == "gate"
+        renames = gate.renames or {}
+        assert "facts" in renames, \
+            "namespaced gate must carry facts renames"
+        assert renames["facts"] == {"gate_saw": "fixed__gate_saw"}
 
 
 class TestAutoExposeKnobReverts:

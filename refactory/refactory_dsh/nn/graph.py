@@ -353,9 +353,12 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
     if not isinstance(value, Mapping) or set(value) - {"facts", "files", "reads", "fact_reads", "knobs"}:
         raise GraphError(f"node {node.id!r}: renames is {{'facts': {{...}}, 'files': {{...}}, "
                          "'reads': {...}, 'fact_reads': {...}, 'knobs': {...}}")
-    if (value.get("facts") or value.get("files")) and node.kind not in ("op", "agent", "data"):
+    if value.get("files") and node.kind not in ("op", "agent", "data"):
         raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it "
-                         "returns; only an op, agent or data node does")
+                         "writes; only an op, agent or data node does")
+    if value.get("facts") and node.kind not in ("op", "agent", "data", "gate"):
+        raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it "
+                         "produces; only an op, agent, data or gate node does")
     if value.get("reads") and node.kind not in ("op", "gate"):
         raise GraphError(f"node {node.id!r} is a {node.kind} and renames what it reads; only an "
                          "op or a gate does")
