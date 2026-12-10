@@ -3848,7 +3848,6 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
-        revised_knobs=result.payload.get("knobs"),
         revised_declared=result.payload.get("declared_knobs"),
         revised_constructed=result.payload.get("constructed_knobs"),
         revised_methods=result.payload.get("knob_methods"),
@@ -4558,28 +4557,38 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     return receipt
 
 
-def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
+def _changed_defaults(source_declared: Any, revised_declared: Any,
                       samples: dict[str, str]) -> list[str]:
-    """The knobs the revision runs with another value than its source does (dm-263).
+    """The knobs whose declared default the revision changed (dm-263).
 
     Both smokes run on their own defaults, except the sample knobs both are given, so a
     default the revision changed moves its score without the change being better: an
     edit that raised `budget` from 3 to 8 scored 0.875 → 1.08. Each as ``budget 3 → 8``.
-    Only the knobs both modes have: a knob the revision adds is part of its change.
+
+    ``source_declared`` and ``revised_declared`` are what each mode's code declares
+    (`declared_knobs`, the smoke's ``declared_knobs``), never the values a run held: the
+    smoke sets a data node's parallelism knob to its sample size, so a frozen
+    ``data_parallelism`` declared 8 ran at 3 and was recorded as "8 → 3" though neither
+    source changed it. Only the knobs both modes declare: a knob the revision adds is
+    part of its change.
     """
-    if not isinstance(revised_knobs, dict):
+    if not isinstance(source_declared, dict) or not isinstance(revised_declared, dict):
         return []
-    source = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()
-              if isinstance(entry, dict)}
-    # Compared as JSON, the form the revision's values came back in.
-    source = json.loads(json.dumps(source, default=str))
+
+    def default(entry: Any) -> Any:
+        # Compared as JSON, the form the revision's report came back in.
+        return json.loads(json.dumps((entry or {}).get("default"), default=str))
 
     def shown(value: Any) -> str:
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
-    return [f"{name} {shown(source[name])} → {shown(revised_knobs[name])}"
-            for name in sorted(set(source) & set(revised_knobs) - set(samples))
-            if source[name] != revised_knobs[name]]
+    both = {name for name in set(source_declared) & set(revised_declared)
+            if isinstance(source_declared[name], dict)
+            and isinstance(revised_declared[name], dict)}
+    return [f"{name} {shown(default(source_declared[name]))} → "
+            f"{shown(default(revised_declared[name]))}"
+            for name in sorted(both - set(samples))
+            if default(source_declared[name]) != default(revised_declared[name])]
 
 
 def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
@@ -4658,7 +4667,6 @@ def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
 
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
-    revised_knobs: Any = None,
     revised_declared: Any = None,
     revised_constructed: Any = None,
     revised_methods: Any = None,
@@ -4670,10 +4678,10 @@ def _revision(
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
-    ``revised_knobs`` are the knob values the revision's smoke ran with (the comparison's
-    "not like for like" note); ``revised_declared`` its knobs as its code declares them
-    (the smoke's ``declared_knobs``) and ``revised_constructed`` the values its mode held
-    as constructed (``constructed_knobs``), which the frozen-knob check reads;
+    ``revised_declared`` is the revision's knobs as its code declares them (the smoke's
+    ``declared_knobs``), which the "not like for like" note and the frozen-knob check
+    read; ``revised_constructed`` the values its mode held as constructed
+    (``constructed_knobs``), which the frozen-knob check reads;
     ``revised_methods`` the knob methods its mode overrides (``knob_methods``,
     `_knob_method_overrides`).
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
@@ -4788,7 +4796,8 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared,
+    source_declared = declared_knobs(source)
+    frozen_changed = _frozen_knob_changes(source_declared, revised_declared,
                                           revised_constructed)
     overridden = _knob_method_overrides(source, revised_methods)
     if (frozen_changed or overridden) and not allowed:
@@ -4811,7 +4820,7 @@ def _revision(
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
-    changed = _changed_defaults(state, revised_knobs, samples)
+    changed = _changed_defaults(source_declared, revised_declared, samples)
     recorded = {
         "revision_of": revision,
         "revision_of_state": state,
