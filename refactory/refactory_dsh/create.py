@@ -247,6 +247,11 @@ DISPUTE_NOTE = (
     "output vs its claim."
 )
 
+#: What an adversarial case must be (rc5's C2 aliased_import and D2 check_crashes: cases a
+#: correct tool satisfies cost 4 builds, and pushed C2's tool to `verified = not aliases`).
+IMPOSSIBLE_CASE_RULE = (
+    "A no_success or fail case must make success IMPOSSIBLE under the brief, not just "
+    "unusual: an unusual but valid input a correct tool handles is not a failure case.")
 
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
@@ -326,9 +331,9 @@ BUILT_TOOL_RULES = (
     "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
     "fixture you ship in the package. `fail`: the run must stop with an error; "
-    "`no_success`: it errors or finishes scoring 0 or below. When the brief binds a Task "
-    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
-    "harness has no scoring logic of its own, and no case can tempt a false success. "
+    "`no_success`: it errors or finishes scoring 0 or below. " + IMPOSSIBLE_CASE_RULE + " "
+    "When the brief binds a Task "
+    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success. "
     "The package check runs each "
     "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
     + " New cases may still be added.\n"
@@ -363,10 +368,11 @@ BUILT_TOOL_REVIEW = (
     "`adversarial_samples.json` must hold one "
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
-    "off-brief case is a finding. A `disputes/<id>.json` explains the builder's change to "
-    "a case that found a defect: rule on each one this attempt holds in your report, "
-    "ACCEPT (the case was wrong: say why, with the command you ran) or REJECT (the case "
-    "was right: a BLOCKING finding that the mode fails it). A Python test or script verdict read from an exit code "
+    "off-brief case, or one a correct tool succeeds on, is a finding. A `disputes/<id>.json` "
+    "explains the builder's change to a case that found a defect: rule on each one this "
+    "attempt holds in your report, ACCEPT (the case was wrong: say why, with the command "
+    "you ran) or REJECT (the case was right: a BLOCKING finding that the mode fails it).\n"
+    "A Python test or script verdict read from an exit code "
     "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
     "acting on a claim checks it on the original before any change (a given reproducer "
     "before any agent), keeps both checks through `outcomes`, and stops with \"not "

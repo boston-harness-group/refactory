@@ -580,6 +580,29 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     assert "a change to either breaks rule (d) below" in qa
     assert qa.count("Checksum (`sha256`)") == 1
 
+_IMPOSSIBLE = ("A no_success or fail case must make success IMPOSSIBLE under the brief, not "
+               "just unusual: an unusual but valid input a correct tool handles is not a "
+               "failure case.")
+
+
+def test_a_new_packages_builder_is_told_a_case_must_make_success_impossible(tmp_path):
+    """rc5's C2 aliased_import and D2 check_crashes: builder-written cases a correct tool
+    satisfies cost 4 builds and pushed C2's tool to `verified = not aliases`. A new
+    package's builder hears that a case must make success impossible; its reviewers judge
+    a case a correct tool succeeds on as a finding."""
+    from refactory_dsh.create import BUILT_TOOL_REVIEW
+    from refactory_dsh.nn.executor import RunContext, render
+
+    emit = CreateMode().build().nodes["emit"].prompt_template
+    new = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": ""}))
+    assert new.count(_IMPOSSIBLE) == 1
+    assert ("`no_success`: it errors or finishes scoring 0 or below. " + _IMPOSSIBLE) in new
+    # An edit keeps its package's cases, so it is not told how to write new ones.
+    edit = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": "v1"}))
+    assert _IMPOSSIBLE not in edit
+    assert "off-brief case, or one a correct tool succeeds on, is a finding" in BUILT_TOOL_REVIEW
+
+
 @pytest.mark.parametrize("name", ["create", "edit"])
 def test_each_builder_is_told_when_its_adversarial_cases_run(name):
     from refactory_dsh.create import PACKAGE_SELF_CHECK
