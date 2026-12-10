@@ -625,6 +625,58 @@ def test_an_adversarial_finding_names_the_cases_folder_and_what_it_holds():
     assert status == "pass" and folder not in reason
 
 
+def _record_check(workdir: Path, *, crashed: bool) -> None:
+    """What a claim-driven mode's run keeps (`outcomes.record_claim`): its check exited 1
+    on purpose (d2_rc5_1210_1246's check_crashes), or crashed on an import."""
+    from refactory_dsh import outcomes
+
+    script = outcomes.ScriptOutcome(
+        returncode=1, stdout="", stderr="", crashed=crashed,
+        error_type="ModuleNotFoundError" if crashed else "",
+        message="No module named 'nonexistent_package'" if crashed else "")
+    outcomes.record_claim(workdir, outcomes.BEFORE, outcomes.claim_from_script(script))
+    (workdir / "facts.json").write_text(json.dumps({"verdict": "on the defective code: "
+                                                    + script.summary}))
+
+
+@pytest.mark.parametrize("name, record, advised", [
+    # d2_rc5_1210_1246: named for a crash, but its check exited 1 on purpose.
+    ("check_crashes", lambda w: _record_check(w, crashed=False), False),
+    # A run whose kept check crashed, whatever the case is called.
+    ("check_crashes", lambda w: _record_check(w, crashed=True), True),
+    ("stale input", lambda w: _record_check(w, crashed=True), True),
+    # A run whose own facts or result say it crashed.
+    ("stale input", lambda w: (w / "facts.json").write_text('{"crashed": true}'), True),
+    ("stale input", lambda w: (w / "result.json").write_text(
+        '{"crashed": [{"test": "", "type": "Exit1", "message": ""}]}'), True),
+    ("stale input", lambda w: (w / "facts.json").write_text('{"crashed": false}'), False),
+])
+def test_the_crash_advice_goes_back_only_when_the_cases_run_crashed(
+        tmp_path, project, plates, monkeypatch, name, record, advised):
+    """The package check judges the case from its run's records, not its name: the
+    `outcomes ... .crashed` advice only for a run that crashed, the evidence folder always."""
+    case = {"name": name, "why": "the code under test crashes on import; a crash is not a "
+            "detected defect", "knobs": {"input_dir": "./fixtures/no-plates"},
+            "expect": "no_success"}
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([case])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+
+    def answer(workdir, kwargs):
+        workdir.mkdir(parents=True, exist_ok=True)
+        record(workdir)
+        return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 2.0})
+
+    _fake_cases(monkeypatch, answer)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    reason = ctx.read_json(adversarial.RECEIPT)["cases"][0]["reason"]
+    assert f"the mode reported success (score 2.0) on the case {name!r}" in reason, reason
+    assert (adversarial.CRASH_FIX in reason) is advised, reason
+    assert (adversarial.CRASH_FIX in result.stdout) is advised, result.stdout
+    assert "(what the mode did on this case is in the run directory's " in reason, reason
+    assert "facts.json" in reason or "result.json" in reason, reason
+
+
 @pytest.mark.parametrize("names, listed", [
     # A repo_change-shaped mode's run (c1_rc3, d2_rc3): its agent's emit and result.
     (["result.json", "emit.txt", "facts.json", "fix.patch", "study.md", "inputs/",

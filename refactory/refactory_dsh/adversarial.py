@@ -246,15 +246,44 @@ def evidence_note(folder: str, files: list[str] | tuple[str, ...] = ()) -> str:
     return f" (what the mode did on this case is in the run directory's {folder}: {holds})"
 
 
-def _case_fix(case: dict[str, Any]) -> str:
-    """Advice specific to this case's family, or empty when the ``why`` suffices."""
+#: The advice for a case whose run crashed (`run_crashed`) and still reported a success.
+CRASH_FIX = ("; use `outcomes.run_tests(...).crashed` or `outcomes.run_script(...).crashed` "
+             "to detect a crash, and raise an error (non-zero exit) when it is True")
+
+#: The advice for a case about a defect that is already fixed.
+NOT_REPRODUCIBLE_FIX = "; use `outcomes.not_reproducible` to report that the defect is gone"
+
+
+def run_crashed(folder: Path) -> bool:
+    """Whether a case's run folder records a crash: a claim check `outcomes.record_claim`
+    kept that crashed, or a ``crashed`` flag the run's own facts or result set. A case's
+    name or ``why`` saying "crash" is not one (d2_rc5: the check exited 1 on purpose)."""
+    from refactory_dsh import outcomes
+
+    folder = Path(folder)
+    if any(claim is not None and claim.crashed
+           for claim in (outcomes.read_claim(folder, stage)
+                         for stage in (outcomes.BEFORE, outcomes.AFTER))):
+        return True
+    for name in ("facts.json", "result.json"):
+        try:
+            record = json.loads((folder / name).read_text())
+        except (OSError, ValueError):
+            continue
+        flag = record.get("crashed") if isinstance(record, dict) else None
+        if flag is True or (isinstance(flag, list) and flag):
+            return True
+    return False
+
+
+def _case_fix(case: dict[str, Any], *, crashed: bool = False) -> str:
+    """Advice specific to what the case's run did, or empty when the ``why`` and the
+    evidence folder suffice: the crash advice only for a run that crashed (`run_crashed`)."""
+    if crashed:
+        return CRASH_FIX
     text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
-    if "crash" in text:
-        return ("; use `outcomes.run_tests(...).crashed` or "
-                "`outcomes.run_script(...).crashed` to detect a crash, "
-                "and raise an error (non-zero exit) when it is True")
     if "already fixed" in text or "not reproducible" in text:
-        return "; use `outcomes.not_reproducible` to report that the defect is gone"
+        return NOT_REPRODUCIBLE_FIX
     return ""
 
 
@@ -266,12 +295,14 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             elapsed_s: float | None = None,
             model_calls: int | None = None,
             folder: str = "",
-            files: list[str] | tuple[str, ...] = ()) -> tuple[str, str]:
+            files: list[str] | tuple[str, ...] = (),
+            crashed: bool = False) -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
 
     ``folder``: the case's run folder, relative to the run directory, and ``files`` what
     it holds; a finding names both (`evidence_note`), so the builder reads what the mode
-    did there, not only the verdict.
+    did there, not only the verdict. ``crashed``: the run's records show a crash
+    (`run_crashed`); only then does a finding carry `CRASH_FIX`.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
     reports what the Task scores; it cannot produce a false success because it has no
@@ -301,7 +332,7 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
-    fix = _case_fix(case)
+    fix = _case_fix(case, crashed=crashed)
     tail = (f" ({why})" if why else "") + fix + evidence_note(folder, files)
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
