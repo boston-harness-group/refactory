@@ -823,6 +823,22 @@ def _all_items(task: Task) -> list[dict[str, Any]]:
 
 # ── CLI entry point ─────────────────────────────────────────────────────
 
+def run_checks_said(*args: Any, **kwargs: Any) -> CheckReport:
+    """`run_checks` for a person at a terminal: a warning the card loader or a task raises
+    is said once, as a plain ``refactory: warning:`` line on stderr, never as Python's
+    ``file.py:N: UserWarning: ...`` with the source line under it."""
+    import sys
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            return run_checks(*args, **kwargs)
+        finally:
+            for message in dict.fromkeys(str(item.message) for item in caught):
+                print(f"refactory: warning: {message}", file=sys.stderr)
+
+
 def cli_main(argv: list[str]) -> int:
     """``refactory task check <task-ref> [--json] [--items N] [--part P] [--cases DIR]``."""
     import argparse
@@ -842,8 +858,10 @@ def cli_main(argv: list[str]) -> int:
 
     args = parser.parse_args(argv)
 
+    import sys
+
     try:
-        report = run_checks(
+        report = run_checks_said(
             args.task_ref,
             items_limit=args.items,
             part=args.part,
@@ -851,7 +869,7 @@ def cli_main(argv: list[str]) -> int:
             project=Path(args.project) if args.project else None,
         )
     except TaskError as exc:
-        print(f"error: {exc}", file=__import__("sys").stderr)
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
 
     if args.json:
