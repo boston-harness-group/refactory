@@ -214,21 +214,27 @@ QA_DIRECTOR_REVIEW_CONTEXT = FULL_REVIEW_CONTEXT.replace(
     "Run the built mode as your QA instructions require. ",
 )
 
+#: Only a correction or constraint row carries clauses: nothing reads another row's
+#: (`audit_problems`, `correction_audit_problems`), and written for every row they
+#: were most of intent-audit.json and 43-68 s of the overwatch's run.
+CLAUSES_RULE = (
+    "Only a row whose baseline kind is correction or constraint gets a \"clauses\" "
+    "array; write none on any other row. In it, list each distinct clause — every "
+    "separate obligation in the text — as {\"clause\":\"one distinct obligation\", "
+    "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], "
+    "\"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}, "
+    "each with its own evidence from the diff. "
+)
+
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
     "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" "
     "(a requirement the judge executed gets `pass` or `fail`; one judged from evidence "
     "without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), "
-    "\"clauses\":[{\"clause\":\"one distinct obligation\", "
-    "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], "
-    "\"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], "
     "\"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], "
     "\"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", "
     "\"user_quote\":\"exact text of that explicit exclusion\"}]}. "
-    "For every constraint or correction row, list each distinct clause — every separate "
-    "obligation in the text — in the \"clauses\" array, each with its own evidence from "
-    "the diff. Each clause must include a `sites` array: "
-    "`\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. "
+    + CLAUSES_RULE +
     "Each site names the exact file:line in the diff that builds this clause, the test(s) "
     "that reach it, and the evidence scope (local, connected, assembled, artifact). "
     "A multi-clause correction must have sites on each clause, not a single site on the row. "

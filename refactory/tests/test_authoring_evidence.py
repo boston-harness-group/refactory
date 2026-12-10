@@ -633,6 +633,35 @@ def test_fakemodel_writes_clauses_for_constraints(tmp_path):
                 assert clause.get("evidence"), "clause evidence must not be empty"
 
 
+def test_clauses_are_asked_only_on_correction_rows_and_a_correction_still_gets_them(tmp_path):
+    """The overwatch wrote clauses on every row, about 60% of intent-audit.json and 43-68 s
+    a run, though its two readers (`audit_problems`, `correction_audit_problems`) read only
+    correction and constraint rows. Its prompt asks for them on those rows alone, and shows
+    which rows they are; a correction row without clauses is still refused, and the other
+    rows pass without any."""
+    from refactory_dsh.nn.executor import render as render_prompt
+
+    ctx = audit_context(tmp_path)
+    Ledger(tmp_path).note("correction", "Round the answer; also print its unit")
+    evidence.record(ctx, {"status": "pass", "command": "test", "stdout": "ok"})
+    prompt = render_prompt(CreateMode().build().nodes["overwatch"].prompt_template, ctx)
+    first = prompt.index('"clauses"')
+    assert "Only a row whose baseline kind is correction or constraint gets a" in (
+        prompt[first - 80:first]), "the row shape must not ask for clauses on every row"
+    assert '"kind": "correction"' in prompt and "every separate obligation" in prompt
+
+    deliver_audit(ctx)
+    audit = ctx.read_json(evidence.AUDIT)
+    with_clauses = [row["id"] for row in audit["requirements"] if "clauses" in row]
+    assert with_clauses == ["ledger-2"] and evidence.audit_problems(ctx) == []
+    for row in audit["requirements"]:
+        row.pop("clauses", None)
+    ctx.write_json(evidence.AUDIT, audit)
+    assert [p for p in evidence.audit_problems(ctx) if "no clauses" in p] == [
+        "ledger-2: constraint/correction row has no clauses; "
+        "list every distinct obligation from the text"]
+
+
 # ── ask 4: failure message count matches attempts_used ────────────────────
 
 
