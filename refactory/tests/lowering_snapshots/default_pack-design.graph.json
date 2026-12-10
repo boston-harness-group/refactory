@@ -813,6 +813,19 @@
       "max_iterations": 4,
       "_type": "GateNode"
     },
+    "show_corrections": {
+      "id": "show_corrections",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:show_corrections",
+      "callable_name": "refactory_dsh.design_ops:show_corrections",
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
     "size_change": {
       "id": "size_change",
       "reads": [
@@ -921,7 +934,7 @@
   "edges": [
     {
       "source": "apply_corrections",
-      "target": "emit",
+      "target": "show_corrections",
       "condition": null
     },
     {
@@ -1208,6 +1221,11 @@
       "source": "scope_reloop",
       "target": "synthesize_strategy",
       "condition": "approach"
+    },
+    {
+      "source": "show_corrections",
+      "target": "emit",
+      "condition": null
     },
     {
       "source": "synthesize_qa",

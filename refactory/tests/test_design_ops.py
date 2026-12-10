@@ -533,7 +533,7 @@ def test_every_send_back_to_the_builder_goes_through_pick_corrections_on_both_ru
         found = {(edge.source, edge.target, edge.condition) for edge in edges}
         assert {(gate, "pick_corrections", "reloop") for gate in SEND_BACKS} <= found
         assert {(s, c) for s, t, c in found if t == "emit"} == {
-            ("pick_corrections", "skip"), ("apply_corrections", None),
+            ("pick_corrections", "skip"), ("show_corrections", None),
             ("prepare_check", "fixup")}
 
 

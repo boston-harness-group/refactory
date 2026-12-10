@@ -358,7 +358,7 @@ def test_the_design_graph_is_a_different_shape_from_a_package_one():
         "record_findings", "record_perspectives", "record_pitfalls",
         "report", "research_director", "route_refine_design",
         "route_strategy",
-        "scope_reloop", "size_change", "synthesize_qa",
+        "scope_reloop", "show_corrections", "size_change", "synthesize_qa",
         "synthesize_strategy", "widen_research", "write_perspectives"]), "the graph is design-v2's phases, not v1's"
     assert graph.nodes["check"].call.endswith("check_beside_reviews")
     assert "register" not in graph.nodes, "an artifact is not a package"

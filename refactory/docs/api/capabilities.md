@@ -9763,7 +9763,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -10034,6 +10034,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "condition": "document",
       "source": "scope_reloop",
       "target": "route_redesign"
+    },
+    {
+      "condition": null,
+      "source": "show_corrections",
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -10546,6 +10551,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -11150,7 +11163,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-self-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "4d0419f189818dbcfa7d09da827d2424d55017516898f0dc59b9b71524dc92cb"
+    "reviewed_schema": "bab675db3645ec3e352417832c032224d0b354b33fa6f472453ca7f30fea2ec7"
   }
 }
 ```
@@ -11166,7 +11179,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "emit"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -11452,6 +11465,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "condition": "approach",
       "source": "scope_reloop",
       "target": "synthesize_strategy"
+    },
+    {
+      "condition": null,
+      "source": "show_corrections",
+      "target": "emit"
     },
     {
       "condition": null,
@@ -11992,6 +12010,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -12615,7 +12641,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "a0fc390fe489dc004dc67f626b2d217d9bce8e26d192d7585f56e6312a738bf3"
+    "reviewed_schema": "84418a8fdebdd6bef33cdb8a4fd0e34296a0d2ff3272cdf258eb4a74b7ec4331"
   }
 }
 ```
@@ -12631,7 +12657,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -12902,6 +12928,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "condition": "document",
       "source": "scope_reloop",
       "target": "route_redesign"
+    },
+    {
+      "condition": null,
+      "source": "show_corrections",
+      "target": "start_success_author"
     },
     {
       "condition": null,
@@ -13414,6 +13445,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -14018,7 +14057,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "8c6b19ccd55e86f6e45e45aa3b2493049e82402e3495c4d2ac834c2aec912775"
+    "reviewed_schema": "b72a14bc7cdd91f4a04c35ed4a99dee3da603d52867d9cb3ea8e49471ab79805"
   }
 }
 ```

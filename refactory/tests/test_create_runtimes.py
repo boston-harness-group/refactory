@@ -108,6 +108,8 @@ class World:
     def __init__(self, base: Path) -> None:
         self.base = base
         base.mkdir(parents=True)
+        #: Every command's whole stderr, in order: what the person's terminal shows.
+        self.stderr: list[str] = []
         home = base / "dsh-home"
         model_home_with_a_key(home)
         graph_profile(home, REPO_ROOT)
@@ -145,6 +147,7 @@ class World:
     def call(self, argv: list[str], timeout: int = 900) -> subprocess.CompletedProcess[str]:
         done = subprocess.run(argv, env=self.env, cwd=self.project, capture_output=True, text=True,
                               timeout=timeout)
+        self.stderr.append(done.stderr)
         with (self.base / "commands.log").open("a") as log:
             log.write(f"$ {' '.join(argv)}\nexit {done.returncode}\n{done.stdout[-4000:]}\n"
                       f"{done.stderr[-8000:]}\n")
