@@ -44,34 +44,35 @@ class Give:
 
 # ── format helpers ───────────────────────────────────────────────────────
 
-_EXT_FORMAT: dict[str, str] = {
-    ".json": "json",
-    ".jsonl": "jsonl",
-    ".csv": "csv",
-    ".txt": "text",
-    ".md": "markdown",
-    ".yaml": "yaml",
-    ".yml": "yaml",
-    ".xml": "xml",
-    ".html": "html",
-    ".py": "python",
-    ".js": "javascript",
-    ".ts": "typescript",
-    ".toml": "toml",
-    ".patch": "patch",
+#: Every format a card can show for a file: the media types a port may declare for it (the
+#: first is the one the package check's advice gives, `package_contract`), then the file
+#: extensions that say it when no known media type does. The one list both read, so
+#: following the advice always gives the card that format.
+FORMATS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "json": (("application/json",), (".json",)),
+    "jsonl": (("application/x-ndjson",), (".jsonl",)),
+    "csv": (("text/csv",), (".csv",)),
+    "text": (("text/plain",), (".txt",)),
+    "markdown": (("text/markdown",), (".md",)),
+    "yaml": (("application/yaml", "text/yaml"), (".yaml", ".yml")),
+    "xml": (("application/xml", "text/xml"), (".xml",)),
+    "html": (("text/html",), (".html",)),
+    "python": (("text/x-python",), (".py",)),
+    "javascript": (("text/javascript",), (".js",)),
+    "typescript": (("text/x-typescript",), (".ts",)),
+    "toml": (("application/toml",), (".toml",)),
+    "patch": (("text/x-diff", "text/x-patch"), (".patch", ".diff")),
 }
 
+_EXT_FORMAT: dict[str, str] = {
+    ext: fmt for fmt, (_, exts) in FORMATS.items() for ext in exts}
+
 _MEDIA_FORMAT: dict[str, str] = {
-    "application/json": "json",
-    "application/x-ndjson": "jsonl",
-    "text/csv": "csv",
-    "text/plain": "text",
-    "text/markdown": "markdown",
-    "text/html": "html",
-    "text/xml": "xml",
-    "application/xml": "xml",
-    "application/toml": "toml",
-}
+    media: fmt for fmt, (medias, _) in FORMATS.items() for media in medias}
+
+#: The media type a port declares for each format (its first in `FORMATS`).
+PORT_MEDIA: dict[str, str] = {
+    fmt: medias[0] for fmt, (medias, _) in FORMATS.items() if medias}
 
 
 def _format_of(name: str, media_type: str = "") -> str:
