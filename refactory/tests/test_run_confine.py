@@ -1836,24 +1836,20 @@ def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confine
 
 
 
-@pytest.mark.parametrize("mark", [{"confined": True}, {"draft": True}, {"trust": "generated"}])
-def test_a_model_written_package_brought_in_with_add_runs_unconfined(project, tmp_path, mark):
-    """`package add` of a package a model wrote (create's confined mark, a draft, a
-    pre-0.6.0 create) records ``trust: imported`` and keeps the earlier record only under
-    ``source_provenance``: it runs with the person's access, as the docs say (known gaps).
+def test_a_third_party_package_brought_in_with_add_runs_unconfined(project, tmp_path):
+    """`package add` of a package refactory didn't create (no ``.origin.json``) records
+    ``trust: imported`` and runs it with the person's access, like any code they
+    install (known gaps). Drafts and created packages keep the shield: their test is
+    elsewhere.
 
-    Mutation: keep the earlier record's keys at the top level in `_write_origin` -> the
-    added package is confined and this fails."""
-    source = tmp_path / "made" / f"made_{uuid.uuid4().hex[:8]}"
+    Mutation: make `is_built` true for ``trust: imported`` -> this fails."""
+    source = tmp_path / "third" / f"third_{uuid.uuid4().hex[:8]}"
     source.mkdir(parents=True)
     name = source.name
     (source / "__init__.py").write_text(_BUILT_INIT.format(name=name))
     (source / "mode.py").write_text(_BUILT_MODE.format(name=name))
-    (source / registry.ORIGIN).write_text(json.dumps({"origin": "create", **mark}))
     registry.add(project, source)
-    recorded = registry.provenance(name, project)
-    assert recorded["trust"] == registry.IMPORTED
-    assert recorded["source_provenance"] == {"origin": "create", **mark}
+    assert registry.provenance(name, project)["trust"] == registry.IMPORTED
     mode = registry.resolve(project, f"{name}/built")[1]
     assert run_confine.mark_run(tmp_path / "run", mode) is False
 

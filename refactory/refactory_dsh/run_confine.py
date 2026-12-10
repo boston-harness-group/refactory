@@ -118,10 +118,9 @@ COVERED_ENV = "REFACTORY_COVERED_PATHS"
 SMOKE = "create-smoke"
 #: ``by`` for a run of an installed package create or edit built.
 ORIGIN = "origin"
-#: The trust `registry.add` and `registry.import_package` record. Such a package is not
-#: confined: `add` and `import` move any earlier record (a ``confined`` or ``draft`` mark)
-#: under ``source_provenance``, so `is_built` is false and it runs with the person's
-#: access, like any code they install.
+#: The trust `registry.add` and `registry.import_package` record for a package from
+#: outside. A package with no create provenance is not confined (`is_built` is false):
+#: it runs with the person's access, like any code they install.
 IMPORTED = "imported"  # registry.IMPORTED
 
 #: DSH env vars a confined agent's commands need: they point at the run-local sanitized

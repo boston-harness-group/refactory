@@ -44,10 +44,9 @@ SMOKE_PENDING = "pending"
 SMOKE_PASSED = "passed"
 
 #: The trust `add` and `import_package` record by default: a package brought in from
-#: outside, not built by this project's create. It is not confined: `_write_origin` moves
-#: any earlier record (with its ``confined`` or ``draft`` mark) under
-#: ``source_provenance``, so it runs with the person's access, like any code they install
-#: (`run_confine.is_built`). The listing marks it ``imported``.
+#: outside. One with no create provenance is not confined (`run_confine.is_built`): it
+#: runs with the person's access, like any code they install. The listing marks it
+#: ``imported``.
 IMPORTED = "imported"
 
 #: How the listing marks a package whose smoke has not passed (dm-264).

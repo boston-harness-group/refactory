@@ -37,10 +37,10 @@ do in the meantime.
   `__init__.py` and check what `SECRETS` and `NETWORK` say; remove what it should
   not have.
 - **A package you add or import runs with your full access.** `refactory package
-  add` and `refactory package import` bring in code you didn't create with
-  refactory, and it runs like any code you install, without the wall. That is
-  true even if a model wrote it, including a create draft you install with the
-  command its run prints. *Meanwhile:* read a package before you add it.
+  add` and `refactory package import` of a package refactory didn't create (someone
+  else's code) run it like any code you install, without the wall. Packages
+  create or edit built, and their drafts, stay behind the wall. *Meanwhile:* read
+  someone else's package before you add it.
 - **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
   Landlock. Where user namespaces are also off, Landlock alone can't turn the
   network off, and it can't block unix sockets, so a running ssh-agent stays
