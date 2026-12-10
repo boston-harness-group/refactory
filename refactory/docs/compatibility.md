@@ -35,6 +35,21 @@ routing fields: refused with a message.
 reader validates the version today; the field is recorded for future
 readers that will need to distinguish record layouts.
 
+## Verdict types
+
+Three classes named `Verdict` exist; they are unrelated and intentionally
+not merged.
+
+| Class | Module | What it is | Public API |
+|---|---|---|---|
+| `refactory_dsh.tasks.Verdict` | `tasks.py:126` | What one item's pass was worth (frozen dataclass: `score`, `passed`, `prediction`). | Yes — the task-authoring one; exported from `refactory_dsh` and `refactory_dsh.tasks`. |
+| `refactory_dsh.nn.Verdict` | `nn/executor/context.py:405` | A gate's verdict label (`str` subclass carrying a `reason`). | Yes — exported from `refactory_dsh.nn`. |
+| `refactory_dsh.outerloop.Verdict` | `outerloop.py:1050` | What `ValidationGate.judge` decided about one candidate (frozen dataclass: `accepted`, `score`, `cached`, `incumbent`, `best`). | No — internal to the outer loop. |
+
+`refactory_dsh.tasks.Verdict` is the one a Task author uses in a scorer.
+`refactory_dsh.nn.Verdict` is what a gate node returns to the graph runner.
+`outerloop.Verdict` is what the validation gate returns to the search loop.
+
 ## Internal formats
 
 These are written and read only by refactory's own runtimes; external tools
