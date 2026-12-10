@@ -142,6 +142,9 @@ def _new_steps(parent: Any, child: Any) -> set[str]:
 class LoopError(RuntimeError):
     """The run cannot proceed. Always names what is wrong with the mode."""
 
+class ChainRefused(LoopError):
+    """The mode is a chain; this entry point does not support chains yet."""
+
 class EvaluationInterrupted(LoopError):
     """An evaluation whose items died with the run's own processes, not on their answers.
 

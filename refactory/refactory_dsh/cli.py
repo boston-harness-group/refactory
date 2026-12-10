@@ -236,13 +236,18 @@ def cmd_ceo(args: argparse.Namespace) -> int:
 
     if args.revise:
         from refactory_dsh.nn.chain import chain_stages, refuse_chain
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.nn.package import PackageError
+        from refactory_dsh.paths import person_project
         from refactory_dsh import registry as _registry
-        _, _revise_cls = _registry.resolve(project_root(), args.revise)
-        _stages = chain_stages(_revise_cls().graph())
-        if _stages:
-            print(f"refactory: {refuse_chain(args.revise, _stages)}", file=sys.stderr)
-            return 2
+        try:
+            _, _revise_cls = _registry.resolve(person_project(), args.revise)
+        except PackageError:
+            pass
+        else:
+            _stages = chain_stages(_revise_cls().graph())
+            if _stages:
+                print(f"refactory: {refuse_chain(args.revise, _stages)}", file=sys.stderr)
+                return 2
 
     if authoring == "create" and not args.revise:
         # The mode refuses this at its own first node, which is a profile boot later; a

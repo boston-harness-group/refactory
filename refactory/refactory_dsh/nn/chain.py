@@ -42,9 +42,11 @@ SEP = "__"
 CHAIN_REFUSE_MESSAGE = (
     "{mode_id} is a chain of {stages}. "
     "In this release the outer loop and edit mode work on single modes, not chains. "
-    "Optimize or edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`, "
-    "then run the chain again."
+    "{suggestion}, then run the chain again."
 )
+
+_EDIT_SUGGESTION = "Edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`"
+_OPTIMIZE_SUGGESTION = "Optimize a stage's own mode, e.g. `refactory optimize {first_stage}`"
 
 
 def chain_stages(graph: "Graph") -> list[str]:
@@ -63,12 +65,63 @@ def chain_stages(graph: "Graph") -> list[str]:
     return list(seen.values())
 
 
-def refuse_chain(mode_id: str, stages: list[str]) -> str:
+def chain_stages_from_class(cls: type) -> list[str]:
+    """Extract component mode_ids from a mode class's build() source, without compiling.
+
+    Returns mode_ids found in ``Component(..., "pkg/mode")`` calls, or an empty
+    list when the source cannot be read or contains no Component calls.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    try:
+        src = textwrap.dedent(inspect.getsource(cls.build))
+    except (OSError, TypeError):
+        return []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    stages: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = ""
+        if isinstance(func, ast.Name):
+            name = func.id
+        elif isinstance(func, ast.Attribute):
+            name = func.attr
+        if name == "Component" and len(node.args) >= 2:
+            arg = node.args[1]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                stages.append(arg.value)
+    return stages
+
+
+def is_chain_class(cls: type) -> bool:
+    """True when the mode class's build() uses Chain, without compiling."""
+    import inspect
+    import textwrap
+
+    try:
+        src = textwrap.dedent(inspect.getsource(cls.build))
+    except (OSError, TypeError):
+        return False
+    return "Chain(" in src
+
+
+def refuse_chain(mode_id: str, stages: list[str], *, verb: str = "edit") -> str:
     """Format the refusal message for a chain mode."""
+    if verb == "optimize":
+        suggestion = _OPTIMIZE_SUGGESTION.format(first_stage=stages[0])
+    else:
+        suggestion = _EDIT_SUGGESTION.format(first_stage=stages[0])
     return CHAIN_REFUSE_MESSAGE.format(
         mode_id=mode_id,
         stages=", ".join(stages),
-        first_stage=stages[0],
+        suggestion=suggestion,
     )
 
 
