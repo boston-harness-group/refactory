@@ -480,13 +480,10 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     # Design's card, after the design (C36-3): the summary, both reviews, the advisory.
-    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
-        "it lands." in question, question
-    assert "Design review: PASS, nothing blocks the build" in question
-    assert "Strategy review: PASS" in question
-    assert "Full design: design.md in the run directory" in question
-    assert "- research: 1 finding not mapped to a node or knob, nor set aside " \
-        "(FND-api-surface-1; strategy-review.txt lists each)" in question
+    assert "counts up to a target" in question, question
+    assert "| Design review | passed | nothing blocks the build |" in question
+    assert "Technical details: design-spec.md in the run folder." in question
+    assert "research: 1 finding not mapped to a node or knob" in question
     assert "Your approval. Nothing is built until you answer." in question
 
 
@@ -855,8 +852,8 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx = RunContext(workdir)
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert ("\n\nStrategy review: FAIL, 1 unresolved\n"
-            "- V15 [explain]: needs {{plan_notes}}") in question, question
+    assert "| Strategy review | gaps | 1 unresolved |" in question, question
+    assert "V15 [explain]: needs {{plan_notes}}" in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):

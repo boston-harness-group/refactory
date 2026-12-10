@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import package_contract, plan_step
+from refactory_dsh import design_contract, package_contract, plan_step
 from refactory_dsh.build_loop import CODESPEC_CORRECTIONS
 from refactory_dsh.create import (CODESPEC_BLIND, CODESPEC_REVIEW, CODESPEC_START,
                                   CREATE_EMIT_PROMPT,
@@ -165,9 +165,10 @@ def test_the_plan_does_both_steps_jobs_with_their_contracts():
     # it), the design beside it until the review passes the strategy.
     assert set(synthesize.reads) | set(design.reads) - {"strategy.json"} <= set(plan.reads)
     assert plan.writes == ("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC,
-                           package_contract.DRAFT)
+                           design_contract.BUILDER_SPEC, package_contract.DRAFT)
     assert plan.produces == ("strategy",)
-    assert graph.nodes["route_design"].writes == ("design.md", package_contract.DRAFT)
+    assert graph.nodes["route_design"].writes == ("design.md", design_contract.BUILDER_SPEC,
+                                                    package_contract.DRAFT)
 
 
 def test_the_router_ops_are_the_ones_the_graph_names():
@@ -182,7 +183,9 @@ def test_the_router_ops_are_the_ones_the_graph_names():
 # ── the code spec (``codespec=true`` with a merged plan) ──────────────────────────────
 
 #: A design whose ## Changes names two files.
-DESIGN = ("# Count to a target\n\n## Summary\n\nCounts.\n\n## Changes\n\n"
+DESIGN = ("# Count to a target\n\n## Summary\n\nCounts.\n\n"
+          "## Review results\n\n(filled at the gate)\n\n"
+          "## Changes\n\n"
           "- `ops.py` — the ops.\n- `modes/counter.py` — the mode.\n\n## Tests\n\n- smoke\n")
 
 

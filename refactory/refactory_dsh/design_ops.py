@@ -1579,8 +1579,24 @@ def _review_results_table(facts: dict) -> str:
             continue
         if line.startswith("Scale:"):
             rows.append(f"| Scale | — | {line.split(':', 1)[1].strip()} |")
-        elif "advisory" in line.lower():
+        elif line.startswith("Strategy review:"):
+            sr_head = line
+            if "PASS" in sr_head:
+                rows.append("| Strategy review | passed | — |")
+            elif "FAIL" in sr_head:
+                detail = sr_head.split(", ", 1)[1] if ", " in sr_head else "see below"
+                rows.append(f"| Strategy review | gaps | {detail} |")
+            else:
+                rows.append(f"| Strategy review | — | {sr_head} |")
+        elif "advisory" in line.lower() or line.startswith("- "):
             rows.append(f"| Notes | — | {line} |")
+    for extra_key in ("design_review_advisory", "codespec_card"):
+        extra = str(facts.get(extra_key) or "").strip()
+        if extra:
+            for extra_line in extra.splitlines():
+                extra_line = extra_line.strip()
+                if extra_line:
+                    rows.append(f"| Notes | — | {extra_line} |")
     return "\n".join(rows)
 
 
