@@ -469,9 +469,16 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
             import importlib as _il
             _mod = _il.import_module(f"{registry.ROOT_PACKAGE}.{located.package}")
             _cls = getattr(_mod, "PACKAGE").mode(located.mode)
-            from refactory_dsh.nn.chain import is_chain_class, chain_stages_from_class, refuse_chain
-            if is_chain_class(_cls):
-                _stages = chain_stages_from_class(_cls) or ["(its components)"]
+            from refactory_dsh.nn.chain import chain_stages, chain_stages_from_class, refuse_chain
+            try:
+                _graph = _cls().graph()
+            except Exception:
+                _stages = chain_stages_from_class(_cls)
+                if _stages is not None:
+                    raise GraphOpError(refuse_chain(identifier, _stages)) from None
+                raise
+            _stages = chain_stages(_graph)
+            if _stages:
                 raise GraphOpError(refuse_chain(identifier, _stages))
             outcome = attempt(located, edit)
             if outcome.ok and not dry_run:

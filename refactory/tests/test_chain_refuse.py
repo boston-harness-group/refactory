@@ -97,17 +97,87 @@ class TestRefuseMessage:
 class TestChainClassDetection:
 
     def test_is_chain_class_true(self):
+        _ChainMode()
         assert is_chain_class(_ChainMode) is True
 
     def test_is_chain_class_false(self):
+        _NormalMode()
         assert is_chain_class(_NormalMode) is False
 
     def test_stages_from_class(self):
+        _ChainMode()
         stages = chain_stages_from_class(_ChainMode)
         assert stages == ["pkg/step_a", "pkg/step_b"]
 
     def test_stages_from_normal_class(self):
-        assert chain_stages_from_class(_NormalMode) == []
+        _NormalMode()
+        assert chain_stages_from_class(_NormalMode) is None
+
+    def test_marker_set_before_component_load(self):
+        """Chain.compile() marks the class even if loading a component fails."""
+        class _Broken(nn.Mode):
+            name = "broken_chain"
+            def build(self):
+                chain = Chain(self)
+                chain.add(Component("a", "nonexistent/pkg"))
+                return chain.compile()
+        with pytest.raises(Exception):
+            _Broken()
+        assert is_chain_class(_Broken)
+        assert chain_stages_from_class(_Broken) == ["nonexistent/pkg"]
+
+    def test_via_helper(self):
+        """A chain built through a helper function is detected."""
+        def _make(owner):
+            c = Chain(owner)
+            c.add(Component("a", "h/x"))
+            c.add(Component("b", "h/y"))
+            return c.compile(component_modes={"a": _StepA(), "b": _StepB()})
+        class _Helper(nn.Mode):
+            name = "helper"
+            def build(self):
+                return _make(self)
+        _Helper()
+        assert is_chain_class(_Helper)
+        assert chain_stages_from_class(_Helper) == ["h/x", "h/y"]
+
+    def test_inherited_chain(self):
+        """A subclass inheriting build() from a chain is detected."""
+        class _Base(nn.Mode):
+            name = "base_chain"
+            def build(self):
+                c = Chain(self)
+                c.add(Component("a", "i/x"))
+                c.add(Component("b", "i/y"))
+                return c.compile(component_modes={"a": _StepA(), "b": _StepB()})
+        class _Sub(_Base):
+            name = "sub_chain"
+        _Sub()
+        assert is_chain_class(_Sub)
+
+    def test_aliased_chain(self):
+        """Chain imported under an alias is detected."""
+        from refactory_dsh.nn.chain import Chain as Pipeline
+        class _Aliased(nn.Mode):
+            name = "aliased"
+            def build(self):
+                c = Pipeline(self)
+                c.add(Component("a", "a/x"))
+                c.add(Component("b", "a/y"))
+                return c.compile(component_modes={"a": _StepA(), "b": _StepB()})
+        _Aliased()
+        assert is_chain_class(_Aliased)
+
+    def test_no_false_positive_on_similar_names(self):
+        """A class with 'Chain' in an unrelated name is not detected."""
+        class _NotAChain(nn.Mode):
+            name = "not_chain"
+            def build(self):
+                g = nn.Graph()
+                g.add(nn.Node("run", "op", call="json:dumps"))
+                return g
+        _NotAChain()
+        assert not is_chain_class(_NotAChain)
 
 
 # ── entry point: outer loop (Loop.__init__) ─────────────────────────────
@@ -223,6 +293,76 @@ class TestReviseRefusesChain:
              patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")):
             code = cli_main(["edit", "--revise", "pkg/nope", "fix the bug"])
             assert code != 2 or "chain" not in capsys.readouterr().err.lower()
+
+    def test_edit_resolves_via_person_project(self, capsys):
+        """The chain check must resolve from the person's trusted project, not
+        project_root(). Reverting to project_root() makes this fail."""
+        from refactory_dsh.cli import main as cli_main
+
+        person_dir = Path("/tmp/my-trusted-project")
+        resolve_mock = MagicMock(return_value=(MagicMock(), _ChainMode))
+        with patch("refactory_dsh.registry.resolve", resolve_mock), \
+             patch("refactory_dsh.paths.person_project", return_value=person_dir):
+            cli_main(["edit", "--revise", "pkg/chain_test", "fix the bug"])
+            resolve_mock.assert_called_once_with(person_dir, "pkg/chain_test")
+
+    def test_edit_chain_with_missing_component(self, capsys):
+        """A chain whose component can't be imported is still refused."""
+        from refactory_dsh.cli import main as cli_main
+
+        class _BrokenChain(nn.Mode):
+            name = "broken"
+            def build(self):
+                c = Chain(self)
+                c.add(Component("a", "missing/pkg"))
+                return c.compile()
+        with patch("refactory_dsh.registry.resolve", return_value=(MagicMock(), _BrokenChain)), \
+             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")):
+            code = cli_main(["edit", "--revise", "pkg/broken", "fix the bug"])
+            assert code == 2
+            assert "is a chain" in capsys.readouterr().err
+
+
+# ── entry point: graph-op (broken component) ──────────────────────────
+
+
+class TestGraphOpBrokenChain:
+
+    def test_graph_op_refuses_chain_with_missing_component(self):
+        """graph-op refuses a chain even when compile() can't load components."""
+        from refactory_dsh.graph_op import GraphOpError, apply
+
+        class _BrokenChain(nn.Mode):
+            name = "broken"
+            def build(self):
+                c = Chain(self)
+                c.add(Component("a", "missing/pkg"))
+                return c.compile()
+
+        pkg_mock = MagicMock()
+        pkg_mock.mode.return_value = _BrokenChain
+        mod_mock = MagicMock()
+        mod_mock.PACKAGE = pkg_mock
+
+        with patch("refactory_dsh.graph_op.locate") as locate, \
+             patch("refactory_dsh.graph_op._require_own_workspace"), \
+             patch("refactory_dsh.graph_op._require_trust"), \
+             patch("refactory_dsh.graph_op._locked") as locked, \
+             patch("refactory_dsh.graph_op._mode_class") as mode_class, \
+             patch("importlib.import_module", return_value=mod_mock):
+            located = MagicMock()
+            located.package = "pkg"
+            located.mode = "broken"
+            located.root = Path("/tmp")
+            located.source_file = Path("/tmp/mode.py")
+            located.class_name = "_BrokenChain"
+            located.module_package = "pkg"
+            locate.return_value = located
+            mode_class.return_value = located
+            locked.return_value.__enter__ = lambda s: True
+            locked.return_value.__exit__ = lambda s, *a: None
+            with pytest.raises(GraphOpError, match="is a chain of"):
+                apply("pkg/broken", "insert", {})
 
 
 # ── entry point: adopt ──────────────────────────────────────────────────

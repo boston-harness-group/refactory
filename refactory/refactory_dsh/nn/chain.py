@@ -65,51 +65,19 @@ def chain_stages(graph: "Graph") -> list[str]:
     return list(seen.values())
 
 
-def chain_stages_from_class(cls: type) -> list[str]:
-    """Extract component mode_ids from a mode class's build() source, without compiling.
+def chain_stages_from_class(cls: type) -> list[str] | None:
+    """The component mode_ids set by ``Chain.compile()`` on the owner class.
 
-    Returns mode_ids found in ``Component(..., "pkg/mode")`` calls, or an empty
-    list when the source cannot be read or contains no Component calls.
+    Returns the stage list when the class has been marked (even if ``compile()``
+    then failed on a component import), or ``None`` when the class was never
+    compiled as a chain.
     """
-    import ast
-    import inspect
-    import textwrap
-
-    try:
-        src = textwrap.dedent(inspect.getsource(cls.build))
-    except (OSError, TypeError):
-        return []
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
-        return []
-    stages: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = ""
-        if isinstance(func, ast.Name):
-            name = func.id
-        elif isinstance(func, ast.Attribute):
-            name = func.attr
-        if name == "Component" and len(node.args) >= 2:
-            arg = node.args[1]
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                stages.append(arg.value)
-    return stages
+    return getattr(cls, "_chain_stages", None)
 
 
 def is_chain_class(cls: type) -> bool:
-    """True when the mode class's build() uses Chain, without compiling."""
-    import inspect
-    import textwrap
-
-    try:
-        src = textwrap.dedent(inspect.getsource(cls.build))
-    except (OSError, TypeError):
-        return False
-    return "Chain(" in src
+    """True when ``Chain.compile()`` has marked this class as a chain."""
+    return getattr(cls, "_chain_stages", None) is not None
 
 
 def refuse_chain(mode_id: str, stages: list[str], *, verb: str = "edit") -> str:
@@ -262,6 +230,8 @@ class Chain:
     ) -> Graph:
         if not self._components:
             raise ChainError("a chain needs at least one component")
+
+        type(self._owner)._chain_stages = [c.mode_id for c in self._components]
 
         graph = Graph()
         all_ids: set[str] = set()
