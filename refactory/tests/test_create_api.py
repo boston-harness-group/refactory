@@ -165,13 +165,14 @@ def test_api_md_names_the_keys_not_reproducible_returns(tmp_path):
     assert len(create_ops._outcomes_section()) <= 2500  # api.md stays short
 
 
-def test_api_md_documents_ctx_attempt_next_to_ctx_iteration():
+def test_api_md_documents_ctx_attempt_and_not_the_runtime_dependent_iteration():
+    # ctx.iteration is a whole-run step count on the walker and always 0 on the spine, so
+    # a package that used it would behave differently by runtime: api.md offers only attempt.
     lines = create_ops.API.splitlines()
-    at = lines.index("`ctx.attempt` and `ctx.iteration`:")
+    at = lines.index("`ctx.attempt` (use it for retry limits and loop visits):")
     assert lines[at + 1].startswith("  ctx.attempt — This node's visit in the run, from 1: it "
                                     "goes up each time the run comes back to the node")
-    assert lines[at + 2].startswith("  ctx.iteration — How many steps the in-process walker "
-                                    "ran before this one, from 0")
+    assert "ctx.iteration" not in create_ops.API
     assert "<<RUN_CONTEXT>>" not in create_ops.API
 
 

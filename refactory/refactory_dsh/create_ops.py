@@ -251,7 +251,9 @@ def _helpers_section() -> str:
 
 
 #: The `RunContext` attributes api.md describes from their `#:` comments in its definition.
-RUN_CONTEXT_ATTRIBUTES = ("attempt", "iteration")
+#: Only values that mean the same on the walker and the spine: `ctx.iteration` (a whole-run
+#: step count on the walker, always 0 on the spine) is left out, so packages never use it.
+RUN_CONTEXT_ATTRIBUTES = ("attempt",)
 
 
 def _run_context_section() -> str:
@@ -358,7 +360,7 @@ The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 `ctx.write_json(name, payload)`, `ctx.write_text`, `ctx.append_text`,
 `ctx.read_text`, `ctx.exists`, `ctx.set_fact(name, value)`, `ctx.facts`,
 `ctx.task` (what the run was started with), `ctx.workdir`, `ctx.model`,
-`ctx.attempt` and `ctx.iteration`:
+`ctx.attempt` (use it for retry limits and loop visits):
 <<RUN_CONTEXT>>
 After an agent node runs on a worker or walker (the default for `refactory run` and the GUI), `ctx.facts["{node_id}_reply"]` holds its conversational reply (set automatically; no declaration needed).
 
