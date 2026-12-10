@@ -383,7 +383,8 @@ CORRECTION_SITES_RULE = (
 PLATFORM_LIBRARY_RULE = (
     "The platform library (refactory_dsh) is given and not under review: review the "
     f"package's use of it; for an API's behaviour read `{API_FILE}` in the run directory, "
-    "not the library's source.\n"
+    f"not the library's source. A call to a refactory_dsh name that {API_FILE} does not "
+    "document is a finding.\n"
 )
 
 #: The review nodes (code reviewer, QA director, overwatch) write their findings to their

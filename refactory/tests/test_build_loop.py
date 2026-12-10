@@ -289,6 +289,9 @@ def test_a_package_code_reviewer_reviews_the_package_not_the_library():
         assert build_loop.PLATFORM_LIBRARY_RULE in node.prompt_template, mode
         assert "refactory_dsh) is given and not under review" in node.prompt_template
         assert "`api.md` in the run directory" in node.prompt_template
+        # Unread internals must not pass unseen: an undocumented name is a finding.
+        assert ("A call to a refactory_dsh name that api.md does not document is a "
+                "finding.") in node.prompt_template
         assert "api.md" in node.reads, mode
     designed = DesignMode().build().nodes["code_reviewer"]
     assert "not under review" not in designed.prompt_template
