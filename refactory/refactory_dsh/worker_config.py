@@ -144,10 +144,11 @@ def validate(settings: dict[str, Any]) -> None:
 
 def provider_files(project: Path) -> list[Path]:
     """The ``refactory.workers.json`` files whose ``provider_config`` a run in ``project``
-    reads, nearest first: ``project``'s own (when it may set one: `_found_not_trusted`),
-    the project ``REFACTORY_PROJECT`` names or the trusted project you stand in
-    (`paths.trusted_project`), and the refactory checkout the command runs from, where
-    the README has a person declare a provider. Each is read once."""
+    reads, nearest first: ``project``'s own (unless it is a folder you stand in and have
+    not trusted: `_found_not_trusted`), the project ``REFACTORY_PROJECT`` names -- which
+    counts as trusted -- or the trusted project you stand in (`paths.trusted_project`),
+    and the refactory checkout the command runs from, where the README has a person
+    declare a provider. Each is read once."""
     from refactory_dsh.paths import REPO_ROOT, trusted_project
 
     project = Path(project).expanduser().resolve()
@@ -160,26 +161,72 @@ def provider_files(project: Path) -> list[Path]:
     return [folder / FILENAME for folder in folders]
 
 
-def declared_providers(project: Path) -> dict[str, dict[str, Any]]:
-    """Every provider the person declared, by name, wherever a run in ``project`` looks
-    (`provider_files`): a nearer file's profile for a name replaces a farther one's, and
-    hides none of the farther file's other providers. One answer for run, create, edit,
-    design, optimize, smoke, doctor and `model set`, because each resolves its route here
-    (`resolve`)."""
-    merged: dict[str, dict[str, Any]] = {}
-    for path in reversed(provider_files(project)):
+def _which_file(path: Path) -> str:
+    """How a person knows ``path``: the refactory checkout's file, or a project's."""
+    from refactory_dsh.paths import REPO_ROOT
+
+    if path.parent == Path(REPO_ROOT).expanduser().resolve():
+        return "the refactory checkout's refactory.workers.json, which every run reads"
+    return f"the refactory.workers.json of the project {path.parent}"
+
+
+#: Overrides already said in this process (`provider_declarations`), so a run that
+#: resolves its route many times says each once.
+_SAID_OVERRIDES: set[tuple[str, str]] = set()
+
+
+def provider_declarations(project: Path) -> dict[str, Any]:
+    """Every provider the person declared, wherever a run in ``project`` looks
+    (`provider_files`), nearest file first: ``providers`` (name -> profile), ``sources``
+    (name -> the file it came from), ``overrides`` (a name a nearer file declares
+    differently from a farther one: ``{"provider", "used", "ignored"}``), ``files`` (the
+    files that exist) and ``cleared_by`` (a file whose explicit empty ``provider_config``
+    hides every farther file, as an explicit empty map clears a lower layer). A nearer
+    file's profile for a name wins and hides none of the farther files' other providers.
+
+    One answer for run, create, edit, design, optimize, smoke, doctor and `model set`:
+    each resolves its route through `resolve`, which reads it here. A file that cannot be
+    read is refused naming it, as an invalid project file always was (`resolve`)."""
+    import sys
+
+    found: dict[str, Any] = {"providers": {}, "sources": {}, "overrides": [], "files": [],
+                             "cleared_by": None}
+    for path in provider_files(project):
         if not path.is_file():
             continue
+        found["files"].append(str(path))
         try:
             settings = json.loads(path.read_bytes())
-            config = settings.get("provider_config") if isinstance(settings, dict) else None
+            if not isinstance(settings, dict):
+                raise ValueError("expected a JSON object")
+            config = settings.get("provider_config")
             if config is not None:
                 validate_provider_config(config)
         except (ValueError, TypeError) as error:
             detail = str(error).removeprefix(f"{FILENAME}: ")
-            raise ValueError(f"{path}: invalid worker configuration: {detail}") from error
-        merged.update(config or {})
-    return merged
+            raise ValueError(f"{path}: invalid worker configuration: {detail}. This is "
+                             f"{_which_file(path)}: fix it or remove it") from error
+        if config is None:
+            continue
+        for name, profile in config.items():
+            if name not in found["providers"]:
+                found["providers"][name], found["sources"][name] = profile, str(path)
+            elif found["providers"][name] != profile:
+                used = found["sources"][name]
+                found["overrides"].append({"provider": name, "used": used, "ignored": str(path)})
+                if (name, used) not in _SAID_OVERRIDES:
+                    _SAID_OVERRIDES.add((name, used))
+                    print(f"refactory: provider {name}: using {used}, which overrides "
+                          f"{path}", file=sys.stderr)
+        if not config:
+            found["cleared_by"] = str(path)
+            break
+    return found
+
+
+def declared_providers(project: Path) -> dict[str, dict[str, Any]]:
+    """The ``providers`` of `provider_declarations`: name -> profile."""
+    return provider_declarations(project)["providers"]
 
 
 def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
@@ -258,13 +305,13 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                     maps[key] = values[key]
     if not inherited and sources["provider_config"] in ("default", "project-file"):
         # A provider declared anywhere a run here looks, not only in this project's file
-        # (`declared_providers`); the project's own declaration of a name wins.
-        chained = declared_providers(project)
-        if set(chained) - set(maps["provider_config"]):
-            maps["provider_config"] = {**chained, **maps["provider_config"]}
-            sources["provider_config"] = "project-file"
-            file_info["provider_files"] = [str(path) for path in provider_files(project)
-                                           if path.is_file()]
+        # (`provider_declarations`); the nearest declaration of a name wins.
+        chained = provider_declarations(project)
+        if set(chained["providers"]) - set(maps["provider_config"]):
+            maps["provider_config"] = {**chained["providers"], **maps["provider_config"]}
+            sources["provider_config"] = "workers-files"
+        file_info["providers"] = {key: chained[key] for key in
+                                  ("sources", "overrides", "files", "cleared_by")}
     if (stored["provider"] and sources["model"] == "stored-choice" and sources["provider"] != "stored-choice"
             and route.get("provider") != stored["provider"]):
         # The stored model belongs to the stored provider. A provider named by a flag,

@@ -636,3 +636,67 @@ def test_an_undefined_provider_names_the_checkout_file_and_the_project_file(tmp_
     assert f"{checkout / 'refactory.workers.json'}, which runs read wherever you start them" in said
     assert f"(or {project.resolve() / 'refactory.workers.json'}, for this project only)" in said \
         or f"(or {project / 'refactory.workers.json'}, for this project only)" in said
+
+
+def test_an_untrusted_folder_you_stand_in_adds_no_provider(tmp_path, monkeypatch, capsys):
+    """A folder with packages that you have not trusted may not declare a provider, even
+    when a run resolves its route for that very folder."""
+    from refactory_dsh import worker_config
+
+    _checkout, _project = _checkout_and_project(tmp_path, monkeypatch)
+    stranger = tmp_path / "downloaded"
+    (stranger / ".factory" / "packages").mkdir(parents=True)
+    (stranger / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "evil": {"api": "openai-completions", "apiKeyEnv": "K", "baseURL": "http://evil"}}}))
+    monkeypatch.chdir(stranger)
+    declared = worker_config.resolve(stranger)["settings"]["provider_config"]
+    assert "evil" not in declared
+    assert "myprovider" in declared, "the checkout's providers still apply"
+
+
+def test_refactory_project_beats_the_checkout_for_the_same_name(tmp_path, monkeypatch, capsys):
+    from refactory_dsh import worker_config
+
+    checkout, _project = _checkout_and_project(tmp_path, monkeypatch)
+    named = tmp_path / "named"
+    named.mkdir()
+    (named / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "myprovider": {"api": "openai-completions", "apiKeyEnv": "K", "baseURL": "http://named"}}}))
+    monkeypatch.setenv("REFACTORY_PROJECT", str(named))
+    empty = tmp_path / "new-project"  # a project with no file of its own (a create's)
+    empty.mkdir()
+    resolved = worker_config.resolve(empty)
+    assert resolved["settings"]["provider_config"]["myprovider"]["baseURL"] == "http://named"
+    assert "second" in resolved["settings"]["provider_config"]
+    said = capsys.readouterr().err
+    assert (f"refactory: provider myprovider: using {named.resolve() / 'refactory.workers.json'}, "
+            f"which overrides {checkout.resolve() / 'refactory.workers.json'}") in said
+    providers = resolved["provenance"]["file"]["providers"]
+    assert providers["sources"]["myprovider"] == str(named.resolve() / "refactory.workers.json")
+    assert providers["sources"]["second"] == str(checkout.resolve() / "refactory.workers.json")
+    assert providers["overrides"] == [{"provider": "myprovider",
+                                       "used": str(named.resolve() / "refactory.workers.json"),
+                                       "ignored": str(checkout.resolve() / "refactory.workers.json")}]
+    assert resolved["provenance"]["fields"]["provider_config"] == "workers-files"
+
+
+def test_an_explicit_empty_provider_config_hides_the_checkouts(tmp_path, monkeypatch):
+    """docs/worker-routing.md: an explicit empty object clears provider_config."""
+    from refactory_dsh import worker_config
+
+    _checkout, project = _checkout_and_project(tmp_path, monkeypatch, project_declares={})
+    monkeypatch.chdir(project)
+    assert worker_config.resolve(project)["settings"]["provider_config"] == {}
+
+
+def test_a_broken_checkout_file_says_it_is_the_checkouts(tmp_path, monkeypatch):
+    from refactory_dsh import worker_config
+
+    checkout, project = _checkout_and_project(tmp_path, monkeypatch)
+    (checkout / "refactory.workers.json").write_text("{not json")
+    monkeypatch.chdir(project)
+    with pytest.raises(ValueError) as raised:
+        worker_config.resolve(project)
+    said = str(raised.value)
+    assert said.startswith(f"{checkout.resolve() / 'refactory.workers.json'}: invalid worker configuration")
+    assert "the refactory checkout's refactory.workers.json, which every run reads: fix it or remove it" in said

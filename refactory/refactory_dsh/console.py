@@ -1937,6 +1937,7 @@ ROUTE_SOURCES = {
     "explicit-launch": "flag",
     "selected-profile": "saved profile",
     "project-file": "project file",
+    "workers-files": "workers files (project, then refactory checkout)",
     "environment": "environment",
     "stored-choice": "stored choice",
     "inherited-context": "inherited run context",
