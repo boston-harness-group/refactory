@@ -74,6 +74,10 @@ do in the meantime.
   (their git worktrees), not only its own run folder. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care
   about is in progress.
+- **A model-written package's `tools.py` can name a program that refactory runs
+  with your full access when the package is listed, checked, or built by create.**
+  Until this is closed, read a created package's `tools.py` before listing or
+  checking it on a machine with secrets.
 
 ## Create, design and edit
 
