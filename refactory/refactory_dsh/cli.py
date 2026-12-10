@@ -1103,12 +1103,10 @@ def _cmd_mode(args: argparse.Namespace) -> int:
 def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
     """Generate contract cards for a package directory that may not be installed.
 
-    Chain packages import component modes from the project's workspace, so the
-    project's workspace packages must be importable before the folder is loaded.
+    The folder's code is untrusted (a model may have written it), so it runs behind
+    the shield when one is available.  Only JSON crosses back.
     """
     from refactory_dsh.nn.contract import Contract
-    from refactory_dsh.nn.package import Package
-    from refactory_dsh import registry
     from refactory_dsh.paths import person_project
 
     pkg_dir = pkg_dir.resolve()
@@ -1120,13 +1118,90 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
         )
         return 2
 
+    pkg_name = pkg_dir.name
+    project = person_project()
+
+    if _should_shield_folder(pkg_dir):
+        return _card_from_path_shielded(pkg_dir, pkg_name, project, as_json)
+    return _card_from_path_in_process(pkg_dir, pkg_name, project, as_json)
+
+
+def _should_shield_folder(pkg_dir: Path) -> bool:
+    """Whether a folder package should load behind the shield."""
+    from refactory_dsh import run_confine
+    import os
+
+    if not run_confine._linux():
+        return False
+    if os.environ.get(run_confine.SHIELDED_ENV) == "1":
+        return False
+    if run_confine._opted_out():
+        return False
+    return True
+
+
+def _card_from_path_shielded(
+    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
+) -> int:
+    """Load the package behind the shield and generate cards from stand-in modes."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh import registry, shielded_package, run_confine
+
+    registry.install_workspace(project)
+
+    import refactory_packages
+    parent = str(pkg_dir.parent)
+    old_path = list(refactory_packages.__path__)
+    try:
+        if parent not in refactory_packages.__path__:
+            refactory_packages.__path__.insert(0, parent)
+        package = shielded_package.load(pkg_name, project, pkg_dir)
+    except run_confine.ConfinementRefused as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(
+            f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+            f"If this is a chain package, its component modes must be importable.\n"
+            f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+            file=sys.stderr,
+        )
+        return 2
+    finally:
+        refactory_packages.__path__[:] = old_path
+
+    cards = []
+    for mode_cls in package.modes:
+        try:
+            cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+        except Exception as exc:
+            print(
+                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}\n"
+                f"If this is a chain mode, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+                file=sys.stderr,
+            )
+    if not cards:
+        return 2
+    if as_json:
+        print(json.dumps([c.to_dict() for c in cards], indent=2))
+    else:
+        print("\n\n".join(c.to_plain() for c in cards))
+    return 0
+
+
+def _card_from_path_in_process(
+    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
+) -> int:
+    """Load the package in process (opted out or not on Linux)."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.nn.package import Package
+    from refactory_dsh import registry
+
     import importlib
     import refactory_packages
 
-    pkg_name = pkg_dir.name
     parent = str(pkg_dir.parent)
-
-    project = person_project()
     registry.install_workspace(project)
 
     old_path = list(refactory_packages.__path__)
@@ -1158,7 +1233,6 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
         return 2
 
     cards = []
-    errors = 0
     for mode_cls in package.modes:
         try:
             cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
@@ -1169,7 +1243,6 @@ def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
                 f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
                 file=sys.stderr,
             )
-            errors += 1
     if not cards:
         return 2
     if as_json:

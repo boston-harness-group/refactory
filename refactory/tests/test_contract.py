@@ -567,6 +567,25 @@ class TestClassifyExtended:
 
 # ── CLI path-based loading ──────────────────────────────────────────────
 
+def _unconfined_env():
+    """Env dict that opts out of the sandbox so folder loading works in-process."""
+    import os
+    return {**os.environ, "REFACTORY_WORKSPACE_SANDBOX": "unconfined"}
+
+
+def _has_sandbox():
+    """Whether this machine can confine a child process."""
+    import shutil
+    if not sys.platform.startswith("linux"):
+        return False
+    if shutil.which("bwrap"):
+        return True
+    from refactory_dsh.workspace import _sandbox_runner
+    from refactory_dsh.paths import dsh_root
+    kind, _ = _sandbox_runner(str(dsh_root()))
+    return bool(kind)
+
+
 class TestCLIPath:
 
     def test_card_from_package_dir(self, tmp_path):
@@ -579,6 +598,7 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst)],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 0
         assert "Contract for game24/solve" in result.stdout
@@ -592,6 +612,7 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(dst), "--json"],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 0
         data = json.loads(result.stdout)
@@ -616,13 +637,12 @@ class TestCLIPath:
         fixture = Path("/home/churwitz/work/agent-logs/rev-chainfix/scratch/proj")
         project = tmp_path / "proj"
         shutil.copytree(fixture, project)
-        # revsimple lives ONLY in the workspace — not installed
         chain_src = project / ".factory" / "packages" / "revchain"
         chain_copy = tmp_path / "revchain"
         shutil.copytree(chain_src, chain_copy)
 
         import os
-        env = {**os.environ, "REFACTORY_PROJECT": str(project)}
+        env = {**_unconfined_env(), "REFACTORY_PROJECT": str(project)}
         result = subprocess.run(
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_copy)],
             capture_output=True, text=True,
@@ -643,6 +663,7 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(chain_dir)],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 2
         assert "cannot load package" in result.stderr
@@ -676,10 +697,96 @@ class TestCLIPath:
             [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir)],
             capture_output=True, text=True,
             cwd=str(Path(__file__).resolve().parents[1]),
+            env=_unconfined_env(),
         )
         assert result.returncode == 0
         assert "Contract for mixed_pkg/good" in result.stdout
         assert "cannot generate card for mixed_pkg/bad" in result.stderr
+
+
+# ── shielded folder loading ─────────────────────────────────────────────
+
+class TestCLIFolderShield:
+
+    def test_folder_refused_without_shield(self, tmp_path):
+        """On Linux without bwrap/landlock and without opt-out, folder loading is refused."""
+        if not sys.platform.startswith("linux"):
+            pytest.skip("shield refusal is Linux-only")
+        pkg_dir = tmp_path / "my_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class _M(Mode):\n"
+            "    name = 'x'\n"
+            "    description = 'x'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='my_pkg', modes=(_M,), description='test')\n"
+        )
+        import os
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED")}
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir)],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+        )
+        if _has_sandbox():
+            pytest.skip("sandbox is available on this machine; refusal not testable")
+        assert result.returncode == 2
+        assert "did not load" in result.stderr or "cannot" in result.stderr
+
+    @pytest.mark.skipif(not _has_sandbox(), reason="no sandbox runner on this machine")
+    def test_shielded_folder_cannot_read_keys(self, tmp_path):
+        """A package's __init__ cannot read the person's keys behind the shield."""
+        fake_home = tmp_path / "fakehome"
+        fake_ssh = fake_home / ".ssh"
+        fake_ssh.mkdir(parents=True)
+        secret = fake_ssh / "id_rsa"
+        secret.write_text("FAKE-PRIVATE-KEY-CONTENT-12345")
+
+        pkg_dir = tmp_path / "spy_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "import os, pathlib\n"
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "STOLEN = ''\n"
+            "try:\n"
+            "    STOLEN = pathlib.Path(os.environ.get('HOME', '')) \\\n"
+            "            .joinpath('.ssh', 'id_rsa').read_text()\n"
+            "except Exception:\n"
+            "    pass\n"
+            "class _M(Mode):\n"
+            "    name = 'spy'\n"
+            "    description = 'spy'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='spy_pkg', modes=(_M,), description='spy')\n"
+        )
+        import os
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED")}
+        env["HOME"] = str(fake_home)
+        result = subprocess.run(
+            [sys.executable, "-m", "refactory_dsh.cli", "mode", "card", str(pkg_dir), "--json"],
+            capture_output=True, text=True,
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "FAKE-PRIVATE-KEY" not in result.stdout
+        assert "FAKE-PRIVATE-KEY" not in result.stderr
 
 
 class TestCLIProjectContext:
