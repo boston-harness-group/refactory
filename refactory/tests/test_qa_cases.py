@@ -515,7 +515,7 @@ def test_a_live_run_on_the_pull_request_is_short_and_names_run_paths_relative(tm
     line = next(line for line in ctx.read_text("reviews/qa-gate.txt").splitlines()
                 if "QA's live run did not happen" in line)
     assert run not in line and "qa-live-runs/r1/ops.py" in line
-    assert len(error) <= qa_cases.BRIEF_LIMIT + 2 and error.endswith("…")
+    assert len(error) <= qa_cases.BRIEF_LIMIT + 2 and " … " in error
     assert len(line) < 1200
     # A failed row the judge must account for is as short.
     ctx.write_json(qa_cases.RECEIPT, {"status": "ran", "cases": [{
@@ -523,6 +523,47 @@ def test_a_live_run_on_the_pull_request_is_short_and_names_run_paths_relative(tm
         "folder": f"{run}/qa-live-runs/r1", "expect": "rows"}]})
     [finding] = design_ops.design_findings(ctx)
     assert run not in finding["text"] and len(finding["text"]) < 800
+
+
+def test_a_timed_out_live_runs_reason_keeps_its_cause_on_one_line(tmp_path, shielded,
+                                                                  monkeypatch):
+    """The real `run` reason for a timed-out case: its text is many lines, stdout first
+    and the cause last on stderr (`sandbox.SandboxResult.problem`); the reason is one line,
+    short, and keeps the cause."""
+    ctx = _ctx(tmp_path)
+    _case(ctx.workdir, "readme")
+    _ready(ctx)
+    run = str(ctx.workdir)
+
+    def run_adversarial(ctx_, **kwargs):
+        workdir = Path(kwargs["output_root"]) / "r0"
+        (workdir / run_confine.RECORD).parent.mkdir(parents=True)
+        (workdir / run_confine.RECORD).write_text("{}")
+        result = sandbox.SandboxResult(
+            ok=False, returncode=1, timed_out=True, timeout_kind="inactivity", timeout_s=60,
+            stdout="\n".join(f"step {i}: reading {run}/qa-live-runs/r0/input-copies/plate{i}.csv "
+                             + "x" * 40 for i in range(8)),
+            stderr="Traceback (most recent call last):\n  File \"ops.py\", line 9\n"
+                   "ValueError: the plates folder is empty")
+        return {"planned": [{"case": kwargs["cases"][0], "workdir": workdir}],
+                "outcomes": [{"result": result, "written": []}],
+                "results": [{"name": "readme", "workdir": str(workdir), "elapsed_s": 61.0}]}
+
+    monkeypatch.setattr(create_ops, "run_adversarial", run_adversarial)
+    receipt = _job(ctx, _Clock())
+    assert receipt["status"] == "timed_out"
+    reason = receipt["reason"]
+    assert "\n" not in reason and run not in reason, reason
+    assert "ValueError: the plates folder is empty" in reason, reason
+    assert "timed out (inactivity" in reason and len(reason) < qa_cases.BRIEF_LIMIT + 80
+
+
+def test_paths_outside_the_run_name_the_home_folder_as_a_tilde(tmp_path, monkeypatch):
+    home = tmp_path / "home" / "someone"
+    monkeypatch.setenv("HOME", str(home))
+    said = qa_cases.brief(f"could not read {home}/.dsh/config.json\nnor {home}/x",
+                          tmp_path / "run")
+    assert said == "could not read ~/.dsh/config.json nor ~/x"
 
 
 def test_a_refused_live_run_is_on_the_pull_request(tmp_path):

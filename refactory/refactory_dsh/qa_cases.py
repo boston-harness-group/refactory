@@ -333,16 +333,31 @@ def load(cases: Path) -> list[dict[str, Any]]:
 BRIEF_LIMIT = 300
 
 
+def _homes() -> list[str]:
+    """The person's home folder, as the environment and the account spell it."""
+    import pwd
+
+    found = [os.environ.get("HOME") or "", pwd.getpwuid(os.getuid()).pw_dir]
+    return [home.rstrip("/") for home in dict.fromkeys(found) if home.strip("/")]
+
+
 def brief(text: Any, run_dir: Path, limit: int = BRIEF_LIMIT) -> str:
     """``text`` on one line for a reason or the pull request: paths inside the run folder
-    written relative to it, and cut at about ``limit`` characters with an ellipsis."""
+    written relative to it, the home folder as ``~``, and, past about ``limit``
+    characters, its head and its tail around an ellipsis. Head and tail, not the head
+    alone: a timed-out run's text (`sandbox.SandboxResult.problem`) says what stopped it
+    first and ends with its last stderr lines, the cause."""
     said = " ".join(str(text or "").split())
     for root in dict.fromkeys((str(Path(run_dir)), str(Path(run_dir).resolve()))):
         said = said.replace(root.rstrip("/") + "/", "")
-    if len(said) > limit:
-        cut = said[:limit].rsplit(" ", 1)[0] if " " in said[:limit] else said[:limit]
-        said = cut.rstrip(" ,;:") + " …"
-    return said
+    for home in _homes():
+        said = said.replace(home + "/", "~/")
+    if len(said) <= limit:
+        return said
+    head = said[:limit // 3].rsplit(" ", 1)[0]
+    tail = said[-(limit - len(head) - 3):]
+    tail = tail.split(" ", 1)[1] if " " in tail[:40] else tail
+    return f"{head} … {tail}"
 
 
 def shield_problem(ctx: Any) -> str:
