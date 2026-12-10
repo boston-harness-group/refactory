@@ -27,3 +27,19 @@
   disabled: false
 - id: deepseek-account
   disabled: false
+
+# A node's completion has no goal tools. DSH's base composition gives every agent the
+# goal tools (`create_goal`, `get_goal`, `update_goal`), the `/goal` command and the
+# goal-round driver, which starts a new turn for a goal still open when a turn ends.
+# A one-shot completion is done when its turn is: in c1/d1/d2_rc4_1210_0550 a builder
+# created a goal, completed its turn without closing it, and the driver started a round
+# while the headless runner wrapped up, so the run named no outcome and the emit step ran
+# again (5.5-10.6 min each). The goal domain itself stays: it only projects a session's
+# recorded goal events, and nothing can open a goal without these three rows. The
+# interactive CEO keeps its goals (the `ceo` preset and the web profile are not headless).
+- id: tool-goal
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true

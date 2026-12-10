@@ -299,15 +299,17 @@ def test_a_package_code_reviewer_reviews_the_package_not_the_library():
 
 
 @pytest.mark.parametrize("mode", ["create", "design"])
-def test_review_nodes_are_told_to_use_no_todo_or_goal_tools(mode):
+def test_review_nodes_are_told_to_use_no_todo_tool(mode):
     """Each review node spent 4-7 calls on to-do and goal tools (0.6-1.0 min a run) that
-    fed nothing. The rule ends each one's whole prompt, outside the narrow and delta
-    rounds' conditionals, so that every round carries it; no other agent gets it."""
+    fed nothing. A node's completion has no goal tools at all (`patches/agent-node.yml`),
+    so the rule names only the to-do tool. It ends each one's whole prompt, outside the
+    narrow and delta rounds' conditionals, so that every round carries it; no other agent
+    gets it."""
     from refactory_dsh.create import CreateMode
 
     graph = (CreateMode if mode == "create" else DesignMode)().build()
     rule = build_loop.REVIEW_TOOLS_RULE
-    assert "todo_write" in rule and "update_goal" in rule and "Use no to-do" in rule
+    assert "todo_write" in rule and "Use no to-do" in rule and "goal" not in rule
     for name in ("code_reviewer", "qa_director", "overwatch"):
         template = graph.nodes[name].prompt_template
         assert template.endswith(rule) and template.count(rule) == 1, name
