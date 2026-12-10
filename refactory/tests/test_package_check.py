@@ -2637,6 +2637,12 @@ def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypa
         f"brief.json must be copied to smoke workdir {main_smoke[0]}")
 
 
+def reach_scan_platform_denied() -> BaseException:
+    from refactory_dsh import reach_scan
+
+    return reach_scan.PlatformDenied(["bash mktemp was denied /run/.agent/tmp"])
+
+
 def test_every_finding_smoke_failure_repairs_is_never_a_platform_error():
     """`_is_platform_error` lists the finding types by name; `create_ops.smoke_failure`
     sends each typed finding back to the builder. A finding type added to one list but not
@@ -2668,6 +2674,10 @@ def test_every_finding_smoke_failure_repairs_is_never_a_platform_error():
 
     import builtins
 
+    # The one type `smoke_failure` names that IS refactory's own fault, and stops the build
+    # there too: the sandbox denied the agent a folder refactory itself gave it.
+    names.discard("reach_scan.PlatformDenied")
+    assert package_check._is_platform_error(reach_scan_platform_denied())
     kinds = {name: resolve(name) for name in names if not hasattr(builtins, name)}
     for name, kind in sorted(kinds.items()):
         if not (isinstance(kind, type) and issubclass(kind, BaseException)):
