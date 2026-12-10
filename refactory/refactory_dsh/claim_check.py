@@ -50,6 +50,12 @@ class Finding(ValueError):
         super().__init__(f"claim evidence check: {receipt.get('reason')}")
 
 
+class MirrorUnrecorded(RuntimeError):
+    """The probe's agents finished behind a confirmed shield, but the platform kept no
+    record of what they delivered (`agent_delivery.MIRROR_ENV`): a platform failure,
+    never the mode's (`package_check._is_platform_error` stops the run on it)."""
+
+
 def claim_knob(ctx: Any) -> str:
     """The input that carries the tool's claim, as the strategy named it, or ''."""
     brief = ctx.read_json("brief.json", {}) or {}
@@ -461,6 +467,61 @@ def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[
     return texts
 
 
+#: Folders `_copy_in_run` never looks in, and the most folders it walks.
+_COPY_SKIP = frozenset({".git", "node_modules", "__pycache__", ".venv"})
+_COPY_DIRS_MAX = 20000
+
+
+def _copy_in_run(run_dir: Path, copies_root: Path, rel: str, body: str) -> Path | None:
+    """A file in the run ``run_dir``, outside its input copies (``copies_root``), whose
+    path ends in ``rel`` and whose text is ``body`` (whitespace collapsed), or None.
+
+    Where a check that ran in a folder since removed still is: a throwaway copy is made
+    from a folder of the run (its worktree), which keeps the file."""
+    import re
+
+    parts = Path(rel).parts
+    if not parts or ".." in parts:
+        return None
+    walked = 0
+    for dirpath, dirnames, filenames in os.walk(run_dir):
+        walked += 1
+        if walked > _COPY_DIRS_MAX:
+            return None
+        here = Path(dirpath)
+        dirnames[:] = [name for name in dirnames if name not in _COPY_SKIP
+                       and (here / name).resolve() != copies_root]
+        if parts[-1] not in filenames:
+            continue
+        candidate = here / parts[-1]
+        if candidate.relative_to(run_dir).parts[-len(parts):] != parts or candidate.is_symlink():
+            continue
+        try:
+            if re.sub(r"\s+", " ", candidate.read_text(encoding="utf-8")).strip() == body:
+                return candidate
+        except (OSError, UnicodeDecodeError):
+            continue
+    return None
+
+
+def mirrored_nodes(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
+    """The agent nodes whose workers kept a delivery, of any status, in ``mirror``."""
+    import json
+
+    nodes = set(agent_nodes or ())
+    found: list[str] = []
+    if not nodes or mirror is None or not Path(mirror).is_dir():
+        return found
+    for receipt in sorted(Path(mirror).glob("*/receipt.json")):
+        try:
+            record = json.loads(receipt.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("node") in nodes:
+            found.append(str(record["node"]))
+    return sorted(set(found))
+
+
 def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, Any],
                        copies: Path, snapshot: dict[str, str], project: Path,
                        run_dir: Path, inputs: dict[str, Any] | None = None,
@@ -486,9 +547,12 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
       reproduction.
 
     ``own``: the files the check ran that exist in this run, outside the input copies,
-    none of the above, and whose text one of the mode's agents delivered. Anything else
-    (a file that does not exist, one the mode's own code wrote) shows nothing, so a
-    test or script with no ``own`` file is not shown to be the agent's."""
+    none of the above, and whose text one of the mode's agents delivered. A file whose
+    folder the mode removed after the check (a throwaway copy) counts by the text
+    `outcomes.run_script` kept of it, only where the run still holds that file
+    (`_copy_in_run`). Anything else (a file that does not exist, one the mode's own code
+    wrote) shows nothing, so a test or script with no ``own`` file is not shown to be the
+    agent's."""
     import re
 
     run_dir = Path(run_dir).resolve()
@@ -574,10 +638,11 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
                 given.append(f"the check ran {name}, which is in the input")
                 continue
             text = None
+            recorded = kept.get(name, kept.get(Path(name).as_posix()))
             try:
-                text = path.read_text(encoding="utf-8") if exists else kept.get(name)
+                text = path.read_text(encoding="utf-8") if exists else recorded
             except (OSError, UnicodeDecodeError):
-                text = kept.get(name)
+                text = recorded
             if text is not None and (near_copy(text) or _sha(text.encode()) in {
                     entry.split("@", 1)[0].split(":", 1)[0] for entry in snapshot.values()}):
                 given.append(f"the check ran {name}, a copy of a file in the input")
@@ -587,7 +652,12 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
                              f"{names_an_input(text)}, a file in the input")
                 continue
             body = re.sub(r"\s+", " ", text or "").strip()
-            if exists and in_run(path) and body and any(body in seen for seen in delivered):
+            # A check that ran in a folder the mode has since removed (a throwaway copy, as
+            # a brief can ask, d2_rc3_1210_0046) is the agent's only where the run still
+            # holds the same file: at its path in a folder the copy was made from.
+            there = exists or (not Path(name).is_absolute() and recorded is not None
+                               and _copy_in_run(run_dir, copies_root, name, body) is not None)
+            if there and in_run(path) and body and any(body in seen for seen in delivered):
                 own.append(name)
     if given:
         return list(dict.fromkeys(given)), []
@@ -777,7 +847,8 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     no file the agent wrote, it must call no model. A before-check that said "holds"
     having run nothing, in a mode whose reproduction is code, is a placebo (`_placebos`;
     the smoke beside it, ``smoke_done``, is waited for to tell). Writes `RECEIPT`; raises `Finding`, or `input_guard.InputChanged` for a write into the
-    person's input."""
+    person's input, or `MirrorUnrecorded` (a platform error) when its agents finished
+    behind the shield and the platform kept no record of what they delivered."""
     from refactory_dsh import create_ops, input_guard, registry, sandbox
     from refactory_dsh.paths import project_for_nodes
 
@@ -858,10 +929,28 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
             values=values, copies=copies, snapshot=before, project=view or person,
             run_dir=workdir, inputs=forms,
             delivered=delivered_texts(mirror, agents) if shield else [])
+        mirrored = mirrored_nodes(mirror, agents)
     finally:
         if mirror is not None:
             shutil.rmtree(mirror, ignore_errors=True)
     calls = result.payload.get("model_calls")
+    # Agents that finished behind the shield always leave their delivery in the mirror
+    # (`agent_delivery.finish`). None there is the platform's failure: the mode is not
+    # sent back for what the platform could not see, and nothing falls back to "given".
+    # The run's own record of its steps says which agents finished (`_completed`).
+    finished = [node for node in _completed(workdir) if node in agents]
+    if calls and shield and finished and not mirrored:
+        reason = (f"the platform could not record what the agent wrote: the probe's run of "
+                  f"the mode made {calls} model call(s) behind the {shield} shield, and its "
+                  f"agent step(s) {', '.join(finished)} finished, but the record of what "
+                  "they delivered (the delivery mirror) holds nothing from any of them. This is a fault in re:factory, not in the "
+                  "mode, so the mode is not sent back for it; the run stops here. The "
+                  f"probe's run folder: {workdir.resolve()}")
+        ctx.write_json(RECEIPT, {"mode": identifier, "claim": knob,
+                                 "workdir": str(workdir.resolve()), "model_calls": calls,
+                                 "code_shield": shield, "mirrored": [],
+                                 "status": "platform_error", "reason": reason})
+        raise MirrorUnrecorded(reason)
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)
     if by_hand:

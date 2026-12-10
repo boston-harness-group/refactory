@@ -196,6 +196,10 @@ def test_a_mode_that_ignores_the_probe_gets_plain_feedback(tmp_path, project, pl
 
         for node in ("prepare", "emit"):
             state(node)
+        # The emit agent finished, so its worker kept its delivery in the probe's mirror
+        # (an agent that finished with none there is the platform's failure,
+        # `claim_check.MirrorUnrecorded`).
+        _agent_delivers(workdir, {"notes.md": "the check comes next\n"})
         state("judge")
         copy = _worktree(workdir, knobs)
         (copy / "check.py").write_text(CHECK)

@@ -1242,6 +1242,12 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
         # short enough for a socket (multiprocessing's), not deep in the run folder.
         env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
     env[SHIELDED_ENV] = "1"
+    # The claim probe's delivery mirror is an agent worker's to write, never package
+    # code's: blank here too, whatever the runtime in front of it passed on (the spine
+    # blanks it for every op, workflow-spine `AGENT_ONLY_ENV`; the walker drops it).
+    from refactory_dsh.agent_delivery import MIRROR_ENV
+
+    env[MIRROR_ENV] = ""
     return runner, env
 
 
