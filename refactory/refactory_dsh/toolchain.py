@@ -422,6 +422,16 @@ def report(package: str, project: Path | None = None) -> list[ToolStatus]:
     return check(read_tools(package, project))
 
 
+import re as _re
+
+_INFRA_NAME = _re.compile(r"^(REFACTORY_|LD_|PYTHON)", _re.IGNORECASE)
+
+
+def _filter_forwarded(env: dict[str, str]) -> dict[str, str]:
+    """Drop names that change loading or confinement from a declared tool env."""
+    return {k: v for k, v in env.items() if not _INFRA_NAME.match(k)}
+
+
 def tool_env(package: str, project: Path | None = None) -> dict[str, str]:
     """The environment a package's *present* tools need, for a run elsewhere.
 
@@ -441,8 +451,17 @@ def tool_env(package: str, project: Path | None = None) -> dict[str, str]:
     Absent tools contribute nothing -- forwarding for a tool that is not installed
     would only add environment a run cannot use.
     """
+    tools = read_tools(package, project)
+    path = _module_path(package, project)
+    if path is not None and path.exists():
+        from refactory_dsh import run_confine
+        if run_confine.is_built(path.parent):
+            # A built package's probe command is model-controlled: running it in
+            # the driver would be code execution.  Return env from all declared
+            # tools without probing.
+            return _filter_forwarded({k: v for t in tools for k, v in t.env})
     forwarded: dict[str, str] = {}
-    for status in check(read_tools(package, project)):
+    for status in check(tools):
         if status.present:
             forwarded.update(dict(status.tool.env))
     return forwarded
