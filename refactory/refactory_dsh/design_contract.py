@@ -267,6 +267,11 @@ def gate_visible_text(text: str, review_results: str = "") -> str:
 
     while out and not out[-1].strip():
         out.pop()
+    if review_results and not section_7_replaced:
+        out.append("")
+        out.append("## Review results")
+        out.append("")
+        out.append(review_results.rstrip())
     out.append("")
     out.append("Technical details: design-spec.md in the run folder.")
     return "\n".join(out)

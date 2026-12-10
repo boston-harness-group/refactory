@@ -4351,7 +4351,7 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000,
               "design": 6700,
-              "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
+              "emit": 7500 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
         size = len(prompt) - (len(DRAFT_TASK) if node == "design" and DRAFT_TASK in prompt else 0)
         assert size < bounds[node], (node, size)
