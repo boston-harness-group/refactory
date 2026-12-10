@@ -254,7 +254,8 @@ def test_a_modes_op_behind_real_bubblewrap_cannot_reach_the_mirror(tmp_path, mon
                              capture_output=True, text=True, timeout=120)
         assert ran.returncode == 0, ran.stderr
         seen = json.loads(ran.stdout.strip().splitlines()[-1])
-        assert seen["told"] == "" and seen["wrote"] != "yes"
+        # Its write, if any, lands in the /tmp of its own the shield gives it.
+        assert seen["told"] == ""
         assert list(mirror.iterdir()) == []
         assert claim_check.mirrored_nodes(mirror, ["emit"]) == []
     finally:
