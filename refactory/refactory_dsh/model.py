@@ -667,66 +667,24 @@ SHUTDOWN_EVENT = "model_shutdown_unconfirmed"
 MAX_TOKENS_LINE = "dsh: max-tokens: the model reached its output token limit before it finished"
 
 
-#: The live event a completion records when its answer is kept although DSH reported no
-#: outcome, because its last turn completed and the turn started after it ran nothing
-#: (`completed_before_unstarted_turn`).
-LATE_TURN_EVENT = "model_late_turn_ignored"
-
-
-def _json_events(stdout: str) -> list[dict[str, Any]]:
-    """The JSON objects of a ``--json`` run's stdout, in order; other lines are skipped."""
-    events = []
-    for line in (stdout or "").splitlines():
-        if not line.startswith("{"):
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            events.append(event)
-    return events
-
-
-def completed_before_unstarted_turn(stdout: str) -> bool:
-    """Whether a ``--json`` run's answer is a completed turn's, although its ``final``
-    event names no outcome.
-
-    DSH's one-shot runner summarises the session after its idle check: a turn that
-    starts in between (a goal round, c1/d1/d2_rc4_1210_0550) clears the reason, and the
-    run ends ``reason: null``, exit 1. The ``--json`` projection writes every durable
-    ``turn/end`` as a ``turn_end`` status line as it commits, before ``final``
-    (`tests/headless_late_turn_test.mjs` drives DSH's own runner). So when the last
-    ``turn_end`` says ``completed`` and only a ``turn_start`` follows it (no step, text,
-    tool call or error), the answer is that turn's, and ``final``'s text is its text.
-    """
-    events = _json_events(stdout)
-    if not events or events[-1].get("type") != "final" or events[-1].get("reason") is not None:
-        return False
-    after: list[dict[str, Any]] = []
-    for event in reversed(events[:-1]):
-        if event.get("type") == "status" and event.get("phase") == "turn_end":
-            reason = event.get("reason")
-            return (isinstance(reason, dict) and reason.get("kind") == "completed"
-                    and all(e.get("type") == "status" and e.get("phase") == "turn_start"
-                            for e in after))
-        after.append(event)
-    return False
-
-
 def from_json_events(stdout: str, stderr: str) -> tuple[str, str]:
     """The answer and diagnostics of a ``dsh --profile headless --json`` run.
 
     The run's event stream ends with one ``final`` event carrying the answer and the
     turn's end reason. The answer is returned as the plain run prints it, and a turn
     that ended without completing gets the stderr line naming why: dsh itself names
-    only an error. A run whose last turn completed before a turn that ran nothing
-    (`completed_before_unstarted_turn`) completed. Output with no ``final`` event (a run
-    that failed before answering, which dsh reports on stderr) is returned unchanged.
+    only an error. Output with no ``final`` event (a run that failed before answering,
+    which dsh reports on stderr) is returned unchanged.
     """
     final = None
-    for event in reversed(_json_events(stdout)):
-        if event.get("type") == "final":
+    for line in reversed((stdout or "").splitlines()):
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "final":
             final = event
             break
     if final is None:
@@ -734,8 +692,6 @@ def from_json_events(stdout: str, stderr: str) -> tuple[str, str]:
     text = final.get("text")
     reason = final.get("reason")
     kind = reason.get("kind") if isinstance(reason, dict) else None
-    if reason is None and completed_before_unstarted_turn(stdout):
-        kind = "completed"
     line = ""
     if kind == "max-tokens":
         line = MAX_TOKENS_LINE
@@ -2379,19 +2335,9 @@ class DshModelClient:
                         # goes on, carrying the shutdown failure (`_complete`).
                         error.shutdown_failure = str(unconfirmed)  # type: ignore[attr-defined]
                     raise
-                returncode = proc.returncode
                 if "--json" in cmd:
-                    if returncode == 1 and completed_before_unstarted_turn(stdout):
-                        # The turn completed; DSH started another that ran nothing before
-                        # its summary, which then named no outcome. The answer is kept.
-                        returncode = 0
-                        who = self._node_id or "a model call"
-                        self._emit(run_dir, LATE_TURN_EVENT, state="warning",
-                                   summary=f"{who}: its turn completed and DSH started another "
-                                           "that ran nothing before it exited; the completed "
-                                           "answer is kept")
                     stdout, stderr = from_json_events(stdout, stderr)
-                return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
             finally:
                 if task_file is not None:
                     task_file.close()

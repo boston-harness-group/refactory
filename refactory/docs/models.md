@@ -453,10 +453,7 @@ A node's completion is one turn, so it runs without DSH's goal tools (`create_go
 (`refactory_dsh/patches/agent-node.yml`); the interactive CEO keeps them. A builder that
 opened a goal and completed its turn used to have a goal round start while DSH's one-shot
 runner wrapped up: the run then reported no outcome (`reason: null`, exit 1) and the step
-ran again. For any other turn that starts that late, the client keeps the answer when the
-run's last `turn_end` says `completed` and only a `turn_start` follows it (no step, text or
-tool call), and records a `model_late_turn_ignored` warning event; a run whose last turn did
-not complete still fails. A teardown failure
+ran again. A teardown failure
 with no answer, after a nonzero exit, or after the worker stopped without completing, is
 not kept and not retried. A completion whose deadline passed and whose runtime then did
 not finish shutting down is still a timeout (`CompletionTimeout`, error kind `timeout`):

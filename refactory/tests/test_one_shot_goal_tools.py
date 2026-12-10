@@ -1,17 +1,12 @@
-"""A one-shot headless worker has no goal tools, and a finished turn is not lost to a late one.
+"""A one-shot headless worker has no goal tools, so a finished turn is not lost to a goal round.
 
 In c1/d1/d2_rc4_1210_0550 the first `emit` builder called `create_goal`, completed its
 turn without closing the goal, and DSH's goal-round driver started a round while the
 headless runner wrapped up: the runner's summary then named no outcome (`reason: null`,
 exit 1), the client failed the call ("no outcome recorded") and the step ran again
-(5.5-10.6 min each). Now:
-
-- every node completion composes DSH's headless profile without the goal tools, the
-  `/goal` command and the goal-round driver (`patches/agent-node.yml`), on both runtimes;
-  the interactive CEO keeps its goals;
-- a ``--json`` run whose last turn completed, followed only by a turn that ran nothing,
-  keeps that turn's answer (`model.completed_before_unstarted_turn`). The streams these
-  tests use come from DSH's own runner (`headless_late_turn_test.mjs`).
+(5.5-10.6 min each). Now every node completion composes DSH's headless profile without
+the goal tools, the `/goal` command and the goal-round driver (`patches/agent-node.yml`),
+on both runtimes; the interactive CEO keeps its goals.
 """
 from __future__ import annotations
 
@@ -26,11 +21,9 @@ import pytest
 import yaml
 
 from refactory_dsh import nn
-from refactory_dsh.model import (LATE_TURN_EVENT, NODE_PATCH, CompletionFailed, DshModelClient,
-                                 completed_before_unstarted_turn, from_json_events)
+from refactory_dsh.model import NODE_PATCH, DshModelClient
 from refactory_dsh.nn.executor import CURRENT_ITEM
-from test_crashed_step_retry import RIGHT, RUNTIMES, TASK, _events, _keys, _pass, _run, _sessions
-from test_worker_teardown import Fake
+from test_crashed_step_retry import RIGHT, RUNTIMES, TASK, _keys, _run
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -167,79 +160,3 @@ def test_the_interactive_ceo_keeps_its_goal_tools():
     node_rows = {row["id"]: row for row in yaml.safe_load(NODE_PATCH.read_text())}
     for row_id in ("tool-goal", "command-goal", "goal-round-driver"):
         assert node_rows[row_id] == {"id": row_id, "disabled": True}, row_id
-
-
-# ── a completed turn is kept when a turn that ran nothing follows it ─────────
-
-
-def _stream(scenario: str, answer: str = "right") -> subprocess.CompletedProcess[str]:
-    """What DSH's own headless runner prints with ``--json`` for ``scenario``."""
-    return subprocess.run([str(NODE), str(HERE / "headless_late_turn_test.mjs"), str(ROOT), scenario, answer],
-                          capture_output=True, text=True, timeout=60)
-
-
-@needs_dsh
-def test_dsh_prints_the_completed_turn_before_a_final_with_no_outcome():
-    """The proof the rule rests on: DSH's runner, with a turn started during its wrap-up,
-    exits 1 with ``final.reason`` null, after the completed turn's ``turn_end`` line and
-    only that next turn's ``turn_start``; its disposal never reaches stdout."""
-    done = _stream("late-round")
-    assert done.returncode == 1
-    events = [json.loads(line) for line in done.stdout.splitlines()]
-    assert events[-1] == {"type": "final", "sessionId": "session-late-turn", "reason": None, "text": "right"}
-    assert events[-3:-1] == [
-        {"type": "status", "phase": "turn_end", "turn": 1, "reason": {"kind": "completed"}},
-        {"type": "status", "phase": "turn_start", "turn": 2}]
-    assert completed_before_unstarted_turn(done.stdout)
-    clean = _stream("clean")
-    assert clean.returncode == 0 and not completed_before_unstarted_turn(clean.stdout)
-
-
-@needs_dsh
-@pytest.mark.parametrize("scenario", ["late-step", "failed"])
-def test_a_stream_whose_last_real_turn_did_not_complete_still_fails(tmp_path, scenario):
-    """A next turn that ran a step, or a turn 1 that ended in an error, is not the case:
-    the call fails as before, with the same diagnostic, and records no late-turn event."""
-    done = _stream(scenario)
-    assert done.returncode == 1
-    assert not completed_before_unstarted_turn(done.stdout)
-    assert "no outcome recorded" in from_json_events(done.stdout, "")[1]
-    dsh = Fake(tmp_path / "dsh", [{"out": done.stdout.rstrip("\n"), "code": 1}])
-    run = tmp_path / "run"
-    with pytest.raises(CompletionFailed, match="no outcome recorded"):
-        dsh.client().complete("Solve.", workdir=run)
-    assert dsh.calls() == 1
-    assert _events(run, LATE_TURN_EVENT) == []
-
-
-@needs_dsh
-def test_a_completed_turn_before_a_late_round_is_the_answer(tmp_path):
-    """The lab case through the real client: the call answers turn 1's text, asks once,
-    adds no failure line, and records a `model_late_turn_ignored` warning."""
-    done = _stream("late-round", "the finished answer")
-    text, stderr = from_json_events(done.stdout, "")
-    assert text == "the finished answer\n" and stderr == ""
-    dsh = Fake(tmp_path / "dsh", [{"out": done.stdout.rstrip("\n"), "code": 1}])
-    run = tmp_path / "run"
-    assert dsh.client().complete("Solve.", workdir=run).strip() == "the finished answer"
-    assert dsh.calls() == 1
-    [event] = _events(run, LATE_TURN_EVENT)
-    assert event["state"] == "warning" and "answer is kept" in event["summary"]
-
-
-@needs_dsh
-@pytest.mark.parametrize("runtime", RUNTIMES)
-def test_a_late_round_does_not_rerun_a_step_on_both_runtimes(tmp_path, runtime):
-    """[both runtimes] Every solve completes its turn and DSH then exits 1 with no
-    outcome, as in the lab: each answer is kept and scored, nothing is asked again, and
-    each item's pass records the warning."""
-    done = _stream("late-round")
-    dsh = Fake(tmp_path / "dsh", [{"out": done.stdout.rstrip("\n"), "code": 1}])
-    scores, run = _run(runtime, _solving(), tmp_path, dsh)  # type: ignore[arg-type]
-    assert _keys(scores) == RIGHT
-    assert dsh.calls() == 4, "a completed turn was asked again"
-    for item in "0123":
-        directory = _pass(run, item)
-        [event] = _events(directory, LATE_TURN_EVENT)
-        assert event["node_id"] == "solve" and event["state"] == "warning"
-        assert _sessions(directory) == ["completed"]
