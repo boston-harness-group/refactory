@@ -43,8 +43,15 @@ SEP = "__"
 CHAIN_REFUSE_MESSAGE = (
     "{mode_id} is a chain of {stages}. "
     "In this release the outer loop and edit mode work on single modes, not chains. "
-    "Optimize or edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`, "
-    "then run the chain again."
+    "{suggestion}, then run the chain again."
+)
+
+_EDIT_SUGGESTION = (
+    'Pick the stage to change and edit it directly, e.g. '
+    '`refactory edit "describe the change" --revise {first_stage}`'
+)
+_OPTIMIZE_SUGGESTION = (
+    "Optimize a stage's own mode, e.g. `refactory optimize {first_stage}`"
 )
 
 
@@ -64,12 +71,32 @@ def chain_stages(graph: "Graph") -> list[str]:
     return list(seen.values())
 
 
-def refuse_chain(mode_id: str, stages: list[str]) -> str:
+def chain_stages_from_class(cls: type) -> list[str] | None:
+    """The component mode_ids set by ``Chain.compile()`` on the owner class.
+
+    Returns the stage list when the class has been marked (even if ``compile()``
+    then failed on a component import), or ``None`` when the class was never
+    compiled as a chain.  Checks the class's own ``__dict__`` so a subclass
+    does not inherit a parent's marker.
+    """
+    return cls.__dict__.get("_chain_stages")
+
+
+def is_chain_class(cls: type) -> bool:
+    """True when ``Chain.compile()`` has marked this class as a chain."""
+    return "_chain_stages" in cls.__dict__
+
+
+def refuse_chain(mode_id: str, stages: list[str], *, verb: str = "edit") -> str:
     """Format the refusal message for a chain mode."""
+    if verb == "optimize":
+        suggestion = _OPTIMIZE_SUGGESTION.format(first_stage=stages[0])
+    else:
+        suggestion = _EDIT_SUGGESTION.format(first_stage=stages[0])
     return CHAIN_REFUSE_MESSAGE.format(
         mode_id=mode_id,
         stages=", ".join(stages),
-        first_stage=stages[0],
+        suggestion=suggestion,
     )
 
 
@@ -220,6 +247,8 @@ class Chain:
     ) -> Graph:
         if not self._components:
             raise ChainError("a chain needs at least one component")
+
+        type(self._owner)._chain_stages = [c.mode_id for c in self._components]
 
         graph = Graph(auto_start=False)
         all_ids: set[str] = set()
