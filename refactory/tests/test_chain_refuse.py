@@ -85,13 +85,46 @@ class TestRefuseMessage:
         msg = refuse_chain("mypkg/pipeline", ["ingest/qc", "analysis/run"])
         assert "mypkg/pipeline is a chain of ingest/qc, analysis/run" in msg
         assert "single modes, not chains" in msg
-        assert "refactory edit --revise ingest/qc" in msg
+        assert '--revise ingest/qc' in msg
+        assert "Pick the stage" in msg
 
     def test_message_format_optimize(self):
         msg = refuse_chain("mypkg/pipeline", ["ingest/qc", "analysis/run"], verb="optimize")
         assert "mypkg/pipeline is a chain of ingest/qc, analysis/run" in msg
         assert "refactory optimize ingest/qc" in msg
         assert "refactory edit" not in msg
+
+    def test_edit_hint_parses_with_cli(self):
+        """The edit hint in the refusal must not fail argparse."""
+        import re
+        import shlex
+        msg = refuse_chain("pkg/chain", ["stage/a", "stage/b"])
+        match = re.search(r'`(refactory edit .+?)`', msg)
+        assert match, f"no edit hint found in: {msg}"
+        hint = match.group(1)
+        argv = shlex.split(hint)
+        assert argv[0] == "refactory"
+        from refactory_dsh.cli import build_parser
+        parser = build_parser()
+        args = parser.parse_args(argv[1:])
+        assert args.verb == "edit"
+        assert args.revise == "stage/a"
+        assert args.what
+
+    def test_optimize_hint_parses_with_cli(self):
+        """The optimize hint must not fail argparse."""
+        import re
+        import shlex
+        msg = refuse_chain("pkg/chain", ["stage/a"], verb="optimize")
+        match = re.search(r'`(refactory optimize .+?)`', msg)
+        assert match, f"no optimize hint found in: {msg}"
+        hint = match.group(1)
+        argv = shlex.split(hint)
+        from refactory_dsh.cli import build_parser
+        parser = build_parser()
+        args = parser.parse_args(argv[1:])
+        assert args.verb == "optimize"
+        assert args.mode == "stage/a"
 
 
 class TestChainClassDetection:

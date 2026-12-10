@@ -46,8 +46,13 @@ CHAIN_REFUSE_MESSAGE = (
     "{suggestion}, then run the chain again."
 )
 
-_EDIT_SUGGESTION = "Edit a stage's own mode, e.g. `refactory edit --revise {first_stage}`"
-_OPTIMIZE_SUGGESTION = "Optimize a stage's own mode, e.g. `refactory optimize {first_stage}`"
+_EDIT_SUGGESTION = (
+    'Pick the stage to change and edit it directly, e.g. '
+    '`refactory edit "describe the change" --revise {first_stage}`'
+)
+_OPTIMIZE_SUGGESTION = (
+    "Optimize a stage's own mode, e.g. `refactory optimize {first_stage}`"
+)
 
 
 def chain_stages(graph: "Graph") -> list[str]:
