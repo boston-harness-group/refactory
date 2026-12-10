@@ -159,7 +159,7 @@ If create or edit runs out of attempts, it still delivers its best attempt, as a
 
 The revised package's `.origin.json` records `revision_of`, its score after the edit (and before, when edit could compare them), and any default it changed.
 
-Edit mode is a preview in this release. `CONTRACT.md` in the package folder shows what its modes take and give ([Contracts →](refactory/docs/contracts.md)). On Linux, the code create builds runs walled off from your keys, using bubblewrap or Landlock ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)). What is not finished yet: [Known gaps →](refactory/docs/known-gaps.md)
+Edit mode is a preview in this release. `CONTRACT.md` in the package folder shows what its modes take and give ([Contracts →](refactory/docs/contracts.md)). On Linux, the code create builds runs walled off from your keys, using bubblewrap or Landlock ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). What is not finished yet: [Known gaps →](refactory/docs/known-gaps.md)
 
 ## Optimize your own task
 

@@ -8,7 +8,7 @@ do in the meantime.
 
 - **macOS has no credential shield yet.** On Linux, code a model wrote (a package
   create or edit built) and agents' shell commands run walled off from your keys
-  ([Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)).
+  ([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
   On macOS, credential variables are dropped from their environment, but key
   files on disk (`~/.ssh`, `~/.aws`, a `.env`, ...) are not hidden from them.
   *Meanwhile:* run model-built packages on Linux, or on macOS only when you have
@@ -21,12 +21,32 @@ do in the meantime.
   and its mode's `build()` run there. The steps a search runs are still walled
   off. *Meanwhile:* read a model-built package's `__init__.py` and `mode.py`
   before you optimize it, adopt its winner, or resume its search.
+- **The wall hides a fixed list of key locations, not every key.** It covers the
+  model tools' keys and settings, `~/.ssh`, cloud and container tools, git and
+  package-registry logins, key-like files directly in your home, and a `.env` one
+  folder below your home ([the full list](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
+  Shell startup files and history, a project's `.env` deeper than that, and tools
+  not on the list stay readable to model-written code. *Meanwhile:* keep keys in
+  the listed places, not in a project's `.env` or your shell startup files.
+- **A built package's own `SECRETS` and `NETWORK` are honoured without asking.**
+  A package can declare `SECRETS = ("SOME_KEY",)` and `NETWORK = True` in its
+  `__init__.py`. When it runs, refactory gives it those variables from your
+  environment, if they are set, and lets its code and its agents' commands reach the network.
+  Nothing asks you first; the model providers' and cloud tools' own variable
+  names are refused. *Meanwhile:* before you run a package create built, open its
+  `__init__.py` and check what `SECRETS` and `NETWORK` say; remove what it should
+  not have.
+- **A package you add or import runs with your full access.** `refactory package
+  add` and `refactory package import` of a package refactory didn't create (someone
+  else's code) run it like any code you install, without the wall. Packages
+  create or edit built, and their drafts, stay behind the wall. *Meanwhile:* read
+  someone else's package before you add it.
 - **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
   Landlock. Where user namespaces are also off, Landlock alone can't turn the
   network off, and it can't block unix sockets, so a running ssh-agent stays
   usable to the package's code and agents' commands. Agents' commands can also
-  read files under `/tmp`, including a key file kept there. Key files elsewhere
-  and credential variables are still hidden. And walled-off code can't read a
+  read files under `/tmp`, including a key file kept there. The listed key files
+  elsewhere and credential variables are still hidden. And walled-off code can't read a
   project that sits beside your home folder (for example `/home/projects`)
   rather than inside it. *Meanwhile:* keep projects under your home folder, or
   install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`).
@@ -94,3 +114,6 @@ do in the meantime.
   run this release did on Linux.
 - **The Python import path will be renamed** from `refactory_dsh` to `refactory`
   in a later release. The current path will keep working.
+- **DSH, the agent harness refactory runs on, has no stable release yet.** This
+  release pins its newest version, 0.2.2-rc.5, and will move to a stable one
+  when it ships.

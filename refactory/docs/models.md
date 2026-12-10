@@ -21,7 +21,7 @@ uv run refactory model show
 
 `model set` changes only that entry and leaves every other byte of the file as it was. Refactory passes the choice to every DSH process it starts: to the `graph` profile as `--provider`/`--model`, and to a `headless` worker as an `agent-default-model` row in the worker's own `--patch` layer, which holds for that process only and is never written back. It never reads the `graph` or `headless` profile's own default, and a run with no choice is refused before any model call (see [First run](#first-run)).
 
-The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps settings in each profile's own patch, not in a global `settings.yaml`: a `$DSH_HOME/settings.yaml` is imported once, into whichever profile boots first, and renamed `settings.yaml.imported` ([why](rc2-home-isolation.md)). Provider routes for nested workers and the credential check live in the `headless` profile, by hand:
+The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps settings in each profile's own patch, not in a global `settings.yaml`: a `$DSH_HOME/settings.yaml` is imported once, into whichever profile boots first, and renamed `settings.yaml.imported`. Provider routes for nested workers and the credential check live in the `headless` profile, by hand:
 
 ```yaml
 # $DSH_HOME/profiles/headless/cordis.patch.yml (and the same rows in graph)
@@ -88,7 +88,7 @@ A GUI run does not reach this: the GUI opens a run with the session's model (`wf
 | GUI CEO and children | The session's model, passed to the run's workers as its route by `wf_open`: Settings → Models' choice (the same stored choice) unless the session picked another, or the harness's built-in default when nothing was ever saved |
 | `package smoke --model`, `doctor` | The stored choice, or `--provider`/`--model` |
 | `--worker-backend codex` / `claude_code` | Workers keep their product's own model settings; a local CEO still runs on the stored choice |
-| `openshell` worker backend (experimental: depends on code being retired and may change) | Out of the stored choice's scope: the run's graph runs in the sandbox, whose only inference path is the OpenShell gateway's verified `claude-code` provider. No route is passed in: workers in the sandbox run on the sandbox's own default, a gateway without that provider is refused at dispatch, and a run that needs the CEO is refused by the graph runner, which takes no default |
+| `openshell` worker backend (experimental: not yet measured in our release testing) | Out of the stored choice's scope: the run's graph runs in the sandbox, whose only inference path is the OpenShell gateway's verified `claude-code` provider. No route is passed in: workers in the sandbox run on the sandbox's own default, a gateway without that provider is refused at dispatch, and a run that needs the CEO is refused by the graph runner, which takes no default |
 
 `refactory runtime` shows the route a run here would use and where each part came from (`model_route`: `flag`, `project file`, `environment`, `stored choice`, or `none`, plus each `node route` and `role route`); `.refactory/workers/*.json` receipts establish the selected backend, observed runtime route, version and usage. Requested settings are separate from observed settings. Explicit `node_routes` override `role_routes`, which override the run settings; an empty DSH route takes the stored choice. Switching backend clears inherited provider/model/effort unless the override supplies them. A provider route declared in one DSH profile's settings is invisible to the nested headless runtime a DSH worker runs; declare such routes for workers with [`provider_config`](worker-routing.md) in `refactory.workers.json`.
 
@@ -330,7 +330,7 @@ still stop authoring before research. The diagnostic never guesses a credential 
 DSH's normal profile loader may initialize a missing shipped headless profile; the check
 makes no model request and does not write credential values. The local managed store is owner-only. On Linux, code
 a model wrote runs walled off from it and from your other keys; see
-[Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys).
+[Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations).
 
 For a DSH source checkout, set `DSH_ROOT` to its root after installing its dependencies.
 The source launcher resolves `tsx` and the checkout's TypeScript configuration there;
@@ -502,7 +502,7 @@ read-only discovery in chat and the terminal without source inspection.
 
 Set `tool_policy="none"` on an agent node to disable acting tools. An omitted policy keeps existing defaults; an empty `tools` list alone does not disable them.
 
-The DSH runtime restricts the actual scoped tool registry, guards execution, and refuses a provider request if tools remain exposed. Claude Code receives `tools: []`, `mcpServers: {}`, `settingSources: []`, and `strictMcpConfig: true`. Unsupported routes, including Codex and OpenShell (experimental: depends on code being retired and may change), refuse this policy before calling a model.
+The DSH runtime restricts the actual scoped tool registry, guards execution, and refuses a provider request if tools remain exposed. Claude Code receives `tools: []`, `mcpServers: {}`, `settingSources: []`, and `strictMcpConfig: true`. Unsupported routes, including Codex and OpenShell (experimental: not yet measured in our release testing), refuse this policy before calling a model.
 
 Set `tool_policy="refused"` to offer the model Claude Code's own default tools and have
 Claude Code refuse them, as `claude -p --permission-mode dontAsk` does (SpreadsheetBench's
