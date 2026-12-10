@@ -884,6 +884,7 @@ Running code we did not write.
 | function | `mark_activity` | `(path: 'Path') -> 'None'` |
 | function | `missing_init` | `(root: 'Path') -> 'str'` |
 | function | `model_readiness` | `(workdir: 'Path', *, model_context: 'dict[str, str] \| None' = None, require_ready: 'bool' = True) -> 'dict[str, Any]'` |
+| function | `names_a_credential_file` | `(name: 'str') -> 'bool'` |
 | function | `output_tail` | `(stdout: 'str \| None', stderr: 'str \| None', n: 'int') -> 'str'` |
 | function | `promote` | `(project: 'Path', name: 'str', *, note: 'str' = '') -> 'dict[str, Any]'` |
 | function | `refactory_env` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
@@ -913,6 +914,7 @@ Running code we did not write.
 - **`mark_activity`** — Leave the mark `_run_watched` reads as work: the time, in ``path``.
 - **`missing_init`** — Why a package root has no `__init__.py`, and what it holds instead.
 - **`model_readiness`** — Check the model path after the same scrub/HOME rewrite as real smoke.
+- **`names_a_credential_file`** — Whether the file a variable called ``name`` points at is a credential to hide.
 - **`output_tail`** — The last *n* non-empty lines of each stream, each line labelled with its stream.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.

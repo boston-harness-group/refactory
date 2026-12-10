@@ -678,7 +678,7 @@ def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
     Face's token, each file a credential variable names, and what the process that
     started this one found the same way (`COVERED_ENV`: a smoke's environment is
     scrubbed, so it is told)."""
-    from refactory_dsh.sandbox import is_credential_name
+    from refactory_dsh.sandbox import names_a_credential_file
 
     found: list[Path] = []
     for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME", "HF_HOME"):
@@ -686,8 +686,8 @@ def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
             found.append(Path(os.environ[name]) / ("token" if name == "HF_HOME" else ""))
     if os.environ.get("XDG_CACHE_HOME"):
         found.append(Path(os.environ["XDG_CACHE_HOME"]) / "huggingface" / "token")
-    for name, value in os.environ.items():
-        if name in granted or name == COVERED_ENV or not is_credential_name(name):
+    for name, value in sorted(os.environ.items()):
+        if name in granted or name == COVERED_ENV or not names_a_credential_file(name):
             continue
         found += [Path(part) for part in value.split(os.pathsep)
                   if part.startswith("/") and os.path.isfile(part)]
@@ -704,9 +704,10 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
       `CREDENTIAL_NESTED` files of the others;
     - the DSH homes, and Hugging Face's token wherever its environment puts it;
     - each file a credential variable names (``GOOGLE_APPLICATION_CREDENTIALS``,
-      ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...: `sandbox.is_credential_name`),
-      unless the package was granted that variable (``granted``). Files only: such a
-      variable can also name a whole checkout (``GITHUB_WORKSPACE``);
+      ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG`` ...:
+      `sandbox.names_a_credential_file`), unless the package was granted that variable
+      (``granted``). Files only, and not on a tool's prefix alone: ``GITHUB_WORKSPACE``
+      names a whole checkout, ``GITHUB_OUTPUT`` a CI runner's command file;
     - where originals of inputs are kept, and what the process that started this one
       found in its environment (`COVERED_ENV`, `_named_by_environment`).
     """
@@ -732,10 +733,14 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
                 found.append(entry)
     found += _named_by_environment(granted)
     found.append(inputs_store())
+    texts = {str(path).rstrip("/") or "/" for path in found
+             if path.exists() or path.is_symlink()}
+    # One order whatever found them and whenever (a walker and a spine cover the same
+    # paths in the same order), and nothing listed that a covered folder already hides.
     seen: list[str] = []
-    for path in found:
-        text = str(path).rstrip("/") or "/"
-        if ":" not in text and text not in seen and (path.exists() or path.is_symlink()):
+    for text in sorted(text for text in texts if ":" not in text):
+        if not any(text.startswith(f"{kept}/") and os.path.isdir(kept)
+                   and not os.path.islink(kept) for kept in seen):
             seen.append(text)
     return seen
 

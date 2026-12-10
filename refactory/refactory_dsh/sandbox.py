@@ -192,6 +192,31 @@ def is_credential_name(name: str) -> bool:
     return False
 
 
+#: What a variable's own name must say, when only a tool's prefix made it credential-like,
+#: for the file it names to count as a credential.
+_CREDENTIAL_FILE_WORDS = ("KEY", "CONFIG", "IDENTITY")
+
+
+def names_a_credential_file(name: str) -> bool:
+    """Whether the file a variable called ``name`` points at is a credential to hide.
+
+    Narrower than `is_credential_name`, which decides what is dropped from an
+    environment: dropping a variable too many costs nothing, hiding a file too many
+    breaks whoever needs it. A tool's prefix alone is not enough (``GITHUB_OUTPUT``,
+    ``GITHUB_ENV`` and ``GITHUB_PATH`` name a CI runner's command files, which hold no
+    key and are replaced between steps): the name itself has to say secret, key or
+    configuration (``AWS_SHARED_CREDENTIALS_FILE``, ``AWS_CONFIG_FILE``,
+    ``GOOGLE_APPLICATION_CREDENTIALS``, ``KUBECONFIG``, ``NETRC``)."""
+    if not is_credential_name(name):
+        return False
+    upper = name.upper()
+    if name in _CREDENTIAL_EXACT or any(word in upper for word in _CREDENTIAL_SUBSTRINGS):
+        return True
+    if any(name.endswith(suffix) or f"{suffix}_" in name for suffix in _CREDENTIAL_SUFFIXES):
+        return True
+    return any(word in upper for word in _CREDENTIAL_FILE_WORDS)
+
+
 #: A URL with embedded ``user:password`` credentials.
 _CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@]+:[^/@]+@")
 

@@ -259,6 +259,54 @@ def test_key_files_are_found_by_name_and_by_the_variables_that_name_them(tmp_pat
     assert str(account) not in run_confine._credential_paths(("GOOGLE_APPLICATION_CREDENTIALS",))
 
 
+def test_a_ci_runners_command_files_are_not_credentials_and_the_list_has_one_order(
+        tmp_path, monkeypatch):
+    """A tool's prefix alone does not make the file a variable names a credential: a CI
+    runner points GITHUB_OUTPUT, GITHUB_ENV, GITHUB_PATH, GITHUB_STATE and
+    GITHUB_STEP_SUMMARY at command files it replaces between steps, and covering them
+    made the walker's and the spine's cover lists differ. The list is the same in the
+    same order whatever order the environment is read in, and names nothing a covered
+    folder already hides.
+
+    Mutation: use is_credential_name for files again → the runner's files are covered;
+    drop the sort in _credential_paths → the two orders differ."""
+    home = tmp_path / "home"
+    (home / "kept-dsh" / "sessions").mkdir(parents=True)
+    (home / "kept-dsh" / ".credentials.yaml").write_text("x\n")
+    (home / "kept-dsh" / "sessions" / ".env").write_text("x\n")
+    commands = tmp_path / "_runner_file_commands"
+    commands.mkdir()
+    runner = {}
+    for name, stem in (("GITHUB_OUTPUT", "set_output"), ("GITHUB_ENV", "set_env"),
+                       ("GITHUB_PATH", "add_path"), ("GITHUB_STATE", "save_state"),
+                       ("GITHUB_STEP_SUMMARY", "step_summary"), ("GITHUB_EVENT_PATH", "event")):
+        runner[name] = commands / f"{stem}_0000"
+        runner[name].write_text("")
+    real = {"AWS_SHARED_CREDENTIALS_FILE": tmp_path / "aws-credentials",
+            "AWS_CONFIG_FILE": tmp_path / "aws-config", "KUBECONFIG": tmp_path / "kube",
+            "ZZ_SERVICE_TOKEN_FILE": tmp_path / "a-token", "NETRC": tmp_path / "netrc"}
+    for path in real.values():
+        path.write_text("x\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DSH_HOME", str(home / "kept-dsh" / "sessions"))
+
+    def found(names):
+        with monkeypatch.context() as patch:
+            for name in names:
+                patch.setenv(name, str({**runner, **real}[name]))
+            return run_confine._credential_paths()
+
+    forward = found([*runner, *real])
+    assert found([*reversed(real), *reversed(runner)]) == forward == sorted(forward)
+    for name, path in real.items():
+        assert str(path) in forward, name
+    for name, path in runner.items():
+        assert str(path) not in forward, name
+    # The DSH home is covered whole; what lies inside it is not listed again.
+    assert str(home / "kept-dsh") in forward
+    assert not [text for text in forward if text.startswith(str(home / "kept-dsh") + "/")]
+
+
 def test_a_smoke_is_told_what_its_starters_environment_names(tmp_path, monkeypatch):
     """A smoke's environment is scrubbed, so the files credential variables name reach its
     shield through `COVERED_ENV`.
