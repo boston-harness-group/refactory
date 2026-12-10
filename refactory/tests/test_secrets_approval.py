@@ -435,3 +435,21 @@ def test_approved_access_sorts_names(tmp_path):
     (tmp_path / "design-contract.json").write_text(json.dumps(contract))
     result = secrets.approved_access(tmp_path)
     assert result == (("A", "M", "Z"), False)
+
+
+# ── listing does not crash on unapproved network ──────────────────────
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux"),
+                    reason="shielded_package.wanted is Linux-only")
+def test_list_shows_unapproved_network_package(tmp_path, monkeypatch):
+    """registry.load raises PackageError (not RuntimeError) for unapproved NETWORK,
+    so refactory list shows the package with a note instead of crashing."""
+    from refactory_dsh.nn.package import PackageError
+    project = _make_package(tmp_path, "net_pkg", approved=False,
+                            init_template=_INIT_NETWORK_ONLY)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("REFACTORY_RUN_NETWORK", raising=False)
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    with pytest.raises(PackageError, match="needs approval|not approved"):
+        registry.load("net_pkg", project)
