@@ -440,6 +440,14 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
         packages.__path__ = list(request["package_paths"])
         importlib.invalidate_caches()
     project = Path(request["project"]) if request["project"] else None
+    if request.get("answer_with"):
+        # A caller's own question (`refactory graph-op` reads the package from its folder,
+        # not through the registry): one of refactory's functions, named by the caller,
+        # answers it here.
+        module, _, function = str(request["answer_with"]).partition(":")
+        if not module.startswith("refactory_dsh."):
+            raise ValueError(f"{request['answer_with']!r} is not one of refactory's own functions")
+        return getattr(importlib.import_module(module), function)(request)
     package = registry.load(request["name"], project)
     if request["do"] == "resolve":
         from refactory_dsh.nn.resolve import ResolutionError, resolve

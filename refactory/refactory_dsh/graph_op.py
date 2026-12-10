@@ -464,12 +464,66 @@ def apply(identifier: str, operator: str, args: dict[str, Any], *, dry_run: bool
                 f"E-busy: another graph-op has been changing package {found.package!r} for "
                 f"over {LOCK_WAIT_S:.0f} seconds; nothing was changed, so run it again once "
                 "that one is done"])
-        with importable(found.package, found.root):
-            located = _mode_class(found)
-            outcome = attempt(located, edit)
-            if outcome.ok and not dry_run:
-                _write(outcome)
+        from refactory_dsh import shielded_package
+
+        # A package a model wrote is read and tried behind the shield, as every other
+        # load of it is (`shielded_package`); what it made comes back as data, and the
+        # code and the record are written here.
+        if shielded_package.wanted(found.root):
+            outcome = _attempt_shielded(found, edit)
+        else:
+            outcome = attempt_at(found, edit)
+        if outcome.ok and not dry_run:
+            _write(outcome)
     return outcome
+
+
+def attempt_at(found: Located, edit: dict[str, Any]) -> Outcome:
+    """`attempt` on the package at ``found.root``, imported from there in this process."""
+    with importable(found.package, found.root):
+        return attempt(_mode_class(found), edit)
+
+
+#: An `Outcome`'s fields that cross from the shielded child as they are.
+_OUTCOME_DATA = ("edit", "before", "after", "candidate", "notes", "refused", "made")
+
+
+def answer(request: dict[str, Any]) -> dict[str, Any]:
+    """The shielded child's side of `_attempt_shielded` (``answer_with``, `shielded_package.ask`): try
+    the edit on the package at ``request["root"]`` and say what came of it, as data."""
+    import dataclasses
+
+    found = Located(request["name"], request["mode"], Path(request["root"]), Path(), "", "")
+    try:
+        outcome = attempt_at(found, request["edit"])
+    except GraphOpError as exc:
+        return {"nothing_to_apply": str(exc)}
+    return {"located": {key: str(value) for key, value in dataclasses.asdict(outcome.located).items()},
+            **{key: _plain(getattr(outcome, key)) for key in _OUTCOME_DATA}}
+
+
+def _attempt_shielded(found: Located, edit: dict[str, Any]) -> Outcome:
+    """`attempt_at` in a child process behind the shield: the package's code (its import,
+    its mode's ``build()``, its invariants) never runs in this one. Raises
+    `run_confine.ConfinementRefused` where nothing can shield the child."""
+    from refactory_dsh import shielded_package
+
+    root = Path(found.root).resolve()
+    packages = registry.workspace_root(root.parent.parent.parent)
+    project = packages.parent.parent if root.parent == packages.resolve() else None
+    try:
+        said = shielded_package.ask(found.package, project, root, {
+            "answer_with": f"{__name__}:answer", "root": str(root), "mode": found.mode,
+            "edit": edit})
+    except shielded_package._Failed as exc:
+        raise GraphOpError(f"package {found.package!r} at {root} could not be read behind "
+                           f"the shield: {exc}") from exc
+    if "nothing_to_apply" in said:
+        raise GraphOpError(str(said["nothing_to_apply"]))
+    where = said["located"]
+    located = Located(where["package"], where["mode"], Path(where["root"]),
+                      Path(where["source_file"]), where["class_name"], where["module_package"])
+    return Outcome(located=located, **{key: said[key] for key in _OUTCOME_DATA})
 
 
 def _require_own_workspace(root: Path) -> None:
@@ -756,9 +810,13 @@ def main(argv: list[str] | None = None, prog: str = COMMAND) -> int:
         print(f"{prog}: --args must be one JSON object, got {type(op_args).__name__}",
               file=sys.stderr)
         return 2
+    from refactory_dsh.run_confine import ConfinementRefused
+
     try:
         outcome = apply(args.mode, args.operator, op_args, dry_run=args.dry_run)
-    except GraphOpError as exc:
+    except (GraphOpError, ConfinementRefused) as exc:
+        # Nothing to apply it to, or a package a model wrote on a machine where nothing
+        # can shield it: said in its own words, nothing changed.
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     if not outcome.ok:
