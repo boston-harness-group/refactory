@@ -142,6 +142,46 @@ def validate(settings: dict[str, Any]) -> None:
         validate_code_graph(settings["code_graph"])
 
 
+def provider_files(project: Path) -> list[Path]:
+    """The ``refactory.workers.json`` files whose ``provider_config`` a run in ``project``
+    reads, nearest first: ``project``'s own (when it may set one: `_found_not_trusted`),
+    the project ``REFACTORY_PROJECT`` names or the trusted project you stand in
+    (`paths.trusted_project`), and the refactory checkout the command runs from, where
+    the README has a person declare a provider. Each is read once."""
+    from refactory_dsh.paths import REPO_ROOT, trusted_project
+
+    project = Path(project).expanduser().resolve()
+    folders = [] if _found_not_trusted(project) else [project]
+    for folder in (trusted_project(), REPO_ROOT):
+        if folder is not None:
+            folder = Path(folder).expanduser().resolve()
+            if folder not in folders:
+                folders.append(folder)
+    return [folder / FILENAME for folder in folders]
+
+
+def declared_providers(project: Path) -> dict[str, dict[str, Any]]:
+    """Every provider the person declared, by name, wherever a run in ``project`` looks
+    (`provider_files`): a nearer file's profile for a name replaces a farther one's, and
+    hides none of the farther file's other providers. One answer for run, create, edit,
+    design, optimize, smoke, doctor and `model set`, because each resolves its route here
+    (`resolve`)."""
+    merged: dict[str, dict[str, Any]] = {}
+    for path in reversed(provider_files(project)):
+        if not path.is_file():
+            continue
+        try:
+            settings = json.loads(path.read_bytes())
+            config = settings.get("provider_config") if isinstance(settings, dict) else None
+            if config is not None:
+                validate_provider_config(config)
+        except (ValueError, TypeError) as error:
+            detail = str(error).removeprefix(f"{FILENAME}: ")
+            raise ValueError(f"{path}: invalid worker configuration: {detail}") from error
+        merged.update(config or {})
+    return merged
+
+
 def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
             inherited: dict[str, Any] | None = None, profile: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return nonsecret effective settings and per-field provenance.
@@ -216,6 +256,15 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                 sources[key] = source
                 if key in maps:
                     maps[key] = values[key]
+    if not inherited and sources["provider_config"] in ("default", "project-file"):
+        # A provider declared anywhere a run here looks, not only in this project's file
+        # (`declared_providers`); the project's own declaration of a name wins.
+        chained = declared_providers(project)
+        if set(chained) - set(maps["provider_config"]):
+            maps["provider_config"] = {**chained, **maps["provider_config"]}
+            sources["provider_config"] = "project-file"
+            file_info["provider_files"] = [str(path) for path in provider_files(project)
+                                           if path.is_file()]
     if (stored["provider"] and sources["model"] == "stored-choice" and sources["provider"] != "stored-choice"
             and route.get("provider") != stored["provider"]):
         # The stored model belongs to the stored provider. A provider named by a flag,

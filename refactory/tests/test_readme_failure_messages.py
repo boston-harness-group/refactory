@@ -569,3 +569,70 @@ def test_smoke_with_a_model_reads_the_projects_workers_file(tmp_path, monkeypatc
     assert registry.main(["smoke", "counting_pack/fixed_step", "--model",
                           "--project", str(tmp_path)]) == 1
     assert seen["model"] == "from-the-file"
+
+
+# 12. a declared provider is found wherever the person runs
+
+
+def _checkout_and_project(tmp_path, monkeypatch, *, project_declares=None):
+    """A checkout whose workers file declares `myprovider` and `second`, and a trusted
+    project (as create makes one) with no file of its own, unless ``project_declares``."""
+    from refactory_dsh import paths
+    from refactory_dsh.trust import trust
+
+    checkout = tmp_path / "refactory"
+    checkout.mkdir()
+    (checkout / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "myprovider": {"api": "openai-completions", "apiKeyEnv": "K", "baseURL": "http://checkout"},
+        "second": {"api": "anthropic-messages", "apiKeyEnv": "K2"}}}))
+    monkeypatch.setattr(paths, "REPO_ROOT", checkout)
+    project = tmp_path / "refactory-projects" / "game24_pack"
+    trust(project)
+    if project_declares is not None:
+        (project / "refactory.workers.json").write_text(json.dumps({"provider_config": project_declares}))
+    return checkout, project
+
+
+def _declared_from(folder: Path, monkeypatch) -> dict:
+    """What a run started in ``folder`` hands its workers, as `refactory run` builds it."""
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.paths import person_project
+
+    monkeypatch.chdir(folder)
+    return DshModelClient(project=person_project(), provider="myprovider", model="m").context()["provider_config"]
+
+
+def test_edit_from_a_create_project_finds_the_checkouts_provider(tmp_path, monkeypatch, routes):
+    """README step 4: create from ~/my-harnesses, then edit from the project create made.
+    Both find the provider the README has the person declare in the checkout, and agree."""
+    from refactory_dsh.model import undefined_provider_refusal
+    from refactory_dsh.paths import person_project
+
+    _checkout, project = _checkout_and_project(tmp_path, monkeypatch)
+    harnesses = tmp_path / "my-harnesses"
+    harnesses.mkdir()
+    for_create = _declared_from(harnesses, monkeypatch)
+    for_edit = _declared_from(project, monkeypatch)
+    assert for_edit["myprovider"]["baseURL"] == "http://checkout"
+    assert for_create == for_edit
+    assert person_project().resolve() == project.resolve()
+    assert undefined_provider_refusal("myprovider") == ""
+
+
+def test_a_projects_own_declaration_wins_and_hides_nothing_else(tmp_path, monkeypatch, routes):
+    _checkout, project = _checkout_and_project(tmp_path, monkeypatch, project_declares={
+        "myprovider": {"api": "openai-completions", "apiKeyEnv": "K", "baseURL": "http://project"}})
+    declared = _declared_from(project, monkeypatch)
+    assert declared["myprovider"]["baseURL"] == "http://project"
+    assert "second" in declared, "the checkout's other providers stay"
+
+
+def test_an_undefined_provider_names_the_checkout_file_and_the_project_file(tmp_path, monkeypatch, routes):
+    from refactory_dsh.model import undefined_provider_refusal
+
+    checkout, project = _checkout_and_project(tmp_path, monkeypatch)
+    monkeypatch.chdir(project)
+    said = undefined_provider_refusal("nosuch")
+    assert f"{checkout / 'refactory.workers.json'}, which runs read wherever you start them" in said
+    assert f"(or {project.resolve() / 'refactory.workers.json'}, for this project only)" in said \
+        or f"(or {project / 'refactory.workers.json'}, for this project only)" in said

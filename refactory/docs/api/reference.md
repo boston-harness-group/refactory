@@ -1270,13 +1270,17 @@ Project defaults over the existing worker route schema, resolved once per run.
 
 | kind | name | signature |
 |---|---|---|
+| function | `declared_providers` | `(project: 'Path') -> 'dict[str, dict[str, Any]]'` |
 | function | `effective` | `(project: 'Path') -> 'dict[str, Any]'` |
+| function | `provider_files` | `(project: 'Path') -> 'list[Path]'` |
 | function | `resolve` | `(project: 'Path', overrides: 'dict[str, Any] \| None' = None, *, inherited: 'dict[str, Any] \| None' = None, profile: 'dict[str, Any] \| None' = None) -> 'dict[str, Any]'` |
 | function | `validate` | `(settings: 'dict[str, Any]') -> 'None'` |
 | function | `validate_code_graph` | `(section: 'Any', *, origin: 'str' = 'refactory.workers.json') -> 'dict[str, Any]'` |
 | function | `validate_provider_config` | `(config: 'Any', *, origin: 'str' = 'refactory.workers.json') -> 'dict[str, Any]'` |
 
+- **`declared_providers`** — Every provider the person declared, by name, wherever a run in ``project`` looks
 - **`effective`** — Read-only route preview used by terminal, panel and CEO discovery.
+- **`provider_files`** — The ``refactory.workers.json`` files whose ``provider_config`` a run in ``project``
 - **`resolve`** — Return nonsecret effective settings and per-field provenance.
 - **`validate`** — Validate partial defaults and each override without dispatching a worker.
 - **`validate_code_graph`** — The project file's ``code_graph`` object, checked: only known keys, each of its type.

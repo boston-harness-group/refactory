@@ -48,7 +48,7 @@ uv run refactory doctor      # should report "local configuration ready"
 
 That stored choice is the model every run uses. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both), and `uv run refactory runtime` shows which model a run here would use (look for the summary line on stderr: `model: <provider>/<model> (<source>) · ready: yes/no`). For Anthropic, OpenAI and other providers, or to manage keys in the browser, see [Models](refactory/docs/models.md).
 
-**Any other provider** that speaks the OpenAI or Anthropic API works through a `refactory.workers.json` file in the refactory checkout (`~/refactory/refactory.workers.json`). A run started inside a project you trusted (`refactory trust`), or in the folder `REFACTORY_PROJECT` names, reads that project's file instead; a file in any other folder is not read. Create the file with a provider profile, export the key, and select the model:
+**Any other provider** that speaks the OpenAI or Anthropic API works through a `refactory.workers.json` file in the refactory checkout (`~/refactory/refactory.workers.json`), which runs read wherever you start them. A project you trusted (`refactory trust`, as create's own projects are) or the folder `REFACTORY_PROJECT` names may declare providers in its own `refactory.workers.json` too; for a provider both declare, the project's wins. A file in any other folder is not read. Create the file with a provider profile, export the key, and select the model:
 
 ```json
 {
