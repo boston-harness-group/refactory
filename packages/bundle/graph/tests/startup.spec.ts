@@ -51,6 +51,31 @@ function required(dir: string, mode = 'probe'): string[] {
   ]
 }
 
+describe('a provider\'s own key variable', () => {
+  it('reaches node commands by name when the run\'s provider_config declares it, and only then', () => {
+    const before = { ...process.env }
+    try {
+      process.env.FOO_GATEWAY_KEY = 'placeholder-not-a-key'
+      process.env.OTHER_SERVICE_KEY = 'placeholder-not-a-key'
+      process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({
+        provider: 'gateway', provider_config: { gateway: { apiKeyEnv: 'FOO_GATEWAY_KEY', api: 'anthropic-messages' } } })
+      const declared = boot(required(graphs('probe'))).values?.commandEnv ?? {}
+      expect(declared.FOO_GATEWAY_KEY).toBe('placeholder-not-a-key')
+      expect('OTHER_SERVICE_KEY' in declared).toBe(false)
+      process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({ provider: 'deepseek-official', provider_config: {} })
+      const none = boot(required(graphs('probe'))).values?.commandEnv ?? {}
+      expect('FOO_GATEWAY_KEY' in none).toBe(false)
+      delete process.env.FOO_GATEWAY_KEY
+      process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({
+        provider_config: { gateway: { apiKeyEnv: 'FOO_GATEWAY_KEY' }, bad: { apiKeyEnv: 'not a name' } } })
+      expect('FOO_GATEWAY_KEY' in (boot(required(graphs('probe'))).values?.commandEnv ?? {})).toBe(false)
+    } finally {
+      for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key]
+      Object.assign(process.env, before)
+    }
+  })
+})
+
 describe('graph command-line provider', () => {
   it('publishes the graph, the work directory and the node environment', () => {
     const dir = graphs('probe')

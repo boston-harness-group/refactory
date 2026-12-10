@@ -873,6 +873,7 @@ Running code we did not write.
 | class | `SandboxError` | `` |
 | class | `SandboxResult` | `(ok: 'bool', payload: 'dict[str, Any]' = <factory>, returncode: 'int' = 0, stdout: 'str' = '', stderr: 'str' = '', timed_out: 'bool' = False, timeout_s: 'int \| None' = None, elapsed_s: 'float \| None' = None, progress: 'dict[str, Any]' = <factory>, prep_failure: 'dict[str, Any] \| None' = None, cwd_outside: 'str \| None' = None, change_caused_prep: 'dict[str, Any] \| None' = None, timeout_kind: 'str \| None' = None, output_bytes: 'int \| None' = None) -> None` |
 | function | `ast_check` | `(name: 'str', project: 'Path \| None' = None) -> 'list[str]'` |
+| function | `declared_key_variables` | `(env: 'dict[str, str]') -> 'set[str]'` |
 | function | `describe_package` | `(name: 'str', *, project: 'Path \| None' = None, include_contracts: 'bool' = False, **kwargs: 'Any') -> 'SandboxResult'` |
 | function | `drop_credentials` | `(env: 'dict[str, str]') -> 'dict[str, str]'` |
 | function | `git_config_env` | `(source: 'dict[str, str]', kept: 'dict[str, str]') -> 'dict[str, str]'` |
@@ -901,6 +902,7 @@ Running code we did not write.
 - **`SandboxError`** — A sandboxed run could not be carried out.
 - **`SandboxResult`** — What a sandboxed run produced.
 - **`ast_check`** — Everything wrong with a package that can be seen without importing it.
+- **`declared_key_variables`** — The key variables the run's own provider declarations name (``apiKeyEnv`` in the
 - **`describe_package`** — A package's manifest and mode ids, read without importing it here.
 - **`drop_credentials`** — Return *env* without credential-like entries or URL-embedded passwords.
 - **`git_config_env`** — ``kept`` with git's environment configuration whole or not at all (C63).
@@ -1188,7 +1190,7 @@ The one command: `refactory`.
 - **`cmd_list`** — What this checkout can do.
 - **`cmd_trust`** — Trust a project, so `run` and `list` run its packages (`trust`).
 - **`cmd_ui`** — The GUI, launched from this checkout (the panel and the tool both live here).
-- **`main`** — Dispatch one verb onto the module that owns it.
+- **`main`** — Dispatch one verb onto the module that owns it. A refusal to run or load
 
 
 <a id="refactory_dsh-console"></a>

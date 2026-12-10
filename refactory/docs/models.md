@@ -47,6 +47,8 @@ The pinned harness (0.2.2-rc.5, as since 0.2.0-rc.2) keeps settings in each prof
 
 Keys are read from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, …, including a `.env` at the checkout root) or from the managed store at `$DSH_HOME/.credentials.yaml` that the Models page writes. An `llm-deepseek` row (`name: '@deepseek-ai/dsh-llm-deepseek-api-key'`) overrides the direct DeepSeek route the same way: `models:`, `baseURL:`, `apiKeyEnv:`, `thinking:`, `reasoningEffort:`. `uv run refactory doctor` reports whether the key of the chosen provider's `headless` route is configured.
 
+A provider declared in the project's `refactory.workers.json` (`provider_config`, with `apiKeyEnv`) authenticates from the variable it names: export it and a run's workers receive it on both runtimes (the spine hands a declared variable on to its node commands by name; DSH does not pass credential-shaped names on otherwise). A step of a package never sees it. Declared and not set anywhere, a confined agent's run says which variable is missing.
+
 A local OpenAI-compatible server works through the same route, and still needs *a* key — pi-ai's OpenAI protocol asks for one, so name a dummy variable and export any value (`apiKeyEnv: LOCAL_TEST_KEY`, then `LOCAL_TEST_KEY=dummy`), or set an `Authorization` header.
 
 ## Choose a model for a run
