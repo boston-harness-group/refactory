@@ -26,16 +26,6 @@ logger = logging.getLogger(__name__)
 START_FAILURE_WINDOW_S = 10.0
 
 
-def _finished_exit_codes() -> tuple[int, ...]:
-    """The owner's exit codes for a run that finished: 0, a delivered draft
-    (`package_delivery.EXIT_DELIVERED_DRAFT`) and done, unverified
-    (`verification.UNVERIFIED_EXIT_CODE`). None of them is a failed start."""
-    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
-    from refactory_dsh.verification import UNVERIFIED_EXIT_CODE
-
-    return (0, EXIT_DELIVERED_DRAFT, UNVERIFIED_EXIT_CODE)
-
-
 def max_respawns_from_env() -> int:
     """Read REFACTORY_MAX_RESPAWNS from the environment, default 3."""
     raw = os.environ.get('REFACTORY_MAX_RESPAWNS')
@@ -352,7 +342,9 @@ def supervise(root: Path, *, max_respawns: int | None = None,
             # the spine's status changes, record a start failure so a person's
             # resume is never consumed silently.
             if _from_resume_pending and child is not None:
-                if spine_before == spine_after and exit_code not in _finished_exit_codes():
+                # An owner that finished (exit 0, a delivered draft, done unverified) did
+                # not fail to start, whatever status it was read at.
+                if spine_before == spine_after and exit_code not in run_state.FINISHED_EXIT_CODES:
                     child_reason = _last_log_lines(root)
                     record_start_failure(root, child.pid, exit_code,
                                          spine_before, spine_after,

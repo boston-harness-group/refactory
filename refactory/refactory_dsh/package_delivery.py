@@ -36,7 +36,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import package_contract, registry, worktree
+from refactory_dsh import package_contract, registry, run_state, worktree
 from refactory_dsh.nn import Verdict
 
 #: The run's scratch repository, inside the run directory.
@@ -56,8 +56,9 @@ INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
 #: A draft that was installed with its known issues in the README.
 DELIVERED_DRAFT = "delivered-draft"
 
-#: Exit code for a run that delivered a draft with known issues (nothing installed).
-EXIT_DELIVERED_DRAFT = 4
+#: Exit code for a run that delivered a draft with known issues (nothing installed), or a
+#: design's draft pull request; defined in the core `run_state`, which the supervisor reads.
+EXIT_DELIVERED_DRAFT = run_state.DELIVERED_DRAFT_EXIT_CODE
 
 
 def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list[str]]:

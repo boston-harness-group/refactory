@@ -239,13 +239,22 @@ def _walk(world: World) -> None:
     assert first.returncode == 2 and "gate_strategy" in first.stderr, first.stderr[-3000:]
     _steer(world)
     resumed = world.call([PYTHON, "-m", "refactory_dsh.design", "--resume", str(world.run)])
-    assert resumed.returncode == 0, resumed.stderr[-5000:]
+    assert resumed.returncode == _finished_exit(world.run), resumed.stderr[-5000:]
 
 
 def _ceo(world: World) -> subprocess.CompletedProcess[str]:
     return world.call([REFACTORY, "run", BRIEF, "--name", NAME, "--check", CHECK,
                        "--target", str(world.base / "app"), "--workdir", str(world.run),
                        "--headless", "--omit-steering"])
+
+
+def _finished_exit(run: Path) -> int:
+    """The exit a finished design run owes what it recorded: 0, or 4 for a draft pull
+    request (`ending.delivered_draft`), as both runtimes return."""
+    from refactory_dsh import ending
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+
+    return EXIT_DELIVERED_DRAFT if ending.delivered_draft(run) else 0
 
 
 def _spine_status(world: World) -> str:
@@ -255,7 +264,7 @@ def _spine_status(world: World) -> str:
 def _spine_at_the_card(world: World) -> None:
     """The spine: `refactory run`, the person answering the gate's question in place."""
     done = _ceo(world)
-    assert done.returncode == 0 and _spine_status(world) == "done", done.stderr[-5000:]
+    assert done.returncode == _finished_exit(world.run) and _spine_status(world) == "done", done.stderr[-5000:]
 
 
 def _spine_resumed(world: World) -> None:

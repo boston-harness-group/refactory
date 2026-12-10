@@ -48,6 +48,14 @@ def is_alive(pid: int) -> bool:
 #: The status file both runtimes write.
 STATUS = '.refactory/spine-status.json'
 
+#: A run's exit codes that mean it finished, defined here in the core so the supervisor
+#: (core) reads them without importing product modules: 0; a delivered draft (nothing
+#: installed, or a draft pull request; `package_delivery.EXIT_DELIVERED_DRAFT`); and
+#: done, unverified (`verification.UNVERIFIED_EXIT_CODE`).
+DELIVERED_DRAFT_EXIT_CODE = 4
+UNVERIFIED_EXIT_CODE = 5
+FINISHED_EXIT_CODES = (0, DELIVERED_DRAFT_EXIT_CODE, UNVERIFIED_EXIT_CODE)
+
 
 def write_status(root: Path, *, status: str, nodes: list[str], running_nodes: list[dict[str, str]],
                  completed: list[str], error: str | None = None, wait_reason: str | None = None,
