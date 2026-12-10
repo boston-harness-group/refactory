@@ -355,8 +355,9 @@ def _script_files(cmd: str | Sequence[str], cwd: str | os.PathLike[str]) -> dict
     A claim's check is re-run on the person's original input (`claim_check`), where a
     script the mode wrote in its own folder does not exist; and a mode that works on a
     throwaway copy, as a brief can ask, removes that copy once done. Kept here, while the
-    script is still there, the re-run can put it beside the original files. Only
-    relative paths inside ``cwd``, only text, within `_SCRIPT_FILES_MAX`."""
+    script is still there, the re-run can put it beside the original files. Only paths
+    inside ``cwd`` (one named in full is kept by its path there), only text, within
+    `_SCRIPT_FILES_MAX`."""
     import shlex
 
     try:
@@ -367,16 +368,26 @@ def _script_files(cmd: str | Sequence[str], cwd: str | os.PathLike[str]) -> dict
     files: dict[str, str] = {}
     total = 0
     for part in parts[1:]:
-        if not part or part.startswith("-") or os.path.isabs(part) or ".." in Path(part).parts:
+        if not part or part.startswith("-"):
             continue
-        path = root / part
+        if os.path.isabs(part):
+            # A path inside ``cwd`` named in full is kept by its path there.
+            try:
+                rel = Path(part).resolve().relative_to(root)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        elif ".." in Path(part).parts:
+            continue
+        else:
+            rel = Path(part)
+        path = root / rel
         try:
             if not path.is_file() or root not in path.resolve().parents:
                 continue
             size = path.stat().st_size
             if size > _SCRIPT_FILE_MAX or total + size > _SCRIPT_FILES_MAX:
                 continue
-            files[Path(part).as_posix()] = path.read_text(encoding="utf-8")
+            files[rel.as_posix()] = path.read_text(encoding="utf-8")
             total += size
         except (OSError, UnicodeDecodeError):
             continue

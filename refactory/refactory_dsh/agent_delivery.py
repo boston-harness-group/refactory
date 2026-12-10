@@ -22,54 +22,6 @@ from refactory_dsh.invocations import EVIDENCE, REVIEWERS, WORKTREE_RECORD
 from refactory_dsh.tool_policy import check as check_tool_policy, no_effect
 
 ROOT = Path('.refactory/agent-delivery')
-#: A folder OUTSIDE the run where an agent's worker also keeps what it delivered
-#: (`mirror_delivery`), when the run sets it: the package check's claim probe does
-#: (`claim_check.run_satisfied`). Only a dispatched agent's command sees it; the spine
-#: hands every op, gate and data command a blank one (workflow-spine `AGENT_ONLY_ENV`),
-#: so a mode's own code cannot write a delivery its agents did not make.
-MIRROR_ENV = 'REFACTORY_DELIVERY_MIRROR'
-#: The most of one delivered file the mirror keeps.
-MIRROR_FILE_MAX = 1024 * 1024
-
-
-def mirror_delivery(root: str | os.PathLike[str], delivery: str, node: str, status: str,
-                    files: dict[str, bytes], final_response: str | None) -> None:
-    """Keep one delivery in the mirror folder ``root``: ``<root>/<delivery>/`` holds
-    ``receipt.json`` (node, status, the delivered files), each file's bytes as it was
-    delivered under ``files/<n>``, and the final response. Best effort: a mirror that
-    cannot be written leaves the delivery unattested, never fails it."""
-    try:
-        folder = Path(root) / re.sub(r'[^A-Za-z0-9_.-]', '_', delivery)
-        (folder / 'files').mkdir(parents=True, exist_ok=True)
-        kept: dict[str, str] = {}
-        for index, (name, data) in enumerate(sorted(files.items())):
-            if len(data) <= MIRROR_FILE_MAX:
-                (folder / 'files' / str(index)).write_bytes(data)
-                kept[name] = f'files/{index}'
-        if final_response is not None:
-            (folder / 'final-response.txt').write_text(final_response)
-        (folder / 'receipt.json').write_text(json.dumps(
-            {'node': node, 'status': status, 'files': kept}, indent=2) + '\n')
-    except OSError:
-        pass
-
-
-def _delivered_bytes(workdir: Path, artifacts: dict[str, Any]) -> dict[str, bytes]:
-    """The bytes of every file the delivery's artifacts hold now, at delivery."""
-    found: dict[str, bytes] = {}
-    for name, fingerprint in artifacts.items():
-        if not isinstance(fingerprint, dict):
-            continue
-        try:
-            path = _path(workdir, name)
-            paths = ([(name, path)] if fingerprint.get('kind') == 'file' else
-                     [(f'{name}/{rel}', path / rel) for rel in (fingerprint.get('files') or {})])
-            for label, file in paths:
-                if file.is_file() and file.stat().st_size <= MIRROR_FILE_MAX:
-                    found[label] = file.read_bytes()
-        except (OSError, ValueError):
-            continue
-    return found
 
 # ── feedback re-fill ──────────────────────────────────────────────────────────
 
@@ -889,10 +841,6 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
                    **({'checkout_changes': checkout_changes} if checkout_changes else {}),
                    **({'set_aside': set_aside} if set_aside else {}))
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
-    mirror = os.environ.get(MIRROR_ENV, '').strip()
-    if mirror:
-        mirror_delivery(mirror, record['id'], record['node'], receipt['status'],
-                        _delivered_bytes(workdir, after), final_response)
     pending.unlink()
     if warn_changes:
         target_guard.warn(
