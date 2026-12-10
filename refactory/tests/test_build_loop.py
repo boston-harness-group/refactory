@@ -20,7 +20,7 @@ LOOP_NODES = {
     "synthesize_qa", "audit_corrections",
     "overwatch", "read_overwatch", "gate_judges",
     "report", "pick_corrections",
-    "apply_corrections", "deliver", "delivery_gate", "done",}
+    "apply_corrections", "show_corrections", "deliver", "delivery_gate", "done",}
 
 
 def _design_loop(mode: DesignMode, **overrides) -> Graph:
