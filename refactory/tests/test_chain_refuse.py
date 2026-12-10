@@ -338,15 +338,51 @@ class TestReviseRefusesChain:
             captured = capsys.readouterr().err
             assert "is a chain of" not in captured
 
-    def test_edit_unresolvable_mode_falls_through(self, capsys):
-        """A mode that can't be resolved lets edit's own error path run."""
+    def test_edit_unresolvable_mode_refuses_immediately(self, capsys):
+        """A --revise mode that can't be resolved refuses before any run starts."""
+        from refactory_dsh.cli import main as cli_main
+        from refactory_dsh.nn.package import PackageError
+
+        forward_mock = MagicMock(side_effect=AssertionError("run must not start"))
+        with patch("refactory_dsh.registry.resolve", side_effect=PackageError("no such")), \
+             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")), \
+             patch("refactory_dsh.paths.untrusted_project", return_value=None), \
+             patch("refactory_dsh.cli._forward", forward_mock):
+            code = cli_main(["edit", "--revise", "pkg/nope", "fix the bug"])
+            assert code == 2
+            err = capsys.readouterr().err
+            assert "cannot find pkg/nope" in err
+            assert "refactory list" in err
+            forward_mock.assert_not_called()
+
+    def test_run_mode_edit_unresolvable_refuses(self, capsys):
+        """run --mode edit --revise with unknown package also refuses immediately."""
+        from refactory_dsh.cli import main as cli_main
+        from refactory_dsh.nn.package import PackageError
+
+        forward_mock = MagicMock(side_effect=AssertionError("run must not start"))
+        with patch("refactory_dsh.registry.resolve", side_effect=PackageError("no such")), \
+             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")), \
+             patch("refactory_dsh.paths.untrusted_project", return_value=None), \
+             patch("refactory_dsh.cli._forward", forward_mock):
+            code = cli_main(["run", "--mode", "edit", "--revise", "pkg/nope", "fix it"])
+            assert code == 2
+            forward_mock.assert_not_called()
+
+    def test_edit_unresolvable_mentions_untrusted(self, capsys):
+        """When an untrusted project exists, the refusal mentions how to trust it."""
         from refactory_dsh.cli import main as cli_main
         from refactory_dsh.nn.package import PackageError
 
         with patch("refactory_dsh.registry.resolve", side_effect=PackageError("no such")), \
-             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")):
-            code = cli_main(["edit", "--revise", "pkg/nope", "fix the bug"])
-            assert code != 2 or "chain" not in capsys.readouterr().err.lower()
+             patch("refactory_dsh.paths.person_project", return_value=Path("/tmp")), \
+             patch("refactory_dsh.paths.untrusted_project", return_value=Path("/home/u/myproj")):
+            code = cli_main(["edit", "--revise", "pipeline/pipeline", "make it better"])
+            assert code == 2
+            err = capsys.readouterr().err
+            assert "cannot find pipeline/pipeline" in err
+            assert "refactory trust" in err
+            assert "/home/u/myproj" in err
 
     def test_edit_resolves_via_person_project(self, capsys):
         """The chain check must resolve from the person's trusted project, not

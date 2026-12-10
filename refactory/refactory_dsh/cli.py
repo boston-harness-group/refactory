@@ -237,13 +237,20 @@ def cmd_ceo(args: argparse.Namespace) -> int:
     if args.revise:
         from refactory_dsh.nn.chain import chain_stages, chain_stages_from_class, refuse_chain
         from refactory_dsh.nn.package import PackageError
-        from refactory_dsh.paths import person_project
+        from refactory_dsh.paths import person_project, untrusted_project
         from refactory_dsh import registry as _registry
         _stages = None
         try:
             _, _revise_cls = _registry.resolve(person_project(), args.revise)
         except PackageError:
-            _revise_cls = None
+            _hint = "`refactory list` shows what is available here"
+            _untrusted = untrusted_project()
+            if _untrusted is not None:
+                _hint += (f"; {_untrusted} has packages but is not trusted — "
+                          f"run `refactory trust {_untrusted}` or set "
+                          f"REFACTORY_PROJECT={_untrusted}")
+            print(f"refactory: cannot find {args.revise} here; {_hint}", file=sys.stderr)
+            return 2
         if _revise_cls is not None:
             try:
                 _stages = chain_stages(_revise_cls().graph())
