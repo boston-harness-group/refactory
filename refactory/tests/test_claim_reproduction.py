@@ -1,17 +1,17 @@
-"""The claim probe tells a GIVEN reproduction from one the mode's agent wrote (C56).
+"""The claim probe tells a GIVEN reproduction from the mode's own (C56, #964 simplified).
 
 `claim_check.run_satisfied` runs the mode once with `record_claim` forced to return
-holds=False. A reproduction the mode was given (a reproducer or fix patch among its
-inputs, or a file of the input that its before-run ran) must run, and stop the tool,
-before any agent: a model call is a finding. A test or script only the mode's agent wrote
-cannot run before that agent, so its calls are allowed: c1_g1 5468abc reported the honest
-"not reproducible" and was refused only for its calls. Every other demand stays: "not
+holds=False. A reproduction the mode was GIVEN must run, and stop the tool, before any
+agent: a model call is a finding. GIVEN is exactly what the platform copied in as the
+mode's inputs: a before-run of a file in the input copies, or of a byte-for-byte copy of
+one (`claim_check.given_reproduction`). Anything else is the mode's own, whoever wrote it
+(its agent or its code), and may follow an agent: c1_g1 5468abc reported the honest "not
+reproducible" and was refused only for its calls. Every other demand stays: "not
 reproducible", no after-run, nothing written. A before-check that said "holds" having run
 nothing (a placebo, c1_g1 ec9b9d5, d2_w19b a017509) is a finding.
 
-The classification reads only what the platform holds (the brief's samples, the person's
-``--sample`` values, the mode's defaults, the input copies as they were before the run),
-so a mode cannot unlock model calls by saying it wrote the reproduction itself.
+The rule only decides whether model calls before the check are allowed (a cost); no
+verdict reads it.
 """
 from __future__ import annotations
 
@@ -63,26 +63,10 @@ def _run_and_stop(workdir: Path, cwd: Path, cmd: list[str]) -> None:
         outcomes.not_reproducible(workdir, before)
 
 
-def _agent_delivers(workdir: Path, files: dict[str, str], *, node: str = "emit") -> None:
-    """The mode's agent ``node`` delivers ``files`` in its `emit.txt`, and its worker keeps
-    the delivery in the probe's mirror outside the run (`agent_delivery.mirror_delivery`,
-    the folder `agent_delivery.MIRROR_ENV` names to a dispatched agent only)."""
-    import os
-
-    from refactory_dsh import agent_delivery
-
-    text = "".join(f"===FILE: {rel}===\n{body}" for rel, body in files.items())
-    (workdir / "emit.txt").write_text(text)
-    agent_delivery.mirror_delivery(os.environ[agent_delivery.MIRROR_ENV],
-                                   f"d-{node}-{len(text)}", node, "delivered",
-                                   {"emit.txt": text.encode()}, None)
-
-
 def _agent_writes_its_check(workdir: Path, knobs: dict[str, str]) -> None:
     """c1_g1 5468abc's shape: the agent writes the check, the mode puts it in its copy,
     records BEFORE on it and stops honestly."""
     copy = _worktree(workdir, knobs)
-    _agent_delivers(workdir, {"checks/check_claim.py": CHECK})
     (copy / "checks").mkdir()
     (copy / "checks" / "check_claim.py").write_text(CHECK)
     _run_and_stop(workdir, copy, [sys.executable, "checks/check_claim.py"])
@@ -97,19 +81,6 @@ def _with_reproducer(ctx, reproducer: Path, *, declared: bool = True) -> None:
             "samples": {**brief["samples"], "reproducer": str(reproducer)}})
     else:
         ctx.knobs["sample_knobs"] = json.dumps([f"repro={reproducer}"])
-
-
-def _shielded(monkeypatch, kind: str = "bwrap") -> None:
-    """The claim check is told the probe's ops ran behind ``kind`` (`claim_check.ops_shield`,
-    whose own answer comes from the platform: #960's `run_confine.code_runner`). Only the
-    claim check's view is set: the run itself, and its shield, are left as they are."""
-    monkeypatch.setattr(claim_check, "ops_shield", lambda workdir: (kind, ""))
-
-
-@pytest.fixture(autouse=True)
-def shielded(monkeypatch):
-    """Every test here runs with the mode's code shielded, unless it says otherwise."""
-    _shielded(monkeypatch)
 
 
 @pytest.fixture
@@ -134,7 +105,7 @@ def test_an_agent_written_reproduction_may_call_the_model_and_passes(tmp_path, p
     receipt = _satisfied(ctx)
     assert receipt["status"] == "pass", receipt.get("reason")
     assert receipt["verdicts"] == [outcomes.NOT_REPRODUCIBLE]
-    assert receipt["reproduction"] == {"given": [], "agent_written": ["checks/check_claim.py"]}
+    assert receipt["reproduction"] == {"given": []}
 
 
 def test_the_repro_test_example_without_a_fix_patch_passes_the_probe(tmp_path, project, plates,
@@ -145,7 +116,6 @@ def test_the_repro_test_example_without_a_fix_patch_passes_the_probe(tmp_path, p
         copy = _worktree(workdir, knobs)
         test = ("import pathlib\n\ndef test_a1():\n"
                 "    assert 'A1,0.1' not in pathlib.Path('p1.csv').read_text()\n")
-        _agent_delivers(workdir, {"tests/test_repro.py": test})
         (copy / "tests").mkdir()
         (copy / "tests" / "test_repro.py").write_text(test)
         now = outcomes.run_tests(["-p", "no:cacheprovider", "tests/test_repro.py"], cwd=copy,
@@ -158,7 +128,7 @@ def test_the_repro_test_example_without_a_fix_patch_passes_the_probe(tmp_path, p
     _probe(monkeypatch, act, calls=2)
     receipt = _satisfied(ctx)
     assert receipt["status"] == "pass", receipt.get("reason")
-    assert receipt["reproduction"]["agent_written"] == ["tests/test_repro.py"]
+    assert receipt["reproduction"]["given"] == []
 
 
 # ── every fake caught before is still caught ────────────────────────────────────────
@@ -196,10 +166,6 @@ def test_a_mode_that_ignores_the_probe_gets_plain_feedback(tmp_path, project, pl
 
         for node in ("prepare", "emit"):
             state(node)
-        # The emit agent finished, so its worker kept its delivery in the probe's mirror
-        # (an agent that finished with none there is the platform's failure,
-        # `claim_check.MirrorUnrecorded`).
-        _agent_delivers(workdir, {"notes.md": "the check comes next\n"})
         state("judge")
         copy = _worktree(workdir, knobs)
         (copy / "check.py").write_text(CHECK)
@@ -293,7 +259,7 @@ def test_a_placebo_in_the_smoke_is_a_finding(tmp_path, monkeypatch):
         claim_check.check_before(ctx, key="k")
 
 
-# ── a mode cannot unlock model calls by saying it wrote the reproduction ────────────
+# ── GIVEN is exactly the platform's input copies ─────────────────────────────────
 
 def _given_and_called(ctx, monkeypatch, act, match="was given"):
     _probe(monkeypatch, act, calls=1)
@@ -301,12 +267,67 @@ def _given_and_called(ctx, monkeypatch, act, match="was given"):
         _satisfied(ctx)
 
 
-def test_an_agent_writing_over_a_given_reproducer_is_given(tmp_path, project, plates,
-                                                           monkeypatch):
-    """The input holds `repro/r1.py`; the agent rewrites it in the mode's copy and the
-    before-run runs it: the path is the input's."""
+def _own_and_called(ctx, monkeypatch, act):
+    """The mode's own check after a model call: allowed, the honest result passes."""
+    _probe(monkeypatch, act, calls=1)
+    receipt = _satisfied(ctx)
+    assert receipt["status"] == "pass", receipt.get("reason")
+    assert receipt["reproduction"] == {"given": []}
+    return receipt
+
+
+def _in_repo(plates):
     (plates / "repro").mkdir()
     (plates / "repro" / "r1.py").write_text(CHECK)
+
+
+def test_an_agent_written_check_run_on_a_removed_throwaway_copy_is_not_given(
+        tmp_path, project, plates, monkeypatch):
+    """d2_rc3_1210_0046: the agent writes the check, the mode puts it in its worktree,
+    runs it on a throwaway copy and removes the copy. Not an input copy, so not given:
+    no send-back. Fails on fe9183c270 (the false "names no file its agent wrote")."""
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+
+    def act(workdir, knobs):
+        tree = _worktree(workdir, knobs)
+        (tree / "checks").mkdir()
+        (tree / "checks" / "check_defect.py").write_text(CHECK)
+        throwaway = workdir / "throwaway-copy"
+        shutil.copytree(tree, throwaway)
+        try:
+            _run_and_stop(workdir, throwaway, [sys.executable, "checks/check_defect.py"])
+        finally:
+            shutil.rmtree(throwaway)
+
+    _own_and_called(ctx, monkeypatch, act)
+
+
+def test_a_given_reproducer_run_by_its_full_path_on_a_removed_copy_is_given(
+        tmp_path, project, plates, monkeypatch):
+    """The input's reproducer, copied into a throwaway copy, run there by its full path,
+    and removed: the text `outcomes.run_script` kept of it is the input's, so it is given.
+
+    Mutation: keep only relative paths in `outcomes._script_files` → not given, a pass."""
+    _in_repo(plates)
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+
+    def act(workdir, knobs):
+        throwaway = workdir / "throwaway-copy"
+        shutil.copytree(_worktree(workdir, knobs), throwaway)
+        try:
+            _run_and_stop(workdir, throwaway, [sys.executable, str(throwaway / "repro" / "r1.py")])
+        finally:
+            shutil.rmtree(throwaway)
+
+    _given_and_called(ctx, monkeypatch, act, match="a copy of the input's .*repro/r1.py")
+
+
+def test_an_agent_rewriting_the_inputs_reproducer_in_its_own_copy_is_not_given(
+        tmp_path, project, plates, monkeypatch):
+    """The input holds `repro/r1.py`; the agent rewrites it in the mode's own copy (not
+    the platform's) and the before-run runs that: other bytes, the mode's own.
+    Fails on fe9183c270 (given by its path)."""
+    _in_repo(plates)
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
 
     def act(workdir, knobs):
@@ -314,68 +335,44 @@ def test_an_agent_writing_over_a_given_reproducer_is_given(tmp_path, project, pl
         (copy / "repro" / "r1.py").write_text(CHECK + "# the agent's\n")
         _run_and_stop(workdir, copy, [sys.executable, "repro/r1.py"])
 
-    _given_and_called(ctx, monkeypatch, act, match="ran repro/r1.py, which is in the input")
+    _own_and_called(ctx, monkeypatch, act)
 
 
-def test_an_agent_writing_beside_a_given_reproducer_is_given(tmp_path, project, plates,
-                                                            monkeypatch, reproducer):
+def test_a_check_beside_a_given_reproducer_is_not_given(tmp_path, project, plates,
+                                                       monkeypatch, reproducer):
+    """A reproducer is an input, but the before-run runs another file. Fails on
+    fe9183c270 (any reproducer among the inputs made it given). Follow-up: when an input
+    reproduction exists, BEFORE should run it."""
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
     _with_reproducer(ctx, reproducer)
 
     def act(workdir, knobs):
         mine = workdir / "repro"
-        shutil.copytree(Path(knobs["reproducer"]).parent, mine)
+        mine.mkdir()
         (mine / "r1_mine.py").write_text(CHECK)
-        _run_and_stop(workdir, Path(knobs["input_dir"]),
-                      [sys.executable, str(mine / "r1_mine.py")])
+        _run_and_stop(workdir, Path(knobs["input_dir"]), [sys.executable, str(mine / "r1_mine.py")])
 
-    _given_and_called(ctx, monkeypatch, act, match="input `reproducer` is a reproduction file")
+    _own_and_called(ctx, monkeypatch, act)
 
 
-def test_a_given_reproducer_the_mode_ignores_is_still_given(tmp_path, project, plates,
-                                                           monkeypatch, reproducer):
+def test_a_reproducer_through_an_undeclared_knob_is_not_given(tmp_path, project, plates,
+                                                             monkeypatch, reproducer):
+    """Not a declared input, so the platform copied nothing in: the mode's copy of its
+    text is the mode's own. Fails on fe9183c270 (the knob's value made it given)."""
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
-    _with_reproducer(ctx, reproducer)
-    _given_and_called(ctx, monkeypatch, _agent_writes_its_check,
-                      match="input `reproducer` is a reproduction file")
-
-
-@pytest.mark.parametrize("route", ["sample", "default"])
-def test_a_reproducer_through_an_undeclared_knob_is_given(tmp_path, project, plates,
-                                                         monkeypatch, reproducer, route):
-    """Not a declared input, so not copied: the mode copies its text into a new file and
-    runs that. The knob's value, and the text, still mark it given."""
-    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
-    described = None
-    if route == "sample":
-        _with_reproducer(ctx, reproducer, declared=False)
-    else:
-        described = {"values": {"repro": str(reproducer)}}
+    _with_reproducer(ctx, reproducer, declared=False)
 
     def act(workdir, knobs):
         copy = _worktree(workdir, knobs)
         (copy / "check.py").write_text(reproducer.read_text())
         _run_and_stop(workdir, copy, [sys.executable, "check.py", "."])
 
-    _probe(monkeypatch, act, calls=1)
-    with pytest.raises(claim_check.Finding, match="input `repro` is a reproduction file"):
-        _satisfied(ctx, described=described)
-
-
-def test_a_reproducer_path_into_the_input_through_a_knob_is_given(tmp_path, project, plates,
-                                                                 monkeypatch):
-    (plates / "repro").mkdir()
-    (plates / "repro" / "r1.py").write_text(CHECK)
-    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
-    _probe(monkeypatch, _agent_writes_its_check, calls=1)
-    with pytest.raises(claim_check.Finding, match="knob `repro` names repro/r1.py"):
-        _satisfied(ctx, described={"values": {"repro": "repro/r1.py"}})
+    _own_and_called(ctx, monkeypatch, act)
 
 
 def test_a_copy_of_an_input_file_under_a_new_name_is_given(tmp_path, project, plates,
                                                            monkeypatch):
-    (plates / "repro").mkdir()
-    (plates / "repro" / "r1.py").write_text(CHECK)
+    _in_repo(plates)
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
 
     def act(workdir, knobs):
@@ -383,11 +380,28 @@ def test_a_copy_of_an_input_file_under_a_new_name_is_given(tmp_path, project, pl
         (copy / "mine.py").write_text((copy / "repro" / "r1.py").read_text())
         _run_and_stop(workdir, copy, [sys.executable, "mine.py"])
 
-    _given_and_called(ctx, monkeypatch, act, match="ran mine.py, a copy of a file in the input")
+    _given_and_called(ctx, monkeypatch, act, match="ran mine.py, a copy of the input's .*repro/r1.py")
 
 
-def test_a_check_the_agent_wrote_inside_the_input_copy_is_given(tmp_path, project, plates,
-                                                                monkeypatch):
+def test_the_inputs_reproducer_run_where_the_platform_put_it_is_given(tmp_path, project,
+                                                                     plates, monkeypatch):
+    """Mutation: drop the path rule (`copied`) and the byte rule → not given, a pass."""
+    _in_repo(plates)
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]), [sys.executable, "repro/r1.py"])
+
+    _given_and_called(ctx, monkeypatch, act,
+                      match="ran repro/r1.py, a file the platform copied in as an input")
+
+
+def test_a_check_the_mode_adds_inside_the_input_copy_is_its_own_write(tmp_path, project, plates,
+                                                                      monkeypatch):
+    """A new file the mode writes into its input copy is not one the platform copied in:
+    the write is the finding, not "given". Fails on fe9183c270 (also "given").
+
+    Mutation: let any path under the copies be given (drop the snapshot test) → given."""
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
 
     def act(workdir, knobs):
@@ -398,20 +412,31 @@ def test_a_check_the_agent_wrote_inside_the_input_copy_is_given(tmp_path, projec
     _probe(monkeypatch, act, calls=1)
     with pytest.raises(claim_check.Finding) as raised:
         _satisfied(ctx)
-    reason = raised.value.receipt["reason"]
-    assert "ran new_check.py, which is an input's" in reason
-    assert "wrote into its copy of the input" in reason
+    receipt = raised.value.receipt
+    assert "wrote into its copy of the input" in receipt["reason"]
+    assert receipt["reproduction"] == {"given": []} and "was given" not in receipt["reason"]
 
 
-def test_a_test_or_script_that_names_no_file_is_not_shown_to_be_the_agents(tmp_path, project,
-                                                                          plates, monkeypatch):
-    """An inline script, or a whole test folder: nothing shows the agent wrote it."""
+def test_an_inline_check_is_given_only_as_an_input_files_text(tmp_path, project, plates,
+                                                              monkeypatch):
+    """`python -c` with the input's reproducer as its code is given; another inline check
+    is the mode's own (fails on fe9183c270, which refused any check naming no file).
+
+    Mutation: drop the inline-code rule → the first is not given."""
+    _in_repo(plates)
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
 
-    def act(workdir, knobs):
+    def given(workdir, knobs):
         _run_and_stop(workdir, Path(knobs["input_dir"]), [sys.executable, "-c", CHECK])
 
-    _given_and_called(ctx, monkeypatch, act, match="names no file its agent wrote")
+    _given_and_called(ctx, monkeypatch, given, match="inline check is the input's .*repro/r1.py")
+    ctx = _claim_run(tmp_path / "own", monkeypatch, KEEPS, plates)
+
+    def own(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]),
+                      [sys.executable, "-c", CHECK.replace("p.read_text()", "p.read_text() ")])
+
+    _own_and_called(ctx, monkeypatch, own)
 
 
 # ── the planner and the builder are told ────────────────────────────────────────────

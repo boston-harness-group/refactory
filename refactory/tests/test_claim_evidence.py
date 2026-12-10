@@ -179,14 +179,15 @@ def _fake_satisfied(monkeypatch, *, deterministic: bool, calls: int):
     monkeypatch.setattr(sandbox, "smoke", fake_smoke)
 
 
-def test_a_model_call_before_a_deterministic_reproduction_is_a_finding(tmp_path, project,
-                                                                      plates, monkeypatch):
-    """(d) A reproduction that is a test or a script runs before any paid agent call: on a
-    satisfied claim the run makes none."""
+def test_a_model_call_before_a_check_that_was_not_given_is_allowed(tmp_path, project,
+                                                                   plates, monkeypatch):
+    """(d) Only a GIVEN reproduction (a file the platform copied in) must run before any
+    paid agent call; a test or script of the mode's own may follow one (an agent may
+    write it). Fails on fe9183c270, which refused a check that named no agent's file."""
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
     _fake_satisfied(monkeypatch, deterministic=True, calls=2)
-    with pytest.raises(claim_check.Finding, match="made 2 model call"):
-        claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False)
+    receipt = claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False)
+    assert receipt["status"] == "pass" and receipt["reproduction"] == {"given": []}
 
 
 def test_a_claim_only_a_model_can_judge_may_call_one(tmp_path, project, plates, monkeypatch):
@@ -498,6 +499,20 @@ def test_run_script_keeps_only_relative_files_inside_its_folder(tmp_path):
     ran = outcomes.run_script([sys.executable, "ok.py", "-q", "../outside.py", "big.py",
                                str(tmp_path / "outside.py")], tmp_path / "w")
     assert set(ran.invocation.get("files") or {}) == {"ok.py"}
+
+
+def test_run_script_keeps_a_file_named_in_full_inside_its_folder_by_its_path_there(tmp_path):
+    """A script run by its full path inside the folder it runs in is kept as if named
+    relatively, so a removed throwaway copy's check can still be read (`claim_check`).
+
+    Mutation: skip absolute paths again → nothing is kept."""
+    import sys
+
+    (tmp_path / "w" / "checks").mkdir(parents=True)
+    (tmp_path / "w" / "checks" / "c.py").write_text("pass\n")
+    ran = outcomes.run_script([sys.executable, str(tmp_path / "w" / "checks" / "c.py")],
+                              tmp_path / "w")
+    assert ran.invocation.get("files") == {"checks/c.py": "pass\n"}
 
 
 def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):

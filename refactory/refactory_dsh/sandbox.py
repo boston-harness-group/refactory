@@ -1645,10 +1645,7 @@ def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
 
         shutil.rmtree(scratch, ignore_errors=True)
         raise run_confine.ConfinementRefused(run_confine.refusal(confinement, why))
-    from refactory_dsh.agent_delivery import MIRROR_ENV
-
-    # The claim probe's delivery mirror is an agent worker's, never package code's.
-    forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1", MIRROR_ENV: ""}
+    forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
     if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
         forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
     else:

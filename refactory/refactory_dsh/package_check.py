@@ -725,7 +725,6 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             jobs["claim"] = lambda: claim_check.run_satisfied(
                 ctx, project=view, guard=guard / "claim", identifier=mode,
                 check_input=False, agent_nodes=agent_nodes,
-                described=about if isinstance(about, dict) else None,
                 smoke_done=smoke_done)
         if only is None or only:
             jobs["adversarial"] = lambda: create_ops.run_adversarial(

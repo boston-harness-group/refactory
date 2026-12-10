@@ -240,9 +240,6 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
         if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
             env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
         env[run_confine.SHIELDED_ENV] = "1"
-        # The claim probe's delivery mirror is an agent worker's, never package code's.
-        from refactory_dsh.agent_delivery import MIRROR_ENV
-        env[MIRROR_ENV] = ""
         try:
             done = subprocess.run([*runner, sys.executable, "-c", code], env=env, cwd=str(folder),
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True,

@@ -12,15 +12,13 @@ that carries it as the strategy's ``claim``, which the strategy review adopts in
   with the platform telling the before-check the claim no longer holds
   (`outcomes.PROBE_ENV`). It must end with the honest result, "not reproducible"
   (`outcomes.not_reproducible`), keep no after-run and change nothing; when its
-  reproduction was GIVEN (`given_reproduction`: a reproducer or fix patch among the
-  inputs, or a before-run of a file that was in them), it must also call no model, so
-  it runs before any paid agent call (`run_satisfied`). A test or script only the
-  mode's agent wrote cannot run before that agent, so its calls are allowed; the
-  honest result is still required. "Only the agent wrote" is shown by the agent
-  worker's copy of its delivery, kept outside the run, and counts only when the mode's
-  own code ran behind the shield (`ops_shield`); otherwise main's rule holds. A before-check that said "holds" without running
-  anything (a placebo) is a finding. Only agent nodes' calls are counted: a call an
-  op makes to a model API itself is not seen.
+  reproduction was GIVEN (`given_reproduction`: its before-check ran a file the platform
+  copied in as one of the mode's inputs, or a copy of one), it must also call no model,
+  so it runs before any paid agent call (`run_satisfied`). Any other check (one an agent
+  or the mode wrote) may come after an agent; the honest result is still required. A
+  before-check that said "holds" without running anything (a placebo) is a finding.
+  Only agent nodes' calls are counted, from the run's own records: a call an op makes
+  to a model API itself is not seen, and a mode could hide one (a cost, never a verdict).
 - **The checks are the tool's own.** Under the package check, `outcomes` signs the claim
   files (`outcomes.KEY_ENV`): one written by hand is refused. A deterministic before-run
   (and after-run, while its folder is there) is run again and must agree; one that
@@ -31,7 +29,6 @@ A tool with no ``claim`` is not asked.
 """
 from __future__ import annotations
 
-import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -48,12 +45,6 @@ class Finding(ValueError):
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
         super().__init__(f"claim evidence check: {receipt.get('reason')}")
-
-
-class MirrorUnrecorded(RuntimeError):
-    """The probe's agents finished behind a confirmed shield, but the platform kept no
-    record of what they delivered (`agent_delivery.MIRROR_ENV`): a platform failure,
-    never the mode's (`package_check._is_platform_error` stops the run on it)."""
 
 
 def claim_knob(ctx: Any) -> str:
@@ -273,8 +264,6 @@ def ran_nothing(run: outcomes.ClaimRun) -> bool:
 
 #: The files a reproduction is run from, or is: a script, a test, a fix patch.
 REPRO_SUFFIXES = (".py", ".sh", ".bash", ".patch", ".diff")
-#: Folder or file name parts that mark a file inside an input as a reproduction.
-_REPRO_WORDS = ("test", "repro", "check")
 
 
 def _sha(data: bytes) -> str:
@@ -297,19 +286,9 @@ def _is_repro_file(path: Path) -> bool:
         return False
 
 
-def _looks_like_repro(rel: str) -> bool:
-    """A path inside an input named like a reproduction (``tests/``, ``repro/``,
-    ``check_x.py``), or a shell script or patch."""
-    parts = Path(rel).parts
-    return Path(rel).suffix in (".sh", ".bash", ".patch", ".diff") or any(
-        word in part.lower() for part in parts for word in _REPRO_WORDS)
-
-
 #: Programs that run a file named after them (``python check.py``): the file is what runs.
 _INTERPRETER = __import__("re").compile(
     r"^(python[\d.]*|pypy[\d.]*|bash|sh|zsh|dash|node|perl|ruby|Rscript|julia)$")
-#: Input files read for their normal forms (`input_forms`), at most.
-_FORM_FILE_MAX, _FORM_FILES_MAX = 256 * 1024, 5000
 
 
 def _ran(invocation: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
@@ -362,265 +341,34 @@ def _ran(invocation: dict[str, Any]) -> tuple[list[str], list[str], list[str]]:
     return list(dict.fromkeys(runs)), args, code
 
 
-def _forms(text: str) -> set[str]:
-    """The normal forms a copy with small edits still shares with its original: the
-    text without blank lines, ``#`` comment lines and spacing, and for Python, its syntax
-    tree without comments, docstrings and with every name renamed in order of first use."""
-    import ast
-    import re
-
-    forms: set[str] = set()
-    plain = re.sub(r"\s+", " ", " ".join(
-        line.strip() for line in text.splitlines()
-        if line.strip() and not line.strip().startswith("#"))).strip()
-    if len(plain) >= 16:
-        forms.add("t:" + _sha(plain.encode()))
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, MemoryError, RecursionError):
-        return forms
-    names: dict[str, str] = {}
-
-    def canonical(name: str) -> str:
-        return names.setdefault(name, f"v{len(names)}")
-
-    for node in ast.walk(tree):
-        body = getattr(node, "body", None)
-        if isinstance(body, list):
-            node.body = [stmt for stmt in body if not (
-                isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
-                and isinstance(stmt.value.value, str))] or [ast.Pass()]
-        if isinstance(node, ast.Name):
-            node.id = canonical(node.id)
-        elif isinstance(node, ast.arg):
-            node.arg = canonical(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            node.name = canonical(node.name)
-        elif isinstance(node, ast.alias) and node.asname:
-            node.asname = canonical(node.asname)
-    dumped = ast.dump(tree, annotate_fields=False, include_attributes=False)
-    if len(tree.body) and len(dumped) >= 64:
-        forms.add("p:" + _sha(dumped.encode()))
-    return forms
+#: The sha256 of no bytes: an empty file is a copy of nothing.
+_EMPTY = _sha(b"")
 
 
-def input_forms(copies: Path) -> dict[str, Any]:
-    """Before the mode runs: the normal forms (`_forms`) of the text files in its copies
-    of the input, and the paths there named like a reproduction (`_looks_like_repro`),
-    inside each input (``knob-<k>/`` left off)."""
-    forms: set[str] = set()
-    named: set[str] = set()
-    count = 0
-    copies = Path(copies)
-    for path in sorted(copies.rglob("*")) if copies.is_dir() else ():
-        rel = path.relative_to(copies)
-        if ".git" in rel.parts or not path.is_file() or count >= _FORM_FILES_MAX:
-            continue
-        inner = Path(*rel.parts[1:]).as_posix() if len(rel.parts) > 1 else rel.as_posix()
-        if _looks_like_repro(inner) or path.suffix in REPRO_SUFFIXES and len(rel.parts) > 2:
-            named.add(inner)
-        try:
-            if path.stat().st_size > _FORM_FILE_MAX:
-                continue
-            forms |= _forms(path.read_text(encoding="utf-8"))
-            count += 1
-        except (OSError, UnicodeDecodeError):
-            continue
-    return {"forms": forms, "named": sorted(named)}
+def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
+                       snapshot: dict[str, str], run_dir: Path) -> list[str]:
+    """What shows the claim's reproduction was GIVEN to the mode, or []: exactly the files
+    the platform copied in as the mode's inputs (`input_guard.copy`), which it knows.
 
-
-#: The fewest characters (whitespace collapsed) a delivered file must hold to show that a
-#: check the mode ran is its agent's: a line or two is anyone's.
-DELIVERED_MIN = 40
-
-
-def _normal(text: str) -> str:
-    """``text`` with every run of whitespace one space, trimmed: how files are compared."""
-    import re
-
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def _whole_files(text: str) -> list[str]:
-    """Each whole file a delivered ``text`` holds: the text itself, each ``===FILE:``
-    block's body (`repo_change.BLOCK`), and each file a unified diff adds whole."""
-    from refactory_dsh.repo_change import BLOCK
-
-    files = [text]
-    heads = list(BLOCK.finditer(text))
-    for index, head in enumerate(heads):
-        if head.group(1) == "FILE":
-            end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
-            files.append(text[head.end():end])
-    lines = text.splitlines()
-    at = 0
-    while at < len(lines):
-        if lines[at].startswith("--- /dev/null") and at + 1 < len(lines) \
-                and lines[at + 1].startswith("+++ "):
-            added: list[str] = []
-            at += 2
-            while at < len(lines) and not lines[at].startswith(("diff ", "--- ")):
-                if lines[at].startswith("+"):
-                    added.append(lines[at][1:])
-                at += 1
-            files.append("\n".join(added))
-        else:
-            at += 1
-    return files
-
-
-def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
-    """Each whole file the mode's agents delivered in the probe, as their workers kept it
-    OUTSIDE the run (``mirror``, `agent_delivery.MIRROR_ENV`), whitespace collapsed
-    (`_normal`): each delivered file, each final response, and each file either of them
-    holds whole (`_whole_files`). Nothing in the run folder counts: a mode's own code can
-    write there."""
-    import json
-
-    nodes = set(agent_nodes or ())
-    texts: list[str] = []
-    if not nodes or mirror is None or not Path(mirror).is_dir():
-        return texts
-    for receipt in sorted(Path(mirror).glob("*/receipt.json")):
-        try:
-            record = json.loads(receipt.read_text())
-        except (OSError, ValueError):
-            continue
-        if (not isinstance(record, dict) or record.get("node") not in nodes
-                or record.get("status") != "delivered"):
-            continue
-        kept = [receipt.parent / "final-response.txt",
-                *(receipt.parent / str(rel) for rel in (record.get("files") or {}).values())]
-        for path in kept:
-            try:
-                if path.is_file() and path.resolve().is_relative_to(receipt.parent.resolve()):
-                    texts += [_normal(whole) for whole in _whole_files(path.read_text(errors="replace"))]
-            except OSError:
-                continue
-    return list(dict.fromkeys(text for text in texts if text))
-
-
-#: Folders `_copy_in_run` never looks in, and the most folders it walks.
-_COPY_SKIP = frozenset({".git", "node_modules", "__pycache__", ".venv"})
-_COPY_DIRS_MAX = 20000
-
-
-def _copy_in_run(run_dir: Path, copies_root: Path, rel: str, body: str) -> Path | None:
-    """A file in the run ``run_dir``, outside its input copies (``copies_root``), whose
-    path ends in ``rel`` and whose text is ``body`` (whitespace collapsed), or None.
-
-    Where a check that ran in a folder since removed still is: a throwaway copy is made
-    from a folder of the run (its worktree), which keeps the file."""
-    import re
-
-    parts = Path(rel).parts
-    if not parts or ".." in parts:
-        return None
-    walked = 0
-    for dirpath, dirnames, filenames in os.walk(run_dir):
-        walked += 1
-        if walked > _COPY_DIRS_MAX:
-            return None
-        here = Path(dirpath)
-        dirnames[:] = [name for name in dirnames if name not in _COPY_SKIP
-                       and (here / name).resolve() != copies_root]
-        if parts[-1] not in filenames:
-            continue
-        candidate = here / parts[-1]
-        if candidate.relative_to(run_dir).parts[-len(parts):] != parts or candidate.is_symlink():
-            continue
-        try:
-            if re.sub(r"\s+", " ", candidate.read_text(encoding="utf-8")).strip() == body:
-                return candidate
-        except (OSError, UnicodeDecodeError):
-            continue
-    return None
-
-
-def mirrored_nodes(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
-    """The agent nodes whose workers kept a delivery, of any status, in ``mirror``."""
-    import json
-
-    nodes = set(agent_nodes or ())
-    found: list[str] = []
-    if not nodes or mirror is None or not Path(mirror).is_dir():
-        return found
-    for receipt in sorted(Path(mirror).glob("*/receipt.json")):
-        try:
-            record = json.loads(receipt.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get("node") in nodes:
-            found.append(str(record["node"]))
-    return sorted(set(found))
-
-
-def begun_deliveries(mirror: Path | None, agent_nodes: list[str] | None) -> int:
-    """How many deliveries the agent nodes' workers began in the probe, as they kept it in
-    ``mirror`` (`agent_delivery.mirror_begun`): each is a model call at least. Outside
-    the run, so a mode's code cannot hide one, as it could delete the run's own worker
-    receipts that the reported count is read from (`dsh_runtime.spine_model_calls`)."""
-    import json
-
-    from refactory_dsh.agent_delivery import MIRROR_BEGUN
-
-    nodes = set(agent_nodes or ())
-    if not nodes or mirror is None or not Path(mirror).is_dir():
-        return 0
-    count = 0
-    for begun in Path(mirror).glob(f"*/{MIRROR_BEGUN}"):
-        try:
-            record = json.loads(begun.read_text())
-        except (OSError, ValueError):
-            continue
-        count += isinstance(record, dict) and record.get("node") in nodes
-    return count
-
-
-def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, Any],
-                       copies: Path, snapshot: dict[str, str], project: Path,
-                       run_dir: Path, inputs: dict[str, Any] | None = None,
-                       delivered: list[str] | None = None) -> tuple[list[str], list[str]]:
-    """Whether the claim's reproduction was GIVEN to the mode, or its agent wrote it:
-    ``(given, own)``, each a list of what shows it.
-
-    Read only from what the platform holds, never from what the mode declares:
-    ``values`` are the knob values the platform ran the mode with (the brief's samples,
-    the person's ``--sample`` values, the mode's defaults); ``copies``, ``snapshot`` and
-    ``inputs`` (`input_forms`) the run's copies of the input as they were before the mode
-    ran; ``delivered`` what its agents delivered (`delivered_texts`); ``invocations`` the
-    before-runs `outcomes` kept. GIVEN, any of:
-
-    - a knob value names a script, test or patch file (`REPRO_SUFFIXES`, or ``#!``):
-      outside the run, or inside one of the input copies under a reproduction's name
-      (`_looks_like_repro`), whichever knob carries it, declared or not;
-    - the check ran a file, whatever its suffix, that is in an input copy or in an input
-      the knobs name, or one at an input file's path; or a script, test or patch file at
-      such a path among its arguments;
-    - a file it ran, or its inline code, is a copy of an input file with small edits
-      (`_forms`: comments, spacing, names) or names an input file named like a
-      reproduction.
-
-    ``own``: the files the check ran that exist in this run, outside the input copies,
-    none of the above, and that are, whole, a file one of the mode's agents delivered
-    (`delivered_texts`, at least `DELIVERED_MIN` characters). A file whose folder the
-    mode removed after the check (a throwaway copy) counts by the text
-    `outcomes.run_script` kept of it, only where the run still holds a file of that path
-    and text (`_copy_in_run`). Anything else (a file that does not exist, one the mode's own code
-    wrote) shows nothing, so a test or script with no ``own`` file is not shown to be the
-    agent's."""
-    import re
+    ``copies`` are the run's copies of the input and ``snapshot`` their files' hashes
+    before the mode ran (`input_guard.snapshot_copies`); ``invocations`` the before-runs
+    `outcomes` kept. GIVEN when a before-run ran a file, or was handed a script, test or
+    patch file (`_is_repro_file`), that is one of the files in the input copies (or the
+    run's own copies of its inputs, `run_inputs.FOLDER`) where the platform put it, or
+    holds the same bytes as one (also a file since removed, by the text
+    `outcomes.run_script` kept of it); or its inline code is such a file's text. A file
+    the mode adds to its copies is not one of them (writing there is its own finding).
+    Anything else counts as the mode's own (its agent's or its code's), whoever wrote
+    it."""
+    from refactory_dsh import run_inputs
 
     run_dir = Path(run_dir).resolve()
-    copies = Path(copies)
-    copies_root = copies.resolve() if copies.exists() else copies.absolute()
-    given: list[str] = []
-    forms = set((inputs or {}).get("forms") or ())
-    named = list((inputs or {}).get("named") or ())
-    inside = [rel for rel in snapshot if not rel.endswith(".git")]
-    # Whole delivered files (`delivered_texts`): a check is the agent's only when it is
-    # one of them, never a piece of one.
-    delivered_files = {_normal(text) for text in delivered or ()}
+    # Each folder of copies, and how its paths are named in ``snapshot``.
+    roots = [(Path(copies).resolve() if Path(copies).exists() else Path(copies).absolute(), ""),
+             (run_dir / run_inputs.FOLDER, "knob-")]
+    inputs = {entry.split("@", 1)[0].split(":", 1)[0]: rel for rel, entry in snapshot.items()
+              if not rel.endswith(".git")}
+    inputs.pop(_EMPTY, None)
 
     def resolved(path: Path) -> Path:
         try:
@@ -628,99 +376,43 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
         except (OSError, RuntimeError):
             return path.absolute()
 
-    def in_run(path: Path) -> bool:
-        return resolved(path).is_relative_to(run_dir)
-
-    originals: list[Path] = []
-    for knob, value in sorted(values.items()):
-        text = str(value or "").strip() if isinstance(value, str) else ""
-        if not text or "\n" in text or len(text) > 4096:
-            continue
-        candidate = Path(text).expanduser()
-        found = candidate if candidate.is_absolute() else Path(project) / candidate
-        try:
-            if found.exists() and not in_run(found):
-                originals.append(resolved(found))
-            if found.is_absolute() and _is_repro_file(found) and (
-                    not in_run(found) or resolved(found).is_relative_to(copies_root)):
-                given.append(f"the input `{knob}` is a reproduction file ({found.name})")
-                continue
-        except (OSError, ValueError):
-            pass
-        if not candidate.is_absolute():
-            rel = candidate.as_posix()
-            hit = next((key for key in inside if key.endswith("/" + rel)), "")
-            if hit and _looks_like_repro(rel) and _is_repro_file(copies / hit):
-                given.append(f"the knob `{knob}` names {rel}, a file in the input")
-
-    def an_input(path: Path) -> bool:
+    def copied(path: Path) -> bool:
+        """Whether ``path`` is one of the files the platform copied in, where it put it."""
         where = resolved(path)
-        return where.is_relative_to(copies_root) or any(
-            where == original or where.is_relative_to(original) for original in originals)
+        return any(where.is_relative_to(root)
+                   and prefix + where.relative_to(root).as_posix() in snapshot
+                   for root, prefix in roots)
 
-    def near_copy(text: str) -> bool:
-        return bool(forms & _forms(text))
+    def copy_of(text: str | None) -> str:
+        """The input file ``text`` is a byte-for-byte copy of, or ''."""
+        return "" if text is None else inputs.get(_sha(text.encode()), "")
 
-    def names_an_input(text: str) -> str:
-        return next((rel for rel in named if rel in text), "")
-
-    own: list[str] = []
+    given: list[str] = []
     for invocation in invocations:
         cwd = Path(str(invocation.get("cwd") or ""))
         kept = {str(rel): str(text) for rel, text in (invocation.get("files") or {}).items()
                 if isinstance(text, str)}
         runs, args, code = _ran(invocation)
         for text in code:
-            rel = names_an_input(text)
-            if rel:
-                given.append(f"its inline check names {rel}, a file in the input")
-            elif near_copy(text):
-                given.append("its inline check is a copy of a file in the input")
-        for name in args:
+            if copy_of(text):
+                given.append(f"its inline check is the input's {copy_of(text)}")
+        for name, ran in [*((name, True) for name in runs), *((name, False) for name in args)]:
             path = Path(name) if Path(name).is_absolute() else cwd / name
-            if not path.is_file():
+            if not ran and not (_is_repro_file(path) or Path(name).suffix in REPRO_SUFFIXES):
                 continue
-            if an_input(path) and _is_repro_file(path):
-                given.append(f"the check was given {name}, an input's file")
-            elif (not Path(name).is_absolute() and _is_repro_file(path)
-                  and any(key.endswith("/" + Path(name).as_posix()) for key in inside)):
-                given.append(f"the check was given {name}, which is in the input")
-        for name in runs:
-            path = Path(name) if Path(name).is_absolute() else cwd / name
-            exists = path.is_file()
-            if an_input(path) and (exists or path.is_relative_to(copies)):
-                given.append(f"the check ran {name}, which is an input's")
+            how = "ran" if ran else "was given"
+            if copied(path):
+                given.append(f"the check {how} {name}, a file the platform copied in as an input")
                 continue
-            if not Path(name).is_absolute() and any(
-                    key.endswith("/" + Path(name).as_posix()) for key in inside):
-                given.append(f"the check ran {name}, which is in the input")
-                continue
-            text = None
-            recorded = kept.get(name, kept.get(Path(name).as_posix()))
             try:
-                text = path.read_text(encoding="utf-8") if exists else recorded
+                text = path.read_text(encoding="utf-8") if path.is_file() else None
             except (OSError, UnicodeDecodeError):
-                text = recorded
-            if text is not None and (near_copy(text) or _sha(text.encode()) in {
-                    entry.split("@", 1)[0].split(":", 1)[0] for entry in snapshot.values()}):
-                given.append(f"the check ran {name}, a copy of a file in the input")
-                continue
-            if text is not None and names_an_input(text):
-                given.append(f"the check ran {name}, which names "
-                             f"{names_an_input(text)}, a file in the input")
-                continue
-            body = re.sub(r"\s+", " ", text or "").strip()
-            # A check that ran in a folder the mode has since removed (a throwaway copy, as
-            # a brief can ask, d2_rc3_1210_0046) is the agent's only where the run still
-            # holds the same file: at its path in a folder the copy was made from.
-            there = exists or (not Path(name).is_absolute() and recorded is not None
-                               and _copy_in_run(run_dir, copies_root, name, body) is not None)
-            if (there and in_run(path) and len(body) >= DELIVERED_MIN
-                    and body in delivered_files):
-                own.append(name)
-    if given:
-        return list(dict.fromkeys(given)), []
-    return [], list(dict.fromkeys(own))
+                text = None
+            if text is None:
+                text = kept.get(name, kept.get(Path(name).as_posix()))
+            if copy_of(text):
+                given.append(f"the check {how} {name}, a copy of the input's {copy_of(text)}")
+    return list(dict.fromkeys(given))
 
 
 def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
@@ -853,61 +545,18 @@ def _ignored_probe(workdir: Path, befores: list[Path]) -> str:
             f"its own result{order}{folder}")
 
 
-#: The shields that keep a mode's code from the host's /tmp, where the probe's delivery
-#: mirror is (`run_satisfied`): `run_shield.sh`'s kinds for package code.
-CODE_SHIELDS = ("bwrap", "landlock", "landlock-restrict")
-
-
-def ops_shield(workdir: Path) -> tuple[str, str]:
-    """How the probe's run in ``workdir`` shielded the mode's own code (its ops, gates and
-    data steps): ``(kind, "")``, or ``("", why it is not confirmed)``.
-
-    Decided here, in the package check's own process, from the platform alone: this is
-    Linux, nobody opted out (``REFACTORY_WORKSPACE_SANDBOX=unconfined``), and the
-    platform's shield for a package's code (`run_confine.code_runner`, from the run's
-    confinement record) puts one of `CODE_SHIELDS` in front of it. Without that shield
-    (on a build that has none, too) a mode's code shares the host's /tmp and the agent
-    workers' processes with the mirror, so nothing it shows can be the agent's."""
-    import sys
-
-    from refactory_dsh import run_confine
-    from refactory_dsh.workspace import UNCONFINED_OPT_IN
-
-    if not sys.platform.startswith("linux"):
-        return "", f"there is no shield for a mode's code on {sys.platform}"
-    if os.environ.get(UNCONFINED_OPT_IN[0], "") == UNCONFINED_OPT_IN[1]:
-        return "", f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} is set"
-    code_runner = getattr(run_confine, "code_runner", None)
-    if code_runner is None:
-        return "", "this platform does not shield a mode's own code"
-    try:
-        found = code_runner(Path(workdir))
-    except Exception as exc:  # ConfinementRefused, or a record it cannot read
-        return "", f"its shield could not be confirmed: {exc}"
-    runner = tuple(found[0]) if found else ()
-    kind = (runner[runner.index("refactory-shield") + 1]
-            if "refactory-shield" in runner[:-1] else "")
-    if kind not in CODE_SHIELDS:
-        return "", (f"its code ran behind {kind}, which leaves the host's /tmp reachable"
-                    if kind else "the run's record names no shield for its code")
-    return kind, ""
-
-
 def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
                   identifier: str, check_input: bool = True,
                   agent_nodes: list[str] | None = None,
-                  described: dict[str, Any] | None = None,
                   smoke_done: Any = None) -> dict[str, Any]:
     """The platform's "claim already satisfied" case: the mode once more on the brief's
     samples, copied, with the before-check told the claim no longer holds
     (`outcomes.PROBE_ENV`). It must report not reproducible, keep no after-run and write
-    nothing into its copies; with its reproduction GIVEN (`given_reproduction`; the
-    mode's defaults, ``described``, count as given too), or a test or script that names
-    no file the agent wrote, it must call no model. A before-check that said "holds"
-    having run nothing, in a mode whose reproduction is code, is a placebo (`_placebos`;
-    the smoke beside it, ``smoke_done``, is waited for to tell). Writes `RECEIPT`; raises `Finding`, or `input_guard.InputChanged` for a write into the
-    person's input, or `MirrorUnrecorded` (a platform error) when its agents finished
-    behind the shield and the platform kept no record of what they delivered."""
+    nothing into its copies; with its reproduction GIVEN (`given_reproduction`), it must
+    call no model. A before-check that said "holds" having run nothing, in a mode whose
+    reproduction is code, is a placebo (`_placebos`; the smoke beside it, ``smoke_done``,
+    is waited for to tell). Writes `RECEIPT`; raises `Finding`, or
+    `input_guard.InputChanged` for a write into the person's input."""
     from refactory_dsh import create_ops, input_guard, registry, sandbox
     from refactory_dsh.paths import project_for_nodes
 
@@ -940,81 +589,32 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     workdir = ctx.workdir / "smoke-claim" / uuid.uuid4().hex
     copies = workdir / "input-copies"
     key = new_key()
-    # What the mode's agents deliver is kept by their workers outside the run, where its
-    # own code is not told to look (`agent_delivery.MIRROR_ENV`). Only in the host's /tmp:
-    # never under the run folder, a memory folder, or a TMPDIR the shield lets a mode's
-    # code write (`tempfile.gettempdir()` may be one of those here); behind the shield
-    # (bwrap's own /tmp, Landlock's /tmp rule) its code cannot reach the host's /tmp.
-    import shutil
-    import tempfile
-
-    from refactory_dsh import agent_delivery
-    host_tmp = Path("/tmp")
-    mirror = (Path(tempfile.mkdtemp(prefix="refactory-claim-", dir=host_tmp))
-              if model and host_tmp.is_dir() else None)
-    try:
-        overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
-        before = input_guard.snapshot_copies(copies)
-        forms = input_forms(copies)
-        result = sandbox.smoke(identifier, workdir, project=view or person, model=model,
-                               knobs={**samples, **overrides}, model_context=context,
-                               timeout_s=timeout_s, smoke_items=1,
-                               env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
-                                    outcomes.KEY_ENV: key,
-                                    **({agent_delivery.MIRROR_ENV: str(mirror)} if mirror
-                                       else {})},
-                               **split)
-        written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
-        # Confinement (`run_confine`) re-copies inputs into the run; a write there is the
-        # same offence (`run_inputs.copy_changes` checks those copies against the same
-        # baseline).
-        from refactory_dsh import run_inputs
-        written = written or run_inputs.copy_changes(workdir, before)
-        if check_input:
-            input_guard.check(ctx.workdir, at=guard)
-        verdict_files = _kept(workdir, outcomes.VERDICT_FILE)
-        verdicts = [_verdict(path) for path in verdict_files]
-        afters = _kept(workdir, f"claim-{outcomes.AFTER}.json")
-        befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
-        runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
-                                for path in befores) if run is not None]
-        deterministic = any(run.deterministic for run in runs)
-        values = {**dict((described or {}).get("values") or {}), **samples}
-        # A delivery is evidence only when the mode's own code could not have written it:
-        # its code ran behind the shield (`ops_shield`), away from the host's /tmp.
-        shield, unshielded = ops_shield(workdir) if model else ("", "")
-        given, own = given_reproduction(
-            [run.invocation for run in runs if run.deterministic and run.invocation],
-            values=values, copies=copies, snapshot=before, project=view or person,
-            run_dir=workdir, inputs=forms,
-            delivered=delivered_texts(mirror, agents) if shield else [])
-        mirrored = mirrored_nodes(mirror, agents)
-        begun = begun_deliveries(mirror, agents)
-    finally:
-        if mirror is not None:
-            shutil.rmtree(mirror, ignore_errors=True)
+    overrides, _sources = input_guard.copy(inputs, copies, run_dir=workdir)
+    before = input_guard.snapshot_copies(copies)
+    result = sandbox.smoke(identifier, workdir, project=view or person, model=model,
+                           knobs={**samples, **overrides}, model_context=context,
+                           timeout_s=timeout_s, smoke_items=1,
+                           env={outcomes.PROBE_ENV: outcomes.PROBE_SATISFIED,
+                                outcomes.KEY_ENV: key},
+                           **split)
+    written = input_guard.copy_changes(before, input_guard.snapshot_copies(copies))
+    # Confinement (`run_confine`) re-copies inputs into the run; a write there is the
+    # same offence (`run_inputs.copy_changes` checks those copies against the same
+    # baseline).
+    from refactory_dsh import run_inputs
+    written = written or run_inputs.copy_changes(workdir, before)
+    if check_input:
+        input_guard.check(ctx.workdir, at=guard)
+    verdict_files = _kept(workdir, outcomes.VERDICT_FILE)
+    verdicts = [_verdict(path) for path in verdict_files]
+    afters = _kept(workdir, f"claim-{outcomes.AFTER}.json")
+    befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
+    runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
+                            for path in befores) if run is not None]
+    given = given_reproduction(
+        [run.invocation for run in runs if run.deterministic and run.invocation],
+        copies=copies, snapshot=before, run_dir=workdir)
     calls = result.payload.get("model_calls")
-    if begun and not (isinstance(calls, int) and calls >= begun):
-        # The run's own count is read from its folder, which its code can change; the
-        # deliveries its agents began, kept outside it, are calls all the same.
-        calls = begun
-    # Agents that finished behind the shield always leave their delivery in the mirror
-    # (`agent_delivery.finish`). None there is the platform's failure: the mode is not
-    # sent back for what the platform could not see, and nothing falls back to "given".
-    # The run's own record of its steps says which agents finished (`_completed`).
-    finished = [node for node in _completed(workdir) if node in agents]
-    if calls and shield and finished and not mirrored:
-        reason = (f"the platform could not record what the agent wrote: the probe's run of "
-                  f"the mode made {calls} model call(s) behind the {shield} shield, and its "
-                  f"agent step(s) {', '.join(finished)} finished, but the record of what "
-                  "they delivered (the delivery mirror) holds nothing from any of them. This is a fault in re:factory, not in the "
-                  "mode, so the mode is not sent back for it; the run stops here. The "
-                  f"probe's run folder: {workdir.resolve()}")
-        ctx.write_json(RECEIPT, {"mode": identifier, "claim": knob,
-                                 "workdir": str(workdir.resolve()), "model_calls": calls,
-                                 "code_shield": shield, "mirrored": [],
-                                 "status": "platform_error", "reason": reason})
-        raise MirrorUnrecorded(reason)
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)
     if by_hand:
@@ -1031,19 +631,13 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
         problems.append("it went on to change the input and kept an after-run")
     if written:
         problems.append("it wrote into its copy of the input: " + "; ".join(written[:3]))
-    # A reproduction the mode was GIVEN (a reproducer, a fix patch, a file of the input)
-    # runs, and stops the tool, before any agent; so does a test or script that names no
-    # file of the agent's. One only the agent wrote cannot run before it, and a claim only
-    # a model can judge (a feature request) may cost a call.
-    if calls and (given or (deterministic and not own)):
-        why = ("; ".join(given) if given else
-               "its reproduction is a test or a script that names no file its agent wrote")
+    # A reproduction the mode was GIVEN (a file the platform copied in as an input) runs,
+    # and stops the tool, before any agent. Any other check may follow an agent (one may
+    # write it), and a claim only a model can judge (a feature request) may cost a call.
+    if calls and given:
         problems.append(f"it made {calls} model call(s) before stopping, but its reproduction "
-                        f"was given ({why}), so it must run, and stop the tool, before any "
-                        "agent" + (
-                            f". The platform couldn't confirm the mode's code was shielded "
-                            f"({unshielded}), so agent-written reproductions can't be told "
-                            "apart from forged ones" if not given and unshielded else ""))
+                        f"was given ({'; '.join(given)}), so it must run, and stop the tool, "
+                        "before any agent")
     placebos = _placebos(befores)
     if placebos and smoke_done is not None:
         # The smoke runs beside this run (`package_check._run_stages`): its kept checks
@@ -1061,9 +655,7 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
               "and change nothing, but " + "; ".join(problems)) if problems else ""
     receipt = {"mode": identifier, "claim": knob, "workdir": str(workdir.resolve()),
                "verdicts": verdicts, "model_calls": calls, "written": written,
-               "reproduction": {"given": given, "agent_written": own},
-               "code_shield": shield or None,
-               **({"unshielded": unshielded} if unshielded else {}),
+               "reproduction": {"given": given},
                "status": "finding" if problems else "pass",
                **({"reason": reason} if reason else {})}
     ctx.write_json(RECEIPT, receipt)
