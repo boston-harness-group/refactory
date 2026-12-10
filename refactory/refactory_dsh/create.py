@@ -240,6 +240,19 @@ def _outcome_fields(cls: type) -> str:
     return ", ".join(f"`{n}`" for n in names)
 
 
+#: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
+#: the mode, or change the case only with a dispute note, which the reviewers rule on.
+DISPUTE_NOTE = (
+    "Change a case that found a defect only with `disputes/<id>.json`: case, why, mode "
+    "output vs its claim."
+)
+
+#: What an adversarial case must be (rc5's C2 aliased_import and D2 check_crashes: cases a
+#: correct tool satisfies cost 4 builds, and pushed C2's tool to `verified = not aliases`).
+IMPOSSIBLE_CASE_RULE = (
+    "A no_success or fail case must make success IMPOSSIBLE under the brief, not just "
+    "unusual: an unusual but valid input a correct tool handles is not a failure case.")
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
@@ -308,9 +321,7 @@ BUILT_TOOL_RULES = (
     "{% if revision_of %}"
     "An edit keeps its package's existing `adversarial_samples.json` "
     "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
-    "asks for it or the edit changes what the existing cases test. "
-    "A case that finds a defect is locked for the rest of the run: fix the tool, never "
-    "the case; a locked case changed or removed comes back to you.\n"
+    "asks for it or the edit changes what the existing cases test. " + DISPUTE_NOTE + "\n"
     "{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
@@ -320,13 +331,12 @@ BUILT_TOOL_RULES = (
     "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
     "fixture you ship in the package. `fail`: the run must stop with an error; "
-    "`no_success`: it errors or finishes scoring 0 or below. When the brief binds a Task "
-    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
-    "harness has no scoring logic of its own, and no case can tempt a false success. "
+    "`no_success`: it errors or finishes scoring 0 or below. " + IMPOSSIBLE_CASE_RULE + " "
+    "When the brief binds a Task "
+    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success. "
     "The package check runs each "
-    "on copies and sends back a mode that claims success on one. A case that finds a "
-    "defect is locked for the rest of the run: fix the tool, never the case; a locked "
-    "case changed or removed comes back to you. New cases may still be added.\n"
+    "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
+    + " New cases may still be added.\n"
     "{% endif %}"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
@@ -358,7 +368,11 @@ BUILT_TOOL_REVIEW = (
     "`adversarial_samples.json` must hold one "
     "or two cases matched to the brief that tempt a false success (a crashing check, an "
     "unusual import or call form, a report that does not reproduce); a missing, trivial or "
-    "off-brief case is a finding. A Python test or script verdict read from an exit code "
+    "off-brief case, or one a correct tool succeeds on, is a finding. A `disputes/<id>.json` "
+    "explains the builder's change to a case that found a defect: rule on each one this "
+    "attempt holds in your report, ACCEPT (the case was wrong: say why, with the command "
+    "you ran) or REJECT (the case was right: a BLOCKING finding that the mode fails it).\n"
+    "A Python test or script verdict read from an exit code "
     "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
     "acting on a claim checks it on the original before any change (a given reproducer "
     "before any agent), keeps both checks through `outcomes`, and stops with \"not "
@@ -629,7 +643,7 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
                       "after_score", "regressed", "revision_note",
-                      "has_safety_findings", "draft_path"),
+                      "has_safety_findings", "draft_path", "open_platform_cases"),
             notes="install the reviewed commit's package in the person's project; a draft "
                   "is delivered but not installed, with known issues in the README",
         ),

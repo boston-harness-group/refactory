@@ -69,9 +69,11 @@ class Finding(ValueError):
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
         reasons = _all_finding_reasons(receipt)
-        super().__init__("adversarial case check:\n" + "\n".join(reasons)
+        # The way out first (`SEND_BACK_LEAD`), then each case's reason.
+        super().__init__(f"adversarial case check: {SEND_BACK_LEAD}.\n" + "\n".join(reasons)
                          if len(reasons) > 1
-                         else f"adversarial case check: {receipt.get('reason')}")
+                         else f"adversarial case check: {SEND_BACK_LEAD}.\n"
+                              f"{receipt.get('reason')}")
 
     def finding_ids(self) -> list[str]:
         """Per-case finding IDs: ``adv:<case_name>`` for each failing case, so fixing
@@ -375,14 +377,31 @@ def literal_matches(root: Path, *, cases: list[Path], allowed: str) -> list[str]
     return hits
 
 
-# ── a case that found a defect is locked for the rest of the run (C58, m6) ────────────
+# ── a case that found a defect changes only with a dispute note (C58, m6; rc5) ─────────
 
 #: The run's record of the cases that found a defect, by name, with each one's content
 #: hash: in the run directory, which the builder's workspace cannot write.
 LOCKS = "adversarial-locks.json"
 
-#: What the builder is told when it changes or removes a locked case.
-LOCKED = "this case found a defect; fix the tool, not the case"
+#: Where the builder explains a change to a case that found a defect, in the package:
+#: ``disputes/<case name>.json``, ``{"case": <name>, "why": <what was wrong with the
+#: case>, "evidence": <the mode's actual output versus the case's claim>}``. Never
+#: delivered with the package (`package_delivery`).
+DISPUTES = "disputes"
+
+#: The reviewers' rulings on the disputes, by case name: ``{"ruling": "accepted" |
+#: "rejected", "why": ...}``, in the run directory. Accepted: the change stands.
+#: Rejected: the case goes back as it was, and the mode is fixed.
+RULINGS = "adversarial-rulings.json"
+ACCEPTED, REJECTED = "accepted", "rejected"
+
+#: What the builder is told first when a case found a defect (`Finding`); ``<id>`` is the
+#: case's ``name``.
+SEND_BACK_LEAD = (f"fix the mode, or change the case only with a dispute note in "
+                  f"{DISPUTES}/<id>.json (evidence: the mode's output vs the case's claim)")
+#: What the structure check says of a case that found a defect, changed or removed with no
+#: dispute note (`lock_problems`).
+LOCKED = f"this case found a defect; {SEND_BACK_LEAD}"
 
 
 def case_hash(case: dict[str, Any], root: Path) -> str:
@@ -402,38 +421,134 @@ def case_hash(case: dict[str, Any], root: Path) -> str:
     return digest.hexdigest()
 
 
-def lock(workdir: Path, cases: list[dict[str, Any]], root: Path) -> None:
-    """Lock ``cases`` (each found a defect) for the rest of the run at ``workdir``. A case
-    already locked keeps the content it was locked with."""
-    path = Path(workdir) / LOCKS
+def _read_json(path: Path) -> dict[str, Any]:
     try:
-        locks = json.loads(path.read_text())
+        loaded = json.loads(Path(path).read_text())
     except (OSError, ValueError):
-        locks = {}
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def locks(workdir: Path) -> dict[str, str]:
+    """The run's cases that found a defect: name to the content hash they had then."""
+    return {str(k): str(v) for k, v in _read_json(Path(workdir) / LOCKS).items()}
+
+
+def lock(workdir: Path, cases: list[dict[str, Any]], root: Path) -> None:
+    """Record ``cases`` (each found a defect) for the rest of the run at ``workdir``. A
+    case already recorded keeps the content it was recorded with."""
+    path = Path(workdir) / LOCKS
+    locked = locks(workdir)
     for case in cases:
         name = str(case.get("name") or "")
-        if name and name not in locks:
-            locks[name] = case_hash(case, root)
-    path.write_text(json.dumps(locks, indent=2, sort_keys=True) + "\n")
+        if name and name not in locked:
+            locked[name] = case_hash(case, root)
+    path.write_text(json.dumps(locked, indent=2, sort_keys=True) + "\n")
 
 
-def lock_problems(workdir: Path, root: Path) -> list[str]:
-    """The locked cases the package at ``root`` changed or removed, as fix-up reasons."""
-    try:
-        locks = json.loads((Path(workdir) / LOCKS).read_text())
-    except (OSError, ValueError):
-        return []
+def rulings(workdir: Path) -> dict[str, dict[str, str]]:
+    """The reviewers' rulings on the run's disputes, by case name (`RULINGS`)."""
+    return {str(name): {"ruling": str(entry.get("ruling")), "why": str(entry.get("why") or "")}
+            for name, entry in _read_json(Path(workdir) / RULINGS).items()
+            if isinstance(entry, dict) and entry.get("ruling") in (ACCEPTED, REJECTED)}
+
+
+def rule(workdir: Path, name: str, ruling: str, why: str, *, note: str = "",
+         changed: str = "") -> None:
+    """Record the reviewers' ``ruling`` on the dispute of the case ``name``, with the
+    builder's ``note`` and what it did (``changed``: ``changed`` or ``dropped``). A ruling is
+    final for the run: a later one on the same case is not recorded."""
+    if ruling not in (ACCEPTED, REJECTED):
+        raise ValueError(f"a ruling is {ACCEPTED!r} or {REJECTED!r}, not {ruling!r}")
+    path = Path(workdir) / RULINGS
+    recorded = _read_json(path)
+    if name not in recorded:
+        recorded[name] = {"ruling": ruling, "why": why, "note": note, "changed": changed}
+        path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
+
+
+def notes(root: Path) -> dict[str, dict[str, str]]:
+    """The dispute notes the package at ``root`` holds (`DISPUTES`), by the case each
+    names: ``{"case", "why", "evidence", "file", "problem"}``, ``problem`` empty for a note
+    that explains a change."""
+    found: dict[str, dict[str, str]] = {}
+    folder = Path(root) / DISPUTES
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.glob("*.json")):
+        entry = _read_json(path)
+        name = str(entry.get("case") or path.stem)
+        why, evidence = str(entry.get("why") or "").strip(), str(entry.get("evidence") or "").strip()
+        found[name] = {"case": name, "why": why, "evidence": evidence,
+                       "file": f"{DISPUTES}/{path.name}",
+                       "problem": "" if why and evidence else
+                       'is not a JSON object with "case", "why" and "evidence"'}
+    return found
+
+
+def changes(workdir: Path, root: Path) -> dict[str, str]:
+    """The cases that found a defect the package at ``root`` no longer holds as they were:
+    each ``changed`` or ``dropped``."""
     try:
         cases = {str(case.get("name")): case for case in load(root) or []
                  if isinstance(case, dict)}
     except ValueError:
         cases = {}
+    return {name: ("dropped" if name not in cases else "changed")
+            for name, digest in sorted(locks(workdir).items())
+            if name not in cases or case_hash(cases[name], root) != digest}
+
+
+def open_disputes(workdir: Path, root: Path) -> dict[str, dict[str, str]]:
+    """The changes to cases that found a defect that a dispute note explains and the
+    reviewers have not ruled on: each the note, with ``changed`` (`changes`)."""
+    noted, ruled = notes(root), rulings(workdir)
+    return {name: {**noted[name], "changed": what}
+            for name, what in changes(workdir, root).items()
+            if name in noted and not noted[name]["problem"] and name not in ruled}
+
+
+def lock_problems(workdir: Path, root: Path) -> list[str]:
+    """The cases that found a defect the package at ``root`` changed or removed without a
+    dispute note that explains it (`notes`), or after the reviewers rejected the note, as
+    fix-up reasons. A change the note explains goes to the reviewers (`open_disputes`); one
+    they accepted stands."""
+    noted, ruled = notes(root), rulings(workdir)
     found = []
-    for name, digest in sorted(locks.items()):
-        if name not in cases:
-            found.append(f"{FILE}: the case {name!r} was removed, but {LOCKED}: put it back "
-                         "as it was")
-        elif case_hash(cases[name], root) != digest:
-            found.append(f"{FILE}: the case {name!r} was changed, but {LOCKED}: put it back "
-                         "as it was, its fixture included")
+    for name, what in changes(workdir, root).items():
+        ruling = ruled.get(name, {})
+        if ruling.get("ruling") == ACCEPTED:
+            continue
+        if ruling.get("ruling") == REJECTED:
+            found.append(f"{FILE}: the case {name!r} was {what}, but the reviewers rejected its "
+                         f"dispute ({ruling.get('why') or 'no reason given'}): put it back as it "
+                         "was, its fixture included, and fix the mode")
+            continue
+        note = noted.get(name)
+        if note and not note["problem"]:
+            continue
+        restore = "put it back as it was" + (", its fixture included" if what == "changed" else "")
+        found.append(f"{FILE}: the case {name!r} was {'removed' if what == 'dropped' else what}, "
+                     f"but {LOCKED}" + (f" ({note['file']} {note['problem']})" if note else "")
+                     + f"; or {restore}")
     return found
+
+
+#: The heading of the changed cases on the card and in the delivery (`changed_section`).
+CHANGED_HEADING = "## Adversarial cases changed on a dispute"
+
+
+def changed_section(workdir: Path) -> str:
+    """What the card and the delivery say of each case that found a defect and was then
+    changed or dropped on a dispute the reviewers accepted, with the builder's reason and
+    theirs; empty when none was."""
+    accepted = {name: entry for name, entry in _read_json(Path(workdir) / RULINGS).items()
+                if isinstance(entry, dict) and entry.get("ruling") == ACCEPTED}
+    if not accepted:
+        return ""
+    return (f"\n{CHANGED_HEADING}\n\nThese cases found a defect, and the builder then "
+            "changed or dropped them with a dispute note the reviewers accepted:\n\n"
+            + "".join(f"- {name!r} {entry.get('changed') or 'changed'}: "
+                      f"{entry.get('note') or 'no reason given'} (reviewers: "
+                      f"{entry.get('why') or 'no reason given'})\n"
+                      for name, entry in sorted(accepted.items())))
