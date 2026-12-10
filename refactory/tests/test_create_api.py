@@ -127,7 +127,9 @@ def test_every_outcomes_name_api_md_uses_is_listed():
     functions = {name for name, obj in vars(outcomes).items()
                  if inspect.isfunction(obj) and obj.__module__ == outcomes.__name__
                  and not name.startswith("_")}
-    used |= {name for name in functions if re.search(rf"\b{name}\b", body)}
+    # A quoted name is a fact's or a file's (the remap's "claim_verdict"), not the function.
+    bare = re.sub(r'"\w+"', "", body)
+    used |= {name for name in functions if re.search(rf"\b{name}\b", bare)}
     assert {"record_claim", "claim_from_tests", "run_tests", "not_reproducible",
             "Unreachable", "BEFORE"} <= used
     for name in used:
@@ -135,3 +137,78 @@ def test_every_outcomes_name_api_md_uses_is_listed():
             assert f"outcomes.{name} (" in section, name
         else:
             _helper_line(name)
+
+
+# api.md names what builders had to guess in rc5: the keys `not_reproducible` returns (a
+# reviewer sent a design back because `prepare`'s produces lacked them), `ctx.attempt` (a
+# reviewer flagged it as undocumented) and `worktree.venv_bin`'s arguments (a builder
+# passed one; it takes none). Each is generated from the code.
+
+def test_api_md_names_the_keys_not_reproducible_returns(tmp_path):
+    """The keys api.md names are the keys the function returns, and the remap api.md
+    shows is the one the worked examples use."""
+    from pathlib import Path
+
+    from refactory_dsh import outcomes
+
+    before = outcomes.ClaimRun(holds=False, detail="passes on the original")
+    returned = outcomes.not_reproducible(tmp_path, before)
+    assert tuple(returned) == outcomes.NOT_REPRODUCIBLE_KEYS == ("verdict", "detail")
+    assert ("  outcomes.not_reproducible returns a dict with the keys verdict, detail. An op "
+            "that returns it as is returns those facts, so its produces lists verdict, "
+            "detail;") in create_ops.API
+    remap = create_ops.NOT_REPRODUCIBLE_REMAP
+    assert f"`{remap}`" in create_ops._outcomes_section()
+    assert f"        {remap}   # declared in this node's produces\n" in create_ops.API
+    examples = Path(create_ops.__file__).parent / "data" / "examples"
+    for name in ("check_writer", "repro_test", "input_report", "fix_repro"):
+        assert f"    {remap}\n" in (examples / name / "ops.py").read_text(), name
+    assert len(create_ops._outcomes_section()) <= 2500  # api.md stays short
+
+
+def test_api_md_documents_ctx_attempt_next_to_ctx_iteration():
+    lines = create_ops.API.splitlines()
+    at = lines.index("`ctx.attempt` and `ctx.iteration`:")
+    assert lines[at + 1].startswith("  ctx.attempt — This node's visit in the run, from 1: it "
+                                    "goes up each time the run comes back to the node")
+    assert lines[at + 2].startswith("  ctx.iteration — How many steps the in-process walker "
+                                    "ran before this one, from 0")
+    assert "<<RUN_CONTEXT>>" not in create_ops.API
+
+
+def test_api_md_gives_venv_bin_its_real_signature():
+    assert ("  worktree.venv_bin() -> Path — The `bin` folder of the venv whose python has "
+            "refactory_dsh and the packages installed.\n") in create_ops.API
+    assert "  worktree.git(repo, *args, env=None) -> str — " in create_ops.API
+    assert "  worktree.recorded(run) -> Worktree | None — " in create_ops.API
+    assert "  Worktree: path, branch, base, head, target, run.\n" in create_ops.API
+    assert len(create_ops._worktree_section()) <= 1000  # api.md stays short
+
+
+def test_the_new_api_md_text_is_generated_from_the_code(monkeypatch):
+    """Changing the returned keys, a worktree helper's signature or RunContext's comment
+    changes api.md's text."""
+    import inspect
+
+    from refactory_dsh import outcomes, worktree
+    from refactory_dsh.nn.executor import context
+
+    monkeypatch.setattr(outcomes, "NOT_REPRODUCIBLE_KEYS", ("verdict", "detail", "why"))
+    assert "the keys verdict, detail, why." in create_ops._outcomes_section()
+
+    def venv_bin(flavour="py"):
+        """Where the binaries are."""
+
+    monkeypatch.setattr(worktree, "venv_bin", venv_bin)
+    assert "  worktree.venv_bin(flavour='py') — Where the binaries are." \
+        in create_ops._worktree_section()
+
+    source = inspect.getsource(context.RunContext.__init__).replace(
+        "#: This node's visit in the run, from 1:", "#: The visit, counted from 1:")
+    monkeypatch.setattr(inspect, "getsource", lambda obj: source)
+    assert create_ops._run_context_section().startswith(
+        "  ctx.attempt — The visit, counted from 1: it goes up")
+    monkeypatch.setattr(inspect, "getsource",
+                        lambda obj: source.replace("        self.attempt = 1\n", ""))
+    with pytest.raises(ValueError, match="RunContext.attempt has no"):
+        create_ops._run_context_section()
