@@ -64,6 +64,20 @@ REVISION_CLAIMS = (
     "cannot confirm is shown to the person who approves the design.\n\n"
 )
 
+#: An edit's scope, said once for the design and the build (create's ``design`` and
+#: ``plan`` prompts through `DESIGN_TASK`, and the builder's through `PACKAGE_RULES`,
+#: each under ``{% if revision_of %}``): the design plans no change the builder must not
+#: make. ref5-ea2: the design planned a `PACKAGE.description` rewrite, the builder
+#: followed it, and the edit lost a bounds point.
+EDIT_SCOPE = (
+    "In an edit, change only what the brief needs. Unless the brief asks for it or the "
+    "edit will not run without it, leave as they are: `__init__.py` (`PACKAGE.description` "
+    "and the rest of the manifest, and INPUTS), `score()`, `unscored_reason`, "
+    "`adversarial_samples.json`, ops imports, and `declare()` knobs the brief does not "
+    "mention; if one must change, say which and why. Docs (the README, docstrings) change "
+    "only where the changed behaviour makes them wrong.\n"
+)
+
 #: How create's gate sorts a send-back (`design_ops.reloop_classifier_prompt`, C36-8):
 #: the document (design's wording), the approach, planned again from what was learned,
 #: or new research first.
@@ -194,16 +208,11 @@ PACKAGE_RULES = (
     "module path in every `call` and `evaluator`.\n"
     "{% if revision_of %}A revision starts from the package it revises, already in your "
     "workspace: edit in place with minimal diffs — never regenerate a whole file. "
-    "Change only what the brief asks for, with targeted edits, and keep every "
-    "other file as it is, its README, data and other non-Python files included. Remove a "
-    "file only when the brief asks for it to go.\n"
+    "Use targeted edits and keep every other file as it is, its README, data and other "
+    "non-Python files included. Remove a file only when the brief asks for it to go.\n"
     "Frozen knobs (marked `frozen=True` in `declare()`) must not be added, removed "
     "or changed; keep the source's knob block exactly as it is.\n"
-    "Unless the brief specifically asks for it or the change will not run without it, "
-    "do NOT touch: `score()`, `unscored_reason`, `adversarial_samples.json`, "
-    "`__init__.py` (the PACKAGE manifest and INPUTS), ops imports, or `declare()` knobs "
-    "the brief does not mention. If you must change one of these for the edit to work, "
-    "say which and why in your revision notes.\n{% endif %}\n"
+    + EDIT_SCOPE + "Write that reason in your revision notes.\n{% endif %}\n"
 )
 
 #: The README every built package carries (create's and edit's builder prompts, through
@@ -391,6 +400,8 @@ STRATEGY_TASK = (
 #: The design's job: create's ``design`` step's, and the merged ``plan`` step's second
 #: file (`plan_step`, C49).
 DESIGN_TASK = (
+    "{% if revision_of %}## The edit's scope\n" + EDIT_SCOPE
+    + "Plan no change outside it: the builder follows the design.\n\n{% endif %}"
     "Read the API and write the design for the package: every "
     "operation, every node, every knob, and what score() reads. Be concrete "
     "and complete — the next step writes the code from your design alone. "

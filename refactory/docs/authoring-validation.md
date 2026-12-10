@@ -391,7 +391,12 @@ working (`activity.mark`).
 
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and
-every other file (the README, data, anything not Python) is kept. Each attempt builds
+every other file (the README, data, anything not Python) is kept. The design and the
+builder are given one scope rule (`create.EDIT_SCOPE`): no change to `__init__.py`
+(`PACKAGE.description`, INPUTS), `score()`, the adversarial cases or ops imports unless
+the brief asks or the edit cannot run without it, and docs only where the changed
+behaviour makes them wrong, so the design never plans what the builder is told to
+leave alone. Each attempt builds
 on the previous one, as design's do. An edit that removes the package's README is sent
 back by the structural check (`package_check.kept_problems`). A symlink that leaves the
 package is dropped, never copied as the file it points at, and named in a run
