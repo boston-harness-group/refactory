@@ -27,8 +27,9 @@ Stable items change only by deprecation (see [Deprecation](#deprecation)).
   See [Exit codes](cli.md#exit-codes).
 - **Flags:** `--name`, `--check`, `--target`, `--task`, `--single`, `--revise`,
   `--knob`, `--model`, `--provider`, `--approve`, `--headless` and `--workdir` on
-  the authoring commands; `--run` on `adopt`, `best`, `leaderboard`, `status` and
-  `stop`.
+  the authoring commands; `--model`, `--provider` and `--knob` on `optimize`;
+  `--model` and `--provider` on `doctor`; and `--run` on `adopt`, `best`,
+  `leaderboard`, `status` and `stop`.
 - **The Python authoring core:** `Mode`, `Node`, `Graph`, `Knob`, `Package`,
   `RunResult`, `Verdict`, `Port`, `RUN`, `GATE` and `VERDICT` from
   `refactory_dsh.nn`; the rest of `refactory_dsh.nn.__all__` is advanced, not
@@ -69,9 +70,9 @@ These are available to try, and may change or go away in any release:
 
 Everything else under `refactory_dsh.*` and `refactory.*` is internal, including
 the `python -m refactory_dsh.…` entry points. `design-contract.json`,
-`.origin.json` and the files in a run folder are internal for now. Internal code
-may change in any release. Use the `refactory` commands and the stable Python
-names above instead.
+`.origin.json` and the files in a run folder are internal, other than those
+[compatibility.md](compatibility.md) lists. Internal code may change in any
+release. Use the `refactory` commands and the stable Python names above instead.
 
 ## Deprecation
 

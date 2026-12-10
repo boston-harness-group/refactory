@@ -136,7 +136,8 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
                         help="claude_code workers only: the Claude Code executable they run, an "
                              "absolute path (default: the one bundled with the Agent SDK)")
     parser.add_argument("--permission-mode", default="",
-                        help="worker permissions: skip (new-run default), default (native policy), or a "
+                        help="worker permissions: skip (new-run default; on Linux it keeps "
+                             "refactory's key cover), default (native policy; no key cover), or a "
                              "backend-specific mode")
     parser.add_argument("--role-routes", type=json.loads, default=None, metavar="JSON",
                         help="per-role worker routes, as a JSON object")

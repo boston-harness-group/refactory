@@ -60,7 +60,17 @@ def test_stable_subcommands(verbs):
     assert set(STABLE_PACKAGE_VERBS) <= set(PACKAGE_VERBS)
     assert "card" in _subparsers(verbs["mode"])
     assert {"from", "check"} <= set(_subparsers(verbs["task"]))
+    assert {"set", "show"} <= set(_subparsers(verbs["model"]))
     assert "--json" in _flags(_subparsers(verbs["mode"])["card"])
+
+
+def test_run_flag_on_read_verbs():
+    from refactory_dsh.console import _parser
+
+    verbs = _subparsers(_parser())
+    missing = sorted(v for v in ("adopt", "best", "leaderboard", "status", "stop")
+                     if "--run" not in _flags(verbs[v]))
+    assert not missing, f"read verbs lost --run: {missing} (docs/stability.md)"
 
 
 def test_exit_codes_are_unchanged():

@@ -5723,7 +5723,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -5996,7 +5996,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
-  "reviewed_schema": "a38ae7a02ac5999ff9bc8cd4399eca97b3f71cb2f3e322ab4f73b844666120b7"
+  "reviewed_schema": "056e196325a08712ce7deea01d16f9c7de37cc3f9832454b8ab6086886a616eb"
 }
 ```
 
@@ -6272,7 +6272,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -6545,7 +6545,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "4c5255e6e00f34f90b30c08591e5c503976e767559050f8bb756c93698567e7d"
+  "reviewed_schema": "3df97154e6400a91fb9af04d054317d612c77f3ac4324c07c582149f4148cd54"
 }
 ```
 
@@ -6888,7 +6888,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -7161,7 +7161,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
-  "reviewed_schema": "b255c7d9249f99f24d940ed1124d6cf18af1addc14001d436088af22ed02537a"
+  "reviewed_schema": "e694efa5d2344b1aacb0278b7ff1d6b8df4aa582fd800862822ccc4366e448ec"
 }
 ```
 
@@ -8445,7 +8445,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -8718,7 +8718,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "609d49f9294f2893af6f842906fff5674d875bf54bcc8c857e81c99410fddc0f"
+  "reviewed_schema": "110987baf3a705d6f6f5c03abc8d762d81f06c681e9fb4ca9cfcac3087d8762b"
 }
 ```
 

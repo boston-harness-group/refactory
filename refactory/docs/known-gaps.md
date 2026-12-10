@@ -13,6 +13,12 @@ do in the meantime.
   files on disk (`~/.ssh`, `~/.aws`, a `.env`, ...) are not hidden from them.
   *Meanwhile:* run model-built packages on Linux, or on macOS only when you have
   read their code.
+- **`--permission-mode default` drops the agents' key cover.** Refactory's wall
+  around create, design and edit agents' shell commands on Linux applies only in
+  the standard mode (`skip`, the default, on DSH). With
+  `--permission-mode default` the agents do not get it and can read the listed
+  key locations. *Meanwhile:* use `default` only in an environment that holds no
+  secrets.
 - **Optimizing, adopting and resuming run a model-built package's code in your
   own process.** Three commands load a package that create or edit built in
   refactory's own process, with your access and without the wall:

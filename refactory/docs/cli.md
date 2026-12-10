@@ -54,7 +54,7 @@ names which argument was empty.
 | `--effort <value>` | *advanced:* DSH reasoning-effort override; external workers use native product settings. |
 | `--setting-sources <list>` | *advanced:* claude_code workers only: the Claude Code settings they load, `none` or a comma list of `user`, `project` and `local` (as `claude --setting-sources`); a node or role route still overrides it. |
 | `--claude-executable <path>` | *advanced:* claude_code workers only: the Claude Code they run, an absolute path, instead of the one bundled with the Agent SDK (2.1.281; the Claude 5 models need 2.1.280 or newer). Also `REFACTORY_CLAUDE_EXECUTABLE`, which the flag beats; a node or role route still overrides it. A route whose Claude Code cannot run its model is refused at launch. See [worker routing](worker-routing.md). |
-| `--permission-mode <value>` | *advanced:* New workers default to `skip` (full native permission bypass). Choose `default` for native checks, or a supported backend-specific policy. Saved runs/profiles retain their policies; see [worker permissions](models.md#model-provider-versus-coding-agent). |
+| `--permission-mode <value>` | *advanced:* New workers default to `skip` (full native permission bypass). Choose `default` for native checks (it does not hide your credentials; see [Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)), or a supported backend-specific policy. Saved runs/profiles retain their policies; see [worker permissions](models.md#model-provider-versus-coding-agent). |
 | `--model-timeout <seconds>` | *advanced:* seconds one model completion may take before it is called hung; default 1800 (30 min). Agent steps on DSH or Claude Code have no wall: they end on inactivity (`REFACTORY_MODEL_INACTIVITY_S`, default 600 s) or at the harness backstop (`REFACTORY_MODEL_BACKSTOP_S`, default 14400 s), unless the step declares `timeout_s`; this limit bounds the other calls (CEO turns, console calls, Codex steps, whose spine limit is `attempts × model-timeout + 600`). Not the same as `--timeout` (seconds to wait at a gate) or `--max-elapsed-s` (wall-clock cap on the entire run). |
 | `--max-elapsed-s <n>` / `--max-tokens <n>` | *advanced:* the shared resource allocation, including nested work and validation. |
 | `--validation-reserve-s <n>` / `--validation-reserve-tokens <n>` | *advanced:* keep part of that allocation available for required final validation. |
@@ -84,11 +84,11 @@ takes its brief as its intent; it used to be dropped.
 `refactory run` (create, edit, design, or a named mode) and the walker's mains
 (`python -m refactory_dsh.create | edit | design`) exit the same way:
 
-Exit status: 0 the run finished (create or edit: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which.
+Exit status: 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which.
 
 | code | meaning |
 |------|---------|
-| 0 | finished: create or edit installed the package; design's pull request or branch is ready |
+| 0 | finished: create installed the package; design's pull request or branch is ready |
 | 4 | delivered a draft: a create or edit package kept aside, not installed, or a design's draft pull request |
 | 5 | done, unverified (`--unverified-ok` overrides to 0) |
 | any other | did not finish: a bad argument or setup error, a stop at a gate, a halt or a failure; a halted spine run passes on its worker's own exit code (often 1, the walker's mains use 2), so a script treats any other code as a failure and reads the run's last line |
