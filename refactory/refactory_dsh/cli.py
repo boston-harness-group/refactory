@@ -1287,6 +1287,23 @@ def _warn_unknown_model(provider: str, model: str) -> None:
     )
 
 
+def _trusted_projects_declaring(provider: str) -> list[Path]:
+    """The workers files of trusted projects whose ``provider_config`` declares ``provider``."""
+    from refactory_dsh import worker_config
+    from refactory_dsh.trust import trusted
+
+    found = []
+    for folder in trusted():
+        path = Path(folder) / worker_config.FILENAME
+        try:
+            declared = json.loads(path.read_text()).get("provider_config") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(declared, dict) and provider in declared:
+            found.append(path)
+    return found
+
+
 def _cmd_model(args: argparse.Namespace) -> int:
     """Store or show the one model choice (dm-258)."""
     from refactory_dsh import dsh_profile
@@ -1298,9 +1315,17 @@ def _cmd_model(args: argparse.Namespace) -> int:
         # A provider no run can use is refused before it is stored: storing it would make
         # every later run fail at DSH's NO_ADAPTER, and `doctor` call it ok.
         refusal = undefined_provider_refusal(str(args.provider).strip())
-        if refusal:
+        declared_in = _trusted_projects_declaring(str(args.provider).strip()) if refusal else []
+        if refusal and not declared_in:
             print(f"refactory: {refusal} Nothing was stored.", file=sys.stderr)
             return 1
+        if declared_in:
+            # Declared by a trusted project's file, not the one read here: runs started in
+            # that project can use it, runs started here cannot.
+            print(f"refactory: note: {args.provider} is declared only in "
+                  f"{', '.join(str(path) for path in declared_in)}, so only runs started in "
+                  f"{'that project' if len(declared_in) == 1 else 'those projects'} can use it",
+                  file=sys.stderr)
         try:
             choice = dsh_profile.model_choice_write(args.provider, args.model)
         except (ValueError, OSError) as exc:

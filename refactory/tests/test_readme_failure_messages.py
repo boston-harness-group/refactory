@@ -358,6 +358,10 @@ class _CrashingModel:
     def with_budget(self, budget):
         return self
 
+    def with_network_wait(self, seconds):
+        self.network_wait = seconds
+        return self
+
     def context(self) -> dict:
         return {}
 
@@ -397,10 +401,13 @@ def _smoke_livemath(monkeypatch, tmp_path, model):
 def test_a_smoke_whose_every_model_call_failed_is_a_failure(monkeypatch, tmp_path, capsys):
     """Lab: each item's solve step hit MISSING_CREDENTIAL and was recorded as a missing
     answer scored 0, so the run finished and smoke said exit_ok true, error null."""
-    result, recorded, _ = _smoke_livemath(monkeypatch, tmp_path, _CrashingModel())
+    model = _CrashingModel()
+    result, recorded, _ = _smoke_livemath(monkeypatch, tmp_path, model)
+    assert model.network_wait == 60, "a smoke waits a minute, not two hours, for an endpoint"
     assert result["exit_ok"] is False
-    assert result["error"].startswith("the smoke did not reach a working model: "
-                                      "every sampled item's model step crashed; first error: ")
+    assert result["error"].startswith("the smoke did not reach a working model: 3 of 3 sampled "
+                                      "items failed before the model answered, with a key or "
+                                      "provider error; first error: ")
     assert "MISSING_CREDENTIAL" in result["error"]
     assert "\n" not in result["error"]
     assert recorded == [], "a failed smoke must not record SMOKE_PASSED"
@@ -416,21 +423,122 @@ def test_a_smoke_scored_zero_on_real_answers_still_passes(monkeypatch, tmp_path)
     assert recorded == [SMOKE_PASSED]
 
 
+def _missing(item: str, cause: str, error: str) -> dict:
+    return {"id": item, "passed": False, "score": 0.0, "error_text": None,
+            "fail_reason": f"no answer: solve {cause}",
+            "missing_steps": {"solve": {"cause": cause, "error": error}}}
+
+
 def test_the_smoke_crash_rule():
     from refactory_dsh.registry import _smoke_crash
 
     graded = {"id": "a", "passed": False, "score": 0.0, "error_text": None}
-    no_answer = {"id": "b", "passed": False, "score": 0.0, "error_text": None,
-                 "fail_reason": "no answer: solve crashed",
-                 "missing_steps": {"solve": {"cause": "crash", "error": "RetriesExhausted: x"}}}
-    out_of_room = {"id": "c", "passed": False, "score": 0.0, "error_text": None,
-                   "fail_reason": "no answer: solve reached its output limit",
-                   "missing_steps": {"solve": {"cause": "output_limit",
-                                               "error": "model completion failed (exit 1): dsh: max-tokens: …"}}}
+    outage = _missing("b", "crash", "RetriesExhausted: model completion failed on the wire 3 time(s)")
+    no_key = _missing("c", "crash", "RetriesExhausted: dsh: MISSING_CREDENTIAL: no API key")
+    no_room = _missing("d", "output_limit", "model completion failed (exit 1): dsh: max-tokens: …")
+    out_of_time = _missing("e", "timeout", "model completion timed out after 1800s")
     assert _smoke_crash([graded, graded]) == ""
-    assert _smoke_crash([graded, out_of_room]) == "", "the model's own failed answer is no crash"
-    assert "1 of 2 sampled items crashed" in _smoke_crash([graded, no_answer])
-    assert "every sampled item" in _smoke_crash([out_of_room, out_of_room])
+    assert _smoke_crash([graded, outage, graded]) == "", "one short outage is no failed smoke"
+    assert _smoke_crash([no_room, no_room, out_of_time]) == "", \
+        "the model's own failed answers are its result, not an unreachable model"
+    said = _smoke_crash([graded, no_key, graded])
+    assert said.startswith("the smoke did not reach a working model: 1 of 3 sampled items")
+    assert said.endswith("first error: RetriesExhausted: dsh: MISSING_CREDENTIAL: no API key")
+    said = _smoke_crash([outage, outage])
+    assert said.startswith("every sampled item's model step crashed")
+    assert "did not reach a working model" not in said
+
+
+def test_the_providers_wire_protocols_match_the_pinned_dsh():
+    """`api` accepts exactly what the pinned DSH's pi-ai adapter can serve."""
+    import shutil
+    import subprocess
+
+    from refactory_dsh.paths import REPO_ROOT
+    from refactory_dsh.worker_config import PROVIDER_APIS
+
+    if shutil.which("node") is None or not (REPO_ROOT / "node_modules" / "@deepseek-ai" / "dsh").exists():
+        pytest.skip("the pinned DSH is not installed")
+    script = (
+        "const { createRequire } = require('node:module');"
+        "const path = require('node:path');"
+        "const project = createRequire(path.join(process.argv[1], 'package.json'));"
+        "const dsh = createRequire(project.resolve('@deepseek-ai/dsh/package.json'));"
+        "const base = createRequire(dsh.resolve('@deepseek-ai/dsh-base/package.json'));"
+        "import(require('node:url').pathToFileURL(base.resolve('@deepseek-ai/dsh-llm-pi-ai')).href)"
+        ".then(m => console.log(JSON.stringify(m.supportedProtocols())));")
+    found = subprocess.run(["node", "-e", script, str(REPO_ROOT)], capture_output=True, text=True,
+                           timeout=60)
+    assert found.returncode == 0, found.stderr
+    assert tuple(json.loads(found.stdout)) == PROVIDER_APIS
+
+
+def test_google_generative_ai_is_a_valid_api(tmp_path):
+    from refactory_dsh import worker_config
+
+    worker_config.validate_provider_config(
+        {"gemini": {"api": "google-generative-ai", "apiKeyEnv": "GEMINI_KEY"}})
+
+
+def test_a_resume_does_not_call_a_declared_provider_undefined(routes):
+    """A resumed create/edit/design builds its client with no project: the run's workers
+    file was not read, so its provider is not refused for want of it."""
+    from refactory_dsh.model import DshModelClient, require_model_choice
+
+    client = DshModelClient(provider="myprovider", model="m")  # project=None, as on --resume
+    assert require_model_choice(client) is client
+
+
+def test_optimize_finds_a_package_in_the_trusted_project_it_runs_in(tmp_path):
+    """README: build with create, then optimize it from the project folder. Run as a person
+    runs it, in its own process, so nothing this test process imported can find it."""
+    import os
+    import subprocess
+
+    from refactory_dsh import registry
+    from refactory_dsh.paths import REPO_ROOT
+    from refactory_dsh.trust import trust
+
+    project = tmp_path / "game"
+    trust(project)
+    registry.add(project, registry.packages_root() / "counting_pack", as_name="mycount")
+    registry.uninstall_workspace(project)
+    found = subprocess.run(
+        [str(REPO_ROOT / ".venv" / "bin" / "refactory"), "optimize", "mycount/fixed_step",
+         "--optimizer", "random", "--evaluator", "walker", "--epochs", "1", "--batch-size", "1",
+         "--max-evaluations", "1", "--runs-root", str(tmp_path / "runs")],
+        cwd=project, capture_output=True, text=True, timeout=600, env=dict(os.environ))
+    assert "there is no package" not in found.stderr
+    assert found.returncode == 0, found.stderr[-2000:]
+
+
+def test_model_set_accepts_a_provider_a_trusted_project_declares(tmp_path, monkeypatch, capsys, routes):
+    from refactory_dsh.cli import main
+    from refactory_dsh.trust import trust
+
+    project = tmp_path / "game"
+    trust(project)
+    (project / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "myprovider": {"api": "openai-completions", "apiKeyEnv": "K"}}}))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["model", "set", "--provider", "myprovider", "--model", "m"]) == 0
+    err = capsys.readouterr().err
+    assert f"myprovider is declared only in {project / 'refactory.workers.json'}" in err
+    assert "only runs started in that project can use it" in err
+
+
+def test_an_exception_with_no_message_is_named(monkeypatch, capsys):
+    from refactory_dsh import interactive
+
+    def refuse(*args, **kwargs):
+        raise KeyError()
+
+    monkeypatch.setattr(interactive, "run", refuse)
+    assert interactive.main(["some/mode", "--headless"]) == 2
+    assert capsys.readouterr().err.strip() == "refactory: KeyError (no message)"
 
 
 def test_package_usage_names_the_command_a_person_typed(capsys):

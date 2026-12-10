@@ -615,6 +615,9 @@ def render_catalogue(project: Path) -> str:
 
 SMOKE_ITEMS = 3
 
+#: How long a smoke's model call waits for an unreachable endpoint (`DshModelClient.with_network_wait`).
+SMOKE_NETWORK_WAIT_S = 60.0
+
 
 def _smoke_receipt(name: str, project: Path | None = None) -> dict[str, Any]:
     """The internal smoke's receipt from ``.origin.json``, recorded at delivery."""
@@ -668,6 +671,11 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
         # The route a run in this project gets: its refactory.workers.json included.
         client = DshModelClient(project=Path(project))
 
+    if model and callable(getattr(client, "with_network_wait", None)):
+        # A smoke is a quick check: an endpoint that cannot be reached is said in a
+        # minute, not after the two hours a long run waits out an outage.
+        client = client.with_network_wait(SMOKE_NETWORK_WAIT_S)
+
     receipt = _smoke_receipt(package.name, Path(project))
     split = receipt.get("split") or {}
     holdout = split.get("holdout") if split else None
@@ -720,6 +728,12 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     # A person who fixed a package whose run's smoke failed clears the listing's mark by
     # smoking it here; a package with nothing recorded is left as it is (dm-264).
     exit_ok, error = result.exit_ok, result.error
+    if not exit_ok and error and model:
+        # "data: all 3 items failed" says that, not why: the first item's own error does.
+        first = next((str(record["error_text"]) for record in records if record.get("error_text")), "")
+        line = next((part.strip() for part in first.splitlines() if part.strip()), "")[:400]
+        if line:
+            error = f"{error}; first error: {line}"
     if exit_ok and crashed:
         # A crashed model step is recorded as a missing answer scored 0, which the run
         # counts as finished; a smoke that never reached a model has not passed.
@@ -749,40 +763,46 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     }
 
 
-#: What a crashed step's error says when the model was never reached: no key, no route,
-#: or the model client's process exited (``model completion failed (exit N)``) -- but not
-#: the model running out of output, which is the model's own failed answer.
-_SMOKE_INFRA = re.compile(r"MISSING_CREDENTIAL|NO_ADAPTER|no adapter registered|credential|"
-                          r"api key|RetriesExhausted|model completion failed \(exit -?\d+\)",
+#: What a crashed step's error says when the model can never be reached as configured:
+#: no key, or no route for the provider. A transport failure or spent retries is not
+#: this: a short outage on one item must not fail a smoke the others passed.
+_SMOKE_SETUP = re.compile(r"MISSING_CREDENTIAL|NO_ADAPTER|no adapter registered|credential|api key",
                           re.IGNORECASE)
-_SMOKE_OWN_ANSWER = re.compile(r"max-tokens|output.limit|output token limit", re.IGNORECASE)
+#: Why a step went missing that is the model's own failed answer, not a crash: it ran out
+#: of output room, of turns or of time (`items.missing_steps` causes).
+_SMOKE_OWN_ANSWER = frozenset({"output_limit", "turn_cap", "timeout", "declared_timeout", "backstop"})
 
 
 def _smoke_crash(records: list[dict[str, Any]]) -> str:
     """Why a smoke with a model failed although its run finished, or ``""``: every sampled
-    item's model step crashed, or any item crashed with a credential, route or exit error.
-    An item the Task graded -- a score of 0 from a real answer included -- is no crash.
-    The answer is the first such error's first line."""
+    item's model step crashed, or any item crashed with a credential or route error.
+    An item the Task graded -- a score of 0 from a real answer included -- is no crash, nor
+    is one whose missing step ran out of output, turns or time (the model's own answer).
+    The answer names the first such error's first line."""
     from refactory_dsh.items import NO_ANSWER
 
-    def texts(record: dict[str, Any]) -> list[str]:
-        found = [str(record["error_text"])] if record.get("error_text") else []
-        found += [str(info.get("error") or "") for info in (record.get("missing_steps") or {}).values()
-                  if isinstance(info, dict)]
-        return [text for text in found if text.strip()]
+    def crash_texts(record: dict[str, Any]) -> list[str]:
+        if record.get("error_text"):
+            return [str(record["error_text"])]
+        if not str(record.get("fail_reason") or "").startswith(NO_ANSWER):
+            return []
+        return [str(info.get("error") or info.get("cause") or "crashed")
+                for info in (record.get("missing_steps") or {}).values()
+                if isinstance(info, dict) and info.get("cause") not in _SMOKE_OWN_ANSWER]
 
-    crashed = [record for record in records
-               if record.get("error_text") or str(record.get("fail_reason") or "").startswith(NO_ANSWER)]
-    infra = [text for record in crashed for text in texts(record)
-             if _SMOKE_INFRA.search(text) and not _SMOKE_OWN_ANSWER.search(text)]
-    if not infra and not (records and len(crashed) == len(records)):
+    crashed = [(record, texts) for record in records if (texts := crash_texts(record))]
+    setup = [text for _record, texts in crashed for text in texts if _SMOKE_SETUP.search(text)]
+    every = bool(records) and len(crashed) == len(records)
+    if not setup and not every:
         return ""
-    first = (infra or [text for record in crashed for text in texts(record)]
-             or [str(crashed[0].get("fail_reason") or "no answer")])[0]
+    first = (setup or crashed[0][1])[0]
     line = next((part.strip() for part in first.splitlines() if part.strip()), first)[:400]
-    what = ("every sampled item's model step crashed" if len(crashed) == len(records)
-            else f"{len(crashed)} of {len(records)} sampled items crashed before the model answered")
-    return f"the smoke did not reach a working model: {what}; first error: {line}"
+    if setup:
+        return (f"the smoke did not reach a working model: {len(crashed)} of {len(records)} "
+                f"sampled items failed before the model answered, with a key or provider "
+                f"error; first error: {line}")
+    return (f"every sampled item's model step crashed, so the smoke never got an answer; "
+            f"first error: {line}")
 
 
 def _item_records_file(workdir: Path) -> list[dict[str, Any]]:

@@ -26,9 +26,12 @@ FIELDS = (*ROUTE_FIELDS, "role_routes", "node_routes", "provider_config")
 #: model's work, with which permissions and settings, in which sandbox, and where a
 #: provider's endpoint is. An untrusted project's file keeps its provider, model, effort
 #: and token cap.
-#: The wire protocols a provider profile's ``api`` may name (the nested runtime's
-#: ``llm-pi-ai`` protocol table); a profile that names none uses the catalog's own.
-PROVIDER_APIS = ("openai-completions", "openai-responses", "anthropic-messages")
+#: The wire protocols a provider profile's ``api`` may name: the pinned DSH's
+#: ``@deepseek-ai/dsh-llm-pi-ai`` ``supportedProtocols()``, in its order (a test pins this
+#: copy to it; reading it here would start Node on every route resolution). A profile
+#: that names none uses the catalog's own.
+PROVIDER_APIS = ("openai-completions", "openai-responses", "anthropic-messages",
+                 "google-generative-ai")
 
 EXECUTION_FIELDS = ("worker_backend", "permission_mode", "setting_sources", "claude_executable",
                     "openshell_gateway", "openshell_image", "provider_config")

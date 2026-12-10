@@ -958,7 +958,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # a failed run must be a message, not a traceback
-        print(f"refactory: {exc}", file=sys.stderr)
+        # An exception with no message still says what failed: its kind.
+        print(f"refactory: {str(exc).strip() or type(exc).__name__ + ' (no message)'}", file=sys.stderr)
         return 2
     return code
 

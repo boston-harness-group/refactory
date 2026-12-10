@@ -37,14 +37,14 @@ def _load_rows(source: str, limit: int | None = None) -> tuple[list[dict[str, An
         return _load_hf(source, limit)
     path = Path(source)
     if not path.exists():
-        raise SystemExit(f"error: source file not found: {source}")
+        raise SystemExit(f"refactory: source file not found: {source}")
     suffix = path.suffix.lower()
     if suffix == ".jsonl":
         rows = _read_jsonl(path)
     elif suffix == ".csv":
         rows = _read_csv(path)
     else:
-        raise SystemExit(f"error: unsupported format {suffix!r}; use .jsonl or .csv")
+        raise SystemExit(f"refactory: unsupported format {suffix!r}; use .jsonl or .csv")
     if limit is not None and limit > 0:
         rows = rows[:limit]
     return rows, str(path)
@@ -60,7 +60,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
                 row = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise SystemExit(
-                    f"error: {path} line {number} is not valid JSON ({exc.msg} at column "
+                    f"refactory: {path} line {number} is not valid JSON ({exc.msg} at column "
                     f"{exc.colno}); each line of a .jsonl file must be one JSON object. "
                     "Fix or delete that line, then run the command again") from None
             if not isinstance(row, dict):
@@ -83,7 +83,7 @@ def _load_hf(source: str, limit: int | None = None) -> tuple[list[dict[str, Any]
         import datasets  # type: ignore[import-untyped]
     except ImportError:
         raise SystemExit(
-            "error: the 'datasets' package is not installed.\n"
+            "refactory: the 'datasets' package is not installed.\n"
             "Install it with: pip install datasets"
         )
     parts = source[3:].split(":")
@@ -94,7 +94,7 @@ def _load_hf(source: str, limit: int | None = None) -> tuple[list[dict[str, Any]
         dataset_id, config, split = parts
     else:
         raise SystemExit(
-            f"error: bad HF source {source!r}; "
+            f"refactory: bad HF source {source!r}; "
             "use hf:<dataset>:<split> or hf:<dataset>:<config>:<split>"
         )
     ds = datasets.load_dataset(dataset_id, config, split=split)
@@ -281,7 +281,7 @@ def task_from(
     """Generate a TOML task card from a data source. Returns exit code."""
     rows, resolved_source = _load_rows(source, limit)
     if not rows:
-        print("error: no rows loaded from source", file=sys.stderr)
+        print("refactory: no rows loaded from source", file=sys.stderr)
         return 1
 
     fields = list(rows[0].keys())
@@ -296,7 +296,7 @@ def task_from(
     else:
         if id_field not in fields:
             print(
-                f"error: --id {id_field!r} not in fields: {', '.join(fields)}",
+                f"refactory: --id {id_field!r} not in fields: {', '.join(fields)}",
                 file=sys.stderr,
             )
             return 1
@@ -315,7 +315,7 @@ def task_from(
     else:
         if answer not in fields:
             print(
-                f"error: --answer {answer!r} not in fields: {', '.join(fields)}",
+                f"refactory: --answer {answer!r} not in fields: {', '.join(fields)}",
                 file=sys.stderr,
             )
             return 1
@@ -323,7 +323,7 @@ def task_from(
     # -- detect answer-field collision --
     if answer and answer != "answer" and "answer" in fields:
         print(
-            f"error: --answer {answer!r} but rows also have an 'answer' column; "
+            f"refactory: --answer {answer!r} but rows also have an 'answer' column; "
             f"rename the 'answer' column in your data, or use --answer answer",
             file=sys.stderr,
         )
@@ -340,7 +340,7 @@ def task_from(
         for f in inputs:
             if f not in fields:
                 print(
-                    f"error: --inputs field {f!r} not in fields: {', '.join(fields)}",
+                    f"refactory: --inputs field {f!r} not in fields: {', '.join(fields)}",
                     file=sys.stderr,
                 )
                 return 1
@@ -376,7 +376,7 @@ def task_from(
         valid_kinds = ("classification", "exact-answer", "numeric", "score-only")
         if kind not in valid_kinds:
             print(
-                f"error: --kind {kind!r} not valid; choose from: {', '.join(valid_kinds)}",
+                f"refactory: --kind {kind!r} not valid; choose from: {', '.join(valid_kinds)}",
                 file=sys.stderr,
             )
             return 1
@@ -385,7 +385,7 @@ def task_from(
     if scorer is None:
         if kind == "score-only":
             print(
-                "error: score-only tasks require --scorer module:fn",
+                "refactory: score-only tasks require --scorer module:fn",
                 file=sys.stderr,
             )
             return 1
@@ -406,7 +406,7 @@ def task_from(
     out_path = Path(out).resolve()
     if out_path.exists() and not force:
         print(
-            f"error: {out} already exists; use --force to overwrite",
+            f"refactory: {out} already exists; use --force to overwrite",
             file=sys.stderr,
         )
         return 1
@@ -418,7 +418,7 @@ def task_from(
         try:
             _resolve_scorer(scorer, card_dir=out_path.parent)
         except TaskError as exc:
-            print(f"error: {exc}", file=sys.stderr)
+            print(f"refactory: {exc}", file=sys.stderr)
             return 1
 
     # -- split --

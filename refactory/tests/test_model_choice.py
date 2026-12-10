@@ -915,3 +915,21 @@ def test_credential_source_names_the_store_dotenv_routes_and_scrubbed_keys(
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8082")
     assert credential_source()["source"] == "base-url proxy (ANTHROPIC_BASE_URL)"
+
+
+def test_a_terminal_run_with_an_undefined_provider_is_refused_before_dsh(tmp_path, fake_dsh, capsys,
+                                                                         monkeypatch):
+    """The README path: `refactory run <mode>` with a stored provider no route serves and
+    no workers file declares is refused in plain words, and no DSH process starts."""
+    home = Path(os.environ["DSH_HOME"])
+    store_model_choice(home, "nosuch-prov", "some-model")
+    monkeypatch.setattr(dsh_profile, "provider_routes",
+                        lambda home=None: {"deepseek-official": {"ref": "DEEPSEEK_API_KEY",
+                                                                 "configured": True}})
+    run = tmp_path / "run"
+
+    assert cli.main(["run", MODE, "--workdir", str(run), "--headless"]) == 1
+    err = capsys.readouterr().err
+    assert "No provider 'nosuch-prov' is defined, so no run can use it" in err
+    assert "refactory.workers.json" in err
+    assert fake_dsh.calls() == [], "no DSH process may start for a route that cannot work"

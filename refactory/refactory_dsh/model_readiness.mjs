@@ -154,7 +154,7 @@ try {
       status: hasCredentialReference ? (ready ? 'configured' : 'missing-credential') : 'native-auth-unverified',
       // The same words as the README: the DSH home's .env, or Settings → Models. A key
       // exported in the shell reaches the run's own DSH but not its sandboxed steps.
-      ...(ready ? {} : { error: `${provider} needs the key ${ref}, and none is saved. Add ${ref}=<your key> to ${join(home, '.env')} (or save it in Settings → Models), then run \`refactory doctor\` again. A key only exported in your shell is not enough: refactory's sandboxed steps never see it. Authentication has not been tested.` }),
+      ...(ready ? {} : { error: `${provider} needs the key ${ref}, and none is saved. Add ${ref}=<your key> to ${join(home, '.env')} (or save it in Settings → Models), then run \`refactory doctor\` again. A key only exported in your shell reaches a run's own model calls but not create's sandboxed checks, which never see your shell's keys; the .env reaches both. Authentication has not been tested.` }),
     }))
     if (!ready) process.exitCode = 1
   }

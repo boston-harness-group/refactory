@@ -66,7 +66,7 @@ That stored choice is the model every run uses. CLI runs choose their model with
 }
 ```
 
-`api` is `openai-completions`, `openai-responses` or `anthropic-messages`. Export the key and check:
+`api` is `openai-completions`, `openai-responses`, `anthropic-messages` or `google-generative-ai`. Export the key and check:
 
 ```bash
 export MYPROVIDER_KEY=your-key
@@ -74,7 +74,7 @@ uv run refactory model set --provider myprovider --model my-model
 uv run refactory doctor
 ```
 
-`doctor` reports the model as **WARN** with "key MYPROVIDER_KEY is set … authentication not tested": it checks that the key is set and that `api` is one of the three, but the key itself is first tried by the first run. A missing key or another `api` value is a **MISS** that says which. See [Models](refactory/docs/models.md) and [Worker routing](refactory/docs/worker-routing.md) for the full field reference.
+`doctor` reports the model as **WARN** with "key MYPROVIDER_KEY is set … authentication not tested": it checks that the key is set and that `api` is one of those four, but the key itself is first tried by the first run. A missing key or another `api` value is a **MISS** that says which. See [Models](refactory/docs/models.md) and [Worker routing](refactory/docs/worker-routing.md) for the full field reference.
 
 ## Quickstart
 
