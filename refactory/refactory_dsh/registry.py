@@ -214,7 +214,15 @@ def _load(name: str, project: Path | None = None) -> Package:
         from refactory_dsh import package_env
 
         package_env.ensure(built)
-        package = shielded_package.load(name, project, built)
+        try:
+            package = shielded_package.load(name, project, built)
+        except PackageError as exc:
+            # Behind the shield the same one-line refusal comes back wrapped in the
+            # shield's own words; the person reads it once, as it was written.
+            text, inner = str(exc), f"PackageError: package {name!r} can't load: "
+            if inner not in text:
+                raise
+            raise PackageError(text[text.index(inner) + len("PackageError: "):]) from None
         if package.name != name:
             raise PackageError(
                 f"package {name!r} declares the name {package.name!r}; they must agree"
@@ -223,8 +231,13 @@ def _load(name: str, project: Path | None = None) -> Package:
     try:
         module = importlib.import_module(f"{ROOT_PACKAGE}.{name}")
     except ImportError as exc:
+        if getattr(exc, "name", None) == f"{ROOT_PACKAGE}.{name}" and where(name, project) is None:
+            raise PackageError(f"there is no package {name!r} here; `refactory list` shows "
+                               "what's here") from exc
         raise PackageError(f"cannot import package {name!r}: {exc}"
                            f"{_declared_import_hint(name, project, exc)}") from exc
+    except Exception as exc:  # noqa: BLE001 -- one broken package must not break the rest
+        raise PackageError(_broken_package(name, exc)) from exc
     from refactory_dsh import package_env
 
     # Its own libraries, built here, outside any sandbox, before a step needs them.
@@ -239,6 +252,22 @@ def _load(name: str, project: Path | None = None) -> Package:
             f"package {name!r} declares the name {package.name!r}; they must agree"
         )
     return _with_provenance(package, project)
+
+
+def _broken_package(name: str, exc: BaseException) -> str:
+    """One line for a package whose own code fails while it is read: what failed, at
+    which file and line, and what to do (a syntax error is the usual case)."""
+    import traceback
+
+    if isinstance(exc, SyntaxError):
+        where_ = f"{exc.filename}:{exc.lineno}" if exc.filename else "its code"
+        what = f"SyntaxError at {where_} ({exc.msg})"
+    else:
+        frames = traceback.extract_tb(exc.__traceback__)
+        place = f" at {frames[-1].filename}:{frames[-1].lineno}" if frames else ""
+        what = f"{type(exc).__name__}{place} ({exc})"
+    return (f"package {name!r} can't load: {what}; fix it, or remove the package "
+            f"(`refactory package remove {name}`)")
 
 
 def _declared_import_hint(name: str, project: Path | None, exc: ImportError) -> str:
@@ -1042,7 +1071,9 @@ def main(argv: list[str] | None = None) -> int:
     project = Path(args.project)
 
     def fail(message: str) -> int:
-        print(json.dumps({"error": message}), file=sys.stderr)
+        # JSON only for a caller that asked for it; a person reads the sentence.
+        print(json.dumps({"error": message}) if args.json else f"refactory: {message}",
+              file=sys.stderr)
         return 2
 
     try:

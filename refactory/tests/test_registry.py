@@ -123,7 +123,7 @@ def test_an_unknown_mode_is_refused_with_the_package():
 
 
 def test_an_unknown_package_is_refused():
-    with pytest.raises(nn.PackageError, match="cannot import package"):
+    with pytest.raises(nn.PackageError, match="there is no package 'no_such_package' here; `refactory list`"):
         registry.load("no_such_package")
 
 
@@ -179,7 +179,7 @@ def test_the_loop_entry_point_reports_an_unusable_mode(capsys, tmp_path):
         "--runs-root", str(tmp_path / "runs"),
     ])
     assert code == 2
-    assert "cannot import package" in capsys.readouterr().err
+    assert capsys.readouterr().err.startswith("refactory: there is no package 'no_such_package' here")
 
 
 def test_the_create_entry_point_needs_a_name():

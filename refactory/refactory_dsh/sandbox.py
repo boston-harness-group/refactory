@@ -1253,7 +1253,12 @@ def model_readiness(
         or (result.payload.get("ready") is None and result.payload.get("status") == "diagnostic-unavailable")
         or (not require_ready and result.payload.get("status") in ("missing-credential", "invalid-configuration"))
     ):
-        raise SandboxError(result.problem() or "sandbox model configuration is not ready; run refactory doctor")
+        import re
+
+        # The probe's own refusal is the last line of its traceback; a person reads the
+        # sentence, not the exception class it was raised as.
+        problem = re.sub(r"^[A-Za-z_][\w.]*(Error|Exception): ", "", result.problem())
+        raise SandboxError(problem or "sandbox model configuration is not ready; run refactory doctor")
     return result.payload
 
 

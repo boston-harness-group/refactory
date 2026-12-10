@@ -2018,7 +2018,7 @@ def runtime_context(project: Path, *, provider: str = "", model: str = "") -> di
             result = {"ready": None, "status": "diagnostic-unavailable"}
     messages = {
         "configured": "Local credential configuration is present. Authentication, quota, and network access have not been tested.",
-        "missing-credential": "Nested model credentials are missing. Save the provider key through Settings → Models in the DSH home shown before authoring.",
+        "missing-credential": "The provider's key is not saved. Add it as <KEY>=<your key> to the .env in the DSH home shown (dsh_home), or save it in Settings → Models; a key only exported in your shell is not enough.",
         "invalid-configuration": "Local model configuration is invalid. Inspect refactory doctor and the selected DSH profile/settings before authoring.",
         "native-auth-unverified": "Provider-native authentication has not been verified. Normal execution performs its own checks.",
         "diagnostic-unavailable": "This runtime could not be inspected. Readiness is unverified; normal execution performs its own checks.",

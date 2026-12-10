@@ -61,6 +61,17 @@ def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _provider_routes_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests name placeholder providers (``p1``, ``fakeprov``) on fake DSH homes, so the
+    check that refuses a provider no DSH route serves (`model.undefined_provider_refusal`)
+    is told the routes could not be asked, which it never reads as "none". A test of that
+    check sets ``dsh_profile.provider_routes`` itself."""
+    from refactory_dsh import dsh_profile
+
+    monkeypatch.setattr(dsh_profile, "provider_routes", lambda home=None: None)
+
+
 @pytest.fixture(scope="session")
 def _machine_shields() -> bool:
     """Whether this machine can shield a built package's code (`run_confine.code_shield`):

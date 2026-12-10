@@ -1,0 +1,337 @@
+"""Each failure a README user can hit says what happened, why and what to do next, in
+plain words, with no traceback and no exception-class prefix (stable release: informative
+failures). One test per message; none calls a model or needs a real key."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from refactory_dsh import dsh_profile
+
+DEEPSEEK_ONLY = {"deepseek-official": {"ref": "DEEPSEEK_API_KEY", "configured": True}}
+
+
+def _plain(text: str) -> None:
+    """No traceback and no exception class leads what a person reads."""
+    assert "Traceback" not in text, text
+    for prefix in ("PackageError:", "ValueError:", "RuntimeError:", "ProfileError:", '{"error"'):
+        assert prefix not in text, text
+
+
+@pytest.fixture
+def routes(monkeypatch):
+    """The DSH composition's routes, without asking node: DeepSeek only, keyed."""
+    served = dict(DEEPSEEK_ONLY)
+    monkeypatch.setattr(dsh_profile, "provider_routes", lambda home=None: served)
+    return served
+
+
+# 1. `model set` with a provider no route serves
+
+
+def test_model_set_refuses_an_unknown_provider_and_stores_nothing(tmp_path, monkeypatch, capsys, routes):
+    from refactory_dsh.cli import main
+
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path / "project"))
+    (tmp_path / "project").mkdir()
+
+    code = main(["model", "set", "--provider", "nosuch", "--model", "x"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "No provider 'nosuch' is defined" in err  # what
+    assert "no run can use it" in err  # why
+    assert "deepseek-official" in err  # the known ones
+    assert str(tmp_path / "project" / "refactory.workers.json") in err  # where to declare it
+    assert "Nothing was stored" in err
+    assert not dsh_profile.model_choice_path().exists()
+    _plain(err)
+
+
+def test_model_set_accepts_a_provider_the_workers_file_declares(tmp_path, monkeypatch, capsys, routes):
+    from refactory_dsh.cli import main
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "myprovider": {"api": "openai-completions", "apiKeyEnv": "MYPROVIDER_KEY",
+                       "baseURL": "http://127.0.0.1:9", "models": [{"id": "m"}]}}}))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+
+    assert main(["model", "set", "--provider", "myprovider", "--model", "m"]) == 0
+    assert "runs now use myprovider/m" in capsys.readouterr().out
+
+
+# 2. NO_ADAPTER: refused before DSH starts, and translated if DSH still says it
+
+
+def test_a_run_with_an_undefined_provider_is_refused_before_any_dsh_process(tmp_path, monkeypatch, routes):
+    from refactory_dsh.model import DshModelClient, ModelChoiceError, require_model_choice
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    client = DshModelClient(provider="myprovider", model="m", routes_resolved=True)
+    with pytest.raises(ModelChoiceError) as raised:
+        require_model_choice(client)
+    said = str(raised.value)
+    assert "No provider 'myprovider' is defined" in said
+    assert f"{tmp_path / 'refactory.workers.json'}" in said
+    assert "provider_config" in said
+    _plain(said)
+
+
+def test_dsh_no_adapter_is_translated_in_the_ending():
+    from refactory_dsh.ending import _plain_error
+
+    said = _plain_error('dsh: NO_ADAPTER: no adapter registered for provider "myprovider"')
+    assert "NO_ADAPTER" not in said
+    assert "no provider 'myprovider' is defined" in said
+    assert "refactory.workers.json" in said and "refactory model set" in said
+
+
+# 3. DeepSeek with no key: one message everywhere, the README's
+
+
+def test_a_run_with_no_deepseek_key_names_the_dsh_home_env(tmp_path, monkeypatch, routes):
+    from refactory_dsh.model import undefined_provider_refusal
+
+    routes["deepseek-official"]["configured"] = False
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    said = undefined_provider_refusal("deepseek-official", project=tmp_path, declared={},
+                                      check_key=True)
+    assert "needs the key DEEPSEEK_API_KEY" in said
+    assert f"DEEPSEEK_API_KEY=<your key> to {tmp_path / 'dsh' / '.env'}" in said
+    assert "Settings → Models" in said and "run the command again" in said
+    # Without check_key only an undefined provider is refused.
+    assert undefined_provider_refusal("deepseek-official", project=tmp_path, declared={}) == ""
+
+
+def test_dsh_missing_credential_is_translated_in_the_ending():
+    from refactory_dsh.ending import _plain_error
+
+    said = _plain_error(
+        'dsh: MISSING_CREDENTIAL: llm-deepseek: no API key for provider route "deepseek-official"; '
+        "store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), "
+        "or export DEEPSEEK_API_KEY in the launching environment")
+    assert said.startswith("the key DEEPSEEK_API_KEY is not set")
+    assert "DEEPSEEK_API_KEY=<your key>" in said and ".env" in said
+    assert "MISSING_CREDENTIAL" not in said
+
+
+def test_the_readiness_probe_says_the_readme_words():
+    probe = (Path(dsh_profile.__file__).with_name("model_readiness.mjs")).read_text()
+    assert "exported keys are intentionally scrubbed" not in probe
+    assert "Add ${ref}=<your key> to ${join(home, '.env')}" in probe
+
+
+def test_a_probe_refusal_loses_its_exception_class(monkeypatch, tmp_path):
+    from refactory_dsh import sandbox
+
+    class Result:
+        ok, payload = False, {}
+
+        def problem(self):
+            return "RuntimeError: deepseek-official needs the key DEEPSEEK_API_KEY, and none is saved."
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", lambda *a, **k: Result())
+    with pytest.raises(sandbox.SandboxError) as raised:
+        sandbox.model_readiness(tmp_path, model_context={})
+    assert str(raised.value).startswith("deepseek-official needs the key")
+
+
+# 4. doctor's check of a workers-file provider
+
+
+@pytest.mark.parametrize("configured, marker, words", [
+    (False, False, ("needs the key MYPROVIDER_KEY", "it is not set", "export MYPROVIDER_KEY=")),
+    (True, None, ("key MYPROVIDER_KEY is set", "api openai-completions", "authentication not tested")),
+])
+def test_doctor_says_whether_the_declared_key_is_set(monkeypatch, configured, marker, words):
+    from refactory_dsh.cli import _declared_provider_check
+
+    monkeypatch.setattr(dsh_profile, "credential_set",
+                        lambda ref, home=None: {"configured": configured, "source": "env" if configured else None})
+    ok, detail = _declared_provider_check("myprovider", "m", {"api": "openai-completions",
+                                                              "apiKeyEnv": "MYPROVIDER_KEY"})
+    assert ok is marker
+    for word in words:
+        assert word in detail
+    assert "diagnostic-unavailable" not in detail
+
+
+def test_doctor_names_an_api_it_cannot_speak(monkeypatch):
+    from refactory_dsh.cli import _declared_provider_check
+
+    monkeypatch.setattr(dsh_profile, "credential_set", lambda ref, home=None: {"configured": True})
+    ok, detail = _declared_provider_check("myprovider", "m", {"api": "openai-chat", "apiKeyEnv": "K"})
+    assert ok is False
+    assert "'openai-chat'" in detail
+    assert "openai-completions, openai-responses, anthropic-messages" in detail
+
+
+# 5. an invalid `api` is refused before DSH starts
+
+
+def test_an_invalid_api_is_refused_in_plain_words(tmp_path):
+    from refactory_dsh import worker_config
+
+    (tmp_path / "refactory.workers.json").write_text(json.dumps({"provider_config": {
+        "myprovider": {"api": "openai-chat", "apiKeyEnv": "K"}}}))
+    with pytest.raises(ValueError) as raised:
+        worker_config.resolve(tmp_path)
+    said = str(raised.value)
+    assert "provider_config.myprovider.api is 'openai-chat'" in said
+    assert "use one of openai-completions, openai-responses, anthropic-messages" in said
+    assert said.count("refactory.workers.json") == 1, said
+
+
+# 6. one broken package never breaks `list` or `verify` for the rest
+
+
+def test_a_package_with_a_syntax_error_is_one_line_in_list_and_verify(tmp_path, monkeypatch):
+    from refactory_dsh import registry
+
+    broken = tmp_path / ".factory" / "packages" / "badpkg"
+    broken.mkdir(parents=True)
+    (broken / "__init__.py").write_text(
+        "from refactory_dsh.nn.package import Package\nPACKAGE = Package(name='badpkg', modes=[]\n")
+    try:
+        listing = registry.render_catalogue(tmp_path)
+        findings = registry.verify(tmp_path, "badpkg")
+    finally:
+        registry.uninstall_workspace(tmp_path)
+    line = next(text for text in listing.splitlines() if text.startswith("badpkg/"))
+    assert "package 'badpkg' can't load: SyntaxError at" in line
+    assert f"{broken / '__init__.py'}:2" in line
+    assert "refactory package remove badpkg" in line
+    assert "counting_pack/" in listing, "the other packages are still listed"
+    assert findings["badpkg"] == [line.split("(unavailable: ", 1)[1].removesuffix(")")]
+
+
+# 7. `task from` on a line that is not JSON
+
+
+def test_task_from_names_the_file_and_line_that_is_not_json(tmp_path):
+    from refactory_dsh.task_from import _read_jsonl
+
+    source = tmp_path / "data.jsonl"
+    source.write_text('{"id": 1, "q": "a"}\n{"id": 2, q\n')
+    with pytest.raises(SystemExit) as raised:
+        _read_jsonl(source)
+    said = str(raised.value.code)
+    assert f"{source} line 2 is not valid JSON" in said
+    assert "each line of a .jsonl file must be one JSON object" in said
+    assert "Fix or delete that line" in said
+    _plain(said)
+
+
+# 8. a repeated error is printed once
+
+
+def test_the_same_proposal_error_is_printed_once():
+    from refactory_dsh.events import Printer
+
+    stream = io.StringIO()
+    printer = Printer(stream)
+    failure = {"step": "proposal_failed", "epoch": 1, "optimizer": "autoresearch",
+               "error": "CompletionFailed",
+               "detail": 'model completion failed (exit 1): dsh: NO_ADAPTER: no adapter registered for provider "x"'}
+    printer(failure)
+    printer(failure)
+    lines = stream.getvalue().splitlines()
+    assert sum("NO_ADAPTER" in line for line in lines) == 1
+    assert lines[1] == "epoch 1 · proposal failed · the same error as above"
+    assert "CompletionFailed" not in stream.getvalue()
+
+
+# 9. human output: no exception class, no {"error": …}
+
+
+def test_package_commands_refuse_in_a_sentence_unless_json_is_asked(capsys):
+    from refactory_dsh import registry
+
+    assert registry.main(["smoke"]) == 2
+    assert capsys.readouterr().err.strip() == "refactory: 'smoke' needs a <package>/<name> mode"
+    assert registry.main(["smoke", "--json"]) == 2
+    assert json.loads(capsys.readouterr().err) == {"error": "'smoke' needs a <package>/<name> mode"}
+
+
+def test_optimize_refuses_in_a_sentence(capsys):
+    from refactory_dsh.loop import main
+
+    assert main(["circle_packing/adaptive", "--optimizer", "nosuch", "--evaluator", "walker"]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("refactory: unknown optimizer 'nosuch'; the known ones are: ")
+    for name in ("autoresearch", "random", "hill_climb"):
+        assert name in err
+    _plain(err)
+
+
+def test_best_refuses_in_a_sentence(tmp_path, capsys):
+    from refactory_dsh.cli import main
+
+    assert main(["best", "--run", str(tmp_path / "nonexistent")]) != 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("refactory: run ") and "does not exist" in captured.err
+    _plain(captured.err)
+
+
+def test_a_failed_run_is_said_without_its_exception_class(monkeypatch, capsys):
+    from refactory_dsh import interactive
+    from refactory_dsh.nn.package import PackageError
+
+    def refuse(*args, **kwargs):
+        raise PackageError("there is no package 'nosuch' here; `refactory list` shows what's here")
+
+    monkeypatch.setattr(interactive, "run", refuse)
+    assert interactive.main(["nosuch/mode", "--headless"]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() == "refactory: there is no package 'nosuch' here; `refactory list` shows what's here"
+
+
+# 10. the weak messages, one line each
+
+
+def test_an_unknown_package_says_where_to_look(tmp_path):
+    from refactory_dsh import registry
+    from refactory_dsh.nn.package import PackageError
+
+    with pytest.raises(PackageError) as raised:
+        registry.load("nosuch_pkg")
+    assert str(raised.value) == "there is no package 'nosuch_pkg' here; `refactory list` shows what's here"
+
+
+def test_create_without_a_task_or_single_says_both_in_one_line():
+    from refactory_dsh.create_ops import CREATION_DIRECTIVE
+
+    assert CREATION_DIRECTIVE.startswith(
+        "create needs --task module:Class (a harness for many items")
+    assert "--single (a harness for one input)" in CREATION_DIRECTIVE
+    assert "run the command again" in CREATION_DIRECTIVE
+
+
+def test_a_missing_profile_says_to_run_install_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "home"))
+    problem = dsh_profile.requirement()
+    assert "Run `./install.sh` again" in problem
+    # The by-hand command names the checkout's own launcher: `dsh` is not on PATH.
+    assert "/node_modules/.bin/dsh plugin --profile graph add" in problem
+    assert "with `dsh plugin" not in problem
+
+
+def test_adopt_refuses_a_built_in_name_first(tmp_path):
+    from refactory_dsh.adopt import AdoptionError, adopt
+
+    with pytest.raises(AdoptionError) as raised:
+        adopt(tmp_path / "no-run-needed", as_name="circle_packing", project=tmp_path)
+    assert str(raised.value) == ("circle_packing is a built-in package name; choose another "
+                                 "(for example `--as circle_packing_tuned`)")
+    assert not (tmp_path / ".factory").exists()

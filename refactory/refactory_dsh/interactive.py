@@ -521,6 +521,17 @@ def run(
             claude_code_preflight(model_context, roles=agent_roles(state),
                                   pins=run_mode.claude_code_versions())
         provider, model = ceo_route(model_context, interactive=interactive, required=not headless)
+        if model_context.get("worker_backend", "dsh") == "dsh" and (needed or provider):
+            # A provider no route serves is refused here, in plain words naming the
+            # workers file a run started here reads, instead of DSH's NO_ADAPTER later.
+            from refactory_dsh.model import ModelChoiceError, undefined_provider_refusal
+            routed = provider or str(model_context.get("provider") or "")
+            refusal = undefined_provider_refusal(
+                routed, project=invoking_project,
+                declared=model_context.get("provider_config") or {}, check_key=True,
+                home=model_context.get("dsh_home") or None)
+            if refusal:
+                raise ModelChoiceError(refusal)
         if model_context.get("worker_backend") == "openshell":
             print(OPENSHELL_MODEL_NOTE, file=sys.stderr)
     with ownership(workdir) as owner:
@@ -751,15 +762,8 @@ def run(
                         print(f"    {ceo_line}", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
-        # A run that stopped short of its end names the nodes it never reached;
-        # the gate diagnostic above says nothing for that case.
-        try:
-            import json
-            recorded = json.loads((workdir / ".refactory" / "spine-status.json").read_text())
-            if recorded.get("status") == "halted" and recorded.get("error"):
-                print(f"refactory: the run stopped early: {recorded['error']}", file=sys.stderr)
-        except (OSError, ValueError, AttributeError):
-            pass  # diagnostic only; do not mask the run's exit code
+        # A run that stopped short of its end is said once, by its ending below
+        # ("Halted — <why>"), not here as well.
     # Inline supervision for headless runs: if the owner exited and the
     # run needs supervision, respawn it within the same process.
     # dm-94: runs outside ownership so a consumed resume can start a new owner.
@@ -954,7 +958,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # a failed run must be a message, not a traceback
-        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     return code
 

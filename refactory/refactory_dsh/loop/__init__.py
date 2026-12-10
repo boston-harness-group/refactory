@@ -192,7 +192,8 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except (profiles.ProfileError, ValueError, OSError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        # On stderr, as a sentence: stdout's one JSON object is the result, never an error.
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     try:
         loop = strategies.create(
@@ -206,7 +207,7 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         print(json.dumps({"error": str(exc), "resumable": True}), file=sys.stderr)
         return EXIT_INTERRUPTED
     except LoopError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     audit = report.get("holdout") or {}
     # One line a person reads without opening the run directory. On stderr, because

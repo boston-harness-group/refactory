@@ -714,6 +714,9 @@ def adopt(
     # package name used to fail as a half-written package, or as whatever the
     # filesystem said about a path that is not one component.
     _check_name(as_name)
+    if (registry.packages_root() / as_name).is_dir():
+        raise AdoptionError(f"{as_name} is a built-in package name; choose another "
+                            f"(for example `--as {as_name}_tuned`)")
     from refactory_dsh.control import ControlError
     from refactory_dsh.finished_control import recover_selection
     from refactory_dsh.loop import LoopError

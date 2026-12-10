@@ -549,7 +549,7 @@ def test_doctor_checks_the_stored_choice_not_the_headless_default(monkeypatch, c
     _code, rows = _doctor(capsys)
     assert rows["run model"].startswith("ok") and "otherprov/other-model (stored choice)" in rows["run model"]
     assert rows["sandbox model configuration"].startswith("MISS")
-    assert "KEY_OTHERPROV is not configured for otherprov" in rows["sandbox model configuration"]
+    assert "otherprov needs the key KEY_OTHERPROV, and none is saved" in rows["sandbox model configuration"]
 
 
 def test_doctor_without_a_choice_says_what_the_first_run_will_do(monkeypatch, capsys, no_model_choice):

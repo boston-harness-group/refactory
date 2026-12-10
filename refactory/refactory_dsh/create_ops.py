@@ -59,13 +59,9 @@ BAKED_ITEMS_KEY = "inline_items"
 #: the items the run iterates, so `create` requires the caller to say which it is
 #: instead of quietly producing a single-shot harness or inventing a Task.
 CREATION_DIRECTIVE = (
-    "create-mode needs to know what it is building. Name the class of work with a Task "
-    "— `--task <module:Class>` on the command line, or the `task_ref` knob — and the "
-    "produced harness binds a `data` node to that Task and runs its subgraph once per "
-    "item the Task lists. Or say `--single` (the `single_shot` knob) for a harness that "
-    "runs once, for one input, with no Task binding. The class of work is the default "
-    "because a harness built for one hardcoded example is the special case, not the "
-    "product, and only naming a Task makes the per-item binding real."
+    "create needs --task module:Class (a harness for many items: it runs once for each "
+    "item the Task lists) or --single (a harness for one input). Add one and run the "
+    "command again (as knobs: task_ref or single_shot)."
 )
 
 #: Where `prepare` writes the authoring API, the reference package's source and (`survey`)

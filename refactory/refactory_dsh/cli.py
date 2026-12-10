@@ -563,17 +563,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # (`refactory runtime` shows the same). Its provider's key is the one checked, never
     # the headless profile's default.
     route: dict[str, str] = {}
+    declared: dict = {}
     try:
-        from refactory_dsh import dsh_profile
+        from refactory_dsh import dsh_profile, worker_config
         from refactory_dsh.console import model_route
-        from refactory_dsh.model import half_route_refusal
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.model import half_route_refusal, undefined_provider_refusal
+        from refactory_dsh.paths import person_project
 
-        resolved = model_route(project_root(), provider=str(getattr(args, "provider", "") or ""),
+        # The project a run started here uses (`person_project`), so its workers file is
+        # the one checked: this checkout, a trusted project you stand in, or REFACTORY_PROJECT.
+        here = person_project()
+        resolved = model_route(here, provider=str(getattr(args, "provider", "") or ""),
                                model=str(getattr(args, "model", "") or ""))
+        declared = worker_config.effective(here)["settings"].get("provider_config") or {}
         route = {"provider": resolved["provider"], "model": resolved["model"]}
+        undefined = undefined_provider_refusal(route["provider"], project=here, declared=declared)
         if resolved["worker_backend"] != "dsh":
             checks.append(("run model", None, f"{resolved['worker_backend']} workers use their own model settings"))
+            route = {}
+        elif undefined:
+            checks.append(("run model", False, undefined))
             route = {}
         elif route["provider"] and route["model"]:
             checks.append(("run model", True, f"{route['provider']}/{route['model']} ({resolved['source']['provider']})"))
@@ -594,7 +603,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append(("run model", False, str(exc)))
         route = {}
 
-    if route.get("provider") and route.get("model"):
+    if route.get("provider") in declared:
+        # A provider the workers file declares: the sandbox probe cannot see it (its route
+        # is added per run), so its two parts are checked here: the protocol and the key.
+        checks.append(("sandbox model configuration", *_declared_provider_check(
+            route["provider"], route["model"], declared[route["provider"]])))
+    elif route.get("provider") and route.get("model"):
         try:
             from tempfile import TemporaryDirectory
             from refactory_dsh.model import DshModelClient
@@ -604,14 +618,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             with TemporaryDirectory(prefix="refactory-readiness-") as work:
                 readiness = model_readiness(Path(work), model_context=client.context())
             unverified = readiness.get("status") == "diagnostic-unavailable"
-            detail = f"{readiness['provider']}/{readiness['model']}: {readiness['status']}"
+            detail = f"{readiness['provider']}/{readiness['model']}: "
             if unverified:
-                detail += ("; credential store checked, authentication not tested"
-                           " — test the key with `uv run refactory run <pkg>/<mode>` on a cheap mode")
+                detail += ("the key could not be checked here; authentication not tested"
+                           " — the first run tests it (try a cheap mode with `refactory run <pkg>/<mode>`)")
             else:
-                detail += "; authentication not tested"
-            if readiness.get("warning"):
-                detail += f"; {readiness['warning']}"
+                detail += f"{readiness['status']}; authentication not tested"
             checks.append(("sandbox model configuration", None if unverified else True, detail))
         except Exception as exc:
             checks.append(("sandbox model configuration", False, str(exc)))
@@ -629,6 +641,36 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print("\nrefactory doctor: local configuration ready (authentication not tested) — try `refactory list`, or `refactory run \"an idea\" --mode design`")
     return 0
+
+
+def _declared_provider_check(provider: str, model: str, profile: dict) -> tuple[bool | None, str]:
+    """``doctor``'s verdict on a provider ``refactory.workers.json`` declares: its ``api`` is
+    a protocol refactory speaks, and the key its ``apiKeyEnv`` names is set where DSH looks
+    (the credential store, the environment, a ``.env``). A missing key or a wrong ``api`` is
+    a problem; with both right it is a warning only because authentication is not tested."""
+    from refactory_dsh import dsh_profile
+    from refactory_dsh.worker_config import PROVIDER_APIS
+
+    api = profile.get("api")
+    if api is not None and api not in PROVIDER_APIS:
+        return False, (f"{provider}: api is {api!r} in refactory.workers.json; use one of "
+                       f"{', '.join(PROVIDER_APIS)}")
+    reference = profile.get("apiKeyEnv")
+    if not reference:
+        return None, (f"{provider}/{model}: no apiKeyEnv declared, so no key is checked; "
+                      "authentication not tested — the first run tests it")
+    found = dsh_profile.credential_set(str(reference))
+    if found is None:
+        return None, (f"{provider}/{model}: the key {reference} could not be checked here; "
+                      "authentication not tested — the first run tests it")
+    if not found["configured"]:
+        return False, (f"{provider} needs the key {reference}, and it is not set. Export it "
+                       f"(`export {reference}=<your key>`) or add {reference}=<your key> to "
+                       f"{dsh_profile.model_home() / '.env'}, then run `refactory doctor` again")
+    where = {"env": "your environment", "file": "the credential store"}.get(
+        str(found.get("source")), "a .env file")
+    return None, (f"{provider}/{model}: key {reference} is set (in {where}), api "
+                  f"{api or 'the provider default'}; authentication not tested — the first run tests it")
 
 
 def _runtime_summary(payload: dict) -> str:
@@ -968,6 +1010,23 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if verb == 'runtime':
             return _runtime_human(argv)
+        if verb in ('leaderboard', 'best', 'adopt') and '--json' not in argv:
+            # Their answer is JSON; their refusal is a sentence a person reads, once.
+            import contextlib
+            import io as _io
+            buf = _io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = _forward('refactory_dsh.console', argv)
+            raw = buf.getvalue()
+            try:
+                found = json.loads(raw) if code != 0 else None
+            except ValueError:
+                found = None
+            if isinstance(found, dict) and set(found) == {'error'}:
+                print(f"refactory: {found['error']}", file=sys.stderr)
+            else:
+                print(raw, end='')
+            return code
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
             return _forward('refactory_dsh.console', forward_argv)
@@ -1234,6 +1293,14 @@ def _cmd_model(args: argparse.Namespace) -> int:
 
     path = dsh_profile.model_choice_path()
     if args.model_action == "set":
+        from refactory_dsh.model import undefined_provider_refusal
+
+        # A provider no run can use is refused before it is stored: storing it would make
+        # every later run fail at DSH's NO_ADAPTER, and `doctor` call it ok.
+        refusal = undefined_provider_refusal(str(args.provider).strip())
+        if refusal:
+            print(f"refactory: {refusal} Nothing was stored.", file=sys.stderr)
+            return 1
         try:
             choice = dsh_profile.model_choice_write(args.provider, args.model)
         except (ValueError, OSError) as exc:

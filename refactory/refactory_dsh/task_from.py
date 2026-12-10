@@ -53,10 +53,16 @@ def _load_rows(source: str, limit: int | None = None) -> tuple[list[dict[str, An
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     with open(path) as fh:
-        for line in fh:
+        for number, line in enumerate(fh, start=1):
             if not line.strip():
                 continue
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise SystemExit(
+                    f"error: {path} line {number} is not valid JSON ({exc.msg} at column "
+                    f"{exc.colno}); each line of a .jsonl file must be one JSON object. "
+                    "Fix or delete that line, then run the command again") from None
             if not isinstance(row, dict):
                 row = {"value": row}
             rows.append(row)

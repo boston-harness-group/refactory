@@ -26,6 +26,10 @@ FIELDS = (*ROUTE_FIELDS, "role_routes", "node_routes", "provider_config")
 #: model's work, with which permissions and settings, in which sandbox, and where a
 #: provider's endpoint is. An untrusted project's file keeps its provider, model, effort
 #: and token cap.
+#: The wire protocols a provider profile's ``api`` may name (the nested runtime's
+#: ``llm-pi-ai`` protocol table); a profile that names none uses the catalog's own.
+PROVIDER_APIS = ("openai-completions", "openai-responses", "anthropic-messages")
+
 EXECUTION_FIELDS = ("worker_backend", "permission_mode", "setting_sources", "claude_executable",
                     "openshell_gateway", "openshell_image", "provider_config")
 
@@ -84,6 +88,12 @@ def validate_provider_config(config: Any, *, origin: str = FILENAME) -> dict[str
             raise ValueError(
                 f"{origin}: provider_config.{name} carries a credential value; "
                 "name the native-store reference with apiKeyEnv instead")
+        api = profile.get("api")
+        if api is not None and api not in PROVIDER_APIS:
+            raise ValueError(
+                f"{origin}: provider_config.{name}.api is {api!r}, which is not a protocol "
+                f"refactory can speak; use one of {', '.join(PROVIDER_APIS)} "
+                "(see Models in the docs)")
     return config
 
 
@@ -182,7 +192,8 @@ def resolve(project: Path, overrides: dict[str, Any] | None = None, *,
                     file_info["untrusted"] = True
                 validate(settings)
             except (ValueError, TypeError) as error:
-                raise ValueError(f"{path}: invalid worker configuration: {error}") from error
+                detail = str(error).removeprefix(f"{FILENAME}: ")
+                raise ValueError(f"{path}: invalid worker configuration: {detail}") from error
             file_info.update(loaded=True, sha256=hashlib.sha256(raw).hexdigest())
             layers.append(("project-file", settings))
     for source, supplied in (("selected-profile", profile), ("explicit-launch", overrides)):
