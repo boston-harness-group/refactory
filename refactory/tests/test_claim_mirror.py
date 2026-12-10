@@ -7,8 +7,8 @@ removed the copy. The probe then found no file of the agent's (the folder the ch
 in was gone) and sent the mode back: "its reproduction is a test or a script that names
 no file its agent wrote ... must run, and stop the tool, before any agent", impossible
 for a check its agent writes. The emit agent's delivery was in the mirror all along: the
-agent's worker is not behind the shield (only its shell commands are), so it writes the
-host's /tmp.
+agent's worker runs outside the shield (the spine runs it with full access; only the
+agent's own shell commands go behind `run_shield.sh`), so it writes the host's /tmp.
 """
 from __future__ import annotations
 
@@ -210,8 +210,9 @@ def test_a_modes_op_behind_its_shield_is_not_told_the_mirror_and_cannot_reach_it
     shield gives it a /tmp of its own. Where bubblewrap is installed, a real op that knows
     the path anyway tries to forge a delivery there, and the host's mirror stays empty.
 
-    Mutation: drop the blank in `code_runner` → `env` names the mirror; drop the shield's
-    own /tmp (`--tmpfs /tmp`) → the forged receipt lands in the host's mirror."""
+    Mutation: drop the blank in `code_runner` → `env` names the mirror; let package code
+    write the mirror (add it to the shield's writes) → the forged receipt lands in the
+    host's mirror (checked with bubblewrap on the lab)."""
     mirror = Path(tempfile.mkdtemp(prefix="refactory-claim-", dir="/tmp"))
     try:
         monkeypatch.setenv(agent_delivery.MIRROR_ENV, str(mirror))
