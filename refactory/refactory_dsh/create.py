@@ -243,12 +243,9 @@ def _outcome_fields(cls: type) -> str:
 #: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
 #: the mode, or change the case only with a dispute note, which the reviewers rule on.
 DISPUTE_NOTE = (
-    "A case that finds a defect comes back to you: fix the mode, or, when the case itself "
-    "is wrong, change or drop it only with a dispute note, `disputes/<id>.json` at the "
-    "package root: `{\"case\": <its name>, \"why\": <what was wrong with it>, "
-    "\"evidence\": <the mode's actual output versus the case's claim>}`. The reviewers "
-    "rule on it: accepted, the change stands and the delivery says why; rejected, the case "
-    "goes back as it was and you fix the mode. A change with no note comes back to you."
+    "A case that finds a defect: fix the mode. Change or drop it only if it is wrong, with "
+    "`disputes/<id>.json` `{\"case\", \"why\", \"evidence\": <mode output vs the case's "
+    "claim>}`; the reviewers accept or reject it."
 )
 
 
@@ -321,8 +318,7 @@ BUILT_TOOL_RULES = (
     "An edit keeps its package's existing `adversarial_samples.json` "
     "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
     "asks for it or the edit changes what the existing cases test. "
-    + DISPUTE_NOTE + "\n"
-    "{% endif %}"
+    "\n{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
     "a crashing check for a check writer, an "
@@ -335,9 +331,9 @@ BUILT_TOOL_RULES = (
     "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
     "harness has no scoring logic of its own, and no case can tempt a false success. "
     "The package check runs each "
-    "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
-    + " New cases may still be added.\n"
-    "{% endif %}"
+    "on copies and sends back a mode that claims success on one. New cases may still be "
+    "added.\n"
+    "{% endif %}" + DISPUTE_NOTE + "\n"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
     "on import (the mode must not report success on a check that crashed), an unrelated "
