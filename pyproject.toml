@@ -6,7 +6,7 @@
 # are reading is the source that runs.
 [project]
 name = "refactory-dsh-root"
-version = "0.5.1.dev0"
+version = "0.6.0"
 description = "Create a mode, use it, optimize it, use it again — from one command."
 requires-python = ">=3.11"  # what the glue declares; uv manages the interpreter
 dependencies = ["refactory-dsh"]

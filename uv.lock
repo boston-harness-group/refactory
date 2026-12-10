@@ -342,7 +342,7 @@ wheels = [
 
 [[package]]
 name = "refactory-dsh"
-version = "0.5.1.dev0"
+version = "0.6.0"
 source = { editable = "refactory" }
 dependencies = [
     { name = "openpyxl" },
@@ -367,7 +367,7 @@ dev = [
 
 [[package]]
 name = "refactory-dsh-root"
-version = "0.5.1.dev0"
+version = "0.6.0"
 source = { virtual = "." }
 dependencies = [
     { name = "refactory-dsh" },

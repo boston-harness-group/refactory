@@ -326,9 +326,9 @@ explicit unverified-readiness warning. The actual selected runtime performs its 
 checks. Confirmed missing references and malformed known credential/settings configuration
 still stop authoring before research. The diagnostic never guesses a credential location.
 DSH's normal profile loader may initialize a missing shipped headless profile; the check
-makes no model request and does not write credential values. The local managed store is owner-only but does not
-isolate credentials from generated code running as the same OS user; stricter isolation
-requires a separate model-service boundary.
+makes no model request and does not write credential values. The local managed store is owner-only. On Linux, code
+a model wrote runs walled off from it and from your other keys; see
+[Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys).
 
 For a DSH source checkout, set `DSH_ROOT` to its root after installing its dependencies.
 The source launcher resolves `tsx` and the checkout's TypeScript configuration there;

@@ -164,6 +164,40 @@ uv run refactory run "Also report the average time per puzzle" \
 
 Both require a project folder; create writes a new one, edit works in an existing one. See the [authoring tutorial](tutorials/03-author-with-a-model.md).
 
+Create shows what each new mode will take and give at its design gate, and checks the built package against it. `uv run refactory mode card <package>/<mode>` prints any mode's card; see [Contracts](contracts.md). Edit mode is a preview in this release; see [Known gaps](known-gaps.md).
+
+### Safe by default: model-written code can't read your keys
+
+A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). One exception: `refactory optimize` still loads such a package's setup code (its module and `build()`) in your own process; its steps stay walled off ([Known gaps](known-gaps.md)). The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
+
+Walled off means:
+
+- your credentials read as empty: `~/.ssh`, `~/.aws`, `~/.dsh` (DSH's settings and keys) and any other DSH home, `~/.env`, key files such as `~/.*-key` and `~/.*token*`, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names;
+- variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands;
+- the package's code writes only inside its run folder;
+- the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
+
+The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, unix sockets such as a running ssh-agent stay reachable, and agents' commands can read files under `/tmp`; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
+
+```text
+refactory did not run my_pack: a model wrote its code, and nothing on this machine can keep that code and its agents away from your keys and inside the run folder <run folder> (neither bubblewrap nor DSH's Landlock launcher can confine a command on this machine). Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; or set REFACTORY_WORKSPACE_SANDBOX=unconfined to run it with your account's full access
+```
+
+An agent of create, design or edit is refused the same way (`refactory did not start this agent: its commands could read your keys, ...`). Install bubblewrap and run again:
+
+```bash
+sudo apt install bubblewrap     # Debian, Ubuntu
+sudo dnf install bubblewrap     # Fedora, RHEL, CentOS
+```
+
+To run without the wall anyway, set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. The code and agents then run with your account's full access and **can read your keys**. Each run says so in one warning:
+
+```text
+refactory: run warning: REFACTORY_WORKSPACE_SANDBOX=unconfined is set: my_pack's code and agents run with your account's full access and can read your keys
+```
+
+Packages create built with an earlier release (their `.origin.json` says `"trust": "generated"`) and a run's delivered draft (`"draft": true`) are code a model wrote too. They are now walled off the same way, and refused where no wall is possible unless you set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Unchanged: the packages refactory ships, a package with no `.origin.json`, a package added with `refactory package add` or `import`, and a package you promoted (`"trust": "trusted"`). macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
+
 ## 5. Stay involved
 
 In GUI chat, ask: “Open counting_pack/fixed_step with target=8 and step=2. Walk it one node at a time.” Ask to pause before a node, correct an instruction, or answer a gate. In the Modes panel, choose a mode and set its knobs: **Run once** executes it, including authoring modes; **Start** optimizes a scored mode. Chat supports stepwise authoring and user gates.
