@@ -94,3 +94,6 @@ do in the meantime.
   run this release did on Linux.
 - **The Python import path will be renamed** from `refactory_dsh` to `refactory`
   in a later release. The current path will keep working.
+- **DSH, the agent harness refactory runs on, has no stable release yet.** This
+  release pins its newest version, 0.2.2-rc.5, and will move to a stable one
+  when it ships.
