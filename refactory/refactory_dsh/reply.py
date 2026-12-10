@@ -92,23 +92,6 @@ HEDGES = re.compile(
 LEADS = frozenset({"but", "and", "also", "so", "then", "please", "plus", "though", "however",
                    "just", "or", "too"})
 
-#: The words a question starts with. A reply that starts with one, or ends in a question
-#: mark, and says no approval or send-back (`APPROVES`, `SENDS_BACK`) is a question,
-#: whatever the judge read (`_shape`): a question never decides anything.
-QUESTION_WORDS = frozenset({"what", "why", "how", "can", "does", "will"})
-
-#: Words that say an approval or a send-back outright.
-APPROVES = re.compile(r"\b(approve[sd]?|approving|lgtm|looks good|sounds good|ship it|go ahead|proceed)\b",
-                      re.IGNORECASE)
-SENDS_BACK = re.compile(r"\b(send (it |this )?back|sent back|redo|re-do|reject(ed)?|start over|rework|"
-                        r"reloop|scrap)\b", re.IGNORECASE)
-
-#: An approval said first and outright: "approve", "ok, looks good", "yes, go ahead".
-_APPROVAL_FIRST = re.compile(r"^(?:(?:ok|okay|yes|yep|sure|great|fine)[\s,!.]+)?"
-                             r"(approve[sd]?|lgtm|looks good|sounds good|ship it|go ahead|proceed)\b",
-                             re.IGNORECASE)
-_NEGATION = re.compile(r"\b(not|don'?t|no|never|nothing|won'?t|can'?t|isn'?t)\b", re.IGNORECASE)
-
 
 class ReplyError(ValueError):
     """A reply that cannot be read or acted on; nothing was applied."""
@@ -207,7 +190,7 @@ The message, exactly as they wrote it:
 <<<
 {text}
 >>>
-
+{hint}
 The actions:
 - approve: they accept what the waiting question asks them to approve. Changes they ask for in
   the same message are its corrections.
@@ -215,7 +198,9 @@ The actions:
 - send_back: they reject the plan or design and want it redone.
 - stop: they want the run paused now.
 - resume: they want a paused run to carry on.
-- question: they are asking something, not deciding anything.
+- question: they ask something about the plan or the run and decide nothing ("why does it need
+  git?", "what happens on an empty file"). A request put politely as a question is the action it
+  asks for, not a question: "can you build it" approves, "could you redo the design" sends it back.
 - deliver_draft: they want what exists now delivered as it is ("give me what you have").
 - delegate: they hand the decision to whoever drives the run ("you decide on this one", "use
   your judgement for the rest of this run"). Set delegate_scope: "visit" for this time the
@@ -226,11 +211,14 @@ The actions:
 Fields:
 - corrections: each change they ask for, copied word for word from the message: an exact
   substring, nothing added or reworded. Empty when they ask for no change.
-- question: their question, word for word, when the action is question; otherwise "".
+- question: their question, word for word, when the action is question. When they approve and
+  also ask something ("approve, but why X?"), the action is approve and this holds what they
+  asked, word for word. Otherwise "".
 - confidence: "high" when the message clearly asks for one action; "medium" or "low" otherwise.
 - mixed: true when the message points two ways (for example "looks good but redo the design").
   A conditional is not an approval: "I'd approve if it used Decimal" is mixed. Doubt makes it
-  mixed too: "looks fine, but I'm not sure about the cache" is mixed.
+  mixed too: "looks fine, but I'm not sure about the cache" is mixed. A question asked beside a
+  clear approval is not doubt: "approve, but why X?" is not mixed.
 - understood: one plain sentence saying what you understood.
 
 Answer with exactly one JSON object and nothing else:
@@ -238,8 +226,14 @@ Answer with exactly one JSON object and nothing else:
 """
 
 
+#: Said to the judge when a reply ends in a question mark: a hint, not the rule.
+QUESTION_MARK_HINT = ("\nIt ends with a question mark. That is a hint, not the rule: a request or a doubtful "
+                      "decision can end with one too.\n")
+
+
 def prompt(text: str, place: dict[str, Any]) -> str:
-    return PROMPT.format(where=_where(place), text=text)
+    hint = QUESTION_MARK_HINT if text.strip().endswith("?") else ""
+    return PROMPT.format(where=_where(place), text=text, hint=hint)
 
 
 def _norm(text: str) -> str:
@@ -286,45 +280,17 @@ def _hedged(text: str) -> bool:
     return HEDGES.search(text) is not None
 
 
-def _clauses(text: str) -> list[str]:
-    """The reply cut where a clause ends (punctuation, or "but"), each with its own end mark."""
-    parts = re.findall(r"[^,;.!?]+[,;.!?]*", " ".join(text.split()))
-    out: list[str] = []
-    for part in parts:
-        out.extend(piece.strip() for piece in re.split(r"\bbut\b", part, flags=re.IGNORECASE) if piece.strip())
-    return [part for part in out if part.strip(" ,;.!?")]
+def _within(span: str, text: str) -> bool:
+    """Whether ``span`` is the person's own words: in the reply, spaces and case aside."""
+    want = " ".join(span.split()).lower()
+    return bool(want) and want in " ".join(text.split()).lower()
 
 
-def _asks(text: str) -> bool:
-    """Whether the reply is shaped as a question: it ends in "?" or starts with a question word."""
-    body = " ".join(text.split()).strip(" \"'“”‘’")
-    first = re.split(r"[\s,]+", body.lower(), maxsplit=1)[0] if body else ""
-    return body.endswith("?") or first.strip("?") in QUESTION_WORDS
-
-
-def _shape(text: str) -> str:
-    """What a reply's own words say, before any judge: ``question`` (shaped as one, with no
-    approval or send-back in it), ``approve_asking`` (an outright approval first, then a
-    question: an approval with the question as its note), or ``""`` (the judge decides)."""
+def _without(span: str, text: str) -> str:
+    """The reply with ``span`` (its own words) taken out, spaces and case aside."""
     body = " ".join(text.split())
-    if SENDS_BACK.search(body):
-        return ""
-    if not APPROVES.search(body):
-        return "question" if _asks(body) else ""
-    first = _APPROVAL_FIRST.match(body)
-    asked = _questions_in(body)
-    if first is None or not asked or body[first.end():].lstrip().startswith("?"):
-        return ""
-    said = " ".join(clause for clause in _clauses(body) if not clause.endswith("?"))
-    if HEDGES.search(body.replace("?", " ")) or _NEGATION.search(said):
-        return ""
-    return "approve_asking"
-
-
-def _questions_in(text: str) -> str:
-    """The question clauses of a reply that approves first, said together."""
-    clauses = _clauses(text)
-    return " ".join(clause for clause in clauses[1:] if clause.endswith("?"))
+    at = body.lower().find(" ".join(span.split()).lower())
+    return body if at < 0 else body[:at] + " " + body[at + len(" ".join(span.split())):]
 
 
 def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-relayed") -> Reading:
@@ -343,29 +309,23 @@ def parse(answer: str, text: str, place: dict[str, Any], *, source: str = "user-
     question = " ".join(str(data.get("question") or "").split())
     confidence = str(data.get("confidence") or "low").strip().lower()
     mixed = data.get("mixed") is True
-    shape = _shape(text)
-    doubtful = action in ("approve", "send_back") and HEDGES.search(text.replace("?", " ")) is not None
-    if shape == "question" and action in ("approve", "send_back", "correct", "question") and not doubtful:
-        # Shaped as a question, with no approval or send-back said: it is answered, never
-        # taken as a decision or a change, whatever the judge read. A decision the judge
-        # read with a doubt in it ("I guess it is fine?") is held for a yes instead.
-        action, raw, confidence, mixed = "question", [], "high", False
-        question = " ".join(text.split())  # the person's own words, never a paraphrase
-    elif shape == "approve_asking" and action in ("approve", "correct", "question"):
-        # "Approve, but why X?": the approval stands, and the question goes with it as its
-        # note; it is not doubt, so it does not hold the approval for a yes.
-        action, confidence, mixed = "approve", "high", False
-        raw = [c for c in raw if not c.strip().endswith("?") and c.strip() not in _questions_in(text)]
-        question = _questions_in(text)
-    elif action != "question":
+    if action == "question":
+        # The person's own words, never a paraphrase.
+        question = question if _within(question, text) else " ".join(text.split())
+    elif action == "approve" and _within(question, text):
+        # "Approve, but why X?": the approval stands and the question is its note (only in
+        # the person's own words). The question itself is not doubt; the rest of the reply
+        # is still checked for it.
+        raw = [c for c in raw if " ".join(c.split()).lower() != question.lower()]
+    else:
         question = ""
     corrections, verbatim = _verbatim(raw, text)
     if action in ("correct", "send_back") and not corrections:
         # What to change, or what was wrong, is the reply itself: asked about first.
         corrections, verbatim = [" ".join(text.split())], False
     # A decision said with a condition or a doubt is never taken as said.
-    hedged = (action in ("approve", "send_back", "stop", "resume", "deliver_draft") and _hedged(text)
-              and shape != "approve_asking")
+    hedged = (action in ("approve", "send_back", "stop", "resume", "deliver_draft")
+              and _hedged(_without(question, text) if question else text))
     from refactory_dsh.delegation import SCOPES
 
     scope = str(data.get("delegate_scope") or "").strip().lower() if action == "delegate" else ""

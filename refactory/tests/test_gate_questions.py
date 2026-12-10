@@ -46,60 +46,67 @@ def answerer(monkeypatch) -> Answerer:
     return found
 
 
-# ── the classification ─────────────────────────────────────────────────────
+# ── the classification: the reply judge's, never a word list ───────────────
+
+PLACE = {"gate": "gate_strategy", "labels": LABELS}
 
 
-@pytest.mark.parametrize("text, judged", [
-    ("Why does it use floats?", "approve"),
-    ("why does it use floats", "correct"),
-    ("what is the cache for", "send_back"),
-    ("Does it handle empty input", "question"),
-    ("can it run offline", "approve"),
-    ("will it overwrite my files", "correct"),
-    ("How?", "approve"),
-    ("is the cache shared?", "correct"),
-])
-def test_a_reply_shaped_as_a_question_is_a_question_whatever_the_judge_read(text, judged):
-    reading = reply.parse(json.dumps(said(judged, confidence="medium", mixed=True)), text,
-                          {"gate": "gate_strategy", "labels": LABELS})
-    assert reading.action == "question" and reading.question == text
-    assert reading.corrections == [] and not reading.needs_confirmation()
+def test_the_judge_is_told_a_polite_request_is_not_a_question_and_a_question_beside_an_approval_is_a_note():
+    told = reply.prompt("anything", PLACE)
+    assert 'A request put politely as a question is the action it\n  asks for, not a question: "can you build it" approves' in told
+    assert 'When they approve and\n  also ask something ("approve, but why X?"), the action is approve' in told
+    assert '"approve, but why X?" is not mixed' in told
 
 
-@pytest.mark.parametrize("text, judged, action", [
-    # An approval or a send-back said outright is the judge's to read, never a question.
-    ("hmm redo?", "send_back", "send_back"),
-    ("can you send it back and use a queue?", "send_back", "send_back"),
-    ("approve?", "approve", "approve"),
-    # A decision said with doubt is held for a yes, as before.
-    ("I guess it is fine?", "approve", "approve"),
-    ("maybe redo the plan?", "send_back", "send_back"),
-    # A pause asked as a question stays a pause (held for a yes, as every pause is).
-    ("can you pause the run", "stop", "stop"),
-])
-def test_a_question_that_says_a_decision_is_left_to_the_judge(text, judged, action):
-    reading = reply.parse(json.dumps(said(judged)), text, {"gate": "gate_strategy", "labels": LABELS})
-    assert reading.action == action and reading.needs_confirmation()
+def test_a_question_mark_is_passed_to_the_judge_as_a_hint_not_a_rule():
+    assert reply.QUESTION_MARK_HINT in reply.prompt("why does it need git?", PLACE)
+    assert "question mark" not in reply.prompt("can you build it", PLACE)
+    assert "hint, not the rule" in reply.QUESTION_MARK_HINT
 
 
-@pytest.mark.parametrize("text, judged", [
-    ("Approve, but why X?", "approve"),
-    ("approve, but why X?", "question"),
-    ("Looks good. Why does it cache?", "correct"),
-    ("ok, go ahead - but how long will the check take?", "approve"),
-])
-def test_an_approval_with_a_question_is_an_approval_with_a_note(text, judged):
-    reading = reply.parse(json.dumps(said(judged, mixed=True, confidence="medium")), text,
-                          {"gate": "gate_strategy", "labels": LABELS})
+def test_can_you_build_it_is_what_the_judge_read_never_a_question(tmp_path, monkeypatch, capsys, judge, answerer):
+    """No word list turns a request into a question: the judge's approval stands."""
+    run = _gate_run(tmp_path)
+    begun = _bridge(run, monkeypatch, capsys, action="begin")
+    judge.answers = [said("approve")]
+    done = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"], text="can you build it")
+    assert done["action"] == "approve" and done["verdict"] == "proceed"
+    assert answerer.prompts == [] and "question mark" not in judge.prompts[0]
+    # Read with less than certainty, it is held for a yes: still not a question.
+    held = reply.parse(json.dumps(said("approve", confidence="medium")), "can you build it", PLACE)
+    assert held.action == "approve" and held.needs_confirmation() and held.question == ""
+
+
+def test_why_does_it_need_git_is_a_question_and_gets_an_answer(tmp_path, monkeypatch, capsys, judge, answerer):
+    run = _gate_run(tmp_path)
+    begun = _bridge(run, monkeypatch, capsys, action="begin")
+    judge.answers = [said("question", question="why does it need git?", confidence="medium")]
+    answerer.answers = [A1]
+    done = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"], text="why does it need git?")
+    assert done["action"] == "question" and done["status"] == "applied" and "verdict" not in done
+    assert f"Answer: {A1}" in done["echo"] and reply.QUESTION_MARK_HINT in judge.prompts[0]
+
+
+def test_a_question_is_kept_in_the_persons_words():
+    reading = reply.parse(json.dumps(said("question", question="does it need git (paraphrased)")),
+                          "Why does it need git?", PLACE)
+    assert reading.action == "question" and reading.question == "Why does it need git?"
+
+
+def test_an_approval_with_a_question_is_an_approval_with_the_question_as_its_note():
+    reading = reply.parse(json.dumps(said("approve", question="why X?")), "approve, but why X?", PLACE)
     assert reading.action == "approve" and not reading.mixed and not reading.needs_confirmation()
-    assert reading.question.endswith("?") and reading.corrections == []
+    assert reading.question == "why X?" and reading.corrections == []
 
 
-@pytest.mark.parametrize("text", ["approve if it uses Decimal, why not?", "not approved, why X?",
-                                  "approve? why X?", "looks good but I'm not sure, why X?"])
-def test_a_doubtful_approval_with_a_question_is_still_asked_about(text):
-    reading = reply.parse(json.dumps(said("approve")), text, {"gate": "gate_strategy", "labels": LABELS})
-    assert reading.action != "approve" or reading.needs_confirmation()
+@pytest.mark.parametrize("text, question", [
+    ("approve if it uses Decimal, why not?", "why not?"),   # a condition is still a condition
+    ("approve? why X?", "why X?"),                           # the approval itself is asked
+    ("approve, but why X?", "why does X happen?"),           # a paraphrase is no note
+])
+def test_doubt_outside_the_question_still_holds_the_approval_for_a_yes(text, question):
+    reading = reply.parse(json.dumps(said("approve", question=question)), text, PLACE)
+    assert reading.action == "approve" and reading.needs_confirmation()
 
 
 def test_an_approval_with_a_question_goes_ahead_and_notes_the_question(tmp_path, monkeypatch, capsys,
@@ -108,7 +115,7 @@ def test_an_approval_with_a_question_goes_ahead_and_notes_the_question(tmp_path,
 
     run = _gate_run(tmp_path)
     begun = _bridge(run, monkeypatch, capsys, action="begin")
-    judge.answers = [said("approve")]
+    judge.answers = [said("approve", question="why X?")]
     done = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"], text="Approve, but why X?")
     assert done["verdict"] == "proceed"
     assert done["echo"] == 'Understood: approve, with a note ("why X?"). Going ahead.'
@@ -353,7 +360,7 @@ def test_from_the_panel_two_questions_then_an_approval_on_creates_walker(tmp_pat
     from tests_support import DESIGN_ANSWER, OVERWATCH_PASS, good_files, render
 
     run, fake = _create_stop(tmp_path, monkeypatch)
-    judge.answers = [said("question", question=Q1), said("correct", "what about zero"), said("approve")]
+    judge.answers = [said("question", question=Q1), said("question", question=Q2), said("approve")]
     answerer.answers = [A1, A2]
     printed = []
     for words in (Q1, Q2):
@@ -372,3 +379,8 @@ def test_from_the_panel_two_questions_then_an_approval_on_creates_walker(tmp_pat
     assert create.main(["--resume", str(run)]) == 0
     after = [prompt for prompt in fake.prompts if f"The person asked at gate_strategy: {Q1}" in prompt]
     assert after and all(A1 in prompt and A2 in prompt for prompt in after)
+
+
+def test_a_note_the_judge_reworded_is_not_kept():
+    reading = reply.parse(json.dumps(said("approve", question="why does X happen?")), "approve, but why X?", PLACE)
+    assert reading.question == ""
