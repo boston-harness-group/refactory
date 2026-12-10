@@ -150,44 +150,53 @@ def test_a_hard_link_in_a_case_is_refused(tmp_path):
         _loaded(tmp_path / "run")
 
 
-def test_a_file_swapped_between_listing_and_copying_is_refused(tmp_path, monkeypatch):
-    """The copy opens each file without following a link and checks it is the file it
-    listed: one replaced in between (here by another plain file) is refused."""
-    folder = _case(tmp_path / "run", "raced")
-    real_open = os.open
+@pytest.mark.parametrize("swap", ["hard-link", "other-file"])
+def test_a_file_swapped_between_listing_and_copying_is_refused(tmp_path, monkeypatch, swap):
+    """The copy opens each file without following a link and checks, on the opened file,
+    that it is the one listed, with one link: a file replaced between listing and opening
+    (`qa_cases._BEFORE_OPEN`, so the swap lands exactly there) is refused, and nothing of
+    the replacement is copied. The original stays in place under another name, so its
+    inode number cannot be reused by the replacement (ext4 reuses a freed one at once,
+    which is how CI's run 48470370783 saw an unlink-then-create swap as no change at all:
+    a new plain file of QA's own, nothing to leak)."""
+    _case(tmp_path / "run", "raced")
+    secret = tmp_path / "secret.key"
+    secret.write_text("SECRET-TOKEN\n")
 
-    def swapping_open(path, flags, *args, **kwargs):
-        if path == "p1.csv" and kwargs.get("dir_fd") is not None:
-            planted = folder / "input" / "plates" / "p1.csv"
-            planted.unlink()
-            planted.write_text("swapped\n")
-        return real_open(path, flags, *args, **kwargs)
+    def swap_in(dir_fd: int, name: str) -> None:
+        if name != "p1.csv":
+            return
+        os.rename(name, name + ".kept", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        if swap == "hard-link":
+            os.link(secret, name, dst_dir_fd=dir_fd)
+        else:
+            with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=dir_fd),
+                      "w") as handle:
+                handle.write("SECRET-TOKEN, written in place\n")
 
-    monkeypatch.setattr(qa_cases.os, "open", swapping_open)
+    monkeypatch.setattr(qa_cases, "_BEFORE_OPEN", swap_in)
+    copy = tmp_path / "platform-copy"
     with pytest.raises(qa_cases.CaseError, match="changed while it was copied"):
-        _loaded(tmp_path / "run")
+        qa_cases.snapshot(tmp_path / "run", copy)
+    assert not [path for path in copy.rglob("*")
+                if path.is_file() and "SECRET-TOKEN" in path.read_text(errors="ignore")]
 
 
 def test_a_file_swapped_for_a_fifo_at_opening_is_refused_without_hanging(tmp_path, monkeypatch):
-    """The reviewer's attack D2 (#970): a plain file at listing, a FIFO when opened. Opened
-    without O_NONBLOCK the copy blocked forever; now it is refused at once."""
+    """The reviewer's attack D2 (#970): a plain file at listing, a FIFO when opened
+    (`qa_cases._BEFORE_OPEN`). Opened without O_NONBLOCK the copy blocked forever; now it
+    is refused at once."""
     import threading
 
     folder = _case(tmp_path / "run", "fifo")
     planted = folder / "input" / "plates" / "p1.csv"
-    real_stat = os.stat
-    fired: list[int] = []
 
-    def stat_then_swap(path, *args, **kwargs):
-        found = real_stat(path, *args, **kwargs)
-        if path == "p1.csv":
-            fired.append(1)
-            if len(fired) == 2:  # after the file's own listing, before it is opened
-                planted.unlink()
-                os.mkfifo(planted)
-        return found
+    def swap_in(dir_fd: int, name: str) -> None:
+        if name == "p1.csv":
+            os.unlink(name, dir_fd=dir_fd)
+            os.mkfifo(name, dir_fd=dir_fd)
 
-    monkeypatch.setattr(qa_cases.os, "stat", stat_then_swap)
+    monkeypatch.setattr(qa_cases, "_BEFORE_OPEN", swap_in)
     said: dict = {}
 
     def copy() -> None:
