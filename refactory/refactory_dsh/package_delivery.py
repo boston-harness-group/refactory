@@ -302,6 +302,12 @@ def install_package(ctx: Any) -> dict[str, Any]:
                                                     origin.pop(graph_op.ORIGIN_KEY, None))
                 if ops:
                     origin[graph_op.ORIGIN_KEY] = ops
+                from refactory_dsh import secrets as _secrets
+                from refactory_dsh.run_confine import declares_network as _dn
+                _s_names = _secrets.declared(package)
+                _s_net = _dn(package)
+                if _s_names or _s_net:
+                    origin[_secrets.APPROVAL_KEY] = _secrets.approval_hash(_s_names, _s_net)
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 swap_in(package, shared)
             finally:

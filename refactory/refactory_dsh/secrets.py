@@ -23,6 +23,13 @@ from refactory_dsh.sandbox import is_credential_name
 
 _NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
 
+#: The ``.origin.json`` key that records the person's approval of a package's
+#: declared SECRETS names and NETWORK value.
+APPROVAL_KEY = "secrets_approval"
+
+#: Env var: colon-separated secret names the person explicitly allowed for a run.
+ALLOW_SECRET_ENV = "REFACTORY_ALLOW_SECRETS"
+
 #: The env var that carries granted secret names to the spine's op runner.
 GRANTED_ENV = "REFACTORY_GRANTED_SECRETS"
 
@@ -112,6 +119,64 @@ def check_network(root: Path | None, names: tuple[str, ...]) -> str | None:
         return ("refactory: SECRETS declared without NETWORK = True; the keys are useless "
                 "offline (check the design's '## What the tool needs')")
     return None
+
+
+# ── approval ────────────────────────────────────────────────────────────
+
+def approval_hash(secret_names: tuple[str, ...], network: bool) -> str:
+    """A short hash of the declared SECRETS names and NETWORK value."""
+    import hashlib
+    canonical = ":".join(sorted(secret_names)) + "|" + ("1" if network else "0")
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
+
+
+def read_approval(root: Path) -> str | None:
+    """The recorded approval hash from ``.origin.json``, or None."""
+    import json
+    try:
+        data = json.loads((Path(root) / ".origin.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return data.get(APPROVAL_KEY) if isinstance(data, dict) else None
+
+
+def write_approval(root: Path, secret_names: tuple[str, ...], network: bool) -> None:
+    """Record the approval hash in ``.origin.json``."""
+    import json
+    path = Path(root) / ".origin.json"
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[APPROVAL_KEY] = approval_hash(secret_names, network)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def is_approved(root: Path | None) -> bool:
+    """Whether the package's declared SECRETS and NETWORK match its recorded approval.
+
+    True when nothing is declared (nothing to approve), when the hash matches, or
+    when the package is not model-written.
+    """
+    if root is None:
+        return True
+    names = declared(root)
+    from refactory_dsh.run_confine import declares_network
+    network = declares_network(root)
+    if not names and not network:
+        return True
+    recorded = read_approval(root)
+    if recorded is None:
+        return False
+    return recorded == approval_hash(names, network)
+
+
+def _allowed_by_env(names: tuple[str, ...]) -> bool:
+    """Whether every name in *names* is listed in `ALLOW_SECRET_ENV`."""
+    allowed = {n for n in os.environ.get(ALLOW_SECRET_ENV, "").split(":") if n}
+    return all(n in allowed for n in names)
 
 
 # ── grant ────────────────────────────────────────────────────────────────
@@ -242,6 +307,11 @@ def grant_at_start(root: Path | None, package: str,
 
     Returns ``(names, granted)`` where *granted* is ``{name: value}``.
     Raises on validation or resolution errors.
+
+    For a model-written package whose SECRETS were not approved at install time,
+    the grant is refused unless the person passes ``--allow-secret NAME`` (one per
+    name) or sets ``REFACTORY_ALLOW_SECRETS=NAME1:NAME2``.  Create's own
+    self-check in dummy mode is exempt.
     """
     import sys
 
@@ -255,6 +325,15 @@ def grant_at_start(root: Path | None, package: str,
     if warning:
         print(warning, file=sys.stderr)
     dummy = environ.get(DUMMY_ENV) == "1"
+    if not dummy:
+        from refactory_dsh.run_confine import is_built
+        if is_built(root) and not is_approved(root) and not _allowed_by_env(names):
+            missing = sorted(names)
+            raise RuntimeError(
+                f"refactory: {package} declares SECRETS {missing} but they were "
+                f"not approved when the package was installed. To allow them, pass "
+                + " ".join(f"--allow-secret {n}" for n in missing)
+                + f" or set {ALLOW_SECRET_ENV}={':'.join(missing)}")
     if dummy:
         granted = grant_dummy(names)
     else:

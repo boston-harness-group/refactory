@@ -221,7 +221,7 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
         folder = Path(scratch).resolve()
         confinement = run_confine.Confinement(
             run=folder, package=name, by=run_confine.ORIGIN,
-            network=run_confine.declares_network(package_dir))
+            network=run_confine.approved_network(package_dir))
         runner, why = run_confine.code_shield(
             confinement, reads=(package_dir, *([project] if project else []), *reads),
             writes=writes)

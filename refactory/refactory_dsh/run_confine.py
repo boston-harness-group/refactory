@@ -584,11 +584,12 @@ def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
     path = Path(workdir) / RECORD
     if is_built(root):
         found = _read(path) if path.is_file() else {}
+        _net = approved_network(root)
         mark(workdir, package=package, by=ORIGIN, allow=tuple(found.get("allow") or ()),
-             network=declares_network(root), granted_secrets=granted_secrets)
+             network=_net, granted_secrets=granted_secrets)
         if require:
             require_shield(Confinement(Path(workdir).resolve(), package, ORIGIN,
-                                       network=declares_network(root)))
+                                       network=_net))
         if (_origin(root) or {}).get("trust") == IMPORTED:
             from refactory_dsh import target_guard
             target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
@@ -860,6 +861,28 @@ def declares_network(root: Path | None) -> bool:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "NETWORK"
                                                 for t in node.targets):
             return isinstance(node.value, ast.Constant) and node.value.value is True
+    return False
+
+
+def approved_network(root: Path | None) -> bool:
+    """Whether the package declares NETWORK and that declaration is approved.
+
+    For a model-written package without a matching approval hash, returns False
+    even when ``NETWORK = True`` is declared: the person did not approve the
+    network access, and the run must pass ``--network`` or set
+    ``REFACTORY_RUN_NETWORK=1`` to get it.  Packages that are not model-written,
+    and those with a valid approval hash, are unchanged.
+    """
+    if not declares_network(root):
+        return False
+    if not is_built(root):
+        return True
+    from refactory_dsh.secrets import is_approved
+    if is_approved(root):
+        return True
+    print("refactory: this package declares NETWORK = True but its network access "
+          "was not approved at install time. To allow it, pass --network or set "
+          f"{NETWORK_ENV}=1", file=sys.stderr)
     return False
 
 
@@ -1326,7 +1349,7 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
         root = package_env.package_dir_for(target)
         if shielded_package.wanted(root):
             confinement = Confinement(run=Path(workdir).resolve(), package=Path(root).name,
-                                      by=ORIGIN, network=declares_network(root))
+                                      by=ORIGIN, network=approved_network(root))
     if confinement is None:
         return None
     from refactory_dsh.secrets import GRANTED_ENV

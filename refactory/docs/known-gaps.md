@@ -48,6 +48,11 @@ do in the meantime.
   (their git worktrees), not only its own run folder. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care
   about is in progress.
+- **Pre-0.6.0 packages with SECRETS or NETWORK have no approval hash.** A
+  package created before the approval gate has no `secrets_approval` in its
+  `.origin.json`. Running it is refused until you pass `--allow-secret NAME`
+  or `--network`. *Meanwhile:* pass the flag on the first run, or re-create
+  the package.
 
 ## Create, design and edit
 
