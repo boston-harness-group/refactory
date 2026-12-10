@@ -218,14 +218,17 @@ def declared_key_variables(env: dict[str, str]) -> set[str]:
     """The key variables the run's own provider declarations name (``apiKeyEnv`` in the
     worker context's ``provider_config``): whatever they are called, they are credentials.
     The spine hands them on to node commands by name, for each node's worker."""
+    # And the keys a check's trusted parent found and handed down for the run's workers
+    # (`run_confine.WORKER_ONLY_ENV`): a built-in provider's among them.
+    handed = {name for name in (env.get("REFACTORY_WORKER_ONLY") or "").split(":") if name}
     try:
         providers = (json.loads(env.get("REFACTORY_WORKER_CONTEXT") or "{}") or {}).get("provider_config")
     except (ValueError, AttributeError):
-        return set()
+        return handed
     if not isinstance(providers, dict):
-        return set()
-    return {str(entry["apiKeyEnv"]) for entry in providers.values()
-            if isinstance(entry, dict) and isinstance(entry.get("apiKeyEnv"), str)}
+        return handed
+    return handed | {str(entry["apiKeyEnv"]) for entry in providers.values()
+                     if isinstance(entry, dict) and isinstance(entry.get("apiKeyEnv"), str)}
 
 
 def drop_credentials(env: dict[str, str]) -> dict[str, str]:
@@ -271,6 +274,12 @@ _ALLOWED_ENV = (
 
 class SandboxError(RuntimeError):
     """A sandboxed run could not be carried out."""
+
+
+class ModelKeyMissing(SandboxError):
+    """A check that runs a package with a model cannot start: the key of the run's
+    provider is not set anywhere. The environment's to fix, in plain words; never a
+    finding about the package, and never sent back to its builder."""
 
 
 @dataclass
@@ -736,8 +745,15 @@ def run_sandboxed(
     backstop_s: float | None = None,
     nested_watch: bool = False,
     runner: tuple[str, ...] = (),
+    worker_keys: dict[str, str] | None = None,
 ) -> SandboxResult:
     """Run a snippet in a subprocess with resource limits (not for model-written code).
+
+    ``worker_keys`` are the keys of the run's model providers, found by the caller before
+    the environment is scrubbed (`model_worker_keys`): the one exception to "no secret
+    enters a sandbox", for a snippet that drives a run with a model. They are named in
+    `run_confine.WORKER_ONLY_ENV`, so the run hands them to its model workers only: a
+    package's code and an agent's commands never see them.
 
     Resource limits only — no filesystem confinement, unless ``runner`` puts one in
     front of it (`smoke` passes `run_confine.code_shield`'s). For model-written code
@@ -772,6 +788,11 @@ def run_sandboxed(
     existing_pp = child_env.get("PYTHONPATH", "")
     child_env["PYTHONPATH"] = f"{refactory_root}:{existing_pp}" if existing_pp else refactory_root
     _apply_forwarded(child_env, forwarded)
+    if worker_keys:
+        from refactory_dsh.run_confine import WORKER_ONLY_ENV
+
+        child_env.update(worker_keys)
+        child_env[WORKER_ONLY_ENV] = ":".join(sorted(worker_keys))
     kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
         kwargs["preexec_fn"] = _limits(memory_mb, cpu_s, file_mb, address_space=address_space)
@@ -1480,6 +1501,24 @@ def smoke_sample(mode: Any, workdir: Path, items: int, *, holdout: float | None 
             "warnings": warnings}
 
 
+def model_worker_keys(context: dict[str, Any]) -> dict[str, str]:
+    """The keys a check's run needs for its model workers, found before the sandbox takes
+    the environment away (`run_confine.worker_keys`): in the environment, the DSH home's
+    ``.env`` or its credential store. The one helper every check that runs a package with
+    a model goes through (`smoke`). Raises `ModelKeyMissing`, in plain words, when the
+    run's own provider needs a key that is set nowhere."""
+    from refactory_dsh import run_confine
+
+    try:
+        return run_confine.worker_keys(context)
+    except run_confine.WorkerKeyMissing as missing:
+        where = f"{missing.home}/.env" if missing.home else "your DSH home's .env"
+        raise ModelKeyMissing(
+            f"the model of this run needs {missing.variable} (provider {missing.provider!r}), "
+            f"and it is not set: export {missing.variable}, or add it to {where}, and run "
+            "it again. Nothing is wrong with the package") from missing
+
+
 def smoke(
     identifier: str,
     workdir: Path,
@@ -1569,6 +1608,9 @@ def smoke(
     # Bind the trusted parent's home/route before HOME becomes the smoke directory.
     # The generated package still receives no credential environment variables.
     context = model_context if model_context is not None else DshModelClient().context()
+    # The key its model workers call the model with, found here while the environment
+    # still has it: the sandbox scrubs it, and the run's own lookup would find nothing.
+    keys = model_worker_keys(context) if model else {}
     call = f"model=DshModelClient(**{context!r})" if model else ""
     evaluation = (
         f"evaluate_on_dsh(mode, mode.state_dict(), Path({str(Path(workdir))!r}), "
@@ -1729,7 +1771,7 @@ def smoke(
     kwargs.setdefault("cpu_s", math.ceil(kwargs["backstop_s"]) * (os.cpu_count() or 1))
     return run_sandboxed(
         code, workdir=Path(workdir), env=dict(os.environ), forwarded=forwarded,
-        inactivity=True, nested_watch=model, **kwargs,
+        inactivity=True, nested_watch=model, worker_keys=keys, **kwargs,
     )
 
 

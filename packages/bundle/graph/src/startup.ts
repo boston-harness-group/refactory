@@ -235,7 +235,13 @@ export function apply(ctx: Context): void {
     // refactory.workers.json) authenticates each node's worker from that variable. DSH does
     // not hand credential-shaped names on to the commands it starts, so a key the person
     // only exported would never reach a worker: the declared variable is handed on by name.
-    for (const name of declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT, process.env.REFACTORY_MODEL_PROVIDER)) {
+    // So does a key the trusted parent of a check found for the run's workers and named
+    // in REFACTORY_WORKER_ONLY (`run_confine.worker_keys`): a built-in provider's too.
+    const handed = [
+      ...declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT, process.env.REFACTORY_MODEL_PROVIDER),
+      ...workerOnlyVariables(process.env.REFACTORY_WORKER_ONLY),
+    ]
+    for (const name of handed) {
       const value = process.env[name]
       if (value !== undefined && value !== '') commandEnv[name] = value
     }
@@ -320,6 +326,21 @@ export function declaredKeyVariables(context: string | undefined, override?: str
     if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(PATH|HOME|PYTHONPATH|REFACTORY_.*|SRF_.*|DSH_.*)$/.test(name)) names.add(name)
   }
   return [...names]
+}
+
+/**
+ * The variables only a model worker may have, as the trusted parent of a check names
+ * them (`REFACTORY_WORKER_ONLY`, colon-separated): names only, and never one the
+ * commands' own environment is made of.
+ * @param names - the value of `REFACTORY_WORKER_ONLY`, when the run has one.
+ * @returns the variable names, each once.
+ */
+export function workerOnlyVariables(names: string | undefined): string[] {
+  const found = new Set<string>()
+  for (const name of (names ?? '').split(':')) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(PATH|HOME|PYTHONPATH|REFACTORY_.*|SRF_.*|DSH_.*)$/.test(name)) found.add(name)
+  }
+  return [...found]
 }
 
 export { STATE_FILES }

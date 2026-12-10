@@ -2578,6 +2578,31 @@ def test_platform_error_stops_the_run_not_a_sendback(tmp_path, project, plates, 
         package_check.check(ctx, attempt="pe1")
 
 
+def test_a_missing_model_key_stops_the_run_in_plain_words_not_a_sendback(tmp_path, project, plates,
+                                                                        monkeypatch):
+    """A check that cannot start because the run's provider key is set nowhere is the
+    person's environment: the run stops with what to set, in the words the check gave,
+    never as a fix-up for the builder and never as "platform error".
+
+    Mutation guard: dropping the ModelKeyMissing branch in package_check.check makes this
+    a "platform error in smoke: ModelKeyMissing: ..." stop."""
+    from refactory_dsh import sandbox
+    from refactory_dsh.run import BuildLoopStop
+
+    said = ("the model of this run needs ENMAAS_KEY (provider 'enmaas'), and it is not set: "
+            "export ENMAAS_KEY, or add it to /home/u/.dsh/.env, and run it again. Nothing is "
+            "wrong with the package")
+
+    def stages(ctx, view, guard, *, smoke, only, kept, advice=False, qa=False):
+        return "smoke", sandbox.ModelKeyMissing(said), ""
+
+    monkeypatch.setattr(package_check, "_run_stages", stages)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    with pytest.raises(BuildLoopStop) as stopped:
+        package_check.check(ctx, attempt="mk1")
+    assert str(stopped.value) == said and "platform error" not in str(stopped.value)
+
+
 def test_known_findings_are_not_platform_errors():
     """ExpectedAnswerFinding and other known finding types remain send-backs."""
     from refactory_dsh import success_author

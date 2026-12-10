@@ -571,6 +571,12 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
+        from refactory_dsh import sandbox
+
+        if isinstance(exc, sandbox.ModelKeyMissing):
+            # The person's environment, said as it is: nothing for the builder to fix,
+            # and not a fault in refactory's own check.
+            raise BuildLoopStop(str(exc)) from exc
         if _is_platform_error(exc):
             raise BuildLoopStop(
                 f"platform error in {stage}: {type(exc).__name__}: {exc}"

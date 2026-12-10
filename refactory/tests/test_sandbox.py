@@ -17,6 +17,8 @@ import sys
 import time
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 
 from refactory_dsh import registry, sandbox
@@ -1658,3 +1660,132 @@ def test_a_smokes_backstop_never_passes_the_runs_budget(tmp_path, monkeypatch, g
                   model_context={"budget_ledger": str(budget.path)}, timeout_s=3600, **extra)
     assert 0 < float(seen["backstop_s"]) <= 60
     assert float(seen["timeout_s"]) <= 60
+
+
+# ── the key a check's model workers call the model with ───────────────────────
+
+def _context(home: Path, **more: Any) -> dict[str, Any]:
+    return {"dsh_home": str(home), "worker_backend": "dsh", "provider": "enmaas", "model": "m",
+            "provider_config": {"enmaas": {"apiKeyEnv": "ENMAAS_KEY", "api": "anthropic-messages"}},
+            **more}
+
+
+def test_a_checks_model_key_is_found_before_the_scrub_and_only_its_workers_get_it(tmp_path, monkeypatch):
+    """A check that runs a package with a model loses its environment to the sandbox. The
+    key of the run's provider is found first, in the trusted process -- an exported
+    variable, the DSH home's ``.env`` -- and handed to the sandboxed run with its name in
+    `run_confine.WORKER_ONLY_ENV`: the run's model workers find it, and a package's own
+    code and an agent's commands are never given it, though its name matches no pattern.
+
+    Mutation: look the key up only inside the sandboxed run → an exported key is gone by
+    then, and every item fails with "confined agent needs ENMAAS_KEY"."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    monkeypatch.delenv("ENMAAS_KEY", raising=False)
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    monkeypatch.delenv(run_confine.WORKER_ONLY_ENV, raising=False)
+    mark = "placeholder-not-a-key"
+    # Exported, as the README says.
+    monkeypatch.setenv("ENMAAS_KEY", mark)
+    assert sandbox.model_worker_keys(_context(home)) == {"ENMAAS_KEY": mark}
+    # Or kept in the DSH home's .env.
+    monkeypatch.delenv("ENMAAS_KEY")
+    (home / ".env").write_text(f"ENMAAS_KEY={mark}\n")
+    keys = sandbox.model_worker_keys(_context(home))
+    assert keys == {"ENMAAS_KEY": mark}
+    # The sandboxed run has it, named as its workers' only; nothing else of the kind.
+    monkeypatch.setenv("OTHER_SERVICE_TOKEN", "x")
+    code = ("import json, os\n"
+            "print(json.dumps({k: v for k, v in os.environ.items() if 'ENMAAS' in k or 'WORKER_ONLY' in k "
+            "or 'TOKEN' in k}))\n")
+    seen = sandbox.run_sandboxed(code, workdir=tmp_path / "run", worker_keys=keys).payload
+    assert seen == {"ENMAAS_KEY": mark, run_confine.WORKER_ONLY_ENV: "ENMAAS_KEY"}
+    assert sandbox.run_sandboxed(code, workdir=tmp_path / "run2").payload == {}
+    # What the run then hands a package's code, and names to every shield to drop.
+    assert "ENMAAS_KEY" in sandbox.declared_key_variables(seen)
+    assert sandbox.drop_credentials({**seen, "PLAIN": "x"}) == {run_confine.WORKER_ONLY_ENV: "ENMAAS_KEY",
+                                                              "PLAIN": "x"}
+    monkeypatch.setenv(run_confine.WORKER_ONLY_ENV, "ENMAAS_KEY")
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    run = tmp_path / "confined"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    runner, why = run_confine.shield("bwrap", None, run_confine.find(run), run)
+    assert runner is not None and "!ENMAAS_KEY" in runner[10].split(":"), why
+
+
+def test_a_smoke_with_a_model_hands_the_found_key_to_its_run(tmp_path, monkeypatch):
+    """`smoke` is the one place every check that runs a package with a model goes
+    through (the smoke, the empty-input run, the adversarial, platform and QA cases, the
+    claim run, the probe): with a model it finds the key first; without one it asks for none.
+
+    Mutation: drop ``worker_keys`` from smoke's call → the sandboxed run starts without it."""
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    monkeypatch.setenv("ENMAAS_KEY", "placeholder-not-a-key")
+    handed: list[Any] = []
+
+    def spy(code, **kwargs):
+        handed.append(kwargs.get("worker_keys"))
+        return sandbox.SandboxResult(ok=True)
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", spy)
+    monkeypatch.setattr("refactory_dsh.run_confine.require_shield", lambda found: None)
+    monkeypatch.setattr("refactory_dsh.run_confine.code_runner", lambda *a, **k: None)
+    for model in (True, False):
+        sandbox.smoke("circle_packing/adaptive", tmp_path / f"w{model}", project=Path("."), model=model,
+                      model_context=_context(home))
+    assert handed == [{"ENMAAS_KEY": "placeholder-not-a-key"}, {}]
+
+
+def test_a_key_set_nowhere_stops_the_check_as_the_environments_fault(tmp_path, monkeypatch):
+    """Declared and set nowhere, the check does not start: it says which variable to
+    export and where else it may be kept, and that the package is not at fault
+    (`ModelKeyMissing`), before the package runs at all. A provider only a role's route
+    names is left out when it has no key: the run says so if it reaches that route.
+
+    Mutation: let the run start → every item fails inside it and the builder is sent back."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    for name in ("ENMAAS_KEY", "OTHER_GW"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sandbox, "run_sandboxed", lambda *a, **k: pytest.fail("the check must not start"))
+    with pytest.raises(sandbox.ModelKeyMissing) as missing:
+        sandbox.smoke("circle_packing/adaptive", tmp_path / "w", project=Path("."), model=True,
+                      model_context=_context(home))
+    said = str(missing.value)
+    assert "export ENMAAS_KEY" in said and f"{home}/.env" in said and "provider 'enmaas'" in said
+    assert "Nothing is wrong with the package" in said and "Traceback" not in said
+    monkeypatch.setenv("ENMAAS_KEY", "placeholder-not-a-key")
+    routed = _context(home, role_routes={"judge": {"provider": "other"}},
+                      provider_config={"enmaas": {"apiKeyEnv": "ENMAAS_KEY"}, "other": {"apiKeyEnv": "OTHER_GW"}})
+    assert run_confine.worker_keys(routed) == {"ENMAAS_KEY": "placeholder-not-a-key"}
+    monkeypatch.setenv("OTHER_GW", "placeholder-too")
+    assert run_confine.worker_keys(routed) == {"ENMAAS_KEY": "placeholder-not-a-key", "OTHER_GW": "placeholder-too"}
+
+
+def test_the_key_a_provider_declares_is_taken_before_a_built_in_name_that_is_exported(tmp_path, monkeypatch):
+    """A built-in provider whose profile names its own key variable asks for that
+    variable. Kept in the DSH home's store while the built-in name happens to be exported,
+    the declared one is the key: the worker would find the other useless and report
+    MISSING_CREDENTIAL (seen once a check's found key reached the run's environment).
+
+    Mutation: look every name up in the environment before any file → the exported
+    built-in name is taken."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    (home / ".credentials.yaml").write_text("version: 1\nrefs:\n  MY_DECLARED_KEY: placeholder-declared\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-built-in")
+    monkeypatch.delenv("MY_DECLARED_KEY", raising=False)
+    route = {"provider": "anthropic"}
+    assert run_confine._confined_api_key(route, dsh_home=home, api_key_env="MY_DECLARED_KEY") == (
+        "MY_DECLARED_KEY", "placeholder-declared")
+    # Declared and nowhere, the built-in name is still the fallback; undeclared, it is the key.
+    assert run_confine._confined_api_key(route, dsh_home=home, api_key_env="NOWHERE_KEY") == (
+        "ANTHROPIC_API_KEY", "placeholder-built-in")
+    assert run_confine._confined_api_key(route, dsh_home=home) == ("ANTHROPIC_API_KEY", "placeholder-built-in")

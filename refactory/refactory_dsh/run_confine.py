@@ -334,6 +334,56 @@ def _profile_api_key_env(home: Path, provider: str) -> str | None:
     return None
 
 
+#: The names of variables only a model worker may have, colon-separated: the keys the
+#: trusted parent of a check found for the run's providers and handed down
+#: (`worker_keys`). Whatever they are called, they are dropped from a package's code and
+#: from an agent's commands (`sandbox.declared_key_variables`), and handed on to the
+#: spine's node commands for each node's worker (``startup.ts``). Names, never values.
+WORKER_ONLY_ENV = "REFACTORY_WORKER_ONLY"
+
+
+class WorkerKeyMissing(RuntimeError):
+    """A provider's key is nowhere refactory looks for it: the environment's fault, never
+    the code's under test."""
+
+    def __init__(self, variable: str, provider: str, home: Path | None, message: str) -> None:
+        super().__init__(message)
+        self.variable, self.provider, self.home = variable, provider, home
+
+
+def worker_keys(context: dict[str, Any]) -> dict[str, str]:
+    """The key of each provider the routes of ``context`` name (a model client's
+    `context()`), found here, in the trusted process: the environment first, then the DSH
+    home's ``.env``, then its credential store (`_confined_api_key`). For a process that
+    is about to lose its environment (a sandboxed check of a package): it hands these to
+    the run's model workers, and names them in `WORKER_ONLY_ENV`.
+
+    Raises `WorkerKeyMissing` when the run's own provider needs a key that is nowhere. A
+    provider only a role or a node route names is looked for and left out when it has
+    none: the run says so itself if it ever reaches that route."""
+    home = Path(context["dsh_home"]) if context.get("dsh_home") else None
+    declared = context.get("provider_config") or {}
+    routes = [context, *(context.get("role_routes") or {}).values(),
+              *(context.get("node_routes") or {}).values()]
+    found: dict[str, str] = {}
+    for index, route in enumerate(routes):
+        provider = str((route or {}).get("provider") or "") if isinstance(route, dict) else ""
+        if not provider or (route.get("worker_backend") or context.get("worker_backend") or "dsh") != "dsh":
+            continue
+        entry = declared.get(provider) if isinstance(declared, dict) else None
+        named = entry.get("apiKeyEnv") if isinstance(entry, dict) else None
+        try:
+            key = _confined_api_key({"provider": provider}, dsh_home=home,
+                                    api_key_env=named if isinstance(named, str) else None)
+        except WorkerKeyMissing:
+            if index == 0:
+                raise
+            continue
+        if key is not None:
+            found[key[0]] = key[1]
+    return found
+
+
 def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
                       api_key_env: str | None = None) -> tuple[str, str] | None:
     """The provider API key env var name and value for a confined run, or ``None``.
@@ -376,19 +426,20 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
         return None
     built_in = env_name is not None
     env_name = env_name or names[0]
+    # The name the provider's own declaration gives comes first, wherever it is kept: a
+    # worker asks for that variable, so a built-in name that merely happens to be
+    # exported must not be taken in its place when the declared one is in a file.
     for name in names:
         value = (os.environ.get(name) or "").strip()
         if value:
             return name, value
-    for home_str in homes:
-        real_home = Path(home_str)
-        for name in names:
+        for home_str in homes:
+            real_home = Path(home_str)
             value = _read_dotenv_key(real_home / ".env", name)
             if value:
                 return name, value
-        store = real_home / ".credentials.yaml"
-        if store.is_file():
-            for name in names:
+            store = real_home / ".credentials.yaml"
+            if store.is_file():
                 value = _read_credential_store_key(store, name)
                 if value:
                     return name, value
@@ -398,7 +449,8 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
     # provider that declares its own key variable is asking for that variable.
     if built_in and cred.get("configured"):
         return None
-    raise RuntimeError(
+    raise WorkerKeyMissing(
+        env_name, provider, Path(homes[0]) if homes else None,
         f"refactory: confined agent needs {env_name} for provider {provider!r}, "
         f"but it is not in the environment, in .env, "
         f"or in .credentials.yaml under any DSH home; set it in one of those"
