@@ -81,6 +81,17 @@ describe('a provider\'s own key variable', () => {
       process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({
         provider: 'gateway', provider_config: { gateway: { apiKeyEnv: 'PATH' } } })
       expect((boot(required(graphs('probe'))).values?.commandEnv ?? {}).PATH).toMatch(/^\/venv\/bin/)
+      // And a key the trusted parent of a check found and named for the run's workers,
+      // a built-in provider's too; never one of the commands' own variables.
+      process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({ provider: 'deepseek-official', provider_config: {} })
+      process.env.DEEPSEEK_API_KEY = 'placeholder-not-a-key'
+      process.env.REFACTORY_WORKER_ONLY = 'DEEPSEEK_API_KEY:PATH:not a name'
+      const named = boot(required(graphs('probe'))).values?.commandEnv ?? {}
+      expect(named.DEEPSEEK_API_KEY).toBe('placeholder-not-a-key')
+      expect(named.PATH).toMatch(/^\/venv\/bin/)
+      expect('OTHER_SERVICE_KEY' in named).toBe(false)
+      delete process.env.REFACTORY_WORKER_ONLY
+      expect('DEEPSEEK_API_KEY' in (boot(required(graphs('probe'))).values?.commandEnv ?? {})).toBe(false)
       delete process.env.FOO_GATEWAY_KEY
       process.env.REFACTORY_WORKER_CONTEXT = JSON.stringify({
         provider: 'gateway', provider_config: { gateway: { apiKeyEnv: 'FOO_GATEWAY_KEY' }, bad: { apiKeyEnv: 'not a name' } } })

@@ -275,11 +275,21 @@ case "$kind" in
         else
             IFS=: read -r -a asks <<< "$keep"
             [ -x "${asks[0]:-}" ] || fail "nothing to list what may be read with"
-            listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" "${asks[@]:1}")" \
-                || fail "cannot list what may be read around the covered paths"
-            while IFS= read -r g; do
-                [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
-            done <<< "$listed"
+            # A listed path may be gone before the launcher opens it (another program's
+            # temporary folder, in a shared /tmp), and the launcher then starts nothing.
+            # The list is tried on a command that does nothing first, and made again if
+            # the launcher will not take it; then the real command starts with it.
+            base=("${ll_args[@]}")
+            for attempt in 1 2 3 4; do
+                ll_args=("${base[@]}")
+                listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" "${asks[@]:1}")" \
+                    || fail "cannot list what may be read around the covered paths"
+                while IFS= read -r g; do
+                    [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
+                done <<< "$listed"
+                "$landlock" "${ll_args[@]}" -- /bin/true 2>/dev/null && break
+                [ "$attempt" = 4 ] && fail "the Landlock launcher will not take what may be read here"
+            done
         fi
         exec "$landlock" "${ll_args[@]}" -- "$@"
         fail "cannot start the Landlock launcher" ;;

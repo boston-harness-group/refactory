@@ -2101,6 +2101,48 @@ def test_the_shields_script_lists_what_may_be_read_when_it_starts_a_command(tmp_
     assert done.returncode == 2 and "COVERED" in done.stderr
 
 
+def test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone(tmp_path):
+    """Where only Landlock confines a command, what it may read is listed when it starts.
+    In a shared /tmp another program's temporary folder can be gone before the launcher
+    opens it, and the launcher then starts nothing ("cannot open rule path"). The list is
+    tried first on a command that does nothing, made again when the launcher refuses
+    it, and the real command starts once it is taken.
+
+    Mutation: start the command with the first list → the launcher's refusal is the
+    command's result."""
+    calls = tmp_path / "calls"
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        f"echo x >> {calls}\n"
+        f"[ \"$(wc -l < {calls})\" = 1 ] && {{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }}\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run = tmp_path / "run"
+    run.mkdir()
+    covered = tmp_path / "covered"
+    covered.mkdir()
+    script = Path(run_confine.__file__).with_name("run_shield.sh")
+    done = subprocess.run(
+        ["/bin/bash", str(script), "refactory-shield", "landlock-restrict", str(launcher), str(os.getuid()),
+         str(os.getgid()), str(covered), f"{sys.executable}::{tmp_path / 'home'}", "none", "",
+         "--bind", str(run), str(run), "--", "/bin/echo", "ran"],
+        capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"]})
+    assert done.returncode == 0 and done.stdout.strip() == "ran", done.stderr
+    # Refused once, taken on the second try, then the command itself.
+    assert len(calls.read_text().splitlines()) == 3
+    # A launcher that never takes the list ends in the shield's own words.
+    launcher.write_text("#!/bin/bash\necho 'landlock-run: cannot open rule path' >&2; exit 125\n")
+    done = subprocess.run(
+        ["/bin/bash", str(script), "refactory-shield", "landlock-restrict", str(launcher), str(os.getuid()),
+         str(os.getgid()), str(covered), f"{sys.executable}::{tmp_path / 'home'}", "none", "",
+         "--bind", str(run), str(run), "--", "/bin/echo", "ran"],
+        capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"]})
+    assert done.returncode == 97 and "refactory-shield: the Landlock launcher will not take" in done.stderr
+    assert "ran" not in done.stdout
+
+
 @needs_node
 def test_confined_command_on_landlock_restrict_arm(tmp_path, monkeypatch, capsys):
     """The landlock-restrict arm blocks /tmp writes (Landlock layer intersection),
