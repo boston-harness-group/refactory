@@ -907,16 +907,22 @@ def run_summary(workdir: Path) -> str:
     parts: list[str] = []
     if file_count:
         parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
+    from refactory_dsh import platform_cases
     from refactory_dsh.ending import smoke_scored
 
+    # A platform case the mode failed on this commit, upheld or set aside by the judge
+    # (`platform_cases.findings`): said where "all checks passed" would be.
+    found = platform_cases.open_findings(Path(workdir))
     if smoke is not None and not smoke_scored(workdir):
         parts.append("not scored")
     elif smoke is not None:
-        if smoke == 1.0:
+        if smoke == 1.0 and not found:
             parts.append("all checks passed")
-        else:
+        elif smoke != 1.0:
             parts.append(f"checks scored {smoke}")
     detail = f" ({', '.join(parts)})" if parts else ""
+    if found:
+        detail = f" with {platform_cases.open_line(Path(workdir), found)}{detail}"
 
     if installed and revision and name:
         line = f"refactory: revised {revision} as {name}{detail}"

@@ -4121,8 +4121,9 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
     )
     body += _not_built_section(ctx)
     body += _updated_tests_section(ctx)
-    # The platform's and the success author's cases, run beside the reviews: advice for
-    # the judges, never a send-back on their own (`platform_cases.advisory_section`).
+    # The platform's and the success author's cases, run beside the reviews: never a
+    # send-back on their own (`platform_cases.advisory_section`); a platform finding is
+    # also one of the round's findings below (`_platform_case_findings`).
     from refactory_dsh.platform_cases import advisory_section
 
     advice = advisory_section(ctx)
@@ -4515,7 +4516,9 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's core findings, each with a stable id: every BLOCKING line not marked
     non-core in the code review (``R1``, ``R2``...) and the QA director's report (``Q1``...),
     plus every failed probe from either reviewer's ``## Probes`` section,
-    in the order they wrote them (`create_ops.blocking_findings`, `split_core`)."""
+    in the order they wrote them (`create_ops.blocking_findings`, `split_core`), then QA's
+    failed live runs (`_live_run_findings`) and the platform's cases' findings
+    (`_platform_case_findings`)."""
     from refactory_dsh.create_ops import blocking_findings, split_core
 
     found: list[dict[str, str]] = []
@@ -4531,7 +4534,31 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core_set.add(probe_fail)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    return found + _live_run_findings(ctx)
+    return found + _receipt_findings(ctx)
+
+
+def _receipt_findings(ctx: Any) -> list[dict[str, str]]:
+    """The round's findings the platform's own receipts hold, whatever a review wrote."""
+    return _live_run_findings(ctx) + _platform_case_findings(ctx)
+
+
+def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each of the platform's cases that found the mode wrong on this attempt's commit,
+    in the check beside the reviews or in the self-check (`platform_cases.findings`), as a
+    core finding of the round (``P1``...): the judge accounts for it as for any other
+    (`_unaccounted`), so a false success on a platform case never passes on a judge's
+    silence (c1_rc5_1210_1246: crash failed in one check, passed in the other)."""
+    from refactory_dsh import platform_cases, qa_cases
+
+    receipt = (ctx.read_json(platform_cases.RECEIPT, {}) or {}) \
+        if ctx.exists(platform_cases.RECEIPT) else {}
+    rows = platform_cases.findings(receipt) if isinstance(receipt, dict) else []
+    return [{"id": f"P{number}", "source": "platform_cases",
+             "text": (f"BLOCKING: {platform_cases.RECEIPT}: the platform's "
+                      f"{str(row.get('family') or '?').replace('_', ' ')} case found the mode "
+                      f"wrong in {row['found_in']}: "
+                      f"{qa_cases.brief(row.get('reason') or 'no reason given', ctx.workdir)}")}
+            for number, row in enumerate(rows, 1)]
 
 
 def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
@@ -4568,9 +4595,10 @@ def _round_findings(ctx: Any) -> list[dict[str, str]]:
     found = ctx.read_json(FINDINGS_FILE, []) if ctx.exists(FINDINGS_FILE) else []
     listed = [item for item in found if isinstance(item, dict) and item.get("id")] \
         if isinstance(found, list) else []
-    # QA's failed live runs, from the platform's receipt, whatever the synthesis listed.
+    # QA's failed live runs and the platform's cases' findings, from the platform's
+    # receipts, whatever the synthesis listed.
     ids = {item["id"] for item in listed}
-    return listed + [item for item in _live_run_findings(ctx) if item["id"] not in ids]
+    return listed + [item for item in _receipt_findings(ctx) if item["id"] not in ids]
 
 
 def _unaccounted(ctx: Any, judgment: Any) -> list[dict[str, str]]:

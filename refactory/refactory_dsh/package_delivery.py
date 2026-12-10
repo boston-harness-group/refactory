@@ -328,9 +328,16 @@ def install_package(ctx: Any) -> dict[str, Any]:
     head = delivered.split(package_contract.DELIVERY_HEADING)[0].rstrip("\n") + "\n"
     ctx.write_text("delivery.md", head + card_section)
     registered = ", ".join(described.payload["ids"])
+    # A platform case the mode failed on the installed commit, upheld or set aside by the
+    # judge, is kept with the delivery, and the ending says it (`platform_cases.findings`).
+    from refactory_dsh import platform_cases
+
+    open_cases = [f"{row.get('family')} ({row.get('found_in')}): {row.get('reason') or ''}"
+                  for row in platform_cases.open_findings(Path(ctx.workdir))]
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
-                            package_path=str(shared), registered=registered)
-    return {"install_result": INSTALLED,
+                            package_path=str(shared), registered=registered,
+                            open_platform_cases=open_cases)
+    return {"install_result": INSTALLED, "open_platform_cases": open_cases,
             "install_note": f"installed at {shared}" + (f"; {dropped}" if dropped else ""),
             "package_path": str(shared), "registered": registered,
             "created": json.dumps(report, default=str), **smoke_facts(ctx)}
