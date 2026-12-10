@@ -872,9 +872,7 @@ def wire_build_loop(
         # (`design_ops._draft_for_stop`). updated-tests.json: what the builder says it
         # updated (`design_ops.note_updated_tests`).
         writes=("changes.diff", "changed-functions.json", "check.txt", UPDATED_TESTS),
-        produces=("artifact", "files", "commit", "change", "emission_refused",
-                  "changed_functions", "consecutive_refusals", "draft_delivery",
-                  "updated_tests", "empty_emission_fingerprint"),
+        produces=(*repo_change.MATERIALISE_FACTS, "draft_delivery", "updated_tests"),
         knobs=("refusal_attempts",),
     ))
     # ── the check, beside the reviews ──
@@ -1060,6 +1058,9 @@ def wire_build_loop(
               "from the ledger, after the approval and on every send-back to the builder; "
               "skip the agent when none is new",
     ))
+    from refactory_dsh import package_contract
+
+    corrected = (package_contract.DRAFT,) if acceptance == "package" else ()
     graph.add(Node(
         "apply_corrections", "agent",
         prompt_template=(
@@ -1079,10 +1080,12 @@ def wire_build_loop(
             "per correction, quoting it and naming the section(s) of the design that "
             "now carry it. Write the updated `design.md`. "
             + (CODESPEC_CORRECTIONS if codespec else "")
+            + (package_contract.CORRECTIONS_TASK if acceptance == "package" else "")
             + "Return a short message listing what was changed."
         ),
-        reads=("design.md",),
-        writes=("design.md",),
+        # A package's contract draft is corrected with its design (`package_contract`).
+        reads=("design.md", *corrected),
+        writes=("design.md", *corrected),
         notes="revise design.md with the person's corrections before the builder runs",
     ))
     # The delivery nodes are the mode's (design's open a pull request): the gate after them

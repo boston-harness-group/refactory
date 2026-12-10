@@ -156,6 +156,16 @@ def ceo_route(model_context: dict[str, Any], *, interactive: bool = False, requi
     return complete_route("", "", interactive=interactive, home=home)
 
 
+def ceo_effort(model_context: dict[str, Any] | None) -> str:
+    """The reasoning effort the CEO runs at, passed to it as ``--effort``: a DSH run's own
+    effort (the route its coordinator receipt records, `workers.GraphTelemetry`), else none.
+    Another backend's effort is that product's setting, not a DSH reasoning level."""
+    context = model_context or {}
+    if context.get("worker_backend", "dsh") != "dsh":
+        return ""
+    return str(context.get("effort") or "")
+
+
 def prepare(
     identifier: str,
     *,
@@ -251,7 +261,8 @@ def prepare(
         try:
             if _secret_names:
                 _secrets.record_names(workdir, _secret_names)
-            if mark_run(workdir, mode, granted_secrets=_secret_names):
+            if mark_run(workdir, mode, granted_secrets=_secret_names, graph=mode.graph(),
+                        require=True):
                 from refactory_dsh.run_confine import copy_inputs_state
                 state = copy_inputs_state(workdir, mode, state, project=project)
             from refactory_dsh.run_preparation import prepare_run
@@ -290,6 +301,7 @@ def command(
     project: Path | None = None,
     provider: str = "",
     model: str = "",
+    effort: str = "",
     headless: bool = False,
 ) -> list[str]:
     """The DSH run whose stdin is the person's terminal.
@@ -331,6 +343,10 @@ def command(
         argv += ["--provider", provider]
     if model:
         argv += ["--model", model]
+    # The CEO's effort is part of the selection it is created with: DSH fixes a step's
+    # selection before any request, and refuses a request that changes its effort.
+    if effort:
+        argv += ["--effort", effort]
     # A live session is the default for a person at a terminal. `--headless` is the
     # script's run, so it must not carry the flag that starts a conversation.
     if not headless:
@@ -590,7 +606,7 @@ def run(
                 dict(str(pair).split("=", 1) for pair in knobs or [] if "=" in str(pair)), workdir)
         argv = command(
             identifier, workdir=workdir, graphs=graphs, name=name, knobs=knobs, project=project,
-            provider=provider, model=model, headless=headless,
+            provider=provider, model=model, effort=ceo_effort(model_context), headless=headless,
         )
         # stdin is inherited on purpose: the graph profile chats on it -- and its answerer
         # reads a gate's answer from it -- while a captured stdin is not a person.

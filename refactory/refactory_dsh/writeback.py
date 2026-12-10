@@ -113,6 +113,14 @@ def _strip_auto_fields(node_state: dict[str, Any], auto_name: str) -> dict[str, 
     return result
 
 
+def _auto_fields_last(node_state: dict[str, Any], auto_name: str) -> bool:
+    """Whether the node's auto knob and binding come last, where Mode appends them."""
+    knobs = list(node_state.get("knobs") or ())
+    bindings = [tuple(b) for b in node_state.get("field_bindings") or ()]
+    return ((not knobs or knobs[-1] == auto_name)
+            and (not bindings or bindings[-1] == ("system_prompt_template", auto_name)))
+
+
 def _edge_key(e: dict[str, Any]) -> tuple[str, str, str | None]:
     return (e.get("source", ""), e.get("target", ""), e.get("condition"))
 
@@ -204,6 +212,22 @@ def write_back(
     user_declared = set(seed_state.get("knobs") or {}) - seed_auto_names
     winner_graph = winner_state.get("graph") or {}
     auto_knobs = _auto_generated_knobs(winner_graph, user_declared)
+    # Left to Mode only where Mode makes the knob exactly: the same value and the spec it
+    # gives an auto knob. A copied agent keeps the original's spec ("system prompt for
+    # <original>"); that knob is declared, and then Mode does not bind it on the node, so
+    # the node's own lists say it.
+    winner_knobs = winner_state.get("knobs") or {}
+
+    def _made_by_mode(name: str) -> bool:
+        entry = winner_knobs.get(name)
+        if entry is None:
+            return True
+        node_id = name.rsplit("__system_prompt", 1)[0]
+        made = Knob(auto_knobs[name], "str", description=f"system prompt for {node_id}").spec()
+        return entry.get("value") == auto_knobs[name] and (entry.get("spec") or {}) == made
+
+    mode_made = auto_knobs
+    auto_knobs = {name: value for name, value in auto_knobs.items() if _made_by_mode(name)}
 
     source = original_source
     changes: list[WritebackChange] = []
@@ -222,28 +246,57 @@ def write_back(
         nid = node_state["id"]
         auto_name = auto_knobs.get(f"{nid}__system_prompt")
         clean_state = node_state
-        if auto_name is not None:
+        if auto_name is not None and _auto_fields_last(node_state, f"{nid}__system_prompt"):
+            # Mode appends them when it builds the node; elsewhere in the lists they are
+            # written as they are, so the built order is the winner's.
             clean_state = _strip_auto_fields(node_state, f"{nid}__system_prompt")
         source = _ensure_imports(source, {"Graph": _GRAPH_IMPORT, "Node": _GRAPH_IMPORT})
         source = add_node(source, class_name, clean_state)
         changes.append(WritebackChange(f"add node {nid!r}", 2))
 
-    for nid, changed_fields in diff.nodes_changed:
+    # An automatic prompt knob the code now declares (a search changed its value, or it
+    # is a copy's) is no longer made by Mode, and Mode then neither lists it on the step
+    # nor binds it to the step's system prompt; the step's own lists say both. An added
+    # step is written with its lists whole.
+    nodes_changed = {nid: dict(fields) for nid, fields in diff.nodes_changed}
+    added_ids = {n["id"] for n in diff.nodes_added}
+    winner_nodes = winner_graph.get("nodes") or {}
+    for name in sorted(mode_made.keys() - auto_knobs.keys()):
+        nid = name.rsplit("__system_prompt", 1)[0]
+        if nid in added_ids or nid not in winner_nodes:
+            continue
+        fields = nodes_changed.setdefault(nid, {})
+        node = winner_nodes[nid]
+        fields.setdefault("knobs", tuple(node.get("knobs") or ()))
+        fields.setdefault("field_bindings",
+                          tuple(tuple(b) for b in node.get("field_bindings") or ()))
+
+    for nid, changed_fields in nodes_changed.items():
+        # Each field on the node's own line where the author's code can say it. A field
+        # that cannot be said there becomes a statement after the construction, and then
+        # the node's whole change is one statement: its fields are checked against each
+        # other when it is built (a binding names one of its knobs, a rename one of its
+        # files), so they change together (``Node.with_fields``).
+        gv = _graph_var_name(source, class_name)
+        in_place: str | None = source
         for fname, fval in changed_fields.items():
-            tier = _try_anchored(
+            edited = _try_anchored(
                 lambda s, f=fname, v=fval: set_node_field(s, class_name, nid, f, v),
-                source,
-            )
-            if tier is not None:
-                source = tier
-                changes.append(WritebackChange(f"set {nid!r}.{fname}", 1))
-            else:
-                gv = _graph_var_name(source, class_name)
-                insert_pos = _find_return_graph(source, class_name)
-                indent = _indent_at(source, insert_pos)
-                line = f"{indent}{gv}.nodes[{nid!r}].{fname} = {_render_value(fval)}\n"
-                source = _insert_line(source, insert_pos, line)
-                changes.append(WritebackChange(f"set {nid!r}.{fname}", 2))
+                in_place)
+            if edited is None or f"{gv}.nodes[{nid!r}].with_field(" in edited:
+                in_place = None
+                break
+            in_place = edited
+        if in_place is not None:
+            source = in_place
+            changes += [WritebackChange(f"set {nid!r}.{f}", 1) for f in changed_fields]
+            continue
+        insert_pos = _find_return_graph(source, class_name)
+        indent = _indent_at(source, insert_pos)
+        args = ", ".join(f"{f}={_render_value(v)}" for f, v in changed_fields.items())
+        line = f"{indent}{gv}.nodes[{nid!r}] = {gv}.nodes[{nid!r}].with_fields({args})\n"
+        source = _insert_line(source, insert_pos, line)
+        changes += [WritebackChange(f"set {nid!r}.{f}", 2) for f in changed_fields]
 
     for e in diff.edges_removed:
         src, dst, cond = e.get("source", ""), e.get("target", ""), e.get("condition")
@@ -275,10 +328,7 @@ def write_back(
 
     for name, entry in diff.knobs_added.items():
         if name in auto_knobs:
-            auto_default = auto_knobs[name]
-            value = entry.get("value")
-            if value == auto_default:
-                continue
+            continue
         source = _ensure_imports(source, {"Knob": _KNOB_IMPORT})
         spec = entry.get("spec") or {}
         value = entry.get("value", spec.get("default"))

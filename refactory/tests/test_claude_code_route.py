@@ -486,8 +486,8 @@ def test_a_silent_background_task_and_cli_end_the_step_with_its_last_answer(tmp_
 
 
 def test_a_long_thinking_turn_is_activity_through_the_adapter(tmp_path, fake_sdk, monkeypatch):
-    """A Claude Code node thinking for 8 s with no message but its stream's deltas, under
-    a 3 s inactivity limit, runs to its answer: the adapter asks the SDK for partial
+    """A Claude Code node thinking for 12 s with no message but its stream's deltas, under
+    a 6 s inactivity limit, runs to its answer: the adapter asks the SDK for partial
     messages (``includePartialMessages``), relays each as activity
     (``refactory/worker-activity``), and the worker observer touches the session's
     activity file (`model.activity_path`). With either link gone the session reads as
@@ -495,16 +495,18 @@ def test_a_long_thinking_turn_is_activity_through_the_adapter(tmp_path, fake_sdk
     process beneath it is no sign of life (`DshModelClient._last_activity`).
 
     The clock starts at launch, and a cold start (a fresh runner loading DSH and the SDK
-    child, a new DSH home) can pass 3 s before the first message, so one plain
-    completion with the default limit runs first; the limit under test is the think's."""
+    child, a new DSH home) can pass 3 s before the first message on a loaded CI runner,
+    even after a warm-up, so one plain completion with the default limit runs first and
+    the limit is 6 s: twice that, and still half the think, so a session whose deltas
+    were not relayed is stopped long before its answer."""
     _client(tmp_path).complete("Say a fruit", workdir=tmp_path / "warm")
-    monkeypatch.setenv("FAKE_SDK_THINK", "8")
+    monkeypatch.setenv("FAKE_SDK_THINK", "12")
     workdir = tmp_path / "run"
-    client = _client(tmp_path, inactivity_s=3).with_tool_policy("none")
+    client = _client(tmp_path, inactivity_s=6).with_tool_policy("none")
     started = time.monotonic()
     answer = client.complete("Think hard", workdir=workdir)
     assert answer.strip() == "PINEAPPLE"
-    assert time.monotonic() - started >= 8
+    assert time.monotonic() - started >= 12
     assert _receipt(workdir)["state"] == "completed"
     [activity] = (workdir / ".refactory" / "workers").glob("worker-*.activity")
     assert activity.exists()

@@ -28,11 +28,6 @@ from refactory_packages.spreadsheetbench_v2.steps_mode import (
     Steps, reply_path, session_path, step_writes,
 )
 
-import pytest
-
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
 
 
 def _steps_state() -> dict:
@@ -369,26 +364,17 @@ def test_with_outputs_said_full_takeover_names_all_files():
 def test_example_refusal_selective_checks_only_selected():
     """_example_refusal with [step, output, ...] checks writability of only the
     selected files, not all of the target's files."""
-    from conftest import seed_candidate
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
 
     state = _steps_state()
-    code = seed_candidate(Steps())
-    # An example is tried as a patch of the mode's own code, as a request does while it
-    # renders (`ProposalContext.render` sets this).
-    token = EXAMPLE_CODE.set((code.source, code.class_name, code.package, {}))
-    try:
-        edit_ok = {"op": "insert", "after": "implement", "kind": "agent",
-                   "text": "Fix output.", "tools": ["Bash"],
-                   "takes_over": ["implement", "output.xlsx"]}
-        assert _example_refusal(state, [edit_ok]) is None
+    edit_ok = {"op": "insert", "after": "implement", "kind": "agent",
+               "text": "Fix output.", "tools": ["Bash"],
+               "takes_over": ["implement", "output.xlsx"]}
+    assert _example_refusal(state, [edit_ok]) is None
 
-        edit_no_tools = {"op": "insert", "after": "implement", "kind": "agent",
-                         "text": "Fix output.",
-                         "takes_over": ["implement", "output.xlsx"]}
-        reason = _example_refusal(state, [edit_no_tools])
-    finally:
-        EXAMPLE_CODE.reset(token)
+    edit_no_tools = {"op": "insert", "after": "implement", "kind": "agent",
+                     "text": "Fix output.",
+                     "takes_over": ["implement", "output.xlsx"]}
+    reason = _example_refusal(state, [edit_no_tools])
     assert reason is not None
     assert "agent" in reason.lower()
 

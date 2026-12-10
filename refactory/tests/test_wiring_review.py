@@ -23,11 +23,6 @@ from refactory_dsh.optim.policies import HillClimbSelector
 from refactory_dsh.optim.random_optimizer import AutoresearchOptimizer
 from refactory_dsh.outerloop import Run
 
-import pytest
-
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
 
 MODE = "circle_packing/adaptive"
 #: A step whose output nothing reads: a new op after ``accept`` writing a file of its own.

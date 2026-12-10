@@ -407,9 +407,10 @@ def scope_advisory(ctx: Any, root: Path) -> list[str]:
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
-    edit is also held to keeping the files it keeps (`kept_problems`), and every package
-    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`)."""
-    from refactory_dsh import adversarial, create_ops, registry
+    edit is also held to keeping the files it keeps (`kept_problems`), every package
+    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`), and
+    each mode to the contract the person approved (`package_contract.DRAFT`)."""
+    from refactory_dsh import adversarial, create_ops, package_contract, registry
 
     brief = ctx.read_json("brief.json", {}) or {}
     requirements = create_ops.package_requirements(ctx)
@@ -423,7 +424,8 @@ def structural(ctx: Any, view: Path) -> list[str]:
         advice: list[str] = []
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
-            requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+            requires_adversarial=requirements["is_new"], advice=advice,
+            contract_draft=package_contract.read(ctx.workdir)[0], **requirements)
         advice.extend(scope_advisory(ctx, root))
         from refactory_dsh import hygiene
         hygiene.advise(ctx, advice)
@@ -565,6 +567,10 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
+        if _is_platform_error(exc):
+            raise BuildLoopStop(
+                f"platform error in {stage}: {type(exc).__name__}: {exc}"
+            ) from exc
         action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
@@ -718,7 +724,9 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         if smoke and claim_check.claim_knob(ctx):
             jobs["claim"] = lambda: claim_check.run_satisfied(
                 ctx, project=view, guard=guard / "claim", identifier=mode,
-                check_input=False, agent_nodes=agent_nodes)
+                check_input=False, agent_nodes=agent_nodes,
+                described=about if isinstance(about, dict) else None,
+                smoke_done=smoke_done)
         if only is None or only:
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
@@ -821,6 +829,30 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
                           "their words would: " + "; ".join(hits[:5]))
     return hits
 
+
+
+def _is_platform_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is an unexpected crash in refactory's own check code, not a
+    finding the mode's run produced. Known finding types (expected-answer mismatches,
+    adversarial cases, input-guard violations, etc.) are legitimate send-backs; anything
+    else (PermissionError, OSError, unexpected crashes) is a platform error that must
+    stop the run, never reach the builder."""
+    from refactory_dsh import adversarial, claim_check, empty_input, hygiene
+    from refactory_dsh import input_guard, input_probe, reach_scan, success_author
+
+    return not isinstance(exc, (
+        success_author.ExpectedAnswerFinding,
+        empty_input.Finding,
+        adversarial.Finding,
+        claim_check.Finding,
+        hygiene.Finding,
+        input_guard.InputCopyChanged,
+        input_guard.InputChanged,
+        input_guard.InputCopyFailed,
+        reach_scan.ReachedOutside,
+        input_probe.ProbeFinding,
+        ValueError,
+    ))
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:
@@ -1107,9 +1139,9 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
-    project, the clone, and what the package is held to.
+    project, the clone, and what the package is held to, the approved contract included.
     """
-    from refactory_dsh import create_ops
+    from refactory_dsh import create_ops, package_contract
     from refactory_dsh.paths import project_for_nodes
 
     root = Path(root)
@@ -1126,6 +1158,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
         "requires_success": create_ops.adopt_success_check(workdir),
         "revision_of": str(facts.get("revision_of") or ""),
+        # The contract the person approved, which the build's check holds the package to.
+        "contract_draft": package_contract.read(workdir)[0],
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN
@@ -1196,7 +1230,8 @@ def main(argv: list[str] | None = None) -> int:
             requires_input=tuple(context.get("requires_input") or ()),
             is_new=bool(context.get("is_new", True)),
             requires_adversarial=bool(context.get("is_new", True)),
-            requires_success=context.get("requires_success") or None)
+            requires_success=context.get("requires_success") or None,
+            contract_draft=context.get("contract_draft") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")

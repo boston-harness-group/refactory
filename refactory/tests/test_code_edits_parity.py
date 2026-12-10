@@ -1,4 +1,4 @@
-"""The code route and the graph primitives agree on the same edit: each case runs one edit
+"""The code primitives and the graph primitives agree on the same edit: each case runs one edit
 both ways (`nn.edits.apply` on the state, `code_edits.apply_code_op` on the code that
 builds it) and asserts the same outcome, a refusal with the same reason or the same
 state. Each case is one the structure fuzzer's long tier found the routes disagreeing on."""
@@ -20,7 +20,11 @@ from refactory_dsh.optim.base import candidate_id  # noqa: E402
 
 
 def _seed(name: str):  # type: ignore[no-untyped-def]
-    return sf.Applier(sf.seeds()[name]).seed_candidate()
+    """The fuzz seed as a candidate that carries its mode's code, for the code primitives."""
+    from conftest import seed_candidate
+
+    mode_class = sf.seeds()[name].mode_class
+    return seed_candidate(mode_class(), mode_class)
 
 
 def _both(source: str, class_name: str, package: str, state: dict[str, Any],

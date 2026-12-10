@@ -185,9 +185,10 @@ def test_a_create_holds_only_what_it_wrote(tmp_path, project, monkeypatch):
     _emit(ctx, render(good_files(NAME)))
     assert _tree(ctx) == sorted(good_files(NAME))
     shared = _install(ctx)
+    # What it wrote, and what the install adds: its provenance and its contract card.
     assert sorted(p.name for p in shared.iterdir() if p.name != "__pycache__") == [
-        ".origin.json", "README.md", "__init__.py", "adversarial_samples.json", "mode.py",
-        "ops.py"]
+        ".origin.json", package_delivery.CARD_FILE, "README.md", "__init__.py",
+        "adversarial_samples.json", "mode.py", "ops.py"]
 
 
 def test_a_creates_reviewers_get_the_package_review_instructions(tmp_path, project, monkeypatch):

@@ -592,31 +592,10 @@ def _example_refusal(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]],
                              "frozen": name in frozen}}
              for name, entry in (state.get("knobs") or {}).items()}
     state = {**state, "knobs": knobs}
-    from .items import EXAMPLE_CODE, EXAMPLE_ROUTE
-
-    route = EXAMPLE_ROUTE.get()
-    use_graph = route is not None and route.is_graph
-    code = EXAMPLE_CODE.get()
-    if code is None and not use_graph:
-        return "the candidate has no code to patch"
-    src = cls_name = pkg = ""
-    run_inputs: dict[str, Any] = {}
-    if code is not None:
-        src, cls_name, pkg, run_inputs = code
     states, current = [], dict(state)
     try:
         for edit in bundle:
-            if use_graph:
-                from refactory_dsh.nn.core_ops import on_graph_data
-                with on_graph_data():
-                    current = nn_edits.apply(edit, current)
-            else:
-                from refactory_dsh.code_edits import Refusal, example_apply
-                r = example_apply(src, cls_name, edit, package=pkg, frozen=tuple(frozen),
-                                  knob_values=run_inputs or None)
-                if isinstance(r, Refusal):
-                    return r.message
-                current, src = r.state, r.source
+            current = nn_edits.apply(edit, current)
             states.append(current)
     except Exception as exc:  # noqa: BLE001 - a refused example is said, not shown
         return str(exc)
@@ -644,7 +623,7 @@ def _removable_step(node_states: Sequence[dict[str, Any]], edges: Sequence[dict[
                     e.get("condition") or e.get("source") in protected
                     or kinds.get(str(e.get("source"))) == "data" for e in into):
             continue
-        if _code_precheck({"op": "remove", "step": node_id}, state) is None:
+        if _precheck({"op": "remove", "step": node_id}, state) is None:
             return node_id
     return None
 
@@ -680,7 +659,7 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
         named = [example.get(k) for k in ("step", "steps", "after", "before", "fork")]
         if "<" in json.dumps(named) or "<" in json.dumps(list(example.get("to") or {}.values())):
             continue
-        if _code_precheck(example, state) is None \
+        if _precheck(example, state) is None \
                 and _completed(state, [example]) == [example]:
             return option
     return placeholders
@@ -690,24 +669,11 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
 _REPLACE_HINT = "replace it with "
 
 
-def _code_precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | None:
-    """``nn.edits.precheck`` with the operator planning on the request's candidate code
-    (or on graph data for a graph-route run); a reason when there is no code and the
-    route is code."""
-    from .items import EXAMPLE_CODE, EXAMPLE_ROUTE
+def _precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | None:
+    """``nn.edits.precheck`` of an example edit on the request's candidate."""
+    from refactory_dsh.nn import edits as _nn_edits
 
-    route = EXAMPLE_ROUTE.get()
-    if route is not None and route.is_graph:
-        from refactory_dsh.nn import edits as _nn_edits
-        from refactory_dsh.nn.core_ops import on_graph_data
-        with on_graph_data():
-            return _nn_edits.precheck(edit, state or {})
-    from refactory_dsh.code_edits import example_precheck
-    code = EXAMPLE_CODE.get()
-    if code is None:
-        return "the candidate has no code to plan on"
-    return example_precheck(code[0], code[1], code[2], edit, state or {},
-                            knob_values=code[3] or None)
+    return _nn_edits.precheck(edit, state or {})
 
 
 def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:

@@ -997,7 +997,7 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
     except (TypeError, ValueError) as exc:
         raise SnippetError(f"the code node's input is not JSON: {exc}") from exc
     try:
-        found = seal.step_environment(workdir)
+        found = seal.step_environment(workdir, node_id=node_id)
     except (TaskError, ImportError, PackageEnvError) as exc:
         raise SnippetError(f"sealed script {node_id!r}: the Task's tool environment "
                            f"cannot be read: {exc}") from exc

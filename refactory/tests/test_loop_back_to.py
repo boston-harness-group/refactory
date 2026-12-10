@@ -29,10 +29,6 @@ from refactory_dsh.nn.validate import validate_state
 from test_livemath_blocks import _facts, _patch_task, _scores, _spine, needs_spine
 from test_livemath_skill_graph import LABEL_B
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 S4_AGENTS = ("compare", "precision", "hypotheses", "decide")
 JUDGE = "decide_check_judge"
 REASON = "compare missed the units of the second choice"

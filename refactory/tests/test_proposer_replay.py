@@ -81,34 +81,6 @@ def fixtures() -> dict[str, dict[str, Any]]:
     return {p.stem: _load_fixture(p) for p in _fixture_files()}
 
 
-def _built_parent(parent_state: dict[str, Any], mode_cls: type, source: str
-                  ) -> dict[str, Any]:
-    """The parent as a candidate on the code route has it: the state its code builds (the
-    mode's code, run with the parent's launch values, the knob values its defaults do not
-    already say, as ``replay_attempt`` gives them), so a migration the code makes on load
-    (a frozen knob's reworded description) is in the parent too. A parent an old run's
-    graph edit made, which this code does not build, is ``None``: no candidate on the
-    code route can hold it (its state is always what its code builds)."""
-    from refactory_dsh.code_edits import load_mode_from_source
-
-    module = mode_cls.__module__
-    run_inputs = {
-        name: entry.get("value")
-        for name, entry in (parent_state.get("knobs") or {}).items()
-        if entry.get("value") != (entry.get("spec") or {}).get("default")}
-    try:
-        _mode, built = load_mode_from_source(
-            source, mode_cls.__name__,
-            package=module.rsplit(".", 1)[0] if "." in module else "",
-            knob_values=run_inputs or None)
-    except Exception:  # noqa: BLE001 - a launch value the code does not declare
-        return None
-    if _graph_shape(built) != _graph_shape(parent_state) \
-            or set(built.get("knobs") or {}) != set(parent_state.get("knobs") or {}):
-        return None
-    return built
-
-
 # ── refusal replay ──────────────────────────────────────────────────────
 
 
@@ -126,27 +98,15 @@ def test_refusal_replay(fixtures: dict, fixture_name: str, entry_idx: int) -> No
     edit = entry["edit"]
     expected = entry["expected"]
 
-    import inspect
-
     mode_cls = _resolve_mode(mode_id, PROJECT)
     assert mode_cls is not None, f"mode {mode_id!r} not available"
 
     protected, graders, invariants = _mode_protection(mode_cls, seed_state)
 
-    src_path = inspect.getfile(mode_cls)
-    with open(src_path) as sf:
-        src = sf.read()
-    parent = _built_parent(parent_state, mode_cls, src)
-    if parent is None:
-        pytest.skip("the recorded parent came from an old run's graph edit, which this "
-                    "mode's code does not build; no candidate on the code route holds it")
     actual = replay_attempt(
-        edit, parent, seed_state, protected, graders,
+        edit, parent_state, seed_state, protected, graders,
         invariants,
         frozen=frozen,
-        source=src, source_file=src_path,
-        class_name=mode_cls.__name__,
-        package=mode_cls.__module__.rsplit(".", 1)[0] if "." in mode_cls.__module__ else "",
     )
 
     if REGEN:
@@ -186,66 +146,6 @@ def _graph_shape(state: dict[str, Any]) -> tuple[Any, ...]:
                    for edge in graph.get("edges") or ()))
 
 
-def _state_code(state: dict[str, Any], mode_cls: type
-                ) -> tuple[str, str, str, dict[str, Any]]:
-    """The code a request for ``state`` is written for, ``(source, class_name, package,
-    run_inputs)``, as a candidate on the code route has it: the mode's own code with each
-    value the outer loop tuned (a non-default value of a knob that is not frozen) written
-    into it by ``set_knob``, and the run's configured values (non-default values of frozen
-    knobs, which no edit moves) as its run inputs -- when that code builds this graph.
-    Otherwise ``state`` adopted as code (`conftest.adopt_as_code`): a state an old run's
-    graph edit made, which the mode's code does not build."""
-    import inspect
-
-    from conftest import adopt_as_code
-    from refactory_dsh.code_edits import Refusal, apply_code_op, load_mode_from_source
-
-    src_path = inspect.getfile(mode_cls)
-    with open(src_path) as sf:
-        src = sf.read()
-    class_name = mode_cls.__name__
-    module = mode_cls.__module__
-    package = module.rsplit(".", 1)[0] if "." in module else ""
-    knobs = state.get("knobs") or {}
-    changed = {name: entry.get("value") for name, entry in knobs.items()
-               if entry.get("value") != (entry.get("spec") or {}).get("default")}
-    run_inputs = {name: value for name, value in changed.items()
-                  if (knobs[name].get("spec") or {}).get("frozen")}
-    built = None
-    try:
-        for name, value in changed.items():
-            if name in run_inputs:
-                continue
-            patched = apply_code_op(src, class_name,
-                                    {"op": "set_knob", "name": name, "value": value},
-                                    package=package, knob_values=run_inputs or None)
-            if isinstance(patched, Refusal):
-                raise ValueError(patched.message)
-            src = patched.source
-        _mode, built = load_mode_from_source(src, class_name, package=package,
-                                             knob_values=run_inputs or None)
-    except Exception:  # noqa: BLE001 - a knob the mode's code does not declare
-        built = None
-    if built is not None and _graph_shape(built) == _graph_shape(state):
-        return src, class_name, package, run_inputs
-    source, adopted_class, adopted_package = adopt_as_code(state)
-    return source, adopted_class, adopted_package, {}
-
-
-def _render_with_code(state: dict[str, Any], mode_cls: type, edit_preset: str,
-                      protected: Any, graders: Any) -> dict[str, str]:
-    """``render_sections`` with the candidate's code set, as ``ProposalContext.render``
-    sets it (``items.EXAMPLE_CODE``): the example edits are tried as patches of that code
-    (`_state_code`)."""
-    from refactory_dsh.optim.request.items import EXAMPLE_CODE
-
-    token = EXAMPLE_CODE.set(_state_code(state, mode_cls))
-    try:
-        return render_sections(state, mode_cls, edit_preset, protected, graders)
-    finally:
-        EXAMPLE_CODE.reset(token)
-
-
 @pytest.mark.parametrize("fixture_name,entry_idx", _section_ids(),
                          ids=[f"{n}[{i}]" for n, i in _section_ids()])
 def test_section_replay(fixtures: dict, fixture_name: str, entry_idx: int) -> None:
@@ -267,7 +167,7 @@ def test_section_replay(fixtures: dict, fixture_name: str, entry_idx: int) -> No
     except Exception:
         protected, graders = (), ()
 
-    actual_sections = _render_with_code(
+    actual_sections = render_sections(
         state, mode_cls, edit_preset, protected, graders,
     )
 
@@ -301,28 +201,16 @@ def _find_refused_by_code(
 
 
 def _replay_one(fixture: dict, entry: dict) -> dict[str, Any]:
-    import inspect
-
     mode_cls = _resolve_mode(fixture["mode"], PROJECT)
     assert mode_cls is not None
     states = fixture["states"]
     seed_state = states[fixture["seed_state_digest"]]
     parent_state = states[entry["parent_state_ref"]]
     protected, graders, invariants = _mode_protection(mode_cls, seed_state)
-    src_path = inspect.getfile(mode_cls)
-    with open(src_path) as sf:
-        src = sf.read()
-    parent = _built_parent(parent_state, mode_cls, src)
-    if parent is None:
-        pytest.skip("the recorded parent came from an old run's graph edit, which this "
-                    "mode's code does not build; no candidate on the code route holds it")
     return replay_attempt(
-        entry["edit"], parent, seed_state, protected,
+        entry["edit"], parent_state, seed_state, protected,
         graders, invariants,
         frozen=fixture.get("frozen", []),
-        source=src, source_file=src_path,
-        class_name=mode_cls.__name__,
-        package=mode_cls.__module__.rsplit(".", 1)[0] if "." in mode_cls.__module__ else "",
     )
 
 

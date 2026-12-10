@@ -116,14 +116,11 @@ each exists because its absence caused a specific failure.
 ### The code is the authority
 
 A harness's **code** (`mode.py`: `declare()` and `build()`, plus the package's files) is its
-only definition. The graph is what `build()` produces: compiled output that is read, validated
-and run, never edited. On the default edit route (`edit_route="code"`), every change is a change
-to that code, and the harness is reloaded from it. The graph edit route
-(`edit_route="graph"`) edits graph state directly via `nn_edits.apply` for runs that need it;
-both routes keep every check. Never add scattered `if edit_route == ...` branches — the routing
-logic lives in `loop/edit_route.py` (`EditRoute`), and every site calls a method on that object.
-See [Edits produce code](code-edits.md). (The owner's rule, 2026-12-03; it replaces "the
-state is the authority after genesis".)
+only definition. The graph is what `build()` produces. The outer loop searches on that graph
+as data (`nn_edits.apply`, every check on the result), and an adopted winner is written back
+into a copy of the mode's code as the smallest change that builds it, so the code stays the
+authority. See [Search on graph data, write the winner back as code](code-edits.md). (The
+owner's rule, 2026-12-08; it replaces the 2026-12-03 "every edit is a code patch" rule.)
 
 - Never read a knob's value in `build()`. A knob is consumed by a node at run time.
 - Never make `build()` depend on I/O, the clock, or randomness — it must be pure,

@@ -21,6 +21,13 @@
  *
  * The shell can still read other runs: that needs read confinement, later work. Every call
  * the fence sees is logged, one JSON line each, for create's self-check (`reach_scan`).
+ *
+ * The person's credentials (`secrets`: `run_confine._credential_paths`) are refused to
+ * every agent's file tools, whatever its mode: a path that is one or lies in one, and a
+ * `glob` or `grep` from a folder outside the agent's own that holds one. DSH runs its
+ * file tools in its own process, so the shield that covers them for the agent's commands
+ * does not reach them. With `secretsOnly` (an agent of a hand-written mode) that is all
+ * this plugin does: no other rule above applies, and nothing is logged.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -58,6 +65,8 @@ export function apply(ctx, config) {
   const markers = [...(config.markers ?? [])]
   const allowed = [...(config.allow ?? [])].map(canonical)
   const denied = [...(config.deny ?? [])].map(canonical)
+  const secrets = [...(config.secrets ?? [])].map(canonical)
+  const secretsOnly = config.secretsOnly === true
   const log = config.log
   const own = join(run, '.refactory')
   const isRun = dir => markers.some(name => existsSync(join(dir, '.refactory', name)))
@@ -102,7 +111,30 @@ export function apply(ctx, config) {
     }
   }
 
+  /** Why a file tool may not touch the person's credentials, or undefined. */
+  const secretReason = (exec) => {
+    const args = exec.arguments ?? {}
+    const cwd = exec.agent?.session?.header?.cwd ?? run
+    const searches = exec.name === 'glob' || exec.name === 'grep'
+    for (const key of ['file_path', 'path']) {
+      const raw = args[key]
+      if (typeof raw !== 'string' || raw.trim() === '') continue
+      const target = canonical(isAbsolute(raw) ? raw : resolve(cwd, raw))
+      if (secrets.some(secret => within(target, secret))) {
+        return `refactory: ${raw} is where the person keeps credentials, which an agent's tools `
+          + 'do not read or write; nothing in your task needs it'
+      }
+      if (searches && !within(target, run) && secrets.some(secret => within(secret, target))) {
+        return `refactory: a search from ${raw} would read where the person keeps credentials; `
+          + `search inside the folder you work in (${run})`
+      }
+    }
+    return undefined
+  }
+
   const reason = (exec) => {
+    const kept = secretReason(exec)
+    if (kept !== undefined || secretsOnly) return kept
     const args = exec.arguments ?? {}
     if (args.sandbox_permissions !== undefined) {
       return 'refactory-run-fence: this agent works only in its run folder; wider access '
@@ -153,6 +185,7 @@ export function apply(ctx, config) {
              cwd: exec.agent?.session?.header?.cwd ?? null, ...(refused ? { refused } : {}) })
     return refused
   })
+  if (secretsOnly) return
   const networkHint = config.networkHint ?? ''
   const NETWORK_PATTERNS = [
     'Could not resolve host', 'Name or service not known', 'Network is unreachable',

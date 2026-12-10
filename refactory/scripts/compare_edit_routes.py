@@ -44,11 +44,13 @@ def _count_refusals(entries: list[dict[str, Any]]) -> int:
 
 def analyze_run(run_root: Path) -> dict[str, Any]:
     """Analyze a single run directory."""
-    from refactory_dsh.adopt import _seed_candidate as adopt_seed, best, _journal_entries as adopt_entries
+    from refactory_dsh.adopt import best, _journal_entries as adopt_entries
     from refactory_dsh.writeback import verify_round_trip, write_back
 
     entries = adopt_entries(run_root)
-    seed = adopt_seed(entries)
+    # The seed is the first candidate journaled with its state.
+    seed = next((e for e in entries
+                 if e.get("event") == "candidate" and isinstance(e.get("state"), dict)), None)
     if seed is None:
         return {"error": "no seed candidate found"}
 

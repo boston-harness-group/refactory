@@ -146,8 +146,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "cbc94da78aa1e505",
-        "candidate_id": "052ad2fe64a9"
+        "candidate_digest": "65daf9e18989130b",
+        "candidate_id": "9fff2dc54a66"
       },
       "parent_state_ref": "98f779422843a8f9",
       "provenance": [
@@ -423,13 +423,9 @@
         ]
       },
       "expected": {
-        "accepted": false,
-        "codes": [
-          "E-knob"
-        ],
-        "reasons": [
-          "E-knob: no knob 'hypotheses__task'; declared knobs: compare__system_prompt, compare_task, data_parallelism, decide__system_prompt, decide_task, hypotheses__system_prompt, hypotheses_task, max_completion_tokens, precision__system_prompt, precision_task [edit 1 of 4: set_knob]"
-        ]
+        "accepted": true,
+        "candidate_digest": "2b227dc5430b6134",
+        "candidate_id": "7d8a3ee152ca"
       },
       "parent_state_ref": "1331351ce3f098db",
       "provenance": [
@@ -609,8 +605,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "d72c3fb5ca8aa7ed",
-        "candidate_id": "4979cd5f99ed"
+        "candidate_digest": "6f543918e72ff52b",
+        "candidate_id": "e015e5c49dfe"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -663,8 +659,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "733e1227e14a08fb",
-        "candidate_id": "fe6fbfa8e860"
+        "candidate_digest": "2a836eb5bf8bc327",
+        "candidate_id": "9281a55b13ff"
       },
       "parent_state_ref": "17bee6420d9d4b06",
       "provenance": [
@@ -728,8 +724,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "4fb25a7dd8f6c9ac",
-        "candidate_id": "d54437e5b94f"
+        "candidate_digest": "302d3cb233550453",
+        "candidate_id": "63074d6a4d3e"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -769,8 +765,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "ec06da7ca034e801",
-        "candidate_id": "720dcda22ca5"
+        "candidate_digest": "b15898dde0fe6268",
+        "candidate_id": "65630d470de8"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -797,8 +793,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "fd60a3cf6170d886",
-        "candidate_id": "ef5c1e939b10"
+        "candidate_digest": "3517638a7d57ad80",
+        "candidate_id": "0028506a0573"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -862,8 +858,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "b669f09234a62a91",
-        "candidate_id": "d7a86459d9a3"
+        "candidate_digest": "550bc1599213250c",
+        "candidate_id": "b42e292bfe85"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -1253,8 +1249,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "db0f00685c5ba9f6",
-        "candidate_id": "eedc05ea19f8"
+        "candidate_digest": "519457f66575285a",
+        "candidate_id": "233026f60a6b"
       },
       "parent_state_ref": "8425d8ff3702ce3e",
       "provenance": [
@@ -1295,13 +1291,9 @@
         ]
       },
       "expected": {
-        "accepted": false,
-        "codes": [
-          "E-frozen"
-        ],
-        "reasons": [
-          "E-frozen: knob 'use_sketch' must retain its value and declaration"
-        ]
+        "accepted": true,
+        "candidate_digest": "247d19b7e7b63e28",
+        "candidate_id": "96f8f00620ec"
       },
       "parent_state_ref": "d26010bffa87dd90",
       "provenance": [
@@ -1628,8 +1620,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "ba6b7f1b425c8ed3",
-        "candidate_id": "4424e9f1016c"
+        "candidate_digest": "37f6df866f243fa0",
+        "candidate_id": "39ac00f0fd6f"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -1740,8 +1732,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "c6b386b481b61ae6",
-        "candidate_id": "9802a22dea41"
+        "candidate_digest": "0de709147190a0c9",
+        "candidate_id": "1d5073412c8d"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -1794,8 +1786,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "4029789c1014bb56",
-        "candidate_id": "c23713aa3cd2"
+        "candidate_digest": "9e3d0b4fb97ab3b8",
+        "candidate_id": "dfe6ea345a75"
       },
       "parent_state_ref": "0e1e66482a4b735e",
       "provenance": [
@@ -1837,8 +1829,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "840602231e7b69a1",
-        "candidate_id": "f863805fa01a"
+        "candidate_digest": "9579cdd9a84ee80e",
+        "candidate_id": "a004f8d6ef5b"
       },
       "parent_state_ref": "46bfe50750349fed",
       "provenance": [

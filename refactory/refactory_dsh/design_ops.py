@@ -2976,9 +2976,10 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
              **({"not_built": _not_built_lines(not_built)} if not_built else {})}
     is_structure = entry.get("stage") == "structure"
     if failing or unparsed or not_built:
-        if _package(ctx) and (failing or unparsed):
+        if _package(ctx) and (failing or unparsed) and run_used < run_cap:
             no_progress = _inline_no_progress(ctx, entry)
             if not no_progress:
+                ctx.set_fact("total_self_check_fixups_used", run_used + 1)
                 return _inline_self_check_fixup(ctx, prepass, entry, base=base,
                                                 not_built=not_built, unparsed=unparsed)
         if (used < allowed or is_structure) and run_used < run_cap:

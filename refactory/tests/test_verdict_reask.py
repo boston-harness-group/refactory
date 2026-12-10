@@ -30,10 +30,6 @@ from refactory_dsh.nn import Graph, Node
 from refactory_dsh.nn.loops import LOOP_END_CALL
 from refactory_dsh.node_retry import VERDICT_REASK_EVENT
 
-#: Applies operators to graph data as the reference the code route is checked against
-#: (`core_ops.on_graph_data`, the ``graph_reference`` marker in conftest).
-pytestmark = pytest.mark.graph_reference
-
 RUNTIMES = ["walker", "spine"]
 JUDGE = "Judge the work."
 #: Text only the re-ask's prompt holds (`snippet.VERDICT_REASK`).

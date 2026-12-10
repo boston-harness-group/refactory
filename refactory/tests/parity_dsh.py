@@ -265,6 +265,10 @@ def main(argv: list[str]) -> int:
         path = cwd / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    from tests_support import write_contract_draft
+    from refactory_dsh.package_contract import DRAFT
+    if DRAFT not in (answer.get("files") or {}):
+        write_contract_draft(prompt, cwd)
     text = answer.get("text", "")
     workspace = _contract(prompt).get("workspace") or {}
     if workspace.get("collect") == "diff" and _is_emission(text):

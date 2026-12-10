@@ -219,11 +219,8 @@ def _touched(parent_state: Mapping[str, Any], state: Mapping[str, Any], graph: A
     return out
 
 
-def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
-                    source: str = "", class_name: str = "", package: str = "",
-                    knob_values: dict[str, Any] | None = None,
-                    edit_route: Any = None,
-                    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str], str]:
+def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any],
+                    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
     """``state`` with a ``file_text`` op before each added or changed step whose ``{{name}}``
     slot names a file rather than a fact, handing it the file's whole text; the edits that
     did it and what was fixed.
@@ -241,7 +238,7 @@ def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
     try:
         graph = Graph.from_state(dict(state.get("graph") or {}))
     except Exception:  # noqa: BLE001
-        return state, [], [], source
+        return state, [], []
     values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
     produced = {name for node in graph.nodes.values() for name in node.produces}
     named = {member for node in graph.nodes.values()
@@ -270,23 +267,14 @@ def wire_file_slots(parent_state: Mapping[str, Any], state: dict[str, Any], *,
             edit = {"op": "insert_before", "target": node_id,
                     "node": file_text_node(reader, matches[0], slot)}
             try:
-                if edit_route is not None and edit_route.is_graph:
-                    with edit_route.graph_data():
-                        state = nn_edits.apply(edit, state)
-                else:
-                    from refactory_dsh.code_edits import Refusal, apply_code_op
-                    r = apply_code_op(source, class_name, edit, package=package,
-                                      knob_values=knob_values)
-                    if isinstance(r, Refusal):
-                        continue
-                    state, source = r.state, r.source
+                state = nn_edits.apply(edit, state)
             except nn_edits.EditError:
                 continue
             added.append(edit)
             fixes.append(f"{node_id}: {{{{{slot}}}}} names the file {matches[0]!r}, not a fact, "
                          f"so a file_text op {reader!r} before it now sets {{{{{slot}}}}} to "
                          "that file's whole text")
-    return state, added, fixes, source
+    return state, added, fixes
 
 
 # ── the slim repair call ──────────────────────────────────────────────────
