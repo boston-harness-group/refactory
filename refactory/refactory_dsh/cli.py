@@ -1416,19 +1416,22 @@ def _warn_unknown_model(provider: str, model: str) -> None:
 
 
 def _trusted_projects_declaring(provider: str) -> list[Path]:
-    """The workers files of trusted projects whose ``provider_config`` declares ``provider``."""
+    """The workers files of trusted projects that declare ``provider``, as a run started in
+    each would resolve it (`worker_config.provider_declarations`); a project whose file
+    cannot be read is passed over."""
     from refactory_dsh import worker_config
     from refactory_dsh.trust import trusted
 
-    found = []
+    found: list[Path] = []
     for folder in trusted():
-        path = Path(folder) / worker_config.FILENAME
         try:
-            declared = json.loads(path.read_text()).get("provider_config") or {}
-        except (OSError, ValueError, AttributeError):
+            declarations = worker_config.provider_declarations(Path(folder))
+        except ValueError:
             continue
-        if isinstance(declared, dict) and provider in declared:
-            found.append(path)
+        source = declarations["sources"].get(provider)
+        if source and Path(source).parent == Path(folder).expanduser().resolve() \
+                and Path(source) not in found:
+            found.append(Path(source))
     return found
 
 

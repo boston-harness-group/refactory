@@ -336,10 +336,14 @@ def undefined_provider_refusal(provider: str, *, project: str | Path | None = No
                     f"{reference}=<your key> to {dsh_profile.model_home(home) / '.env'} (or save it "
                     "in Settings → Models), then run the command again.")
         return ""
+    from refactory_dsh.paths import REPO_ROOT
+
     known = ", ".join(sorted({*routes, *declared})) or "none"
+    where = f"{REPO_ROOT / FILENAME}, which runs read wherever you start them"
+    if project.resolve() != REPO_ROOT.resolve():
+        where += f" (or {project / FILENAME}, for this project only)"
     return (f"No provider {provider!r} is defined, so no run can use it. The known ones are: "
-            f"{known}. For any other provider, declare it under provider_config in "
-            f"{project / FILENAME} (the refactory.workers.json a run started here reads), "
+            f"{known}. For any other provider, declare it under provider_config in {where}, "
             "as Models describes (refactory/docs/models.md).")
 
 
