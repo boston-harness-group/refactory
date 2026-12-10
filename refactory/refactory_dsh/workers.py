@@ -512,7 +512,7 @@ def permission_patch(route: dict[str, Any], *, workspace_root: Path | None = Non
     enforce the policy (`workspace.confinement`); elsewhere the node keeps today's full
     access and the run records why.
     """
-    if route.get('worker_backend', 'dsh') == 'dsh' and route.get('permission_mode', 'skip') == 'skip':
+    if route.get('worker_backend', 'dsh') == 'dsh':
         if workspace_root is not None:
             return [{'id': 'sandbox-policy', 'config': {'mode': 'workspace-write',
                                                         'workspaceRoot': str(workspace_root)}},

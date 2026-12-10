@@ -1028,9 +1028,8 @@ def agent_refusal(root: Path, why: str) -> str:
 
 def covers_agents(route: dict[str, Any]) -> bool:
     """Whether an agent on ``route`` gets the cover for its commands (`agent_cover`): the
-    dsh backend in ``skip`` mode, on Linux, unless the person opted out."""
-    return (_linux() and not _opted_out() and (route.get("worker_backend") or "dsh") == "dsh"
-            and (route.get("permission_mode") or "skip") == "skip")
+    dsh backend on Linux, whatever the permission mode, unless the person opted out."""
+    return (_linux() and not _opted_out() and (route.get("worker_backend") or "dsh") == "dsh")
 
 
 def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
@@ -1044,9 +1043,9 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     writes, its network and its /tmp are what DSH's policy for its workspace already made
     them.
 
-    None where it does not apply: not Linux, another worker backend or permission mode
-    (it brings its own sandbox settings), or the person opted out. Raises
-    `ConfinementRefused` when nothing here can cover them."""
+    None where it does not apply: not Linux, another worker backend (it brings its own
+    sandbox settings), or the person opted out. Raises `ConfinementRefused` when nothing
+    here can cover them."""
     if not covers_agents(route):
         return None
     from refactory_dsh import dsh_profile
@@ -1452,8 +1451,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     if not confine:
         shield_method = ""
         if not _opted_out():
-            if (_linux() and (route.get("worker_backend") or "dsh") == "dsh"
-                    and (route.get("permission_mode") or "skip") == "skip"):
+            if (_linux() and (route.get("worker_backend") or "dsh") == "dsh"):
                 # DSH's own runner is the one that would confine it, and cannot here: refused,
                 # as its package's code is (`code_runner`). Another backend brings its own
                 # sandbox settings and goes on, said below.

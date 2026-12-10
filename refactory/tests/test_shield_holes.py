@@ -1,8 +1,10 @@
-"""Regression tests for the three shield holes the threat model found.
+"""Regression tests for the four shield holes the threat model found.
 
 1. A shielded op's report channel used pickle: a step could run code in the driver.
 2. A model-written package's tools.py ran in the driver with no wall.
 3. Installing a draft with ``package add`` took the wall off.
+4. The credential cover for agents required ``skip`` permission mode: ``default`` left
+   them unwalled.
 
 Each test fails if its hole regresses. The ``needs_shield`` tests use the real shield
 (bubblewrap or Landlock), and **fail** (not skip) when bubblewrap is on PATH: CI has
@@ -21,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import registry, run_confine, toolchain
+from refactory_dsh import registry, run_confine, toolchain, workers, workspace
 from test_safe_by_default import (
     CONFINED,
     STAND_IN,
@@ -279,6 +281,56 @@ def test_package_add_of_a_draft_loads_behind_the_shield(
     from refactory_dsh import shielded_package
     assert shielded_package.wanted(installed), (
         "the installed draft does not load behind the shield")
+
+
+# ── 4. credential cover must not depend on permission mode ─────────────────
+
+def test_agent_cover_applies_in_every_permission_mode(tmp_path, monkeypatch):
+    """The credential cover for agents must apply whether the route uses ``skip``
+    or ``default`` permission mode. Mutation: re-add the ``skip`` condition to
+    ``covers_agents`` → this test fails because ``default`` returns None."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".enmaas-key").write_text("x\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
+    place = tmp_path / "workspace"
+    place.mkdir()
+    from refactory_dsh.paths import dsh_root
+    root = dsh_root()
+    for mode in ("skip", "default"):
+        route = {"worker_backend": "dsh", "permission_mode": mode}
+        assert run_confine.covers_agents(route), (
+            f"covers_agents returned False for permission_mode={mode!r}")
+        runner = run_confine.agent_cover(route, root, place)
+        assert runner is not None and runner[3] == "bwrap", (
+            f"agent_cover returned no runner for permission_mode={mode!r}")
+
+
+def test_permission_patch_applies_in_every_permission_mode(tmp_path):
+    """``permission_patch`` must return sandbox-policy rows in both ``skip`` and
+    ``default`` modes. Mutation: gate on ``skip`` → ``default`` returns []."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for mode in ("skip", "default"):
+        route = {"worker_backend": "dsh", "permission_mode": mode}
+        rows = workers.permission_patch(route, workspace_root=ws)
+        assert any(r["id"] == "sandbox-policy" for r in rows), (
+            f"permission_patch returned no policy for permission_mode={mode!r}")
+
+
+def test_workspace_confinement_applies_in_every_permission_mode(monkeypatch):
+    """``workspace.confinement`` must return a runner in both ``skip`` and
+    ``default`` modes on Linux. Mutation: gate on ``skip`` → ``default`` returns ""."""
+    monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
+    for mode in ("skip", "default"):
+        route = {"worker_backend": "dsh", "permission_mode": mode}
+        runner, why = workspace.confinement(route)
+        assert runner == "bwrap", (
+            f"confinement returned no runner for permission_mode={mode!r}: {why}")
 
 
 # ── CI guard: real-shield tests must run where bwrap is present ──────────────
