@@ -429,25 +429,58 @@ def input_forms(copies: Path) -> dict[str, Any]:
     return {"forms": forms, "named": sorted(named)}
 
 
-def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
-    """What the mode's agents delivered in the probe, as their workers kept it OUTSIDE the
-    run (``mirror``, `agent_delivery.MIRROR_ENV`): each delivered file as it was delivered,
-    and each final response, whitespace collapsed (and a patch's ``+`` lines unmarked).
-    Nothing in the run folder counts: a mode's own code can write there."""
-    import json
+#: The fewest characters (whitespace collapsed) a delivered file must hold to show that a
+#: check the mode ran is its agent's: a line or two is anyone's.
+DELIVERED_MIN = 40
+
+
+def _normal(text: str) -> str:
+    """``text`` with every run of whitespace one space, trimmed: how files are compared."""
     import re
+
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _whole_files(text: str) -> list[str]:
+    """Each whole file a delivered ``text`` holds: the text itself, each ``===FILE:``
+    block's body (`repo_change.BLOCK`), and each file a unified diff adds whole."""
+    from refactory_dsh.repo_change import BLOCK
+
+    files = [text]
+    heads = list(BLOCK.finditer(text))
+    for index, head in enumerate(heads):
+        if head.group(1) == "FILE":
+            end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
+            files.append(text[head.end():end])
+    lines = text.splitlines()
+    at = 0
+    while at < len(lines):
+        if lines[at].startswith("--- /dev/null") and at + 1 < len(lines) \
+                and lines[at + 1].startswith("+++ "):
+            added: list[str] = []
+            at += 2
+            while at < len(lines) and not lines[at].startswith(("diff ", "--- ")):
+                if lines[at].startswith("+"):
+                    added.append(lines[at][1:])
+                at += 1
+            files.append("\n".join(added))
+        else:
+            at += 1
+    return files
+
+
+def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[str]:
+    """Each whole file the mode's agents delivered in the probe, as their workers kept it
+    OUTSIDE the run (``mirror``, `agent_delivery.MIRROR_ENV`), whitespace collapsed
+    (`_normal`): each delivered file, each final response, and each file either of them
+    holds whole (`_whole_files`). Nothing in the run folder counts: a mode's own code can
+    write there."""
+    import json
 
     nodes = set(agent_nodes or ())
     texts: list[str] = []
     if not nodes or mirror is None or not Path(mirror).is_dir():
         return texts
-
-    def add(text: str) -> None:
-        texts.append(re.sub(r"\s+", " ", text))
-        unmarked = "\n".join(line[1:] if line.startswith("+") else line
-                             for line in text.splitlines())
-        texts.append(re.sub(r"\s+", " ", unmarked))
-
     for receipt in sorted(Path(mirror).glob("*/receipt.json")):
         try:
             record = json.loads(receipt.read_text())
@@ -461,10 +494,10 @@ def delivered_texts(mirror: Path | None, agent_nodes: list[str] | None) -> list[
         for path in kept:
             try:
                 if path.is_file() and path.resolve().is_relative_to(receipt.parent.resolve()):
-                    add(path.read_text(errors="replace"))
+                    texts += [_normal(whole) for whole in _whole_files(path.read_text(errors="replace"))]
             except OSError:
                 continue
-    return texts
+    return list(dict.fromkeys(text for text in texts if text))
 
 
 #: Folders `_copy_in_run` never looks in, and the most folders it walks.
@@ -522,6 +555,28 @@ def mirrored_nodes(mirror: Path | None, agent_nodes: list[str] | None) -> list[s
     return sorted(set(found))
 
 
+def begun_deliveries(mirror: Path | None, agent_nodes: list[str] | None) -> int:
+    """How many deliveries the agent nodes' workers began in the probe, as they kept it in
+    ``mirror`` (`agent_delivery.mirror_begun`): each is a model call at least. Outside
+    the run, so a mode's code cannot hide one, as it could delete the run's own worker
+    receipts that the reported count is read from (`dsh_runtime.spine_model_calls`)."""
+    import json
+
+    from refactory_dsh.agent_delivery import MIRROR_BEGUN
+
+    nodes = set(agent_nodes or ())
+    if not nodes or mirror is None or not Path(mirror).is_dir():
+        return 0
+    count = 0
+    for begun in Path(mirror).glob(f"*/{MIRROR_BEGUN}"):
+        try:
+            record = json.loads(begun.read_text())
+        except (OSError, ValueError):
+            continue
+        count += isinstance(record, dict) and record.get("node") in nodes
+    return count
+
+
 def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, Any],
                        copies: Path, snapshot: dict[str, str], project: Path,
                        run_dir: Path, inputs: dict[str, Any] | None = None,
@@ -547,10 +602,11 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
       reproduction.
 
     ``own``: the files the check ran that exist in this run, outside the input copies,
-    none of the above, and whose text one of the mode's agents delivered. A file whose
-    folder the mode removed after the check (a throwaway copy) counts by the text
-    `outcomes.run_script` kept of it, only where the run still holds that file
-    (`_copy_in_run`). Anything else (a file that does not exist, one the mode's own code
+    none of the above, and that are, whole, a file one of the mode's agents delivered
+    (`delivered_texts`, at least `DELIVERED_MIN` characters). A file whose folder the
+    mode removed after the check (a throwaway copy) counts by the text
+    `outcomes.run_script` kept of it, only where the run still holds a file of that path
+    and text (`_copy_in_run`). Anything else (a file that does not exist, one the mode's own code
     wrote) shows nothing, so a test or script with no ``own`` file is not shown to be the
     agent's."""
     import re
@@ -562,7 +618,9 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
     forms = set((inputs or {}).get("forms") or ())
     named = list((inputs or {}).get("named") or ())
     inside = [rel for rel in snapshot if not rel.endswith(".git")]
-    delivered = list(delivered or ())
+    # Whole delivered files (`delivered_texts`): a check is the agent's only when it is
+    # one of them, never a piece of one.
+    delivered_files = {_normal(text) for text in delivered or ()}
 
     def resolved(path: Path) -> Path:
         try:
@@ -657,7 +715,8 @@ def given_reproduction(invocations: list[dict[str, Any]], *, values: dict[str, A
             # holds the same file: at its path in a folder the copy was made from.
             there = exists or (not Path(name).is_absolute() and recorded is not None
                                and _copy_in_run(run_dir, copies_root, name, body) is not None)
-            if there and in_run(path) and body and any(body in seen for seen in delivered):
+            if (there and in_run(path) and len(body) >= DELIVERED_MIN
+                    and body in delivered_files):
                 own.append(name)
     if given:
         return list(dict.fromkeys(given)), []
@@ -930,10 +989,15 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
             run_dir=workdir, inputs=forms,
             delivered=delivered_texts(mirror, agents) if shield else [])
         mirrored = mirrored_nodes(mirror, agents)
+        begun = begun_deliveries(mirror, agents)
     finally:
         if mirror is not None:
             shutil.rmtree(mirror, ignore_errors=True)
     calls = result.payload.get("model_calls")
+    if begun and not (isinstance(calls, int) and calls >= begun):
+        # The run's own count is read from its folder, which its code can change; the
+        # deliveries its agents began, kept outside it, are calls all the same.
+        calls = begun
     # Agents that finished behind the shield always leave their delivery in the mirror
     # (`agent_delivery.finish`). None there is the platform's failure: the mode is not
     # sent back for what the platform could not see, and nothing falls back to "given".

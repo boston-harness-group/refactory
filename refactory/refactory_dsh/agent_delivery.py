@@ -28,48 +28,152 @@ ROOT = Path('.refactory/agent-delivery')
 #: hands every op, gate and data command a blank one (workflow-spine `AGENT_ONLY_ENV`),
 #: so a mode's own code cannot write a delivery its agents did not make.
 MIRROR_ENV = 'REFACTORY_DELIVERY_MIRROR'
-#: The most of one delivered file the mirror keeps.
+#: The most of one delivered file the mirror keeps, of all of one delivery's files
+#: together, and how many files it keeps; what goes past them is named in the receipt
+#: (``cut``), never kept.
 MIRROR_FILE_MAX = 1024 * 1024
+MIRROR_TOTAL_MAX = 8 * 1024 * 1024
+MIRROR_FILES_MAX = 200
+#: The record a worker keeps in the mirror as it begins a delivery: the agent node and
+#: its outputs' fingerprints then, outside the run, where the mode's code cannot change
+#: them (`mirror_begun`, `_delivered_bytes`).
+MIRROR_BEGUN = 'begun.json'
 
 
-def mirror_delivery(root: str | os.PathLike[str], delivery: str, node: str, status: str,
-                    files: dict[str, bytes], final_response: str | None) -> None:
-    """Keep one delivery in the mirror folder ``root``: ``<root>/<delivery>/`` holds
-    ``receipt.json`` (node, status, the delivered files), each file's bytes as it was
-    delivered under ``files/<n>``, and the final response. Best effort: a mirror that
-    cannot be written leaves the delivery unattested, never fails it."""
+def _mirror_folder(root: str | os.PathLike[str], delivery: str) -> Path:
+    return Path(root) / re.sub(r'[^A-Za-z0-9_.-]', '_', delivery)
+
+
+def _write_whole(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` by replace, so a reader never sees half of it."""
+    part = path.with_name(path.name + '.part')
+    part.write_bytes(data)
+    os.replace(part, path)
+
+
+def mirror_begun(root: str | os.PathLike[str], delivery: str, node: str,
+                 before: dict[str, Any]) -> None:
+    """Keep, in the mirror folder ``root``, that the agent ``node`` began ``delivery``
+    and what its outputs held then (``before``, `_fingerprint`s). Best effort, as
+    `mirror_delivery`."""
     try:
-        folder = Path(root) / re.sub(r'[^A-Za-z0-9_.-]', '_', delivery)
-        (folder / 'files').mkdir(parents=True, exist_ok=True)
-        kept: dict[str, str] = {}
-        for index, (name, data) in enumerate(sorted(files.items())):
-            if len(data) <= MIRROR_FILE_MAX:
-                (folder / 'files' / str(index)).write_bytes(data)
-                kept[name] = f'files/{index}'
-        if final_response is not None:
-            (folder / 'final-response.txt').write_text(final_response)
-        (folder / 'receipt.json').write_text(json.dumps(
-            {'node': node, 'status': status, 'files': kept}, indent=2) + '\n')
+        folder = _mirror_folder(root, delivery)
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_whole(folder / MIRROR_BEGUN, (json.dumps({'node': node, 'before': before},
+                                                        indent=2) + '\n').encode())
     except OSError:
         pass
 
 
-def _delivered_bytes(workdir: Path, artifacts: dict[str, Any]) -> dict[str, bytes]:
-    """The bytes of every file the delivery's artifacts hold now, at delivery."""
+def mirror_begun_before(root: str | os.PathLike[str] | None, delivery: str) -> Any:
+    """The fingerprints `mirror_begun` kept for ``delivery``, or None."""
+    if not root:
+        return None
+    try:
+        record = json.loads((_mirror_folder(root, delivery) / MIRROR_BEGUN).read_text())
+    except (OSError, ValueError):
+        return None
+    return record.get('before') if isinstance(record, dict) else None
+
+
+def mirror_delivery(root: str | os.PathLike[str], delivery: str, node: str, status: str,
+                    files: dict[str, bytes], final_response: str | None, *,
+                    cut: Sequence[str] = ()) -> None:
+    """Keep one delivery in the mirror folder ``root``: ``<root>/<delivery>/`` holds
+    ``receipt.json`` (node, status, the delivered files), each file's bytes as it was
+    delivered under ``files/<n>``, and the final response.
+
+    The receipt is written first, saying only the node and status, so a delivery the
+    mirror could keep nothing else of is still recorded as made; it is rewritten with
+    the files once they are kept. At most `MIRROR_FILES_MAX` files of at most
+    `MIRROR_FILE_MAX` bytes, `MIRROR_TOTAL_MAX` together: the rest, and any file that
+    could not be written, are named under ``cut`` (with ``cut`` given here). Best
+    effort: a mirror that cannot be written leaves the delivery unattested, never fails
+    it."""
+    try:
+        folder = _mirror_folder(root, delivery)
+        folder.mkdir(parents=True, exist_ok=True)
+        receipt = {'node': node, 'status': status, 'files': {}, 'cut': list(cut)}
+        _write_whole(folder / 'receipt.json', (json.dumps(receipt, indent=2) + '\n').encode())
+    except OSError:
+        return
+    kept: dict[str, str] = {}
+    dropped = list(cut)
+    total = 0
+    try:
+        (folder / 'files').mkdir(exist_ok=True)
+    except OSError:
+        dropped += sorted(files)
+        files = {}
+    for index, (name, data) in enumerate(sorted(files.items())):
+        if (len(data) > MIRROR_FILE_MAX or len(kept) >= MIRROR_FILES_MAX
+                or total + len(data) > MIRROR_TOTAL_MAX):
+            dropped.append(name)
+            continue
+        try:
+            _write_whole(folder / 'files' / str(index), data)
+        except OSError:
+            dropped.append(name)
+            continue
+        kept[name] = f'files/{index}'
+        total += len(data)
+    if final_response is not None:
+        try:
+            _write_whole(folder / 'final-response.txt', final_response.encode())
+        except OSError:
+            pass
+    try:
+        _write_whole(folder / 'receipt.json', (json.dumps(
+            {'node': node, 'status': status, 'files': kept, 'cut': dropped},
+            indent=2) + '\n').encode())
+    except OSError:
+        pass
+
+
+def _changed(before: Any, after: Any) -> bool:
+    """Whether a file's fingerprint ``after`` holds other bytes than ``before`` did."""
+    return not isinstance(before, dict) or before.get('sha256') != after.get('sha256')
+
+
+def _delivered_bytes(workdir: Path, artifacts: dict[str, Any],
+                     before: dict[str, Any] | None = None) -> tuple[dict[str, bytes], list[str]]:
+    """The bytes of every file the delivery's artifacts hold now that the agent made:
+    new since it began, or changed (``before``, its outputs' fingerprints then). A file
+    the mode's own code put there before the agent began, and left as it was, is not
+    the agent's. Within the mirror's limits; what goes past them comes back named."""
+    before = before or {}
     found: dict[str, bytes] = {}
+    cut: list[str] = []
+    total = 0
+
+    def take(label: str, file: Path) -> None:
+        nonlocal total
+        size = file.stat().st_size
+        if (size > MIRROR_FILE_MAX or len(found) >= MIRROR_FILES_MAX
+                or total + size > MIRROR_TOTAL_MAX):
+            cut.append(label)
+            return
+        found[label] = file.read_bytes()
+        total += size
+
     for name, fingerprint in artifacts.items():
         if not isinstance(fingerprint, dict):
             continue
+        then = before.get(name)
         try:
             path = _path(workdir, name)
-            paths = ([(name, path)] if fingerprint.get('kind') == 'file' else
-                     [(f'{name}/{rel}', path / rel) for rel in (fingerprint.get('files') or {})])
-            for label, file in paths:
-                if file.is_file() and file.stat().st_size <= MIRROR_FILE_MAX:
-                    found[label] = file.read_bytes()
+            if fingerprint.get('kind') == 'file':
+                if path.is_file() and _changed(then, fingerprint):
+                    take(name, path)
+                continue
+            earlier = (then or {}).get('files') or {} if isinstance(then, dict) else {}
+            for rel, inner in (fingerprint.get('files') or {}).items():
+                file = path / rel
+                if file.is_file() and isinstance(inner, dict) and _changed(earlier.get(rel), inner):
+                    take(f'{name}/{rel}', file)
         except (OSError, ValueError):
             continue
-    return found
+    return found, cut
 
 # ── feedback re-fill ──────────────────────────────────────────────────────────
 
@@ -789,6 +893,9 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
     }, indent=2) + '\n')
     pending.parent.mkdir(parents=True, exist_ok=True)
     pending.write_text(json.dumps(record, indent=2) + '\n')
+    mirror = os.environ.get(MIRROR_ENV, '').strip()
+    if mirror and previous is None:
+        mirror_begun(mirror, identifier, node, before)
     return record
 
 
@@ -891,8 +998,13 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     mirror = os.environ.get(MIRROR_ENV, '').strip()
     if mirror:
+        # Against what the outputs held when the agent began, as the worker kept it
+        # outside the run; the run's own record only where there is none.
+        then = mirror_begun_before(mirror, record['id'])
+        delivered, cut = _delivered_bytes(workdir, after,
+                                          then if isinstance(then, dict) else record['before'])
         mirror_delivery(mirror, record['id'], record['node'], receipt['status'],
-                        _delivered_bytes(workdir, after), final_response)
+                        delivered, final_response, cut=cut)
     pending.unlink()
     if warn_changes:
         target_guard.warn(
