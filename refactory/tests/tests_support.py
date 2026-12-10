@@ -278,6 +278,20 @@ def good_files(name: str) -> dict[str, str]:
     }
 
 
+def circle_revision_files(name: str) -> dict[str, str]:
+    """`good_files` as a revision of `circle_packing/adaptive`: it keeps the source's
+    frozen `seed` declared and read as it was, as an edit must (a revision that removes a
+    frozen knob is refused, `create_ops._frozen_knob_changes`)."""
+    files = good_files(name)
+    declared = '{"target": nn.Knob(3, "int", lo=1, hi=9, description="where to stop")}'
+    assert files["mode.py"].count(declared) == 1
+    assert files["mode.py"].count('knobs=("target",)') == 1
+    files["mode.py"] = files["mode.py"].replace(declared, declared[:-1] + (
+        ', "seed": nn.Knob(7, "int", frozen=True, description="kept from the source")}')
+    ).replace('knobs=("target",)', 'knobs=("target", "seed")')
+    return files
+
+
 #: The counter's adversarial case (C33): a target it cannot count to must fail.
 COUNTER_ADVERSARIAL = (
     '[{"name": "a target below one", "why": "a count to nothing must not be reported as '

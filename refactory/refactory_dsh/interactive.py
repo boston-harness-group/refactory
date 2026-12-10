@@ -864,7 +864,11 @@ def run_summary(workdir: Path) -> str:
     parts: list[str] = []
     if file_count:
         parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
-    if smoke is not None:
+    from refactory_dsh.ending import smoke_scored
+
+    if smoke is not None and not smoke_scored(workdir):
+        parts.append("not scored")
+    elif smoke is not None:
         if smoke == 1.0:
             parts.append("all checks passed")
         else:

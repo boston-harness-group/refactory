@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -61,8 +62,9 @@ _EMPTY_SOURCE = {"jsonl": "items.jsonl", "csv": "items.csv"}
 #: The longest describing the mode may take, within the smoke budget.
 DESCRIBE_TIMEOUT_S = 180
 
-#: The statuses a person is warned about: the check did not judge the mode.
-UNJUDGED = ("inconclusive", "not_applicable")
+#: The statuses a person is warned about: the check did not judge the mode, or (an edit)
+#: the revision reported on empty input as the mode it revises does (`against_original`).
+UNJUDGED = ("inconclusive", "not_applicable", "as_original", "original_unjudged")
 
 #: System locations: a default pointing under one names a tool, not input.
 _SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/opt", "/etc", "/Library", "/System",
@@ -82,11 +84,13 @@ class Finding(ValueError):
 
 
 def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOUT_S,
-             **kwargs: Any) -> dict[str, Any]:
+             load_ops: bool = False, **kwargs: Any) -> dict[str, Any]:
     """The mode's knobs and their values, data nodes and declared writes.
 
     Read in the sandbox, where loading the mode is safe. Raises `ValueError` when the
-    mode cannot be described in ``timeout_s``.
+    mode cannot be described in ``timeout_s``. ``load_ops`` also imports the package's
+    ops modules, so a mode whose code does not load (a library its environment never got)
+    is not described, rather than run to a stop that says nothing about its input.
     """
     from refactory_dsh import sandbox
 
@@ -96,6 +100,10 @@ def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOU
         "from refactory_dsh import registry\n"
         f"package, mode_class = registry.resolve(Path({str(project)!r}), {identifier!r})\n"
         "mode = mode_class()\n"
+        f"if {bool(load_ops)!r}:\n"
+        "    import importlib\n"
+        "    for _ops in getattr(package, 'ops', ()) or ():\n"
+        "        importlib.import_module(_ops)\n"
         "graph = mode.graph()\n"
         "knobs = mode.state_dict().get('knobs') or {}\n"
         "print(json.dumps({\n"
@@ -355,9 +363,12 @@ def run(
     declared: tuple[str, ...] | list[str], model: bool, timeout_s: int,
     model_context: dict[str, str] | None = None, run_root: Path | None = None,
     smoke_items: int = 0, split: dict[str, Any] | None = None,
-    modes_from: Path | None = None,
+    modes_from: Path | None = None, load_ops: bool = False,
 ) -> dict[str, Any]:
     """Run the mode once with its inputs empty and return the receipt.
+
+    ``load_ops`` is `describe`'s: an edit's original is described with its ops imported,
+    so that one whose code does not load is unjudged, not "stopped" (`against_original`).
 
     ``run_root`` is the run's folder, a scratch location for `plan` (default: the
     empty-input run's own ``workdir``).
@@ -387,7 +398,8 @@ def run(
     started = time.monotonic()
     try:
         described = describe(identifier, modes_from or project,
-                             timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))))
+                             timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))),
+                             **({"load_ops": True} if load_ops else {}))
     except Exception as exc:  # noqa: BLE001 - any failure to describe leaves it unjudged
         return {**receipt, "status": "inconclusive",
                 "reason": f"the mode could not be described, so the empty-input run did "
@@ -413,7 +425,8 @@ def run(
                           "input (--input or required knob) is a knob of the mode, and "
                           "no data node reads a source_path"}
     if planned["undeclared"]:
-        return {**receipt, "status": "inconclusive",
+        # Unjudged for what the mode is, not for how the run went (`against_original`).
+        return {**receipt, "status": "inconclusive", "unjudged": "structural",
                 "reason": "not run: these knobs are not declared inputs but default to an "
                           f"existing path, so an empty-input run would still read it: "
                           f"{', '.join(planned['undeclared'])}. Declare each input with "
@@ -444,9 +457,78 @@ def run(
             "knobs": planned["knobs"], "sources": planned["sources"]}
 
 
+def against_original(receipt: dict[str, Any], original: dict[str, Any],
+                     revision: str) -> dict[str, Any]:
+    """An edit's finding, judged against the mode it revises on the same empty input.
+
+    ``receipt`` is the revision's run, a finding; ``original`` the same run of
+    ``revision``. The edit is sent back only when it is worse than its original:
+
+    * the original stopped (``pass``): the finding stands -- the revision lost the stop;
+      unless what stopped it is that a step's code could not be resolved
+      (`resolution_failure`), which says nothing about empty input. Code that does not
+      load at all is caught before the run: the original is described with its ops
+      imported (`run`'s ``load_ops``), and one that fails is unjudged, below;
+    * the original exited 0 too (``finding``): ``as_original``, an advisory note and no
+      send-back -- the edit did not cause it, and fixing it is outside what was asked;
+    * the original could not be judged for what it is (`structural_unjudged`: no input the
+      check can empty, or a knob outside the declared inputs that defaults to an existing
+      path): the finding stands, as for a new mode -- the revision is judged alone;
+    * the original could not be judged for how its run went (a timeout, an unavailable
+      model or library, a mode that could not be loaded or described):
+      ``original_unjudged``, advisory -- nothing shows the edit made it worse, and a
+      send-back would push the builder outside what was asked (ea2).
+
+    The original's run is kept under ``original`` either way.
+    """
+    kept = {key: original.get(key) for key in ("mode", "status", "reason", "workdir",
+                                                "exit_ok", "error", "produced")}
+    judged = {**receipt, "original": kept}
+    if original.get("status") == "finding":
+        return {**judged, "status": "as_original", "reason": (
+            f"with its input empty the revision exited 0, as the mode it revises "
+            f"({revision}) does on the same empty input; not sent back, since the edit "
+            f"did not cause it. {receipt.get('reason')}")}
+    if (original.get("status") == "pass"
+            and not resolution_failure(str(original.get("error") or ""))):
+        return {**judged, "reason": (f"{receipt.get('reason')}. The mode it revises "
+                                     f"({revision}) stops on the same empty input")}
+    if structural_unjudged(original):
+        return {**judged, "reason": (f"{receipt.get('reason')}. (The mode it revises, "
+                                     f"{revision}, cannot be judged on the same input: "
+                                     f"{original.get('reason')})")}
+    return {**judged, "status": "original_unjudged", "reason": (
+        f"with its input empty the revision exited 0, and the mode it revises ({revision}) "
+        f"could not be judged on the same input ({original.get('reason')}); not sent back, "
+        f"since nothing shows the edit made it worse. {receipt.get('reason')}")}
+
+
+#: A step whose callable could not be resolved: the walker's own error, raised at import
+#: time (`nn.resolve`), as the run reports it (``<node>: ResolutionError: cannot import
+#: '<module>' for '<target>': …``). Only at the start: an op's own error that mentions an
+#: import, or an ImportError it raises to stop, is a stop.
+_RESOLUTION_FAILURE = re.compile(r"^(?:[\w.-]+: )?ResolutionError: cannot import ")
+
+
+def resolution_failure(error: str) -> bool:
+    """Whether a run's ``error`` is a step's code that could not be resolved, not a stop
+    the mode made (`_RESOLUTION_FAILURE`)."""
+    return bool(_RESOLUTION_FAILURE.match(error.strip()))
+
+
+def structural_unjudged(receipt: dict[str, Any]) -> bool:
+    """Whether an empty-input run went unjudged for what the mode is, not for how its run
+    went: it declares no input the check can empty (``not_applicable``), or a knob outside
+    its declared inputs defaults to an existing path (`run`'s ``unjudged``)."""
+    return (receipt.get("status") == "not_applicable"
+            or receipt.get("unjudged") == "structural")
+
+
 def warning(receipt: dict[str, Any] | None) -> str:
     """The line a person reads when the check did not judge the mode; empty otherwise."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
+    if receipt["status"] in ("as_original", "original_unjudged"):
+        return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")
     return f"the empty-input check was {status} for {receipt.get('mode')}: {receipt.get('reason')}"

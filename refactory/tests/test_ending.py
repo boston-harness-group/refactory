@@ -83,7 +83,8 @@ def test_a_finished_create_run_says_what_how_where_and_how_it_went(tmp_path):
     said = ending.ending(run).splitlines()
     installed = project / ".factory" / "packages" / "looped_counter"
     assert said[0] == ("refactory: Done. Package looped_counter installed "
-                       "(self-check passed on attempt 1 after 1 fix-up · the check passed · checks scored 3.0).")
+                       "(self-check passed after 2 builds (1 fix-up) · the check passed · "
+                       "checks scored 3.0).")
     assert said[1] == f"  Run it: cd {project} && refactory run looped_counter/counter --knob target=3"
     assert said[2] == f"  Installed at: {installed}"
     assert said[3].startswith(f"  Results: each run writes to {project}/.factory/interactive/"
@@ -335,6 +336,47 @@ def test_checks_line_partial_score(tmp_path):
     text = ending.ending(run)
     assert "checks scored 0.75" in text
     assert "smoke score" not in text
+
+
+def test_the_self_check_line_counts_every_build_and_fix_up(tmp_path):
+    """ea2 built 7 times (6 fix-ups, 2 of them sent back, 4 inline) and the line said
+    "after 2 fix-ups"; it says what the run's own record holds."""
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    outcomes = ["fixup_inline", "fixup_inline", "fixup", "fixup_inline", "fixup",
+                "fixup_inline", "pass"]
+    _write(run / SELF_CHECK_RECORD, "\n".join(
+        json.dumps({"attempt": 1, "commit": f"c{i}", "outcome": outcome})
+        for i, outcome in enumerate(outcomes)) + "\n")
+    line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
+    assert line.startswith("self-check passed after 7 builds (6 fix-ups) ·"), line
+    _write(run / SELF_CHECK_RECORD, json.dumps({"attempt": 2, "outcome": "pass"}) + "\n")
+    line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
+    assert line.startswith("self-check passed after 1 build ·"), line
+    # An emission that changed nothing was sent back, but built nothing.
+    _write(run / SELF_CHECK_RECORD, "\n".join(json.dumps(entry) for entry in (
+        {"attempt": 1, "outcome": "empty_diff_fixup"}, {"attempt": 1, "outcome": "fixup"},
+        {"attempt": 1, "outcome": "pass"})) + "\n")
+    line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
+    assert line.startswith("self-check passed after 2 builds (2 fix-ups) ·"), line
+
+
+def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):
+    """An unscored mode's smoke score is a placeholder 0.0 (`smoke.json` "scored": false):
+    neither the ending nor the run summary reports it as a score."""
+    from refactory_dsh.interactive import run_summary
+
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 0.0, "smoke_ok": True})
+    _write(run / "smoke.json", {"ok": True, "score": 0.0, "scored": False})
+    text = ending.ending(run)
+    assert "scored 0.0" not in text and "the smoke ran (not scored)" in text, text
+    assert "scored 0.0" not in run_summary(run)
+    assert "not scored" in run_summary(run)
+    # A scored mode's 0.0 is still said.
+    _write(run / "smoke.json", {"ok": True, "score": 0.0, "scored": True})
+    assert "checks scored 0.0" in ending.ending(run)
+    assert "checks scored 0.0" in run_summary(run)
 
 
 def test_driver_moved_reads_as_plain_language(tmp_path):

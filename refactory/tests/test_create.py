@@ -30,6 +30,7 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     baked_data_files,
+    circle_revision_files,
     create_answers,
     create_script,
     good_data_files,
@@ -1997,7 +1998,7 @@ def test_walker_edit_from_another_checkout_leaves_it_and_refactory_untouched(tmp
     name = "c1_walker_edit"
     edit_module.edit(EditConfig(verdicts={"gate_strategy": "proceed"}, name=name, mode="circle_packing/adaptive",
                                 brief="restart on a stall", workdir=tmp_path / "edit"),
-                     client=FakeModel(create_answers(name, good_files(name))))
+                     client=FakeModel(create_answers(name, circle_revision_files(name))))
     assert (_project / ".factory" / "packages" / name / "__init__.py").exists()
     assert _files(other) == before, "the checkout the run started in is not the project"
     assert target_guard.package_entries(REPO_ROOT) == ours, "refactory's own package roots are untouched"

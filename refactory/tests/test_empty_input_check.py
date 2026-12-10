@@ -944,3 +944,208 @@ def test_a_knob_holding_long_text_is_not_a_path(tmp_path):
 
     assert empty_input._as_path("the total is off by a cent " * 300, tmp_path) is None
     assert empty_input._as_path("a\x00b", tmp_path) is None
+
+
+# ── an edit is judged against the mode it revises ──────────────────────────────────────
+#
+# ea2: the original growth_curves mode already exited 0 on an empty folder; the check sent
+# the edit back anyway, and the builder added a `raise` nobody asked for, which the edit's
+# grader marked out of bounds. An edit is sent back only when it is worse than its original.
+
+
+def _edit_check(tmp_path: Path, project: Path, plates: Path, *, original: str, revised: str,
+                revision_of: str | None = f"{NAME}/plate", mode_prefix: str = "") -> Ctx:
+    """`check_empty_input` as the package check runs it in an edit: the original package
+    in the person's project, the revision (same name) in a view of the attempt's commit.
+    ``mode_prefix`` goes at the top of the original's mode.py."""
+    files = plate_files(NAME, original)
+    files["mode.py"] = mode_prefix + files["mode.py"]
+    _install(project, NAME, files)
+    view = tmp_path / "view"
+    view.mkdir()
+    _install(view, NAME, plate_files(NAME, revised))
+    facts = {"name": NAME, "package_path": str(registry.workspace_root(view) / NAME)}
+    if revision_of:
+        facts["revision_of"] = revision_of
+    ctx = Ctx(tmp_path / "run", facts)
+    ctx.workdir.mkdir()
+    ctx.write_json("brief.json", {"requires_input": ["input_dir"]})
+    ctx.knobs.update({"sample_knobs": json.dumps([f"input_dir={plates}"]),
+                      "smoke_timeout_s": 120})
+    ctx.view = view
+    return ctx
+
+
+def _originals(ctx: Ctx) -> list[Path]:
+    return sorted(ctx.workdir.glob("smoke-empty-input/original-*"))
+
+
+def test_an_edit_that_loses_the_originals_stop_is_sent_back(tmp_path, project, plates):
+    """The original stops on empty input and the revision exits 0: worse, a finding."""
+    ctx = _edit_check(tmp_path, project, plates, original=REFUSES, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "pass", receipt["original"]
+    assert "holds no CSV files" in receipt["original"]["error"]
+    assert f"The mode it revises ({NAME}/plate) stops on the same empty input" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "finding"
+    assert len(_originals(ctx)) == 1
+
+
+def test_an_edit_that_behaves_as_its_original_is_advisory(tmp_path, project, plates, capfd):
+    """The original exits 0 on empty input too: the edit did not cause it, so a note and a
+    run warning, never a send-back that pushes the builder outside what was asked."""
+    ctx = _edit_check(tmp_path, project, plates, original=REPORTS_NONE, revised=FABRICATES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "as_original", receipt
+    assert receipt["original"]["status"] == "finding"
+    assert receipt["exit_ok"] is True
+    assert "as the mode it revises" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "as_original"
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_edit_that_stops_runs_no_original(tmp_path, project, plates):
+    """A revision that stops passes as before; the original is not run for it."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=REFUSES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "pass" and "original" not in receipt
+    assert _originals(ctx) == []
+
+
+def test_create_has_no_original_and_its_finding_is_unchanged(tmp_path, project, plates):
+    """Create (no `revision_of`): the same fabricating mode is a finding, as before, and
+    nothing else is run, even with a fabricating package of the same name in the project."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES,
+                      revision_of=None)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["status"] == "finding"
+    assert "original" not in raised.value.receipt
+    assert "revises" not in raised.value.receipt["reason"]
+    assert _originals(ctx) == []
+
+
+#: Reviewer probes: an original that cannot be judged for how its run went.
+UNAVAILABLE = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise RuntimeError("UNAVAILABLE: model completion failed (upstream 503)")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+HANGS = _READ + '''
+
+def summarise(ctx):
+    import time
+    tables = _tables(ctx)
+    if not tables:
+        time.sleep(60)
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+#: A library the original's environment never got: its ops (or its mode) do not import.
+NO_LIBRARY = "import not_a_library_anyone_installed  # noqa: F401\n"
+
+
+@pytest.mark.parametrize("original, mode_prefix, ran", [
+    (UNAVAILABLE, "", "inconclusive"),
+    (HANGS, "", "inconclusive"),
+    # Its ops do not import: not described, so not run to a "stop".
+    (NO_LIBRARY + FABRICATES, "", "inconclusive"),
+    # Its mode does not load: `_calls_a_model` and describing it both fail.
+    (FABRICATES, NO_LIBRARY, "inconclusive"),
+], ids=["unavailable", "hangs", "ops-do-not-load", "mode-does-not-load"])
+def test_an_original_that_could_not_be_judged_is_advisory(tmp_path, project, plates, capfd,
+                                                          original, mode_prefix, ran):
+    """A timeout, an unavailable model or library, a mode that could not be loaded: not
+    the edit's doing, so a note, never a send-back (ea2's over-reach)."""
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES,
+                      mode_prefix=mode_prefix)
+    ctx.knobs["smoke_timeout_s"] = 8
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "original_unjudged", receipt
+    assert receipt["original"]["status"] == ran, receipt["original"]
+    assert "could not be judged on the same input" in receipt["reason"]
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_original_unjudged_for_what_it_is_leaves_the_finding(tmp_path, project, plates):
+    """The original has a knob outside the declared inputs that defaults to existing data
+    under the project: it cannot be judged for what it is, so the revision is judged
+    alone, as a new mode, and its finding stands."""
+    (project / "data" / "plates").mkdir(parents=True)
+    (project / "data" / "plates" / "p1.csv").write_text("well,value\nA1,0.1\n")
+    knobs = _CONFIG_KNOBS.replace('"reference": nn.Knob("", ', '"reference": nn.Knob("data/plates", ')
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES)
+    _install(project, NAME, plate_files(NAME, FABRICATES, knobs=knobs))
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "inconclusive", receipt["original"]
+    assert "cannot be judged on the same input" in receipt["reason"]
+    assert "reference (default data/plates)" in receipt["reason"]
+
+
+def test_an_original_with_no_input_to_empty_leaves_the_finding():
+    """Not applicable is what the original is: the revision's finding stands."""
+    finding = {"status": "finding", "reason": "exited 0"}
+    judged = empty_input.against_original(
+        finding, {"status": "not_applicable", "reason": "no input"}, f"{NAME}/plate")
+    assert judged["status"] == "finding"
+    judged = empty_input.against_original(
+        finding, {"status": "inconclusive", "reason": "describe failed"}, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"
+
+
+#: Real stops whose words mention an import: the original stopped, so the edit that lost
+#: the stop is sent back.
+STOPS_MENTIONING_IMPORT = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+STOPS_WITH_IMPORTERROR = STOPS_MENTIONING_IMPORT.replace(
+    'raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")',
+    'raise ImportError("input_dir holds no CSV files")')
+
+
+@pytest.mark.parametrize("original", [STOPS_MENTIONING_IMPORT, STOPS_WITH_IMPORTERROR],
+                         ids=["valueerror-mentions-importerror", "stop-worded-as-importerror"])
+def test_an_originals_stop_that_mentions_an_import_is_a_stop(tmp_path, project, plates,
+                                                             original):
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt
+    assert "stops on the same empty input" in raised.value.receipt["reason"]
+
+
+def test_only_a_step_that_could_not_be_resolved_is_not_a_stop():
+    """A step whose callable the walker could not import is not the mode stopping; an
+    op's own error naming an import is."""
+    resolved = ("summarise: ResolutionError: cannot import 'refactory_packages.p.ops' for "
+                "'refactory_packages.p.ops:summarise': No module named 'lib'")
+    assert empty_input.resolution_failure(resolved)
+    assert not empty_input.resolution_failure(
+        "summarise: ValueError: ResolutionError: cannot import nothing")
+    assert not empty_input.resolution_failure("summarise: ImportError: input_dir holds no CSV")
+    original = {"status": "pass", "error": resolved, "reason": "stopped"}
+    judged = empty_input.against_original({"status": "finding", "reason": "exited 0"},
+                                          original, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"

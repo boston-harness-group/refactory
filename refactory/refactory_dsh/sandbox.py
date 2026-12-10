@@ -1281,6 +1281,50 @@ def smoke_wall_s(timeout_s: float) -> float:
     return smoke_backstop_s(timeout_s) + STOP_GRACE_S + 5
 
 
+#: The mode's own methods that report or set knob values, or run the mode with them
+#: (`nn.Mode`), and attribute lookup itself. An edit's frozen-knob check reads values
+#: through them, so a revision that overrides one where the original did not can hide a
+#: frozen knob's real value (ea2's builder shipped a `state_dict()` override):
+#: `knob_method_overrides`.
+KNOB_METHODS = ("values", "load_state_dict", "state_dict", "_apply_knob_values", "k",
+                "evaluate", "run", "graph", "__getattribute__", "__getattr__")
+
+
+def _library(module: Any) -> bool:
+    name = str(module or "")
+    return name in ("refactory_dsh", "builtins") or name.startswith("refactory_dsh.")
+
+
+def knob_method_overrides(mode: Any) -> dict[str, str]:
+    """The `KNOB_METHODS` a mode does not take from the library, each with where it
+    resolves instead: a method defined on the mode's class or a base outside
+    ``refactory_dsh`` (or a library class whose method was replaced from outside it), or
+    an attribute of that name set on the instance itself. Found from where each name
+    resolves, never from the source text. ``mode`` is an instance or a class.
+
+    Known limit: metaprogramming is not caught. A metaclass or ``__getattribute__`` trick
+    on another class, a patch of a library class made where this does not look (another
+    module's function, a closure), or values moved by the ops at run time all pass this
+    check; the reviews judge the diff for those.
+    """
+    cls = mode if isinstance(mode, type) else type(mode)
+    found: dict[str, str] = {}
+    for name in KNOB_METHODS:
+        if not isinstance(mode, type) and name in getattr(mode, "__dict__", {}):
+            found[name] = "the instance (set when it is constructed)"
+            continue
+        owner = next((klass for klass in cls.__mro__ if name in vars(klass)), None)
+        if owner is None:
+            continue
+        member = vars(owner)[name]
+        function = getattr(member, "fget", None) or getattr(member, "__func__", None) or member
+        defined_in = getattr(function, "__module__", None)
+        if not _library(owner.__module__) or (defined_in is not None
+                                              and not _library(defined_in)):
+            found[name] = f"{owner.__module__}.{owner.__qualname__}"
+    return found
+
+
 class SampleRefused(ValueError):
     """A smoke's sample cannot be drawn: a Task-bound node has no train item to run."""
 
@@ -1514,6 +1558,20 @@ def smoke(
         f"{client}"
         f"package, mode_class = registry.resolve(Path({str(project)!r}), {identifier!r})\n"
         "mode = mode_class()\n"
+        # The knob values the mode holds as constructed, before this smoke sets anything:
+        # what its own code chose (`declare()`, then anything its `__init__` moved), read
+        # from the instance, never from a `state_dict()` it may override. The frozen-knob
+        # check of an edit compares these with the original's defaults.
+        "try:\n"
+        "    constructed_knobs = json.loads(json.dumps({name: (entry or {}).get('value')"
+        " for name, entry in dict(mode._knobs).items()}, default=str))\n"
+        "except Exception:\n"
+        "    constructed_knobs = None\n"
+        "try:\n"
+        "    from refactory_dsh.sandbox import knob_method_overrides\n"
+        "    knob_methods = knob_method_overrides(mode)\n"
+        "except Exception:\n"
+        "    knob_methods = None\n"
         f"overrides = {dict(knobs or {})!r}\n"
         "if overrides:\n"
         "    state = mode.state_dict()\n"
@@ -1560,8 +1618,18 @@ def smoke(
         " (mode.state_dict().get('knobs') or {}).items() if isinstance(entry, dict)}\n"
         "except Exception:\n"
         "    knobs = None\n"
+        # What the mode's code declares (`declare()`), not what the run held: the run's
+        # input knobs point at copies, and a `state_dict()` may say anything. The
+        # frozen-knob check of an edit compares these with the original's.
+        "try:\n"
+        "    declared_knobs = {name: {'default': knob.default, 'frozen': bool(knob.frozen)}"
+        " for name, knob in mode.declare().items()}\n"
+        "except Exception:\n"
+        "    declared_knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
+        " 'declared_knobs': declared_knobs, 'constructed_knobs': constructed_knobs,"
+        " 'knob_methods': knob_methods,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
         " 'changed_is_diff': changed_is_diff,"

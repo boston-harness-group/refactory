@@ -30,6 +30,7 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     FakeModel,
+    circle_revision_files,
     create_answers,
     good_files,
     render,
@@ -130,7 +131,7 @@ def test_a_revision_produces_a_package_and_reports_before_and_after(tmp_path):
                 name=pkg, brief="count to a target", mode="circle_packing/adaptive",
                 workdir=tmp_path / "edit-run",
             ),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         assert result["revision_of"] == "circle_packing/adaptive"
         assert result["before_score"] is not None and result["after_score"] is not None
@@ -150,7 +151,7 @@ def test_the_revision_records_what_it_came_from(tmp_path):
                 name=pkg, brief="count", mode="circle_packing/adaptive",
                 workdir=tmp_path / "edit-run",
             ),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         recorded = registry.provenance(pkg, project_for_nodes())
         assert recorded["revision_of"] == "circle_packing/adaptive"
@@ -880,7 +881,7 @@ def test_a_revision_records_the_state_it_came_from(tmp_path):
         result = edit_module.edit(
             _edit_config(name=pkg, mode="circle_packing/adaptive",
                        brief="restart on a stall", workdir=tmp_path / "run"),
-            client=FakeModel(create_answers(pkg, good_files(pkg))),
+            client=FakeModel(create_answers(pkg, circle_revision_files(pkg))),
         )
         assert result["revision_of"] == "circle_packing/adaptive"
         assert result["revision_of_digest"], "no digest of the state that was revised"
@@ -1043,6 +1044,17 @@ def test_a_comparison_names_the_defaults_the_revision_changed(tmp_path, monkeypa
     assert produced["revision_note"] == "compared with circle_packing/adaptive: 0.875 → 1.08"
 
 
+def _declared(identifier: str, **defaults) -> dict:
+    """A mode's declared knobs (`create_ops.declared_knobs`, what the smoke reports), with
+    ``defaults`` changed: a revision that declares other defaults."""
+    from refactory_dsh.create_ops import declared_knobs
+
+    declared = declared_knobs(registry.resolve(project_for_nodes(), identifier)[1]())
+    for name, value in defaults.items():
+        declared[name] = {**declared[name], "default": value}
+    return declared
+
+
 def test_a_revision_that_changes_a_frozen_knobs_default_is_refused(tmp_path, monkeypatch):
     """A frozen knob controls speed or infrastructure; an edit must not change its default."""
     from refactory_dsh import lowering, sandbox
@@ -1053,11 +1065,13 @@ def test_a_revision_that_changes_a_frozen_knobs_default_is_refused(tmp_path, mon
     assert source["seed"]["spec"]["frozen"] is True
     assert revised["seed"] == 7
     revised["seed"] = 42
+    declared = _declared("circle_packing/adaptive", seed=42)
 
     def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
         if Path(workdir_).name == "smoke-source":
             return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
-        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised,
+                                               "declared_knobs": declared})
 
     workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
     monkeypatch.setattr(sandbox, "smoke", stub)
@@ -1075,11 +1089,13 @@ def test_frozen_knob_sendback_names_the_knob_and_values(tmp_path, monkeypatch):
     revised = {name: entry["value"] for name, entry in source.items()}
     assert source["seed"]["spec"]["frozen"] is True
     revised["seed"] = 42
+    declared = _declared("circle_packing/adaptive", seed=42)
 
     def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
         if Path(workdir_).name == "smoke-source":
             return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2})
-        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised})
+        return SandboxResult(ok=True, payload={"score": 0.9, "iterations": 2, "knobs": revised,
+                                               "declared_knobs": declared})
 
     workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive", scores={})
     monkeypatch.setattr(sandbox, "smoke", stub)
@@ -1206,6 +1222,10 @@ def test_the_sandboxed_smoke_reports_the_knob_values_it_ran_with(tmp_path):
     defaults = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
     assert result.payload["knobs"] == {
         **{name: entry["value"] for name, entry in defaults.items()}, "budget": 5}
+    # Beside them, what the code declares, which the frozen-knob check compares: the
+    # default, not the value the run was given.
+    assert result.payload["declared_knobs"]["budget"] == {"default": 3, "frozen": False}
+    assert result.payload["declared_knobs"]["seed"] == {"default": 7, "frozen": True}
 
 
 def test_a_mode_that_cannot_report_its_knobs_still_passes_its_smoke(tmp_path):
@@ -1422,13 +1442,13 @@ def test_frozen_knob_changes_reports_old_and_new_values():
     so the builder knows exactly what it changed and what to restore."""
     from refactory_dsh.create_ops import _frozen_knob_changes
 
-    state = {"knobs": {
-        "seed": {"value": 7, "spec": {"frozen": True}},
-        "budget": {"value": 3, "spec": {"frozen": False}},
-        "data_parallelism": {"value": 8, "spec": {"frozen": True}},
-    }}
-    revised = {"seed": 42, "budget": 10, "data_parallelism": 4}
-    result = _frozen_knob_changes(state, revised)
+    source = {"seed": {"default": 7, "frozen": True},
+              "budget": {"default": 3, "frozen": False},
+              "data_parallelism": {"default": 8, "frozen": True}}
+    revised = {"seed": {"default": 42, "frozen": True},
+               "budget": {"default": 10, "frozen": False},
+               "data_parallelism": {"default": 4, "frozen": True}}
+    result = _frozen_knob_changes(source, revised)
     assert len(result) == 2
     assert any("seed" in r and "7" in r and "42" in r for r in result)
     assert any("data_parallelism" in r and "8" in r and "4" in r for r in result)

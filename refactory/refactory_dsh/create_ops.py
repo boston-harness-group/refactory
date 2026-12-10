@@ -3506,6 +3506,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
         revised_knobs=result.payload.get("knobs"),
+        revised_declared=result.payload.get("declared_knobs"),
+        revised_constructed=result.payload.get("constructed_knobs"),
+        revised_methods=result.payload.get("knob_methods"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view),
         model_calling=bool(agent_nodes))
@@ -3783,6 +3786,12 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
                       agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
+    In an edit (``revision_of``), a revision that reports anyway is refused only when the
+    mode it revises stops on the same empty input, or cannot be judged for what it is
+    (`empty_input.against_original`): one that behaves as its original did, or whose
+    original's run could not be judged (a timeout, an unavailable model or library), is an
+    advisory note, not a send-back.
+
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
     for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
     written it yet (the package check runs the two at once); else the smoke's.
@@ -3834,6 +3843,18 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
+    revision = str(ctx.facts.get("revision_of") or "").strip()
+    if revision and receipt.get("status") == "finding":
+        # An edit is judged against the mode it revises, on the same empty input, inside
+        # this same input-guard window (ea2: the original already exited 0 on an empty
+        # folder, and the send-back made the builder add a `raise` nobody asked for).
+        receipt = empty_input.against_original(receipt, empty_input.run(
+            revision, ctx.workdir / "smoke-empty-input" / f"original-{uuid.uuid4().hex}",
+            run_root=ctx.workdir, project=person, samples=samples, declared=declared,
+            model=_calls_a_model(person, revision), timeout_s=timeout_s,
+            model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
+            load_ops=True,
+        ), revision)
     try:
         if check_input:
             input_guard.check(ctx.workdir, at=guard)
@@ -4212,35 +4233,86 @@ def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
             if source[name] != revised_knobs[name]]
 
 
-def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
-    """Frozen knobs whose defaults the revision changed, each as ``name old → new``.
+def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
+    """A mode's knobs as its code declares them (`nn.Mode.declare`): each name's
+    ``default`` and whether it is ``frozen``. The shape the sandboxed smoke reports for the
+    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_changes` compare
+    alike. ``mode`` is an instance, as `nn.Mode` itself calls ``declare`` (an author may
+    write it as a plain method)."""
+    return {name: {"default": knob.default, "frozen": bool(knob.frozen)}
+            for name, knob in mode.declare().items()}
+
+
+def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> list[str]:
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
     must not move it, and an edit must not change its default unless the person asked.
+
+    ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
+    original's, and the revision's as its smoke reported them. A frozen knob whose declared
+    default differs is a change, and so is one the revision no longer declares.
+    ``constructed`` is what the revision's mode held as constructed, before the smoke set
+    anything (the smoke's ``constructed_knobs``, read from the instance): a frozen knob
+    held at another value than the original's default was moved after declaring (an
+    ``__init__`` that sets it), whatever a ``state_dict()`` says. Never the values the run
+    held: the smoke points the sample knobs and the input knobs at copies (ea2:
+    ``plates_dir`` was sent back on every build when those counted). Frozen is the
+    original's word: the revision cannot release a knob by unfreezing it, and a knob it
+    newly freezes was not frozen in what it revises.
+
+    Known limit: what the knobs do is not compared. A value hard-coded in ``build()`` or
+    in an op instead of read from the knob, or a node rebound from the frozen knob to an
+    unfrozen one, is not caught here; the reviews judge the diff for that.
     """
-    if not isinstance(revised_knobs, dict):
+    if not isinstance(source, dict) or not isinstance(revised, dict):
         return []
-    knobs = state.get("knobs") or {}
-    source = {name: entry.get("value") for name, entry in knobs.items()
-              if isinstance(entry, dict)}
-    source = json.loads(json.dumps(source, default=str))
-    frozen = {name for name, entry in knobs.items()
-              if isinstance(entry, dict)
-              and (entry.get("spec") or {}).get("frozen")}
+
+    def json_form(value: Any) -> Any:
+        # Compared as JSON, the form the revision's report came back in.
+        return json.loads(json.dumps(value, default=str))
+
+    def default(entry: Any) -> Any:
+        return json_form((entry or {}).get("default"))
 
     def shown(value: Any) -> str:
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
-    return sorted(
-        f"{name} ({shown(source[name])} → {shown(revised_knobs[name])})"
-        for name in frozen & set(revised_knobs) & set(source)
-        if source[name] != revised_knobs[name]
-    )
+    frozen = {name for name, entry in source.items()
+              if isinstance(entry, dict) and entry.get("frozen")}
+    changes: dict[str, str] = {}
+    for name in sorted(frozen):
+        was = default(source[name])
+        if not isinstance(revised.get(name), dict):
+            changes[name] = f"{name} ({shown(was)} → removed from declare())"
+        elif default(revised[name]) != was:
+            changes[name] = f"{name} ({shown(was)} → {shown(default(revised[name]))})"
+        elif (isinstance(constructed, dict) and name in constructed
+              and json_form(constructed[name]) != was):
+            changes[name] = (f"{name} ({shown(was)} → {shown(json_form(constructed[name]))}, "
+                             "the value the mode holds as constructed)")
+    return [changes[name] for name in sorted(changes)]
+
+
+def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
+    """The knob methods (`sandbox.KNOB_METHODS`) the revision's mode overrides and the
+    original's (``source``, an instance) does not, each with where it is defined. An
+    original that already overrides one keeps it. ``revised`` is the smoke's
+    ``knob_methods`` (`sandbox.knob_method_overrides`), or None when it could not say."""
+    from refactory_dsh.sandbox import knob_method_overrides
+
+    if not isinstance(revised, dict):
+        return {}
+    kept = knob_method_overrides(source)
+    return {name: str(owner) for name, owner in sorted(revised.items()) if name not in kept}
 
 
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
+    revised_declared: Any = None,
+    revised_constructed: Any = None,
+    revised_methods: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
@@ -4249,6 +4321,12 @@ def _revision(
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
+    ``revised_knobs`` are the knob values the revision's smoke ran with (the comparison's
+    "not like for like" note); ``revised_declared`` its knobs as its code declares them
+    (the smoke's ``declared_knobs``) and ``revised_constructed`` the values its mode held
+    as constructed (``constructed_knobs``), which the frozen-knob check reads;
+    ``revised_methods`` the knob methods its mode overrides (``knob_methods``,
+    `_knob_method_overrides`).
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
     is where the checked package is (`_checked_package`), which the provenance goes into.
 
@@ -4361,14 +4439,26 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(state, revised_knobs)
-    if frozen_changed and not allowed:
-        raise ValueError(
-            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
-            "A frozen knob controls speed or infrastructure, not quality. "
-            "Do not add, remove or change frozen knobs; keep the source's "
-            "knob block in declare() exactly as it is"
-        )
+    frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared,
+                                          revised_constructed)
+    overridden = _knob_method_overrides(source, revised_methods)
+    if (frozen_changed or overridden) and not allowed:
+        said = []
+        if frozen_changed:
+            said.append(
+                f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
+                "A frozen knob controls speed or infrastructure, not quality. "
+                "Do not add, remove or change frozen knobs; keep the source's "
+                "knob block in declare() exactly as it is")
+        if overridden:
+            said.append(
+                "the revision overrides the mode's own knob method(s) "
+                f"{', '.join(f'{name} (in {owner})' for name, owner in overridden.items())}, "
+                f"which {revision} does not: remove the override of "
+                f"{', '.join(overridden)}. These methods report and set knob values, so an "
+                "override can hide a frozen knob's real value from this check; declare "
+                "knobs in declare() and read them with ctx.knob() instead")
+        raise ValueError(". Also, ".join(said))
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
@@ -4493,6 +4583,21 @@ def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
     if view is not None:
         return str(registry.workspace_root(Path(view)) / name)
     return str(ctx.facts.get("package_path") or "")
+
+
+def _calls_a_model(project: Path, identifier: str) -> bool:
+    """Whether the mode ``identifier`` in ``project`` has an agent node; False, warned of,
+    when it cannot be loaded (its run then says why it could not run)."""
+    from refactory_dsh import registry, target_guard
+
+    try:
+        with registry.LOAD_LOCK:
+            _package, mode_class = registry.resolve(project, identifier)
+            return any(node.kind == "agent" for node in mode_class().build().nodes.values())
+    except Exception as exc:  # noqa: BLE001 - said, and the run itself reports the failure
+        target_guard.warn(f"could not read {identifier}'s agent nodes, so its run gets no "
+                          f"model: {type(exc).__name__}: {exc}")
+        return False
 
 
 def _agent_nodes(name: str, project: Path | None = None, *, strict: bool = False) -> list[str]:
