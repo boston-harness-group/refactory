@@ -220,6 +220,7 @@
     "refactory_dsh.package_delivery",
     "refactory_dsh.pitfalls",
     "refactory_dsh.plan_step",
+    "refactory_dsh.plan_walkthrough",
     "refactory_dsh.projects",
     "refactory_dsh.readable",
     "refactory_dsh.replay_harness",

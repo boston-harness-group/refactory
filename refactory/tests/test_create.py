@@ -532,7 +532,8 @@ def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts,
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
+    # Gate fix A: the review is one paragraph, each item's lines indented under it.
+    assert "Design review: FAIL, 1 unresolved\n  - the design is missing the section the " \
            "build needs, or it is empty: ## Changes" in question, question
     knob = CreateMode.declare()["design_review_attempts"]
     assert (knob.default, knob.hi) == (0, 2)

@@ -108,9 +108,17 @@ def _gate(tmp_path: Path, design: str, pitfalls: list[dict]) -> nn.RunContext:
 
 
 def _card_pitfalls(ctx: nn.RunContext) -> list[str]:
-    for paragraph in ctx.facts["design_card"].split("\n\n"):
-        if paragraph.startswith("Pitfalls:"):
-            return paragraph.splitlines()[1:]
+    """The card's pitfall lines: under ``- Pitfalls: N`` in the review paragraph (gate
+    fix A: the review is one paragraph, each item's lines indented under it)."""
+    lines = ctx.facts["design_card"].splitlines()
+    for at, line in enumerate(lines):
+        if line.startswith("- Pitfalls:"):
+            found = []
+            for item in lines[at + 1:]:
+                if not item.startswith("  - "):
+                    break
+                found.append(item[2:])
+            return found
     return []
 
 

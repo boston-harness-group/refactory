@@ -484,9 +484,13 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
         "it lands." in question, question
     assert "Design review: PASS, nothing blocks the build" in question
     assert "Strategy review: PASS" in question
-    assert "Full design: design.md in the run directory" in question
-    assert "- research: 1 finding not mapped to a node or knob, nor set aside " \
-        "(FND-api-surface-1; strategy-review.txt lists each)" in question
+    assert "- Full design: design.md in the run directory" in question
+    # The finding with its text, never its id (gate fix A).
+    finding = next(line for line in question.splitlines()
+                   if line.startswith("  - research: not used by the design"))
+    assert finding == ("  - research: not used by the design: \u201cthe mode API in the "
+                       "checkout: nn.Mode, nn.Graph, ctx.knob/read_json/write_json\u201d"), finding
+    assert "FND-" not in question
     assert "Approve the design before any code is written?" in question
 
 
@@ -550,12 +554,10 @@ def test_create_review_lists_unmapped_findings_on_the_card_instead_of_relooping(
     lines = _card(ctx.facts)
     assert lines[:4] == ["Design review: PASS", "Strategy review: PASS",
                          "Success check: none declared; the built mode's verifier will judge its output against the brief alone", "Other advisories: 2"]
-    # One line per source, short (C42); strategy-review.txt lists each finding.
-    assert lines[4] == ("- research: 1 finding not mapped to a node or knob, nor set aside "
-                        "(FND-api-1; strategy-review.txt lists each)")
+    # Each finding with its text (gate fix A); strategy-review.txt lists each.
+    assert lines[4] == "- research: not used by the design: \u201cthe API is nn.Mode\u201d"
     # Labelled by source: FND-simple-1 is a perspective's (strategy/simple.md).
-    assert lines[5] == ("- perspective: 1 finding not mapped to a node or knob, nor set aside "
-                        "(FND-simple-1; strategy-review.txt lists each)")
+    assert lines[5] == "- perspective: not used by the design: \u201cone node will do\u201d"
     assert "FND-api-1" in ctx.read_text("strategy-review.txt")
 
 
@@ -778,19 +780,25 @@ def test_a_review_that_crashes_is_sent_back_not_advised(tmp_path, monkeypatch):
     assert "the strategy could not be reviewed: KeyError" in verdict.reason
 
 
-def test_unmapped_findings_collapse_to_the_first_three_ids():
+def test_unmapped_findings_show_their_text_the_first_three():
+    """Gate fix A: each finding the card names carries its one-line text (whole clauses) and
+    no id; past `SHOWN_FINDINGS`, all sources together, one line counts the rest (C42)."""
     from refactory_dsh import create_ops
 
     unmapped = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
-    lines = [f"- research{unmapped}FND-a-{n} \"x\" (from research/a.md)" for n in range(1, 6)]
-    lines += ["- research: the findings could not be checked",
-              f"- perspective{unmapped}FND-p-1 \"y\" (from strategy/p.md)"]
+    lines = [f"- perspective{unmapped}FND-p-1 \"{'a long first clause ' * 10}; "
+             f"{'and a second one ' * 10}\" (from strategy/p.md)"]
+    lines += [f"- research{unmapped}FND-a-{n} \"text {n}\" (from research/a.md)" for n in range(1, 6)]
+    lines += ["- research: the findings could not be checked"]
+    said = "not used by the design: "
+    assert create_ops.SHOWN_FINDINGS == 3
     assert create_ops._collapsed(lines) == [
-        "- research: 5 findings not mapped to a node or knob, nor set aside (FND-a-1, FND-a-2, "
-        "FND-a-3 and 2 more; strategy-review.txt lists each)",
+        # Whole clauses only: the first kept whole, the second past the limit left out.
+        f"- perspective: {said}\u201c{('a long first clause ' * 10).strip()}\u201d",
+        f"- research: {said}\u201ctext 1\u201d",
+        f"- research: {said}\u201ctext 2\u201d",
         "- research: the findings could not be checked",
-        "- perspective: 1 finding not mapped to a node or knob, nor set aside (FND-p-1; "
-        "strategy-review.txt lists each)"]
+        "- 3 more findings not used by the design (strategy-review.txt lists each)"]
 
 
 def test_exactly_three_claims_are_listed_whole():
@@ -855,8 +863,9 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx = RunContext(workdir)
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert ("\n\nStrategy review: FAIL, 1 unresolved\n"
-            "- V15 [explain]: needs {{plan_notes}}") in question, question
+    # Gate fix A: the review is one paragraph, each item's lines indented under it.
+    assert ("\n- Strategy review: FAIL, 1 unresolved\n"
+            "  - V15 [explain]: needs {{plan_notes}}") in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):

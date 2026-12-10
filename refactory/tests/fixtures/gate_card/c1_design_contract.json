@@ -1,0 +1,20 @@
+{
+  "modes": [
+    {
+      "mode": "write_test",
+      "takes": [
+        {"name": "target", "what": "Python repository or folder containing the bug", "format": "folder"},
+        {"name": "bug_report", "what": "plain-text file describing the bug to reproduce", "format": "text"},
+        {"name": "bug", "what": "inline bug description, fallback when bug_report is not given", "format": "text"},
+        {"name": "test_file", "what": "path for the new test file relative to the repository root", "format": "text"},
+        {"name": "fix_patch", "what": "optional git-diff patch that fixes the bug", "format": "text"},
+        {"name": "attempts", "what": "how many test-writing attempts the agent may try", "format": "text"}
+      ],
+      "gives": [
+        {"name": "result.json", "what": "run result with verdict, test file path, and claim status", "format": "json"},
+        {"name": "result/explanation.txt", "what": "two-sentence explanation of what the test pins down", "format": "text"},
+        {"name": "result/changes.patch", "what": "the new test file as a git-apply patch", "format": "patch"}
+      ]
+    }
+  ]
+}

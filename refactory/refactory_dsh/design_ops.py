@@ -1471,14 +1471,32 @@ def _card_line(line: str) -> str:
     return f"- {line}"
 
 
+def _section_as_written(design_text: str, heading: str) -> list[str]:
+    """A design section's non-blank lines with their indentation kept, so a nested
+    bullet stays under its parent on the card (`design_contract.section_body` strips it)."""
+    out: list[str] = []
+    inside = False
+    for line in design_text.splitlines():
+        stripped = line.strip()
+        if stripped.lower() == f"## {heading.lower()}":
+            inside = True
+            continue
+        if inside and stripped.startswith("## "):
+            break
+        if inside and stripped:
+            indent = len(line) - len(line.lstrip())
+            out.append(("  " + stripped) if indent and stripped.startswith(("- ", "* "))
+                       else stripped)
+    return out
+
+
 def _card_section(design_text: str, heading: str, label: str, lines: list[str]) -> None:
     """Append a design section to *lines* with truncation."""
     from refactory_dsh import design_contract
 
-    body = design_contract.section_body(design_text, heading)
-    if not body:
+    if not design_contract.section_body(design_text, heading):
         return
-    body_lines = body.splitlines()
+    body_lines = _section_as_written(design_text, heading)
     if len(body_lines) > _CARD_SECTION_MAX_LINES:
         shown = body_lines[:_CARD_SECTION_MAX_LINES]
         remaining = len(body_lines) - _CARD_SECTION_MAX_LINES
@@ -1490,22 +1508,257 @@ def _card_section(design_text: str, heading: str, label: str, lines: list[str]) 
         lines.extend(_card_line(line) for line in body_lines)
 
 
-def design_card(facts: dict, design_text: str = "") -> str:
-    """The approval gate's card: the design's substance, then review status (dm-163).
+#: The card's label for what the tool needs.
+NEEDS_LABEL = "What it needs:"
+
+#: The person's word for each kind of need the design's section names.
+_NEED_WORDS = (("librar", "Libraries"), ("program", "Programs"), ("service", "Services"),
+               ("input", "Inputs"))
+
+
+def _without_asides(text: str) -> tuple[str, list[str]]:
+    """*text* without its parenthesised asides and backticks, and the asides."""
+    asides: list[str] = []
+    out, depth, start = [], 0, 0
+    for i, char in enumerate(text):
+        if char == "(":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                asides.append(text[start + 1:i].replace("`", ""))
+        elif depth == 0:
+            out.append(char)
+    plain = " ".join("".join(out).replace("`", "").split()).rstrip(" .;,")
+    return plain.replace(" ,", ","), asides
+
+
+def needs_lines(design_text: str, *, inputs_elsewhere: bool) -> tuple[list[str], str]:
+    """``## What the tool needs`` as plain lines (``Programs: git``), and the detail they
+    leave out (the asides, as the design words them) for the technical details. With
+    *inputs_elsewhere* (create's "Takes and gives" names them) the inputs are not
+    repeated."""
+    lines: list[str] = []
+    detail: list[str] = []
+    label, children = "", []
+
+    def close() -> None:
+        if label == "Inputs" and children and not inputs_elsewhere:
+            lines.append("- Inputs: " + "; ".join(children))
+
+    for raw in _section_as_written(design_text, "What the tool needs"):
+        nested = raw.startswith("  ")
+        text = raw.strip().removeprefix("- ").removeprefix("* ")
+        found = _re.match(r"\*\*(.+?)\*\*:?\s*(.*)$", text)
+        if nested:
+            said, asides = _without_asides(text.split("\u2192", 1)[-1])
+            children.append(said)
+            detail.extend(asides)
+            continue
+        close()
+        children = []
+        if found:
+            named = found.group(1).rstrip(":").strip()
+            label = next((word for key, word in _NEED_WORDS if key in named.lower()), named)
+            said, asides = _without_asides(found.group(2))
+        else:
+            label = ""
+            said, asides = _without_asides(text)
+        detail.extend(asides)
+        if label == "Inputs" and not said:
+            continue
+        if label == "Inputs" and inputs_elsewhere:
+            continue
+        lines.append(f"- {label}: {said}" if label else f"- {said}")
+    close()
+    # Libraries, programs and services on one line; the inputs (when shown) on their own.
+    kinds = [line[2:] for line in lines if not line.startswith("- Inputs:")]
+    lines = ([f"- {'; '.join(kinds)}"] if kinds else []) + [
+        line for line in lines if line.startswith("- Inputs:")]
+    if lines:
+        lines.insert(0, NEEDS_LABEL)
+    return lines, "; ".join(" ".join(aside.split()) for aside in detail if aside.strip())
+
+
+def _choice_line(line: str) -> str:
+    """A decision as one line: its bold lead when it has one, else its first sentence."""
+    text = line.strip().removeprefix("- ")
+    found = _re.match(r"\*\*(.+?)\*\*", text)
+    if found:
+        return "- " + found.group(1).strip()
+    from refactory_dsh.plan_walkthrough import clause_cut
+
+    return "- " + clause_cut(text, 160)
+
+
+#: The card's label for the design's ``## Ask mapping`` table.
+ASK_MAPPING_LABEL = "What you asked for, and how it is handled:"
+
+#: The most ask-mapping rows the card shows; past it, one line says how many more.
+SHOWN_ASKS = 8
+
+
+def _table_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _ask_rows(design_text: str) -> list[tuple[str, str, str]]:
+    """The design's ``## Ask mapping`` table as (ask, how it is handled, test) rows."""
+    from refactory_dsh import design_contract
+
+    rows = [line for line in design_contract.section_body(design_text, "Ask mapping").splitlines()
+            if line.strip().startswith("|")]
+    found: list[tuple[str, str, str]] = []
+    for row in rows[1:]:
+        cells = _table_cells(row)
+        if all(set(cell) <= set("-: ") for cell in cells):
+            continue  # the header's separator
+        ask, handled, *rest = [*cells, ""]
+        found.append((ask, handled, rest[0] if rest else ""))
+    return found
+
+
+def _ask_mapping(design_text: str, lines: list[str]) -> None:
+    """Append the design's ``## Ask mapping`` as one line per ask: what the person asked
+    for, then where the design handles it and how that is tested. A section that is not a
+    table is shown as it is."""
+    from refactory_dsh import design_contract
+
+    body = design_contract.section_body(design_text, "Ask mapping")
+    if not body:
+        return
+    if len([line for line in body.splitlines() if line.strip().startswith("|")]) < 2:
+        _card_section(design_text, "Ask mapping", ASK_MAPPING_LABEL, lines)
+        return
+    asks = [f"- {ask} \u2192 {handled or '(not said)'}" + (f"; tested: {tested}" if tested else "")
+            for ask, handled, tested in _ask_rows(design_text)]
+    if not asks:
+        return
+    lines.append(ASK_MAPPING_LABEL)
+    lines.extend(asks[:SHOWN_ASKS])
+    if len(asks) > SHOWN_ASKS:
+        lines.append(f"- \u2026 and {len(asks) - SHOWN_ASKS} more in design.md (## Ask mapping)")
+
+
+#: The card's label for what the tool will not do.
+WONT_DO_LABEL = "What it won't do:"
+
+#: An ask that forbids something: the person's own limits on the tool.
+_PROHIBITION = _re.compile(r"\b(not|never|no|don't|won't|mustn't|shouldn't|without)\b", _re.I)
+
+
+def _wont_do(design_text: str, wont_do: list[str], lines: list[str]) -> None:
+    """Append what the tool will not do: the design's ``## Non-goals`` (else *wont_do*,
+    create's planned ``will_not``), then each ask of the ``## Ask mapping`` that forbids
+    something, with how the design holds to it (its output scope, its checks)."""
+    from refactory_dsh import design_contract
+
+    items: list[str] = []
+    for line in design_contract.section_body(design_text, "Non-goals").splitlines() or wont_do:
+        line = line.strip()
+        if line:
+            items.append(line if line.startswith("- ") else f"- {line}")
+    for ask, handled, _tested in _ask_rows(design_text):
+        if _PROHIBITION.search(ask):
+            items.append(f"- you asked: {ask} \u2192 held by {handled or '(not said)'}")
+    if items:
+        lines.append(WONT_DO_LABEL)
+        lines.extend(items[:_CARD_SECTION_MAX_LINES])
+        if len(items) > _CARD_SECTION_MAX_LINES:
+            lines.append(f"- ... ({len(items) - _CARD_SECTION_MAX_LINES} more in the full design)")
+
+
+#: The card's last section: the design's file list and the like, kept short.
+TECHNICAL_HEADING = "Technical details:"
+
+#: The most lines under `TECHNICAL_HEADING` (C42: the card stays short).
+TECHNICAL_MAX_LINES = 6
+
+#: How many files the technical details describe one line each; the rest are named.
+TECHNICAL_FILES_SHOWN = 2
+
+#: The longest line under `TECHNICAL_HEADING`.
+TECHNICAL_LINE_MAX = 320
+
+#: How many further file names the technical details name before counting the rest.
+TECHNICAL_NAMES_SHOWN = 12
+
+
+def _cut(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
+def _file_entries(design_text: str) -> list[tuple[str, str]]:
+    """The ``## Changes`` section's top-level entries as (name, line): the first
+    backticked name of each ``- `` bullet (or the bullet itself) and the bullet's text."""
+    from refactory_dsh import design_contract
+
+    body = design_contract.section_body(design_text, "Changes")
+    entries: list[tuple[str, str]] = []
+    for raw in body.splitlines():
+        if raw.startswith("#"):
+            break  # the section's own subsections (graph, nodes) are the walkthrough's
+        if not raw.startswith("- "):
+            continue
+        text = raw[2:].strip()
+        found = _re.match(r"`([^`]+)`", text)
+        entries.append((f"`{found.group(1)}`" if found else _cut(text, 40), text))
+    return entries
+
+
+def technical_lines(design_text: str, extra: list[str] = ()) -> list[str]:
+    """The card's ``Technical details`` section: the files the design changes (each with
+    what it does when there are at most `TECHNICAL_FILES_SHOWN`, else all on one line by
+    name) and *extra* lines (create's knobs and inputs), at most `TECHNICAL_MAX_LINES`
+    lines, then the pointer to the full design."""
+    body: list[str] = []
+    entries = _file_entries(design_text) if design_text else []
+    if len(entries) <= TECHNICAL_FILES_SHOWN:
+        body.extend(f"- {_cut(text, TECHNICAL_LINE_MAX - 2)}" for _name, text in entries)
+    else:
+        names = [name for name, _text in entries]
+        named = ", ".join(names[:TECHNICAL_NAMES_SHOWN])
+        more = len(names) - TECHNICAL_NAMES_SHOWN
+        body.append(f"- files: {named}" + (f" and {more} more" if more > 0 else "")
+                    + " (design.md says what each does)")
+    body.extend(f"- {_cut(line.removeprefix('- '), TECHNICAL_LINE_MAX - 2)}" for line in extra)
+    if len(body) > TECHNICAL_MAX_LINES:
+        body = [*body[:TECHNICAL_MAX_LINES - 1],
+                f"- \u2026 and {len(body) - TECHNICAL_MAX_LINES + 1} more lines in design.md"]
+    return [TECHNICAL_HEADING, *body, f"- {FULL_DESIGN_POINTER}"]
+
+
+#: The card's last line: where the whole design is.
+FULL_DESIGN_POINTER = "Full design: design.md in the run directory"
+
+
+def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = (),
+                takes_gives: list[str] = (), success: list[str] = (),
+                wont_do: list[str] = (), technical: list[str] = ()) -> str:
+    """The approval gate's card, human first: what a person needs to decide, then the
+    reviews, then a short technical section (dm-163).
 
     '' while `design_review_status` has not been set. Otherwise, in order:
 
-    1. What it will build — the Summary in full (trimmed only past 800 chars).
-    2. How it works — the ``## Changes`` section.
-    3. How success is checked — ``## Success check``.
-    4. Choices made for you — ``## Decisions made for you``.
-    5. What it won't do — ``## Non-goals``.
-    6. The review status, advisories, pitfalls and codespec card.
-    7. Full design: design.md in the run directory.
+    1. What it will build: the Summary in full (trimmed only past 800 chars), then
+       *walkthrough* (create's planned steps, `plan_walkthrough`) when given.
+    2. What it needs: ``## What the tool needs`` as plain lines (`needs_lines`); the
+       inputs only when *takes_gives* does not name them.
+    3. *takes_gives*: what each mode takes and gives (create, `package_contract`).
+    4. How success is checked: ``## Success check``, else *success*.
+    5. Choices made for you: ``## Decisions made for you``, one line each.
+    6. What it won't do: ``## Non-goals`` (else *wont_do*) and the asks that forbid
+       something, with how the design holds to them.
+    7. What you asked for, and how it is handled: ``## Ask mapping``.
+    8. The review status and its findings (each with its text), pitfalls, codespec card.
+    9. Technical details: the ``## Changes`` file list and *technical* (`technical_lines`),
+       ending with the pointer: Full design: design.md in the run directory.
 
-    Each item and the ``- `` lines under it are one paragraph, set apart by a
-    blank line, so the question card, which renders it as text, keeps the lines
-    apart.
+    Each item and the ``- `` (or indented) lines under it are one paragraph, set apart by
+    a blank line, so the question card, which renders it as text, keeps the lines apart.
     """
     status = design_review_status(facts)
     if not status:
@@ -1514,57 +1767,89 @@ def design_card(facts: dict, design_text: str = "") -> str:
 
     lines: list[str] = []
 
-    # 1. What it will build: the full Summary.
+    # 1. What it will build: the full Summary, and how it works step by step.
     summary = " ".join(design_contract.parse(design_text).summary.split()) if design_text else ""
     if summary:
         shown = summary if len(summary) <= 800 else summary[:797] + "..."
         lines.append(f"What it will build: {shown}")
+    lines.extend(walkthrough)
 
+    needs_detail = ""
     if design_text:
-        # 2. What the tool needs.
-        _card_section(design_text, "What the tool needs", "What it needs:", lines)
+        # 2. What the tool needs, in plain lines; the asides go to the technical details.
+        needs, needs_detail = needs_lines(design_text, inputs_elsewhere=bool(takes_gives))
+        lines.extend(needs)
+    # 3. What it takes and gives: under what it needs, so the inputs are said once.
+    from refactory_dsh.package_contract import HEADING as TAKES_GIVES
 
-        # 3+4. Inputs and outputs / How it works: the Changes bullets.
-        _card_section(design_text, "Changes", "How it works:", lines)
-
-        # 4. How success is checked.
+    if takes_gives and takes_gives[0] == TAKES_GIVES:
+        if not lines or not (lines[-1].startswith("- ") and NEEDS_LABEL in lines):
+            lines.append(NEEDS_LABEL)
+        lines.extend("- " + line[2:3].upper() + line[3:] for line in takes_gives[1:])
+    else:
+        lines.extend(takes_gives)
+    # 4. How success is checked.
+    before = len(lines)
+    if design_text:
         _card_section(design_text, "Success check", "How success is checked:", lines)
-
+        # Its condition on the heading line, the outputs under it.
+        if len(lines) > before + 1 and lines[before + 1].startswith("- Condition: "):
+            condition = lines.pop(before + 1).removeprefix("- Condition: ")
+            lines[before] = f"How success is checked: {condition}"
+    if len(lines) == before:
+        lines.extend(success)
+    if design_text:
         # 5. Choices made for you.
-        _card_section(design_text, "Decisions made for you",
-                      "Choices made for you:", lines)
-
+        choices = [line for line in _section_as_written(design_text, "Decisions made for you")
+                   if not line.startswith("  ")]
+        if choices:
+            lines.append("Choices made for you:")
+            lines.extend(_choice_line(line) for line in choices[:_CARD_SECTION_MAX_LINES])
         # 6. What it won't do.
-        _card_section(design_text, "Non-goals", "What it won't do:", lines)
+        _wont_do(design_text, list(wont_do), lines)
+        # 7. What was asked, and how the design handles it.
+        _ask_mapping(design_text, lines)
 
-    # 7. Review status, advisories, pitfalls, codespec — unchanged.
+    # 8. Review status, findings, pitfalls, codespec.
     head, *rest = status.splitlines()
-    lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
-    lines.extend(rest)
-    lines.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
+    head = f"{head}, nothing blocks the build" if head == "Design review: PASS" else head
+    # The strategy's success line says again what "How success is checked" said: once.
+    checked = any(line.startswith(("How success is checked:", "Success check")) for line in lines)
+    review = [line for line in rest
+              if not (checked and line.startswith("Success check (from the plan)"))]
+    review.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
     coverage = str(facts.get("pitfall_coverage") or "").strip()
     if coverage and coverage != PITFALLS_SKIPPED:
         first, *entries = coverage.splitlines()
         if first.strip() == "Pitfall citations:":
             entries = [entry.strip() for entry in entries if entry.strip()]
-            lines.append(f"Pitfalls: {len(entries)}")
-            lines.extend(f"- {entry}" for entry in entries)
+            review.append(f"Pitfalls: {len(entries)}")
+            review.extend(f"- {entry}" for entry in entries)
         else:
-            lines.append(f"Pitfalls: {coverage}")
+            review.append(f"Pitfalls: {coverage}")
+    # One paragraph: a passing strategy review on the headline, each other item a ``- ``
+    # line, and its own lines indented under it.
+    if review[:1] == ["Strategy review: PASS"] and not review[1:2] == [""] and (
+            len(review) == 1 or not review[1].startswith("- ")):
+        head += "; Strategy review: PASS"
+        review = review[1:]
+    lines.append(head)
+    lines.extend(("  " + line) if line.startswith("- ") else f"- {line}" for line in review)
 
-    # 8. Pointer to the full document.
-    lines.append("Full design: design.md in the run directory")
+    # 9. Technical details, short; 10. the pointer to the full document.
+    detail = [f"needs, as the design says: {needs_detail}"] if needs_detail else []
+    lines.extend(technical_lines(design_text, [*detail, *technical]))
 
     return card_text(lines)
 
 
 def card_text(lines: list[str]) -> str:
     """An approval card's lines as plain text (dm-163): each item and the ``- `` lines
-    under it are one paragraph, set apart by a blank line, so the question card, which
-    renders it as text, keeps the lines apart."""
+    (or indented lines, a diagram's) under it are one paragraph, set apart by a blank
+    line, so the question card, which renders it as text, keeps the lines apart."""
     paragraphs: list[list[str]] = []
     for line in lines:
-        if line.startswith("- ") and paragraphs:
+        if (line.startswith("- ") or line.startswith("  ")) and paragraphs:
             paragraphs[-1].append(line)
         else:
             paragraphs.append([line])

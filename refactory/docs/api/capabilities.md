@@ -10300,7 +10300,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned.",
       "role": "ceo"
     },
     {
@@ -11150,7 +11150,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-self-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "4d0419f189818dbcfa7d09da827d2424d55017516898f0dc59b9b71524dc92cb"
+    "reviewed_schema": "cb4ddf2404d5999fd726bac71fe9587bb3879399b53b5420bba163510c4d4bac"
   }
 }
 ```
@@ -13168,7 +13168,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned.",
       "role": "ceo"
     },
     {
@@ -14018,7 +14018,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "8c6b19ccd55e86f6e45e45aa3b2493049e82402e3495c4d2ac834c2aec912775"
+    "reviewed_schema": "50751621d0216f10f5625bcb75be9c2936966bc6d8933164c5b7320a99076a57"
   }
 }
 ```

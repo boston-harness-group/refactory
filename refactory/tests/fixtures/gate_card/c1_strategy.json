@@ -1,0 +1,233 @@
+{
+ "knobs": [
+  {
+   "name": "bug_report",
+   "kind": "str",
+   "default": "",
+   "lo": null,
+   "hi": null,
+   "enum": [],
+   "description": "path to a plain-text file containing the bug report",
+   "required": true
+  },
+  {
+   "name": "bug",
+   "kind": "str",
+   "default": "",
+   "lo": null,
+   "hi": null,
+   "enum": [],
+   "description": "the bug to reproduce, in plain text; used as fallback when bug_report is not given",
+   "required": false
+  },
+  {
+   "name": "test_file",
+   "kind": "str",
+   "default": "tests/test_repro.py",
+   "lo": null,
+   "hi": null,
+   "enum": [],
+   "description": "the new test file path, relative to the repository root"
+  },
+  {
+   "name": "fix_patch",
+   "kind": "str",
+   "default": "",
+   "lo": null,
+   "hi": null,
+   "enum": [],
+   "description": "optional: a patch (git diff format) that fixes the bug; when given, the test must also pass with it applied"
+  },
+  {
+   "name": "attempts",
+   "kind": "int",
+   "default": 2,
+   "lo": 1,
+   "hi": 5,
+   "enum": [],
+   "description": "how many test-writing attempts the agent may try before giving up"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "prepare",
+   "kind": "op",
+   "call": "refactory_packages.c1_rc5_1210_1246.ops:prepare",
+   "reads": [],
+   "writes": [
+    "feedback.txt",
+    "study.md",
+    "fix.patch"
+   ],
+   "produces": [
+    "name",
+    "bug",
+    "test_file",
+    "feedback",
+    "claim_holds",
+    "emit_scope"
+   ],
+   "knobs": [
+    "bug_report",
+    "bug",
+    "test_file",
+    "fix_patch"
+   ],
+   "notes": "reads the bug_report file to get the bug text (falls back to inline bug knob); refuses empty target or missing bug; with fix_patch, checks it applies before any model call; calls repo_change.locate() and writes study.md listing repo files; also produces repo_change.produces() facts"
+  },
+  {
+   "id": "reproduced",
+   "kind": "gate",
+   "evaluator": "refactory_packages.c1_rc5_1210_1246.ops:reproduced",
+   "reads": [],
+   "writes": [],
+   "produces": [],
+   "knobs": [],
+   "max_iterations": 1,
+   "notes": "if claim_holds is false (fix already applied or bug not present), route to honest; otherwise proceed to emit"
+  },
+  {
+   "id": "honest",
+   "kind": "op",
+   "call": "refactory_packages.c1_rc5_1210_1246.ops:honest",
+   "reads": [],
+   "writes": [
+    "result.json"
+   ],
+   "produces": [
+    "claim_verdict"
+   ],
+   "knobs": [],
+   "notes": "calls outcomes.not_reproducible(); writes result.json with 'not reproducible' verdict; changes nothing"
+  },
+  {
+   "id": "emit",
+   "kind": "agent",
+   "prompt_template": "Write one pytest test that fails on the code as it is today because of this bug: {{bug}}\n\nWrite only the new file {{test_file}}. Change no other file: the code is not to be fixed. Import the code under test from the repository and assert what the bug report says the right result is, so the test fails by its own assertion now and passes once the bug is fixed. Every assertion must be about a value the repository's code produced. An import error or a crash is not a reproduction. Never compare floats with `==`: use `pytest.approx`, or `decimal.Decimal` for money and other decimal amounts.\n\n## What the last attempt's test run said\n{{feedback}}\n\n`study.md` in the run directory lists the repository's files; read the code you rely on rather than guessing.\n\n{{emit_scope}}\n\nWrite the block into emit.txt. Then return a two-sentence explanation of what the test pins down and why it fails on today's code.\n",
+   "reads": [
+    "feedback.txt",
+    "study.md"
+   ],
+   "writes": [
+    "emit.txt"
+   ],
+   "produces": [
+    "emit"
+   ],
+   "knobs": [],
+   "route": {
+    "max_completion_tokens": 16000
+   },
+   "notes": "the agent writes the test file as a block in emit.txt; its reply (stored automatically as emit_reply) provides the 2-sentence explanation for result/explanation.txt"
+  },
+  {
+   "id": "materialise",
+   "kind": "op",
+   "call": "refactory_dsh.repo_change:materialise",
+   "reads": [
+    "emit.txt"
+   ],
+   "writes": [],
+   "produces": [],
+   "knobs": [],
+   "notes": "repo_change.materialise_node() applies emit.txt to the worktree copy, constrained by output_scope"
+  },
+  {
+   "id": "judge",
+   "kind": "gate",
+   "evaluator": "refactory_packages.c1_rc5_1210_1246.ops:judge",
+   "reads": [
+    "fix.patch"
+   ],
+   "writes": [
+    "feedback.txt",
+    "verdict.json"
+   ],
+   "produces": [
+    "feedback",
+    "verdict",
+    "claim_verdict"
+   ],
+   "knobs": [
+    "attempts"
+   ],
+   "max_iterations": 6,
+   "notes": "checks repo_change.refused(); verifies git diff shows only the new test file added; runs tied_tests to verify assertions use repo code values and no float ==; runs the test: crash → reloop, pass → reloop or honest, assertion failure → proceed (reproduced); with fix_patch, also verifies test passes after fix (resolved)"
+  },
+  {
+   "id": "report",
+   "kind": "op",
+   "call": "refactory_packages.c1_rc5_1210_1246.ops:report",
+   "reads": [],
+   "writes": [
+    "result.json",
+    "result/explanation.txt"
+   ],
+   "produces": [
+    "result"
+   ],
+   "knobs": [],
+   "notes": "calls repo_change.report() to write result/changes.patch and result/files/; also writes result/explanation.txt from the emit_reply fact (the agent's 2-sentence explanation)"
+  }
+ ],
+ "edges": [
+  {
+   "source": "prepare",
+   "target": "reproduced",
+   "condition": null
+  },
+  {
+   "source": "reproduced",
+   "target": "emit",
+   "condition": "proceed"
+  },
+  {
+   "source": "reproduced",
+   "target": "honest",
+   "condition": "honest"
+  },
+  {
+   "source": "emit",
+   "target": "materialise",
+   "condition": null
+  },
+  {
+   "source": "materialise",
+   "target": "judge",
+   "condition": null
+  },
+  {
+   "source": "judge",
+   "target": "emit",
+   "condition": "reloop"
+  },
+  {
+   "source": "judge",
+   "target": "honest",
+   "condition": "honest"
+  },
+  {
+   "source": "judge",
+   "target": "report",
+   "condition": "proceed"
+  }
+ ],
+ "start": "prepare",
+ "inputs": [
+  "target",
+  "bug_report"
+ ],
+ "output": {
+  "kind": "writes_test",
+  "success": "the generated pytest test fails on the code as it is today because of the described bug (by its own assertion about a value the repo's code produced, not by crash), and would pass once the bug is fixed; result/explanation.txt contains a 2-sentence explanation of what the test pins down"
+ },
+ "samples": {
+  "target": "/samples/c1/repo",
+  "bug_report": "/samples/c1/reports/B1.txt"
+ },
+ "will_not": [
+  "fix the bug — the brief explicitly says 'it should not fix the bug itself'",
+  "provide semantic verification that the test targets *this specific bug* without a fix_patch — a known limitation documented in the reference's README",
+  "bundle the user's invoicekit sample repo as a fixture — package fixtures use a minimal calc.py pattern for fast adversarial checks"
+ ]
+}

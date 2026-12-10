@@ -918,7 +918,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             check_claims_call=f"{OPS}:check_package_claims",
             design_review_evaluator=f"{OPS}:gate_package_design_review",
             design_review_reads=("design.md", "brief.json", "research/", "strategy/",
-                                 package_contract.DRAFT),
+                                 "strategy.json", package_contract.DRAFT),
             design_review_produces=("design_review_feedback", "design_review_attempts_used",
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
@@ -940,7 +940,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "to build it and install it that way (a note corrects the design first), "
                 "or reloop with what to change: the document is revised, the approach is "
                 "planned again, or the research is redone first when you ask for something "
-                "to be learned. Declared inputs: {{requires_input}}"
+                "to be learned."
             ),
             gate_reads=("design.md", "brief.json", "delivery.md"),
         )

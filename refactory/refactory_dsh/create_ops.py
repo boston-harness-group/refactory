@@ -850,7 +850,8 @@ Write one JSON object and nothing else:
             "lo": null, "hi": null, "enum": [], "description": "..."}],
  "nodes": [{"id": "...", "kind": "op|agent|gate|fork|join|data",
             "reads": [], "writes": [], "produces": [], "knobs": [],
-            "notes": "..."}],
+            "notes": "...", "does": "<what this step does, one short plain sentence for
+            the person approving it: no code, file or field names>"}],
  "edges": [{"source": "...", "target": "...", "condition": null}],
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
@@ -1252,23 +1253,74 @@ def gate_package_design_review(ctx: Any) -> str:
     """Design's design review (`design_ops.gate_design_review`) for create and edit, with
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
     times, whatever ``design_review_attempts`` says (its knob bound says so too). The card
-    also says how success is checked and what each mode takes and gives
-    (`package_contract.card_lines`)."""
-    from refactory_dsh import success_check
-    from refactory_dsh.design_ops import card_text, gate_design_review
+    is then drawn again with what create adds (`package_card`)."""
+    from refactory_dsh.design_ops import gate_design_review
 
     routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
-    card = str(ctx.facts.get("design_card") or "")
-    if card and "How success is checked:" not in card:
-        card = card.rstrip() + "\n\n" + card_text(
-            success_check.card(success_check.read(ctx.workdir)).splitlines())
-        ctx.set_fact("design_card", card)
-    # What each mode takes and gives, from the planner's contract draft: the person
-    # approves it with the design, and the build is checked against it (`check_package`).
-    if card and package_contract.HEADING not in card:
-        ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
-            package_contract.card_lines(ctx.workdir)))
+    if ctx.facts.get("design_card"):
+        card = package_card(ctx)
+        if card:
+            ctx.set_fact("design_card", card)
     return routed
+
+
+def _knob_said(knob: dict[str, Any]) -> str:
+    """A planned knob in a few words: its name, required or its default, and its range."""
+    said = [] if not knob.get("required") else ["required"]
+    default = knob.get("default")
+    if default not in (None, "", [], {}) and not knob.get("required"):
+        said.append(f"default {default}")
+    lo, hi = knob.get("lo"), knob.get("hi")
+    if lo is not None and hi is not None:
+        said.append(f"{lo}\u2013{hi}")
+    return str(knob.get("name")) + (f" ({', '.join(said)})" if said else "")
+
+
+def _technical_extra(ctx: Any, strategy: dict[str, Any] | None) -> list[str]:
+    """Create's lines for the card's technical details: the planned knobs, and the inputs
+    the mode must accept with the brief's samples its trial run uses."""
+    extra: list[str] = []
+    knobs = [knob for knob in (strategy or {}).get("knobs") or ()
+             if isinstance(knob, dict) and knob.get("name")]
+    if knobs:
+        extra.append("knobs: " + ", ".join(_knob_said(knob) for knob in knobs))
+    brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
+    inputs = [str(name) for name in (brief.get("requires_input") or ()) if str(name)]
+    if inputs:
+        line = "inputs it must accept: " + ", ".join(f"`{name}`" for name in inputs)
+        samples = brief.get("samples") if isinstance(brief.get("samples"), dict) else {}
+        tried = [f"`{name}` = {samples[name]}" for name in inputs if samples.get(name)]
+        if tried:
+            line += "; the trial run uses the brief's samples, on copies: " + ", ".join(tried)
+        extra.append(line)
+    return extra
+
+
+def package_card(ctx: Any) -> str:
+    """Create's approval card (`design_ops.design_card`), human first: the summary and a
+    walkthrough of the planned steps (`plan_walkthrough`, from strategy.json), what it
+    needs, what each mode takes and gives (`package_contract.card_lines`), how success is
+    checked (the design's section, else `success_check`), choices, non-goals, the ask
+    mapping, the reviews, then a short technical section. '' before the review decides."""
+    from refactory_dsh import plan_walkthrough, success_check
+    from refactory_dsh.design_ops import design_card
+
+    design_text = ctx.read_text("design.md") if ctx.exists("design.md") else ""
+    raw = ctx.read_text("strategy.json") if ctx.exists("strategy.json") else ""
+    strategy = None
+    if raw:
+        try:
+            strategy = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+        except ValueError:
+            strategy = None
+    return design_card(
+        ctx.facts, design_text,
+        walkthrough=plan_walkthrough.card_lines(raw, package_contract.read(ctx.workdir)[0]),
+        takes_gives=package_contract.card_lines(ctx.workdir),
+        success=success_check.card(success_check.read(ctx.workdir)).splitlines(),
+        wont_do=[str(item) for item in (strategy or {}).get("will_not") or () if str(item)]
+        if isinstance(strategy, dict) else [],
+        technical=_technical_extra(ctx, strategy if isinstance(strategy, dict) else None))
 
 
 def check_package_claims(ctx: Any) -> dict[str, Any]:
@@ -1315,36 +1367,46 @@ def _finding_advisory(problem: str) -> str:
     return problem
 
 
-#: How many finding ids an advisory line names before it points at the file (C42).
+#: How many unmapped findings the card shows with their text, all sources together (C42).
 SHOWN_FINDINGS = 3
+
+#: How long a finding's quoted text may grow by whole clauses (its first is kept whole).
+FINDING_TEXT_MAX = 150
+
+_FINDING = re.compile(r'^(\S+)\s+"(.*)"(?:\s+\(from [^)]*\))?\s*$')
+
+
+def _finding_said(rest: str) -> str:
+    """An unmapped finding as the card shows it: its one-line text, in quotes; its id is in
+    strategy-review.txt, which lists each with its source."""
+    found = _FINDING.match(rest.strip())
+    if not found:
+        return rest.strip()
+    from refactory_dsh.plan_walkthrough import clause_cut
+
+    return f"\u201c{clause_cut(found.group(2), FINDING_TEXT_MAX)}\u201d"
 
 
 def _collapsed(advisories: list[str]) -> list[str]:
-    """The strategy's advisories for the card, short (C42): the unmapped findings of one
-    source in one line, naming the first few ids and pointing at strategy-review.txt,
-    which lists each; any other line as it is."""
-    unmapped: dict[str, list[str]] = {}
-    lines: list[str] = []
+    """The strategy's advisories for the card, short (C42): the first `SHOWN_FINDINGS`
+    unmapped findings, one line each with its source and text, then one line counting the
+    rest and pointing at strategy-review.txt, which lists each with its id; any other line
+    as it is, in its place."""
     marker = ": finding not mapped to a node or knob, nor [set-aside: reason]: "
+    out: list[str] = []
+    shown = hidden = 0
     for line in advisories:
         label, sep, rest = line[2:].partition(marker)
         if not sep:
-            lines.append(line)
-            continue
-        if label not in unmapped:
-            unmapped[label] = []
-            lines.append(label)  # placeholder, replaced below in order
-        unmapped[label].append(rest.split(" ", 1)[0])
-    out: list[str] = []
-    for line in lines:
-        if line in unmapped:
-            ids = unmapped[line]
-            named = ", ".join(ids[:SHOWN_FINDINGS]) + (
-                f" and {len(ids) - SHOWN_FINDINGS} more" if len(ids) > SHOWN_FINDINGS else "")
-            out.append(f"- {line}: {len(ids)} finding{'s' if len(ids) != 1 else ''} not mapped "
-                       f"to a node or knob, nor set aside ({named}; strategy-review.txt lists each)")
-        else:
             out.append(line)
+        elif shown < SHOWN_FINDINGS:
+            shown += 1
+            out.append(f"- {label}: not used by the design: {_finding_said(rest)}")
+        else:
+            hidden += 1
+    if hidden:
+        out.append(f"- {hidden} more finding{'s' if hidden != 1 else ''} not used by the design "
+                   "(strategy-review.txt lists each)")
     return out
 
 

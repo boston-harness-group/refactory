@@ -939,19 +939,19 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
         "What it will build: The tool prints the name it built. Nothing else changes. "
         "A third sentence the card leaves out.\n\n"
         "What it needs:\n"
-        "- none \u2014 no numerical work.\n\n"
-        "How it works:\n"
-        "- `tool.py` \u2014 print the built name\n\n"
-        "Design review: PASS, nothing blocks the build\n\n"
-        "Scale: scoped \u2014 one file\n\n"
-        "Unverified claims (high, advisory): 1\n"
-        "- unverified claim: `nope.py` does not exist\n\n"
-        "Other advisories: 1\n"
-        "- high-risk pitfall(s) the design does not mention: PIT-001\n\n"
-        "Pitfalls: 2\n"
-        "- PIT-001 (high): not mentioned\n"
-        "- PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"\n\n"
-        "Full design: design.md in the run directory")
+        "- none \u2014 no numerical work\n\n"
+        "Design review: PASS, nothing blocks the build\n"
+        "- Scale: scoped \u2014 one file\n"
+        "- Unverified claims (high, advisory): 1\n"
+        "  - unverified claim: `nope.py` does not exist\n"
+        "- Other advisories: 1\n"
+        "  - high-risk pitfall(s) the design does not mention: PIT-001\n"
+        "- Pitfalls: 2\n"
+        "  - PIT-001 (high): not mentioned\n"
+        "  - PIT-002 (low): \u00a7 Anti-patterns to avoid: \"PIT-002: see \u00a7 Changes\"\n\n"
+        "Technical details:\n"
+        "- `tool.py` \u2014 print the built name\n"
+        "- Full design: design.md in the run directory")
     notes = DesignMode().build().nodes["gate_strategy"].notes
     facts = {**ctx.facts, "delivery": "this run opens a draft pull request"}
     shown = render(notes, SimpleNamespace(knobs={}, facts=facts))
@@ -968,15 +968,18 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
                              "A third sentence the card leaves out.")
     assert card_parts[1] == ("What it needs:\n"
-                             "- none — no numerical work.")
-    assert card_parts[2] == ("Design review: FAIL, 1 unresolved\n"
-                             "- the design is missing the section the build needs, or it is empty: ## Changes")
+                             "- none — no numerical work")
+    assert card_parts[2].startswith(
+        "Design review: FAIL, 1 unresolved\n"
+        "  - the design is missing the section the build needs, or it is empty: ## Changes\n"
+        "- Scale: scoped")
 
     # A design with no Anti-patterns section: its pitfalls are listed all the same.
     card = _card(_CARD_DESIGN.split("## Anti-patterns")[0]).facts["design_card"]
-    assert card.split("\n\n")[-2] == ("Pitfalls: 2\n- PIT-001 (high): not mentioned\n"
-                                       "- PIT-002 (low): not mentioned")
-    assert card.split("\n\n")[-1] == "Full design: design.md in the run directory"
+    assert card.split("\n\n")[-2].endswith("- Pitfalls: 2\n  - PIT-001 (high): not mentioned\n"
+                                             "  - PIT-002 (low): not mentioned")
+    assert card.split("\n\n")[-1] == ("Technical details:\n- `tool.py` \u2014 print the built name\n"
+                                      "- Full design: design.md in the run directory")
     assert not any(line.startswith("#") for line in card.splitlines()), "no markdown heading"
 
 
@@ -1002,8 +1005,8 @@ _FULL_DESIGN = (
 
 
 def test_card_shows_all_design_sections_in_order():
-    """The card presents the design's substance: summary, changes, success check,
-    decisions, non-goals, then review status and pitfalls, in that order."""
+    """The card is human first (gate fix A): summary, success check, decisions, non-goals,
+    then review status and pitfalls, then the file list as technical details at the end."""
     ctx = _card(_FULL_DESIGN)
     card = ctx.facts["design_card"]
     paragraphs = card.split("\n\n")
@@ -1012,36 +1015,36 @@ def test_card_shows_all_design_sections_in_order():
                              "buffer is full. This replaces the fixed buffer with a ring "
                              "buffer so nothing is lost.")
 
-    changes_para = paragraphs[1]
-    assert changes_para.startswith("How it works:")
-    assert "- `logger.py` — replace FixedBuffer with RingBuffer" in changes_para
-    assert "- `config.py` — add ring_size setting" in changes_para
-
-    success_para = paragraphs[2]
+    success_para = paragraphs[1]
     assert success_para.startswith("How success is checked:")
     assert "no messages dropped under load" in success_para
     assert "writes_test: the overflow regression test" in success_para
 
-    decisions_para = paragraphs[3]
+    decisions_para = paragraphs[2]
     assert decisions_para.startswith("Choices made for you:")
     assert "Ring size defaults to 4096" in decisions_para
     assert "lock-free ring" in decisions_para
 
-    nongoals_para = paragraphs[4]
+    nongoals_para = paragraphs[3]
     assert nongoals_para.startswith("What it won't do:")
     assert "Compression of old messages" in nongoals_para
 
-    assert "Design review: PASS" in card
-    assert "Full design: design.md in the run directory" in paragraphs[-1]
+    assert paragraphs[4].startswith("Design review: PASS")
+    assert paragraphs[-1] == ("Technical details:\n"
+                              "- `logger.py` \u2014 replace FixedBuffer with RingBuffer\n"
+                              "- `config.py` \u2014 add ring_size setting\n"
+                              "- Full design: design.md in the run directory")
+    assert "How it works:" not in card
 
     for line in card.splitlines():
         assert not line.startswith("#"), f"markdown heading in card: {line}"
         assert "```" not in line, f"code block in card: {line}"
 
 
-def test_card_truncates_long_sections():
-    """A section with more than 10 lines is truncated with a marker."""
-    long_changes = "\n".join(f"- `file{i}.py` — change {i}" for i in range(15))
+def test_card_keeps_a_long_file_list_short():
+    """A long ``## Changes`` stays short in the technical details: one line naming the
+    files (design.md says what each does)."""
+    long_changes = "\n".join(f"- `file{i}.py` \u2014 change {i}" for i in range(15))
     design = (
         "# Big change\n\n## Summary\n\nA big change.\n\n"
         f"## Changes\n\n{long_changes}\n\n"
@@ -1049,10 +1052,12 @@ def test_card_truncates_long_sections():
     )
     ctx = _card(design)
     card = ctx.facts["design_card"]
-    assert "... (5 more lines in the full design)" in card
-    assert "file0.py" in card
-    assert "file9.py" in card
-    assert "file10.py" not in card
+    technical = card.split("\n\n")[-1].splitlines()
+    assert technical == [
+        "Technical details:",
+        "- files: " + ", ".join(f"`file{i}.py`" for i in range(12)) + " and 3 more"
+        " (design.md says what each does)",
+        "- Full design: design.md in the run directory"]
 
 
 def test_card_renders_cleanly_without_optional_sections():
@@ -1065,7 +1070,7 @@ def test_card_renders_cleanly_without_optional_sections():
     ctx = _card(minimal)
     card = ctx.facts["design_card"]
     assert "What it will build: Fixes a typo." in card
-    assert "How it works:" in card
+    assert "Technical details:\n- `README.md` \u2014 fix typo" in card
     assert "Choices made for you:" not in card
     assert "What it won't do:" not in card
     assert "How success is checked:" not in card
@@ -1608,7 +1613,8 @@ def test_card_shows_both_scales(tmp_path):
     for extra, line in cases:
         facts = {**base, **extra}
         assert design_review_status(facts).splitlines()[1] == line
-        assert line in design_card(facts).split("\n\n")
+        # One review paragraph (gate fix A): the scale is one of its ``- `` lines.
+        assert f"- {line}" in design_card(facts).splitlines()
 
     # And on a run: the card the person approves shows both.
     run, _model = _design_run(tmp_path, "Fix main in app.py.",

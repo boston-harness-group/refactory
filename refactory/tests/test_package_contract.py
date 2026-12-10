@@ -70,8 +70,9 @@ def test_the_card_renders_the_draft_in_plain_words(tmp_path):
     ]
 
 
-def test_the_design_gate_appends_takes_and_gives_to_the_card(tmp_path):
-    """At the existing gate, after the design's own card and its success check, once."""
+def test_the_design_gate_shows_takes_and_gives_on_the_card(tmp_path):
+    """At the existing gate, once: under what the tool needs and before how success is
+    checked (gate fix A: the card is human first)."""
     from refactory_dsh.nn import RunContext
     from tests_support import DESIGN_ANSWER
 
@@ -82,11 +83,12 @@ def test_the_design_gate_appends_takes_and_gives_to_the_card(tmp_path):
     create_ops.gate_package_design_review(ctx)
     card = ctx.facts["design_card"]
     assert card.startswith("What it will build: ")
-    assert card.index("Success check") < card.index("Takes and gives:")
-    assert ("Takes and gives:\n- takes: the number to count to (`target`, integer)\n"
-            "- gives: the best count (`best.json`, json)") in card, card
+    # Under what it needs, so the inputs are said once (gate fix A).
+    assert card.index("What it needs:") < card.index("- Takes: ") < card.index("Success check")
+    assert ("\n- Takes: the number to count to (`target`, integer)\n"
+            "- Gives: the best count (`best.json`, json)") in card, card
     create_ops.gate_package_design_review(ctx)
-    assert ctx.facts["design_card"].count("Takes and gives:") == 1
+    assert ctx.facts["design_card"].count("- Takes: ") == 1
 
 
 def test_a_missing_draft_is_said_on_the_card(tmp_path):

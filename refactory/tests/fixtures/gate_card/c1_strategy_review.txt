@@ -1,0 +1,11 @@
+ok
+
+## Advisory (does not change the build; no round needed)
+  · wiring: repaired: emit_scope added to `prepare`'s produces
+  · research: finding not mapped to a node or knob, nor [set-aside: reason]: FND-sample-repo-1 "The sample repo is a plain folder (not a git repository) with a package layout: invoicekit/money.py (3 functions: split_amount, apply_discount, add_tax), invoicekit/__init__.py (empty), tests/test_money.py (5 existing tests)" (from research/sample-repo.md)
+  · research: finding not mapped to a node or knob, nor [set-aside: reason]: FND-sample-repo-3 "The package's own fixtures should include: a sample repo with a known bug (can reuse the reference's calc.py pattern), an already-fixed variant (the honest not-reproducible path), and a crashes-on-import variant (crash ≠ reproduction)" (from research/sample-repo.md)
+  · perspective: finding not mapped to a node or knob, nor [set-aside: reason]: FND-acceptance-criteria-2 "Adversarial samples must include an already_fixed case (expect no_success) and a crash case (expect fail); the check runs them and verifies the outcomes" (from strategy/acceptance-criteria.md)
+  · perspective: finding not mapped to a node or knob, nor [set-aside: reason]: FND-brief-faithful-4 "Fixtures use a minimal Python module (not the invoicekit sample) with a trivial bug; three directories: sample (buggy), already_fixed, broken_import" (from strategy/brief-faithful.md)
+  · perspective: finding not mapped to a node or knob, nor [set-aside: reason]: FND-check-gaps-3 "The check does not verify the package works with non-git plain folders; the sample repo (fixtures/c1/repo) is not a git repo, and repo_change.locate must handle it" (from strategy/check-gaps.md)
+  · perspective: finding not mapped to a node or knob, nor [set-aside: reason]: FND-minimal-clone-1 "Clone the reference graph (prepare → reproduced → emit → materialise → judge → report) and its ops unchanged, changing only the package name and INPUTS" (from strategy/minimal-clone.md)
+  · perspective: finding not mapped to a node or knob, nor [set-aside: reason]: FND-minimal-clone-4 "Reuse the reference's fixture pattern (calc.py with add returning a-b) for adversarial samples rather than building invoicekit-based fixtures" (from strategy/minimal-clone.md)
