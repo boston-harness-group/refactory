@@ -43,9 +43,11 @@ SMOKE = "smoke"
 SMOKE_PENDING = "pending"
 SMOKE_PASSED = "passed"
 
-#: The trust `add` and `import_package` record by default: a package brought in by hand,
-#: not built by create. Not trusted until someone marks it so (`sandbox.promote`): its
-#: agents run confined (`run_confine`), as a built package's do.
+#: The trust `add` and `import_package` record by default: a package brought in from
+#: outside, not built by this project's create. It is not confined: `_write_origin` moves
+#: any earlier record (with its ``confined`` or ``draft`` mark) under
+#: ``source_provenance``, so it runs with the person's access, like any code they install
+#: (`run_confine.is_built`). The listing marks it ``imported``.
 IMPORTED = "imported"
 
 #: How the listing marks a package whose smoke has not passed (dm-264).

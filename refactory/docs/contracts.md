@@ -60,7 +60,7 @@ Making a card loads the package: its `__init__.py` and each mode's `build()` run
 On Linux, a package a model wrote (one create or edit built, in this release or
 an earlier one, or a delivered draft) is loaded behind the same wall that keeps
 model-written code from your keys, whether you give its name or its folder
-([Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)).
+([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
 A card from a folder is always made behind the wall on Linux. A card by name for
 a package with no `.origin.json` (one you put there yourself) loads it in your
 own process, as running it would. On macOS every card loads the package in your

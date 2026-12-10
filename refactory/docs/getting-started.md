@@ -166,16 +166,16 @@ Both require a project folder; create writes a new one, edit works in an existin
 
 Create shows what each new mode will take and give at its design gate, and checks the built package against it. `uv run refactory mode card <package>/<mode>` prints any mode's card; see [Contracts](contracts.md). Edit mode is a preview in this release; see [Known gaps](known-gaps.md).
 
-### Safe by default: model-written code can't read your keys
+### Safe by default: model-written code is kept from the usual key locations
 
 A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). Three exceptions: `refactory optimize`, `refactory adopt` (writing the winner back) and resuming an optimize run still load such a package's code (its module and `build()`) in your own process, without the wall; the steps a search runs stay walled off ([Known gaps](known-gaps.md)). The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
 
 Walled off means:
 
-- your credentials read as empty: `~/.ssh`, `~/.aws`, `~/.dsh` (DSH's settings and keys) and any other DSH home, `~/.env`, key files such as `~/.*-key` and `~/.*token*`, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names;
-- variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands;
+- the usual places keys are kept read as empty: the model tools' keys and settings (`~/.dsh` and any other DSH home, `~/.claude`, `~/.codex`, `~/.config/anthropic`, `~/.config/openai`), `~/.ssh` and `~/.gnupg`, cloud and container tools (`~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`), git and package-registry logins (`~/.git-credentials`, `~/.netrc`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`), files directly in your home named like `.env`, `.*-key`, `.*token*`, `.*secret*` or `.*credential*`, a `.env` one folder below your home, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names. This is a fixed list, not every key you have: shell startup files and history (`~/.bashrc`, `~/.zshrc`, `~/.bash_history`), a `.env` deeper than one folder below your home (such as `~/work/project/.env`), and tools not on the list stay readable. Keep keys in the listed places, not in a project's `.env` or your shell startup files;
+- variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands. A package can also ask for named variables with `SECRETS = (...)` in its `__init__.py`, and gets them if they are set (see [Known gaps](known-gaps.md));
 - the package's code writes only inside its run folder;
-- the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
+- the network is off, unless the package sets `NETWORK = True` (its own declaration, honoured without asking) or you pass `--network`.
 
 The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, unix sockets such as a running ssh-agent stay reachable, and agents' commands can read files under `/tmp`; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
 
@@ -196,7 +196,7 @@ To run without the wall anyway, set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Th
 refactory: run warning: REFACTORY_WORKSPACE_SANDBOX=unconfined is set: my_pack's code and agents run with your account's full access and can read your keys
 ```
 
-Packages create built with an earlier release (their `.origin.json` says `"trust": "generated"`) and a run's delivered draft (`"draft": true`) are code a model wrote too. They are now walled off the same way, and refused where no wall is possible unless you set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Unchanged: the packages refactory ships, a package with no `.origin.json`, a package added with `refactory package add` or `import`, and a package you promoted (`"trust": "trusted"`). macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
+Packages create built with an earlier release (their `.origin.json` says `"trust": "generated"`) and a run's delivered draft (`"draft": true`) are code a model wrote too. They are now walled off the same way, and refused where no wall is possible unless you set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Unchanged, and not walled off: the packages refactory ships, a package with no `.origin.json`, and a package you promoted (`"trust": "trusted"`). A package you bring in with `refactory package add` or `import` runs with your account's full access, like any code you install, even one a model wrote: that includes a draft you install with the command its run prints. Read such a package before you run it. macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
 
 ## 5. Stay involved
 

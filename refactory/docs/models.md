@@ -330,7 +330,7 @@ still stop authoring before research. The diagnostic never guesses a credential 
 DSH's normal profile loader may initialize a missing shipped headless profile; the check
 makes no model request and does not write credential values. The local managed store is owner-only. On Linux, code
 a model wrote runs walled off from it and from your other keys; see
-[Safe by default](getting-started.md#safe-by-default-model-written-code-cant-read-your-keys).
+[Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations).
 
 For a DSH source checkout, set `DSH_ROOT` to its root after installing its dependencies.
 The source launcher resolves `tsx` and the checkout's TypeScript configuration there;

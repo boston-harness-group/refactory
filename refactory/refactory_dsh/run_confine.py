@@ -118,8 +118,10 @@ COVERED_ENV = "REFACTORY_COVERED_PATHS"
 SMOKE = "create-smoke"
 #: ``by`` for a run of an installed package create or edit built.
 ORIGIN = "origin"
-#: The trust `registry.add` and `registry.import_package` record: a package brought in by
-#: hand, not built by create, and not trusted until someone says so; confined.
+#: The trust `registry.add` and `registry.import_package` record. Such a package is not
+#: confined: `add` and `import` move any earlier record (a ``confined`` or ``draft`` mark)
+#: under ``source_provenance``, so `is_built` is false and it runs with the person's
+#: access, like any code they install.
 IMPORTED = "imported"  # registry.IMPORTED
 
 #: DSH env vars a confined agent's commands need: they point at the run-local sanitized
@@ -589,11 +591,6 @@ def mark_run(workdir: Path, mode: Any, *, granted_secrets: tuple[str, ...] = (),
         if require:
             require_shield(Confinement(Path(workdir).resolve(), package, ORIGIN,
                                        network=declares_network(root)))
-        if (_origin(root) or {}).get("trust") == IMPORTED:
-            from refactory_dsh import target_guard
-            target_guard.warn(f"{package} was added from outside (trust: imported), so its agents run "
-                              f"confined to their run folder; to trust it, set \"trust\": \"trusted\" in "
-                              f"{root / '.origin.json'} (what sandbox.promote does)")
         return True
     if path.is_file() and _read(path).get("by") == SMOKE:
         _remember(Path(workdir).resolve())

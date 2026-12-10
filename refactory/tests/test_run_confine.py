@@ -1835,6 +1835,28 @@ def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confine
     assert run_confine.mark_run(tmp_path / "run", mode) is False
 
 
+
+@pytest.mark.parametrize("mark", [{"confined": True}, {"draft": True}, {"trust": "generated"}])
+def test_a_model_written_package_brought_in_with_add_runs_unconfined(project, tmp_path, mark):
+    """`package add` of a package a model wrote (create's confined mark, a draft, a
+    pre-0.6.0 create) records ``trust: imported`` and keeps the earlier record only under
+    ``source_provenance``: it runs with the person's access, as the docs say (known gaps).
+
+    Mutation: keep the earlier record's keys at the top level in `_write_origin` -> the
+    added package is confined and this fails."""
+    source = tmp_path / "made" / f"made_{uuid.uuid4().hex[:8]}"
+    source.mkdir(parents=True)
+    name = source.name
+    (source / "__init__.py").write_text(_BUILT_INIT.format(name=name))
+    (source / "mode.py").write_text(_BUILT_MODE.format(name=name))
+    (source / registry.ORIGIN).write_text(json.dumps({"origin": "create", **mark}))
+    registry.add(project, source)
+    recorded = registry.provenance(name, project)
+    assert recorded["trust"] == registry.IMPORTED
+    assert recorded["source_provenance"] == {"origin": "create", **mark}
+    mode = registry.resolve(project, f"{name}/built")[1]
+    assert run_confine.mark_run(tmp_path / "run", mode) is False
+
 # ── the scan is wired into every run of the self-check ────────────────────────
 
 @pytest.mark.parametrize("stage, folder", [("smoke", "smoke"), ("empty-input", "smoke-empty-input"),
