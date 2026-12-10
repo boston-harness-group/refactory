@@ -154,9 +154,8 @@ def test_api_md_names_the_keys_not_reproducible_returns(tmp_path):
     before = outcomes.ClaimRun(holds=False, detail="passes on the original")
     returned = outcomes.not_reproducible(tmp_path, before)
     assert tuple(returned) == outcomes.NOT_REPRODUCIBLE_KEYS == ("verdict", "detail")
-    assert ("  outcomes.not_reproducible returns a dict with the keys verdict, detail. An op "
-            "that returns it as is returns those facts, so its produces lists verdict, "
-            "detail;") in create_ops.API
+    assert ("  outcomes.not_reproducible returns a dict with the keys verdict, detail: an op "
+            "that returns it as is lists verdict, detail in its produces;") in create_ops.API
     remap = create_ops.NOT_REPRODUCIBLE_REMAP
     assert f"`{remap}`" in create_ops._outcomes_section()
     assert f"        {remap}   # declared in this node's produces\n" in create_ops.API
@@ -181,8 +180,8 @@ def test_api_md_gives_venv_bin_its_real_signature():
             "refactory_dsh and the packages installed.\n") in create_ops.API
     assert "  worktree.git(repo, *args, env=None) -> str — " in create_ops.API
     assert "  worktree.recorded(run) -> Worktree | None — " in create_ops.API
-    assert "  Worktree: path, branch, base, head, target, run.\n" in create_ops.API
-    assert len(create_ops._worktree_section()) <= 1000  # api.md stays short
+    assert "  worktree.Worktree: path, branch, base, head, target, run.\n" in create_ops.API
+    assert len(create_ops._helpers_section()) <= 1000  # api.md stays short
 
 
 def test_the_new_api_md_text_is_generated_from_the_code(monkeypatch):
@@ -194,14 +193,14 @@ def test_the_new_api_md_text_is_generated_from_the_code(monkeypatch):
     from refactory_dsh.nn.executor import context
 
     monkeypatch.setattr(outcomes, "NOT_REPRODUCIBLE_KEYS", ("verdict", "detail", "why"))
-    assert "the keys verdict, detail, why." in create_ops._outcomes_section()
+    assert "the keys verdict, detail, why:" in create_ops._outcomes_section()
 
     def venv_bin(flavour="py"):
         """Where the binaries are."""
 
     monkeypatch.setattr(worktree, "venv_bin", venv_bin)
     assert "  worktree.venv_bin(flavour='py') — Where the binaries are." \
-        in create_ops._worktree_section()
+        in create_ops._helpers_section()
 
     source = inspect.getsource(context.RunContext.__init__).replace(
         "#: This node's visit in the run, from 1:", "#: The visit, counted from 1:")
@@ -212,3 +211,50 @@ def test_the_new_api_md_text_is_generated_from_the_code(monkeypatch):
                         lambda obj: source.replace("        self.attempt = 1\n", ""))
     with pytest.raises(ValueError, match="RunContext.attempt has no"):
         create_ops._run_context_section()
+
+
+# Reviewers flag a call to a refactory_dsh name api.md does not document (#978), so code a
+# builder copies from the worked examples (`reference.md`) must not draw that finding: rc5
+# C2's reviewers flagged `worktree.recorded()` and `worktree.git()`.
+
+def _example_calls():
+    """Every `refactory_dsh` function or class the worked examples call, as
+    ``module.name``, read from their source with a plain scan (not `_example_names`)."""
+    import re
+
+    from refactory_dsh import examples
+
+    calls = set()
+    for path in examples.ROOT.rglob("*.py"):
+        text = path.read_text()
+        modules = {name.strip().split(" as ")[-1]: name.strip().split(" as ")[0]
+                   for line in re.findall(r"^\s*from refactory_dsh import (.+)$", text, re.M)
+                   for name in line.split(",")}
+        for alias, module in modules.items():
+            calls |= {f"{module}.{name}" for name in re.findall(rf"\b{alias}\.(\w+)\(", text)}
+        for module, names in re.findall(r"^\s*from refactory_dsh\.([\w.]+) import (.+)$", text, re.M):
+            for name in (n.strip().split(" as ")[-1] for n in names.split(",")):
+                if re.search(rf"(?<![\w.]){name}\(", text):
+                    calls.add(f"{module.split('.')[-1]}.{name}")
+    return calls
+
+
+def test_every_function_the_worked_examples_call_is_in_api_md():
+    calls = _example_calls()
+    assert {"worktree.git", "worktree.recorded", "run_inputs.original", "outcomes.read_claim",
+            "outcomes.ClaimRun", "nn.Verdict", "repo_change.locate"} <= calls
+    missing = sorted(call for call in calls if f"{call}(" not in create_ops.API)
+    assert not missing, missing
+
+
+def test_the_helpers_section_follows_what_the_examples_call(tmp_path, monkeypatch):
+    """A worktree helper a worked example starts calling is listed without editing
+    create_ops: the list comes from the examples, not from a hand-kept tuple."""
+    from refactory_dsh import examples
+
+    assert "worktree.diff(" not in create_ops.API
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "ops.py").write_text(
+        "from refactory_dsh import worktree\n\ndef op(ctx):\n    worktree.diff(ctx.workdir)\n")
+    monkeypatch.setattr(examples, "ROOT", tmp_path)
+    assert "\n  worktree.diff(" in create_ops._helpers_section()
