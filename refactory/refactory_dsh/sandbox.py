@@ -1276,6 +1276,40 @@ def smoke_wall_s(timeout_s: float) -> float:
     return smoke_backstop_s(timeout_s) + STOP_GRACE_S + 5
 
 
+#: The mode's own methods that report or set knob values (`nn.Mode`). An edit's frozen-knob
+#: check reads values through them, so a revision that overrides one where the original
+#: did not can hide a frozen knob's real value (ea2's builder shipped a `state_dict()`
+#: override): `knob_method_overrides`.
+KNOB_METHODS = ("values", "load_state_dict", "state_dict", "_apply_knob_values", "k")
+
+
+def _library(module: Any) -> bool:
+    name = str(module or "")
+    return name == "refactory_dsh" or name.startswith("refactory_dsh.")
+
+
+def knob_method_overrides(mode: Any) -> dict[str, str]:
+    """The `KNOB_METHODS` a mode does not take from the library, each with where it
+    resolves instead: a method defined on the mode's class or a base outside
+    ``refactory_dsh`` (or a library class whose method was replaced from outside it), or
+    an attribute of that name set on the instance itself. Found from where each name
+    resolves, never from the source text. ``mode`` is an instance or a class."""
+    cls = mode if isinstance(mode, type) else type(mode)
+    found: dict[str, str] = {}
+    for name in KNOB_METHODS:
+        if not isinstance(mode, type) and name in getattr(mode, "__dict__", {}):
+            found[name] = "the instance (set when it is constructed)"
+            continue
+        owner = next((klass for klass in cls.__mro__ if name in vars(klass)), None)
+        if owner is None:
+            continue
+        member = vars(owner)[name]
+        function = getattr(member, "fget", None) or getattr(member, "__func__", None) or member
+        if not _library(owner.__module__) or not _library(getattr(function, "__module__", "")):
+            found[name] = f"{owner.__module__}.{owner.__qualname__}"
+    return found
+
+
 class SampleRefused(ValueError):
     """A smoke's sample cannot be drawn: a Task-bound node has no train item to run."""
 
@@ -1515,6 +1549,11 @@ def smoke(
         " for name, entry in dict(mode._knobs).items()}, default=str))\n"
         "except Exception:\n"
         "    constructed_knobs = None\n"
+        "try:\n"
+        "    from refactory_dsh.sandbox import knob_method_overrides\n"
+        "    knob_methods = knob_method_overrides(mode)\n"
+        "except Exception:\n"
+        "    knob_methods = None\n"
         f"overrides = {dict(knobs or {})!r}\n"
         "if overrides:\n"
         "    state = mode.state_dict()\n"
@@ -1572,6 +1611,7 @@ def smoke(
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
         " 'declared_knobs': declared_knobs, 'constructed_knobs': constructed_knobs,"
+        " 'knob_methods': knob_methods,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
         " 'changed_is_diff': changed_is_diff,"

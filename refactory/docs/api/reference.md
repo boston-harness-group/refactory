@@ -879,6 +879,7 @@ Running code we did not write.
 | function | `is_credential_name` | `(name: 'str') -> 'bool'` |
 | function | `is_secret` | `(name: 'str') -> 'bool'` |
 | function | `is_signal_crash` | `(result: 'SandboxResult') -> 'tuple[bool, str]'` |
+| function | `knob_method_overrides` | `(mode: 'Any') -> 'dict[str, str]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `mark_activity` | `(path: 'Path') -> 'None'` |
 | function | `missing_init` | `(root: 'Path') -> 'str'` |
@@ -907,6 +908,7 @@ Running code we did not write.
 - **`is_credential_name`** — Whether ``name`` is a credential-like environment variable.
 - **`is_secret`** — Whether an environment name looks like a credential, which a sandboxed run never sees.
 - **`is_signal_crash`** — Whether a sandbox result is a signal crash that survived run_command's retry.
+- **`knob_method_overrides`** — The `KNOB_METHODS` a mode does not take from the library, each with where it
 - **`main`** — ``python -m refactory_dsh.sandbox --ast <pkg> | --smoke <pkg>/<mode>``.
 - **`mark_activity`** — Leave the mark `_run_watched` reads as work: the time, in ``path``.
 - **`missing_init`** — Why a package root has no `__init__.py`, and what it holds instead.

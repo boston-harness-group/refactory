@@ -3439,6 +3439,7 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         revised_knobs=result.payload.get("knobs"),
         revised_declared=result.payload.get("declared_knobs"),
         revised_constructed=result.payload.get("constructed_knobs"),
+        revised_methods=result.payload.get("knob_methods"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view),
         model_calling=bool(agent_nodes))
@@ -4184,11 +4185,25 @@ def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> 
     return [changes[name] for name in sorted(changes)]
 
 
+def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
+    """The knob methods (`sandbox.KNOB_METHODS`) the revision's mode overrides and the
+    original's (``source``, an instance) does not, each with where it is defined. An
+    original that already overrides one keeps it. ``revised`` is the smoke's
+    ``knob_methods`` (`sandbox.knob_method_overrides`), or None when it could not say."""
+    from refactory_dsh.sandbox import knob_method_overrides
+
+    if not isinstance(revised, dict):
+        return {}
+    kept = knob_method_overrides(source)
+    return {name: str(owner) for name, owner in sorted(revised.items()) if name not in kept}
+
+
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
     revised_knobs: Any = None,
     revised_declared: Any = None,
     revised_constructed: Any = None,
+    revised_methods: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
@@ -4200,7 +4215,9 @@ def _revision(
     ``revised_knobs`` are the knob values the revision's smoke ran with (the comparison's
     "not like for like" note); ``revised_declared`` its knobs as its code declares them
     (the smoke's ``declared_knobs``) and ``revised_constructed`` the values its mode held
-    as constructed (``constructed_knobs``), which the frozen-knob check reads.
+    as constructed (``constructed_knobs``), which the frozen-knob check reads;
+    ``revised_methods`` the knob methods its mode overrides (``knob_methods``,
+    `_knob_method_overrides`).
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
     is where the checked package is (`_checked_package`), which the provenance goes into.
 
@@ -4315,13 +4332,24 @@ def _revision(
 
     frozen_changed = _frozen_knob_changes(declared_knobs(source), revised_declared,
                                           revised_constructed)
-    if frozen_changed and not allowed:
-        raise ValueError(
-            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
-            "A frozen knob controls speed or infrastructure, not quality. "
-            "Do not add, remove or change frozen knobs; keep the source's "
-            "knob block in declare() exactly as it is"
-        )
+    overridden = _knob_method_overrides(source, revised_methods)
+    if (frozen_changed or overridden) and not allowed:
+        said = []
+        if frozen_changed:
+            said.append(
+                f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
+                "A frozen knob controls speed or infrastructure, not quality. "
+                "Do not add, remove or change frozen knobs; keep the source's "
+                "knob block in declare() exactly as it is")
+        if overridden:
+            said.append(
+                "the revision overrides the mode's own knob method(s) "
+                f"{', '.join(f'{name} (in {owner})' for name, owner in overridden.items())}, "
+                f"which {revision} does not: remove the override of "
+                f"{', '.join(overridden)}. These methods report and set knob values, so an "
+                "override can hide a frozen knob's real value from this check; declare "
+                "knobs in declare() and read them with ctx.knob() instead")
+        raise ValueError(". Also, ".join(said))
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.

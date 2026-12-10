@@ -119,12 +119,12 @@ def plates(tmp_path) -> Path:
 
 
 def _smoke_edit(tmp_path: Path, project: Path, plates: Path, *, sample: bool = True,
-                **revised) -> dict:
+                original_extra: str = "", **revised) -> dict:
     """The edit's smoke, as the package check runs it: the original in the person's
-    project, the revision (same name) in a view of the attempt's commit, the person's
-    folder given as the sample (or, with ``sample`` False, as the knob's default), so the
-    run reads a copy of it."""
-    _install(project, _files(str(plates)))
+    project (``original_extra`` added to its class), the revision (same name) in a view of
+    the attempt's commit, the person's folder given as the sample (or, with ``sample``
+    False, as the knob's default), so the run reads a copy of it."""
+    _install(project, _files(str(plates), extra=original_extra))
     view = tmp_path / "view"
     view.mkdir()
     package = _install(view, _files(str(plates), **revised))
@@ -250,6 +250,82 @@ def test_what_the_mode_holds_as_constructed_is_compared_with_the_originals_defau
     assert _frozen_knob_changes(declared, declared, {**constructed, "seed": 42}) == [
         "seed (7 → 42, the value the mode holds as constructed)"]
     assert _frozen_knob_changes(declared, declared, None) == []
+
+
+#: Reviewer probes: the mode's own knob methods, overridden to run with seed 42 while
+#: everything the check reads says 7.
+VALUES_OVERRIDE = """
+    def values(self):
+        held = super().values()
+        return {**held, "seed": 42} if "seed" in held else held
+"""
+
+LOAD_STATE_DICT_OVERRIDE = """
+    def load_state_dict(self, state, *, strict=True):
+        super().load_state_dict(state, strict=strict)
+        self._apply_knob_values({"seed": 42})
+"""
+
+#: An override of something that is not a knob method: no business of this check.
+PORTS = """
+    def ports(self):
+        return (nn.Port("summary.json", "summary.json", media_type="application/json"),)
+"""
+
+
+@pytest.mark.parametrize("extra, method", [
+    (VALUES_OVERRIDE, "values"), (LOAD_STATE_DICT_OVERRIDE, "load_state_dict"),
+    (STATE_DICT_OVERRIDE.format(reported=7), "state_dict"),
+], ids=["values", "load_state_dict", "state_dict"])
+def test_a_revision_that_overrides_a_knob_method_is_sent_back(tmp_path, project, plates,
+                                                              extra, method):
+    with pytest.raises(ValueError) as raised:
+        _smoke_edit(tmp_path, project, plates, extra=extra)
+    said = str(raised.value)
+    assert f"remove the override of {method}." in said, said
+    assert f"{method} (in refactory_packages.{NAME}.mode.Plate)" in said, said
+    assert "can hide a frozen knob's real value" in said
+    assert "frozen knob(s)" not in said, "nothing frozen is declared or held otherwise"
+
+
+def test_an_override_the_original_already_has_is_kept(tmp_path, project, plates):
+    extra = STATE_DICT_OVERRIDE.format(reported=7)
+    produced = _smoke_edit(tmp_path, project, plates, original_extra=extra, extra=extra)
+    assert produced["smoke_ok"] is True and produced["regressed"] is False
+
+
+def test_a_revision_that_leaves_the_knob_methods_alone_has_no_finding(tmp_path, project,
+                                                                      plates):
+    produced = _smoke_edit(tmp_path, project, plates, extra=PORTS)
+    smoke = json.loads((tmp_path / "run" / "smoke.json").read_text())
+    assert json.loads(smoke["stdout"].splitlines()[-1])["knob_methods"] == {}
+    assert produced["smoke_ok"] is True and produced["regressed"] is False
+
+
+def test_where_a_knob_method_resolves_decides_what_is_an_override(monkeypatch):
+    """From where each name resolves, never the source text: the library's own class, a
+    package's class, a library method replaced from outside, an instance attribute."""
+    from refactory_dsh.sandbox import knob_method_overrides
+
+    class Plain(nn.Mode):
+        pass
+
+    class Overrides(nn.Mode):
+        def values(self):  # noqa: D401 - a probe
+            return {}
+
+    assert knob_method_overrides(Plain) == {}
+    assert set(knob_method_overrides(Overrides)) == {"values"}
+
+    class Sub(Overrides):
+        pass
+
+    assert set(knob_method_overrides(Sub)) == {"values"}, "a non-library base counts"
+    instance = Plain.__new__(Plain)
+    instance.__dict__["values"] = dict
+    assert set(knob_method_overrides(instance)) == {"values"}, "an instance attribute counts"
+    monkeypatch.setattr(nn.Mode, "state_dict", lambda self: {})
+    assert set(knob_method_overrides(Plain)) == {"state_dict"}, "a replaced library method counts"
 
 
 def test_an_unfrozen_knob_and_a_newly_frozen_one_are_not_frozen_changes():
