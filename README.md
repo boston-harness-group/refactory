@@ -60,13 +60,13 @@ That stored choice is the model every run uses. CLI runs choose their model with
       "api": "openai-completions",
       "apiKeyEnv": "MYPROVIDER_KEY",
       "baseURL": "https://api.example.com",
-      "models": [{"id": "my-model", "contextWindow": 65536}]
+      "models": [{"id": "my-model", "contextWindow": 131072}]
     }
   }
 }
 ```
 
-`api` is `openai-completions`, `openai-responses`, `anthropic-messages` or `google-generative-ai`. Export the key and check:
+`api` is `openai-completions`, `openai-responses`, `anthropic-messages` or `google-generative-ai`. Set `contextWindow` to your model's real context window, in tokens. The room a step has to write its answer is the window minus what is already in the conversation, so a value that is too small makes long design and create steps stop with "max-tokens". With 65536 they do; with 131072 the README's design run completed. Optionally, add `"maxTokens": <n>` to the model entry to cap how many tokens the model may write in one reply; without it, DSH uses the model's known limit, or 128,000. Export the key and check:
 
 ```bash
 export MYPROVIDER_KEY=your-key

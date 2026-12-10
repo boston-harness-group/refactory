@@ -49,6 +49,8 @@ Keys are read from the environment (`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, …, i
 
 A provider declared in the project's `refactory.workers.json` (`provider_config`, with `apiKeyEnv`) authenticates from the variable it names: export it and a run's workers receive it on both runtimes (the spine hands the variable of each provider a route of the run uses on to its node commands by name; DSH does not pass credential-shaped names on otherwise). A step of a package never sees it, and neither do the commands a worker runs. The variable is one of the provider's own: not `PATH`, `HOME`, a `REFACTORY_*`, `SRF_*` or `DSH_*` name, nor a built-in provider's key under another provider's name; such a file is refused when it is read. Declared and not set anywhere, a confined agent's run says which variable is missing.
 
+**Context window and output limit.** Each model entry's `contextWindow` is the model's context window in tokens; set your provider's real value. The room a step has to write its answer is the window minus what is already in the conversation, so a value that is too small makes long steps (design and create in particular) stop with "max-tokens" (at 65536 they do; at 131072 a full design run completed). `maxTokens` is optional: it caps how many tokens the model may write in one reply; without it, DSH uses the model's known limit, or 128,000.
+
 A local OpenAI-compatible server works through the same route, and still needs *a* key — pi-ai's OpenAI protocol asks for one, so name a dummy variable and export any value (`apiKeyEnv: LOCAL_TEST_KEY`, then `LOCAL_TEST_KEY=dummy`), or set an `Authorization` header.
 
 ## Choose a model for a run
