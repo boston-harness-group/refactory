@@ -168,7 +168,7 @@ Create shows what each new mode will take and give at its design gate, and check
 
 ### Safe by default: model-written code can't read your keys
 
-A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). One exception: `refactory optimize` still loads such a package's setup code (its module and `build()`) in your own process; its steps stay walled off ([Known gaps](known-gaps.md)). The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
+A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). Three exceptions: `refactory optimize`, `refactory adopt` (writing the winner back) and resuming an optimize run still load such a package's code (its module and `build()`) in your own process, without the wall; the steps a search runs stay walled off ([Known gaps](known-gaps.md)). The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
 
 Walled off means:
 

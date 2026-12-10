@@ -13,12 +13,14 @@ do in the meantime.
   files on disk (`~/.ssh`, `~/.aws`, a `.env`, ...) are not hidden from them.
   *Meanwhile:* run model-built packages on Linux, or on macOS only when you have
   read their code.
-- **Optimizing a model-built package runs its setup code in your own process.**
-  When the outer loop loads a package that create or edit built, the package's
-  module code and its mode's `build()` run in refactory's own process, with your
-  access. Every step the package runs is still walled off. *Meanwhile:* read a
-  model-built package's `__init__.py` and `mode.py` before you pass it to
-  `refactory optimize`.
+- **Optimizing, adopting and resuming run a model-built package's code in your
+  own process.** Three commands load a package that create or edit built in
+  refactory's own process, with your access and without the wall:
+  `refactory optimize` (its search loop), `refactory adopt` (when it writes the
+  winner back as code), and resuming an optimize run. The package's module code
+  and its mode's `build()` run there. The steps a search runs are still walled
+  off. *Meanwhile:* read a model-built package's `__init__.py` and `mode.py`
+  before you optimize it, adopt its winner, or resume its search.
 - **Landlock alone is a weaker wall.** Without bubblewrap, refactory uses
   Landlock. Where user namespaces are also off, Landlock alone can't turn the
   network off, and it can't block unix sockets, so a running ssh-agent stays
