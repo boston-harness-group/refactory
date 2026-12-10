@@ -288,3 +288,134 @@ def test_the_card_is_generated_from_a_relative_package_path(tmp_path, monkeypatc
     monkeypatch.chdir(registry.workspace_root(tmp_path))
     cards, errors = package_contract.cards(Path(NAME), NAME)
     assert errors == {} and list(cards) == [f"{NAME}/counter"], errors
+
+
+# ── access field ───────────────────────────────────────────────────────────────
+
+
+def test_access_field_valid():
+    """A well-formed access field passes validation."""
+    from refactory_dsh import design_contract
+    assert design_contract.validate_access(
+        {"secrets": ["STRIPE_KEY", "DB_PASSWORD"], "network": True}) == []
+    assert design_contract.validate_access(
+        {"secrets": [], "network": False}) == []
+
+
+def test_access_field_invalid_secret_name():
+    """A secret name that is not ^[A-Z][A-Z0-9_]*$ is refused."""
+    from refactory_dsh import design_contract
+    problems = design_contract.validate_access(
+        {"secrets": ["good_name"], "network": False})
+    assert len(problems) == 1
+    assert "good_name" in problems[0]
+
+    problems = design_contract.validate_access(
+        {"secrets": ["VALID", "1BAD"], "network": True})
+    assert any("1BAD" in p for p in problems)
+    assert not any("VALID" in p for p in problems)
+
+
+def test_access_field_missing_from_draft():
+    """A draft without the access field produces a contract finding."""
+    draft = {"modes": [{"mode": "m", "takes": [], "gives": []}]}
+    problems = package_contract.access_problems(draft)
+    assert len(problems) == 1
+    assert "missing" in problems[0].lower()
+
+
+def test_access_field_present_and_valid():
+    """A draft with a valid access field produces no findings."""
+    draft = {"modes": [], "access": {"secrets": ["API_KEY"], "network": True}}
+    assert package_contract.access_problems(draft) == []
+
+
+def test_access_field_invalid_produces_findings():
+    """A draft with an invalid access field produces findings."""
+    draft = {"modes": [], "access": {"secrets": "not_a_list", "network": True}}
+    problems = package_contract.access_problems(draft)
+    assert len(problems) >= 1
+    assert any("secrets" in p for p in problems)
+
+
+def test_services_row_rendered_from_access():
+    """The Services row is generated from the access field, not from design.md."""
+    from refactory_dsh import design_contract
+    row = design_contract.render_services_row(
+        {"secrets": ["STRIPE_KEY"], "network": True})
+    assert "STRIPE_KEY" in row
+    assert "network: yes" in row
+    assert row.startswith("| Services |")
+
+    row_none = design_contract.render_services_row(
+        {"secrets": [], "network": False})
+    assert "secrets: none" in row_none
+    assert "network: no" in row_none
+
+
+def test_services_row_via_package_contract(tmp_path):
+    """access_services_row returns the Services row from the draft."""
+    draft = {"modes": [], "access": {"secrets": ["DB_KEY"], "network": False}}
+    row = package_contract.access_services_row(draft)
+    assert "DB_KEY" in row
+    assert "network: no" in row
+
+
+def test_correction_updates_access_field(tmp_path):
+    """The CORRECTIONS_TASK mentions access so the agent updates it."""
+    assert "access" in package_contract.CORRECTIONS_TASK
+    assert "secrets" in package_contract.CORRECTIONS_TASK
+
+
+def test_draft_task_includes_access_schema():
+    """The DRAFT_TASK tells the design agent to write the access field."""
+    assert '"access"' in package_contract.DRAFT_TASK
+    assert '"secrets"' in package_contract.DRAFT_TASK
+    assert '"network"' in package_contract.DRAFT_TASK
+
+
+def test_gate_renders_access_in_card(tmp_path):
+    """gate_package_design_review appends Access to the card from the draft's field."""
+    from refactory_dsh.nn import RunContext
+    from tests_support import DESIGN_ANSWER
+
+    draft_with_access = {**DRAFT, "access": {"secrets": ["STRIPE_KEY"], "network": True}}
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "count"})
+    ctx.write_text("design.md", DESIGN_ANSWER)
+    ctx.write_json(package_contract.DRAFT, draft_with_access)
+    create_ops.gate_package_design_review(ctx)
+    card = ctx.facts["design_card"]
+    assert "Access:" in card
+    assert "STRIPE_KEY" in card
+    assert "network: yes" in card
+
+
+def test_gate_reports_missing_access_as_finding(tmp_path):
+    """A draft without access produces a finding in design_review_findings."""
+    from refactory_dsh.nn import RunContext
+    from tests_support import DESIGN_ANSWER
+
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "count"})
+    ctx.write_text("design.md", DESIGN_ANSWER)
+    ctx.write_json(package_contract.DRAFT, DRAFT)
+    create_ops.gate_package_design_review(ctx)
+    findings = ctx.facts.get("design_review_findings", "")
+    assert "access" in findings.lower()
+
+
+def test_gate_reports_invalid_access_as_finding(tmp_path):
+    """A draft with an invalid access field produces a finding."""
+    from refactory_dsh.nn import RunContext
+    from tests_support import DESIGN_ANSWER
+
+    bad_draft = {**DRAFT, "access": {"secrets": ["bad_name"], "network": "yes"}}
+    ctx = RunContext(tmp_path, knobs={}, facts={}, task={})
+    ctx.write_json("brief.json", {"name": NAME, "brief": "count"})
+    ctx.write_text("design.md", DESIGN_ANSWER)
+    ctx.write_json(package_contract.DRAFT, bad_draft)
+    create_ops.gate_package_design_review(ctx)
+    findings = ctx.facts.get("design_review_findings", "")
+    assert "bad_name" in findings
+    assert "network" in findings.lower()

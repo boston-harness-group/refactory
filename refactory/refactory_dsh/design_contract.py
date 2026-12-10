@@ -120,6 +120,43 @@ def _names_match(a: str, b: str) -> bool:
 
 _NUMBERED_PREFIX = re.compile(r'^##\s+\d+\.\s+')
 
+_SECRET_NAME = re.compile(r'^[A-Z][A-Z0-9_]*$')
+
+
+def validate_access(access: object) -> list[str]:
+    """Problems with the ``access`` field of design-contract.json.
+
+    Valid shape: ``{"secrets": ["ENV_VAR", ...], "network": true|false}``.
+    """
+    if not isinstance(access, dict):
+        return ['"access" must be a JSON object with "secrets" (list) and "network" (bool)']
+    problems: list[str] = []
+    secrets = access.get("secrets")
+    if not isinstance(secrets, list):
+        problems.append('"access.secrets" must be a list of env-var names')
+    else:
+        for item in secrets:
+            if not isinstance(item, str) or not _SECRET_NAME.match(item):
+                problems.append(
+                    f'"access.secrets": {item!r} is not a valid env-var name '
+                    "(must match [A-Z][A-Z0-9_]*)")
+    network = access.get("network")
+    if not isinstance(network, bool):
+        problems.append('"access.network" must be a boolean')
+    return problems
+
+
+def render_services_row(access: dict) -> str:
+    """The Services row of the Requirements table, generated from the access field."""
+    parts = ["a model"]
+    secrets = access.get("secrets", [])
+    if secrets:
+        parts.append("secrets: " + ", ".join(secrets))
+    else:
+        parts.append("secrets: none")
+    parts.append("network: " + ("yes" if access.get("network") else "no"))
+    return "| Services | " + "; ".join(parts) + " |"
+
 _SECTION_ALIASES: dict[str, tuple[str, ...]] = {
     "What the tool needs": ("Requirements",),
     "Requirements": ("What the tool needs",),
@@ -618,7 +655,11 @@ PACKAGE_WORDING = {
                      "yet):`, showing the command and what the output looks like."),
     "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
               "Libraries, Programs, Services, You give (inputs), You get (outputs). "
-              "Say `none` for a category that does not apply."),
+              "Say `none` for a category that does not apply. "
+              "The Services row must list access explicitly: "
+              "`Services | a model; secrets: ENV_VAR_NAME; network: yes` — name each "
+              "secret by its env-var name (never a value), always say `network: yes` "
+              "or `network: no`, and `secrets: none` when there are none."),
     "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with columns "
                    "`| You asked | How it is met | How it is tested | Why it matters |`. "
                    "One row per phrase of the request, quoted. An untested row says "
@@ -684,7 +725,11 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
                          "like."),
         "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
                   "Libraries, Programs, Services, You give (inputs), You get (outputs). "
-                  "Say `none` for a category that does not apply."),
+                  "Say `none` for a category that does not apply. "
+                  "The Services row must list access explicitly: "
+                  "`Services | a model; secrets: ENV_VAR_NAME; network: yes` — name each "
+                  "secret by its env-var name (never a value), always say `network: yes` "
+                  "or `network: no`, and `secrets: none` when there are none."),
         "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with "
                        "columns `| You asked | How it is met | How it is tested | "
                        "Why it matters |`. One row per phrase of the request, quoted. "

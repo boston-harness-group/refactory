@@ -1253,7 +1253,7 @@ def gate_package_design_review(ctx: Any) -> str:
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
     times, whatever ``design_review_attempts`` says (its knob bound says so too). The card
     also says how success is checked and what each mode takes and gives
-    (`package_contract.card_lines`)."""
+    (`package_contract.card_lines`), and validates the access declaration."""
     from refactory_dsh import success_check
     from refactory_dsh.design_ops import card_text, gate_design_review
 
@@ -1268,6 +1268,18 @@ def gate_package_design_review(ctx: Any) -> str:
     if card and package_contract.HEADING not in card:
         ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
             package_contract.card_lines(ctx.workdir)))
+    # Access declaration: validate and render the Services row from design-contract.json.
+    draft_raw, _ = package_contract.read(ctx.workdir)
+    access_probs = package_contract.access_problems(draft_raw)
+    if access_probs:
+        existing = str(ctx.facts.get("design_review_findings") or "")
+        combined = existing.rstrip() + "\n" + "\n".join(f"- {p}" for p in access_probs)
+        ctx.set_fact("design_review_findings", combined.strip())
+    services_row = package_contract.access_services_row(draft_raw)
+    if services_row:
+        card = str(ctx.facts.get("design_card") or "")
+        if card and "Access:" not in card:
+            ctx.set_fact("design_card", card.rstrip() + "\n\n" + f"Access:\n{services_row}")
     return routed
 
 

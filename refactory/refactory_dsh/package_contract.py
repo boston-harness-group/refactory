@@ -58,11 +58,15 @@ DRAFT_TASK = (
     '`{"modes": [{"mode": "<mode name>", "takes": [{"name": "<knob or file>", "what": '
     '"<plain words>", "format": "<e.g. folder, text>"}], "gives": [{"name": "<file the mode '
     'writes, in its run folder>", "what": "<plain words>", "format": "<'
-    + "|".join(formats()) + '>"}]}]}`. '
+    + "|".join(formats()) + '>"}]'
+    ', "access": {"secrets": ["ENV_VAR_NAME"], "network": true}}]}`. '
     "The person approves it with the design, and the build is checked against it: each "
     "give is a file a step writes, declared in the mode's `ports()` with that format; each "
     "take is a knob or a file the mode reads; nothing else is declared an output. List "
-    "the outputs a person or another mode uses, not the run's working files.\n"
+    "the outputs a person or another mode uses, not the run's working files. "
+    "The `access` field lists the env-var names of every secret the package reads "
+    "(an empty list when it reads none) and whether it needs network access (a boolean). "
+    "The Services row of the Requirements table is rendered from this field.\n"
 )
 
 #: What ``apply_corrections`` is told of the draft (create's build loop): a correction
@@ -70,8 +74,8 @@ DRAFT_TASK = (
 CORRECTIONS_TASK = (
     f"The run also has `{DRAFT}`, what each mode takes and gives as the person approved "
     "it: write it again, changed where a correction changes what a mode takes or gives (an "
-    "input or output added, removed or renamed, or a format changed), and as it is "
-    "otherwise. "
+    "input or output added, removed or renamed, or a format changed), or what secrets or "
+    "network access it needs (the `access` field), and as it is otherwise. "
 )
 
 #: What create's builder reads of the contract, in the authoring API (`create_ops.API`, the
@@ -141,6 +145,31 @@ def read(workdir: Path | str) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(loaded, dict):
         return None, f"{DRAFT} is not a JSON object"
     return loaded, ""
+
+
+def access_problems(raw: dict[str, Any] | None) -> list[str]:
+    """Problems with the ``access`` field of the draft, as contract findings."""
+    if raw is None:
+        return []
+    from refactory_dsh import design_contract
+    access = raw.get("access")
+    if access is None:
+        return [f'{DRAFT} is missing the "access" field '
+                '(expected {{"secrets": [...], "network": true|false}})']
+    return [f"{DRAFT}: {p}" for p in design_contract.validate_access(access)]
+
+
+def access_services_row(raw: dict[str, Any] | None) -> str:
+    """The Services row for the approval card, from the draft's ``access`` field."""
+    if raw is None:
+        return ""
+    from refactory_dsh import design_contract
+    access = raw.get("access")
+    if not isinstance(access, dict):
+        return ""
+    if design_contract.validate_access(access):
+        return ""
+    return design_contract.render_services_row(access)
 
 
 def _said(entry: dict[str, str]) -> str:
