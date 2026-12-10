@@ -1276,10 +1276,20 @@ def _knob_said(knob: dict[str, Any]) -> str:
     return str(knob.get("name")) + (f" ({', '.join(said)})" if said else "")
 
 
+def _required_inputs(ctx: Any) -> list[str]:
+    """The inputs the brief says the mode must take (``brief.json`` ``requires_input``)."""
+    brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
+    return [str(name) for name in (brief.get("requires_input") or ()) if str(name)]
+
+
 def _technical_extra(ctx: Any, strategy: dict[str, Any] | None) -> list[str]:
-    """Create's lines for the card's technical details: the planned knobs, and the inputs
-    the mode must accept with the brief's samples its trial run uses."""
+    """Create's lines for the card's technical details: the contract's names and formats,
+    the planned knobs, and the inputs the mode must accept with the brief's samples its
+    trial run uses."""
     extra: list[str] = []
+    contract = package_contract.technical_line(ctx.workdir)
+    if contract:
+        extra.append(f"contract: {contract}")
     knobs = [knob for knob in (strategy or {}).get("knobs") or ()
              if isinstance(knob, dict) and knob.get("name")]
     if knobs:
@@ -1299,7 +1309,7 @@ def _technical_extra(ctx: Any, strategy: dict[str, Any] | None) -> list[str]:
 def package_card(ctx: Any) -> str:
     """Create's approval card (`design_ops.design_card`), human first: the summary and a
     walkthrough of the planned steps (`plan_walkthrough`, from strategy.json), what it
-    needs, what each mode takes and gives (`package_contract.card_lines`), how success is
+    needs, what each mode takes and gives (`package_contract.plain_lines`), how success is
     checked (the design's section, else `success_check`), choices, non-goals, the ask
     mapping, the reviews, then a short technical section. '' before the review decides."""
     from refactory_dsh import plan_walkthrough, success_check
@@ -1316,7 +1326,7 @@ def package_card(ctx: Any) -> str:
     return design_card(
         ctx.facts, design_text,
         walkthrough=plan_walkthrough.card_lines(raw, package_contract.read(ctx.workdir)[0]),
-        takes_gives=package_contract.card_lines(ctx.workdir),
+        takes_gives=package_contract.plain_lines(ctx.workdir, _required_inputs(ctx)),
         success=success_check.card(success_check.read(ctx.workdir)).splitlines(),
         wont_do=[str(item) for item in (strategy or {}).get("will_not") or () if str(item)]
         if isinstance(strategy, dict) else [],

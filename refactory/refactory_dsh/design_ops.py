@@ -1582,6 +1582,21 @@ def needs_lines(design_text: str, *, inputs_elsewhere: bool) -> tuple[list[str],
     return lines, "; ".join(" ".join(aside.split()) for aside in detail if aside.strip())
 
 
+#: A success check's output line: ``- writes_test: `path` — what, `path` — what``.
+_OUTPUT_LINE = _re.compile(r"^- (?:changes_code|writes_test|writes_check|writes_report|[a-z]+_[a-z_]+):\s")
+
+
+def _output_words(line: str) -> list[str]:
+    """An output line's items in words: each item's description, else its path."""
+    body = line.split(":", 1)[1]
+    items = _re.split(r",\s*(?=`)", body.strip())
+    said = []
+    for item in items:
+        path, _sep, what = item.partition("\u2014")
+        said.append(" ".join((what or path).replace("`", "").split()).rstrip("."))
+    return [item for item in said if item]
+
+
 def _choice_line(line: str) -> str:
     """A decision as one line: its bold lead when it has one, else its first sentence."""
     text = line.strip().removeprefix("- ")
@@ -1645,14 +1660,9 @@ def _ask_mapping(design_text: str, lines: list[str]) -> None:
 #: The card's label for what the tool will not do.
 WONT_DO_LABEL = "What it won't do:"
 
-#: An ask that forbids something: the person's own limits on the tool.
-_PROHIBITION = _re.compile(r"\b(not|never|no|don't|won't|mustn't|shouldn't|without)\b", _re.I)
-
-
 def _wont_do(design_text: str, wont_do: list[str], lines: list[str]) -> None:
-    """Append what the tool will not do: the design's ``## Non-goals`` (else *wont_do*,
-    create's planned ``will_not``), then each ask of the ``## Ask mapping`` that forbids
-    something, with how the design holds to it (its output scope, its checks)."""
+    """Append what the tool will not do: the design's ``## Non-goals``, else *wont_do*
+    (create's planned ``will_not``). The asks that forbid something are in the ask mapping."""
     from refactory_dsh import design_contract
 
     items: list[str] = []
@@ -1660,9 +1670,6 @@ def _wont_do(design_text: str, wont_do: list[str], lines: list[str]) -> None:
         line = line.strip()
         if line:
             items.append(line if line.startswith("- ") else f"- {line}")
-    for ask, handled, _tested in _ask_rows(design_text):
-        if _PROHIBITION.search(ask):
-            items.append(f"- you asked: {ask} \u2192 held by {handled or '(not said)'}")
     if items:
         lines.append(WONT_DO_LABEL)
         lines.extend(items[:_CARD_SECTION_MAX_LINES])
@@ -1750,8 +1757,7 @@ def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = 
     3. *takes_gives*: what each mode takes and gives (create, `package_contract`).
     4. How success is checked: ``## Success check``, else *success*.
     5. Choices made for you: ``## Decisions made for you``, one line each.
-    6. What it won't do: ``## Non-goals`` (else *wont_do*) and the asks that forbid
-       something, with how the design holds to them.
+    6. What it won't do: ``## Non-goals``, else *wont_do*.
     7. What you asked for, and how it is handled: ``## Ask mapping``.
     8. The review status and its findings (each with its text), pitfalls, codespec card.
     9. Technical details: the ``## Changes`` file list and *technical* (`technical_lines`),
@@ -1792,10 +1798,17 @@ def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = 
     before = len(lines)
     if design_text:
         _card_section(design_text, "Success check", "How success is checked:", lines)
-        # Its condition on the heading line, the outputs under it.
+        # Its condition on the heading line, and what it writes on one line in words.
         if len(lines) > before + 1 and lines[before + 1].startswith("- Condition: "):
             condition = lines.pop(before + 1).removeprefix("- Condition: ")
             lines[before] = f"How success is checked: {condition}"
+        writes = [line for line in lines[before + 1:] if _OUTPUT_LINE.match(line)]
+        if writes:
+            rest = [line for line in lines[before + 1:] if not _OUTPUT_LINE.match(line)]
+            said = [what for line in writes for what in _output_words(line)]
+            del lines[before + 1:]
+            lines.append("- Writes: " + "; ".join(dict.fromkeys(said)))
+            lines.extend(rest)
     if len(lines) == before:
         lines.extend(success)
     if design_text:
@@ -1837,7 +1850,10 @@ def design_card(facts: dict, design_text: str = "", *, walkthrough: list[str] = 
     lines.extend(("  " + line) if line.startswith("- ") else f"- {line}" for line in review)
 
     # 9. Technical details, short; 10. the pointer to the full document.
-    detail = [f"needs, as the design says: {needs_detail}"] if needs_detail else []
+    from refactory_dsh.plan_walkthrough import clause_cut
+
+    detail = ([f"needs, as the design says: {clause_cut(needs_detail, TECHNICAL_LINE_MAX - 40)}"]
+              if needs_detail else [])
     lines.extend(technical_lines(design_text, [*detail, *technical]))
 
     return card_text(lines)

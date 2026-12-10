@@ -1018,7 +1018,7 @@ def test_card_shows_all_design_sections_in_order():
     success_para = paragraphs[1]
     assert success_para.startswith("How success is checked:")
     assert "no messages dropped under load" in success_para
-    assert "writes_test: the overflow regression test" in success_para
+    assert "- Writes: the overflow regression test" in success_para
 
     decisions_para = paragraphs[2]
     assert decisions_para.startswith("Choices made for you:")

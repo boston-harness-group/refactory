@@ -9,9 +9,10 @@ the same plan always gives the same text.
 
 What a step does is said in plain words, from the first source that has them
 (`step_what`): the planner's own one-line ``does`` for the step when it passes
-`plain_problem` (no code, file or field names), else words built from the step's role and
-what it reads and writes, named as the contract draft names them (`fallback_what`). The
-step's ``notes`` (code names) stay off the card.
+`plain_problem` (no code, file or field names), else words built from what the plan already
+has (`fallback_what`): the outputs it writes as the contract draft names them, what a check
+checks (the success condition, the claim), or its notes' first clause with the code names
+dropped (`readable`).
 """
 
 from __future__ import annotations
@@ -132,17 +133,37 @@ def plain_problem(text: str) -> str:
     return ""
 
 
-def _contract_words(contract: Any) -> dict[str, str]:
-    """Each take's and give's name, mapped to what the contract draft says it is."""
+def _contract_words(contract: Any) -> tuple[dict[str, str], set[str]]:
+    """Each take's and give's name, mapped to what the contract draft says it is, and the
+    names of the gives."""
     from refactory_dsh import package_contract
 
     words: dict[str, str] = {}
+    gives: set[str] = set()
     modes, _problems = package_contract.parse(contract) if contract else ([], [])
     for mode in modes:
         for entry in [*mode["takes"], *mode["gives"]]:
             if entry.get("what"):
                 words.setdefault(str(entry["name"]), str(entry["what"]))
-    return words
+        gives.update(str(entry["name"]) for entry in mode["gives"])
+    return words, gives
+
+
+def _context(payload: dict[str, Any], nodes: list[dict[str, Any]],
+             edges: list[tuple[str, str, str]], contract: Any) -> dict[str, Any]:
+    """What the fallback words a step from: the contract's words, the plan's knobs, which
+    step writes each file, its success condition and its claim, and the edges."""
+    words, gives = _contract_words(contract)
+    knobs = {str(knob.get("name")) for knob in payload.get("knobs") or ()
+             if isinstance(knob, dict) and knob.get("name")}
+    writers: dict[str, str] = {}
+    for node in nodes:
+        for name in node.get("writes") or ():
+            writers.setdefault(str(name), str(node["id"]))
+    output = payload.get("output") if isinstance(payload.get("output"), dict) else {}
+    return {"words": words, "gives": gives, "knobs": knobs | set(words) - gives,
+            "writers": writers, "success": str(output.get("success") or ""),
+            "claim": str(payload.get("claim") or ""), "edges": edges}
 
 
 def _listed(items: list[str]) -> str:
@@ -152,36 +173,114 @@ def _listed(items: list[str]) -> str:
     return ", and the ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
-def fallback_what(node: dict[str, Any], words: dict[str, str]) -> str:
-    """A step in words from its role and what it reads and writes, named as the contract
-    draft names them; never a code name."""
+#: Words a phrase may not end on: what is left when the code after them is removed.
+_DANGLING = {"a", "an", "the", "in", "into", "to", "from", "of", "by", "with", "as", "and",
+             "or", "on", "at", "for", "via", "its", "their", "constrained", "using", "calls",
+             "block"}
+
+
+def _first_clause(text: str) -> str:
+    """*text*'s first clause, its bracketed asides dropped."""
+    depth, out = 0, []
+    for char in " ".join(str(text).split()):
+        depth += char in "([{"
+        if depth == 0:
+            out.append(char)
+        depth -= char in ")]}" and depth > 0
+    clause = re.split(r"[;:]\s|\.\s|,\s", "".join(out) + " ", maxsplit=1)[0]
+    return " ".join(clause.split())
+
+
+#: Where `readable` dropped a code token, so a gap left inside a phrase can be seen.
+_GAP = "\x00"
+
+
+def readable(text: str, context: dict[str, Any], node_id: str = "") -> str:
+    """*text*'s first clause as a phrase a person reads: an input's name spelled as words
+    (``bug_report`` is "bug report"), a file another step writes said as that step's
+    output, every other code token dropped; '' when what is left is not a readable phrase
+    (a token dropped inside it, under three words, or code still in it). A token that opens
+    or closes the clause is dropped with the words left dangling after it."""
+
+    def token(found: re.Match) -> str:
+        word = found.group(0).strip("`")
+        writer = context["writers"].get(word)
+        if writer and writer != node_id:
+            return f"{writer}'s output"
+        if word in context["knobs"]:
+            return word.replace("_", " ")
+        return _GAP
+
+    text = re.sub(r"`[^`]*`|\b[\w.]+\([^)]*\)|\b[\w/.-]+\.[a-z]{1,5}\b|\b\w+_\w+\b"
+                  r"|\b[a-z]\w*\.[a-z]\w*\b", token, " ".join(str(text).split()))
+    words = [word for word in _first_clause(text).replace(" ,", ",").split() if word]
+    while words and words[0] == _GAP:  # a call that opens the clause: its verb follows
+        words = words[1:]
+    if words[:2] == ["the", "agent"]:
+        words = words[2:]
+    while words and (words[-1] == _GAP or words[-1].lower().strip(",") in _DANGLING):
+        words.pop()
+    phrase = " ".join(words).strip(" ,")
+    if _GAP in phrase or len(words) < 3 or plain_problem(phrase) or not phrase[:1].isalpha():
+        return ""
+    return phrase
+
+
+def _gate_what(node: dict[str, Any], context: dict[str, Any]) -> str:
+    """What a check checks: the success condition for the check that loops back on the
+    work, the claim for one that ends honestly before any loop, else its own words."""
+    node_id = str(node["id"])
+    out = [(target, condition) for source, target, condition in context["edges"]
+           if source == node_id]
+    loops = any(_loops_back(node_id, target, context["edges"]) for target, _c in out)
+    honest = any(condition == HONEST for _t, condition in out)
+    if loops and context["success"]:
+        said = readable(context["success"], context, node_id)
+        if said:
+            return f"checks {said}"
+    if honest and not loops and context["claim"]:
+        claim = context["claim"].split(": ", 1)[-1]
+        claim = claim.split(" claim that ", 1)[-1]
+        said = readable(claim, context, node_id)
+        if said:
+            return f"checks the claim holds: {said}"
+    said = readable(node.get("notes") or "", context, node_id)
+    return f"checks: {said}" if said else "checks the work and decides"
+
+
+def fallback_what(node: dict[str, Any], context: dict[str, Any]) -> str:
+    """A step in words from what the plan already has: what it writes, named as the
+    contract draft names the outputs; for a check, what it checks; else the first clause
+    of its notes with code names dropped; else its role. Never a code name."""
     kind = str(node.get("kind") or "")
-    gives = [words[str(name)] for name in node.get("writes") or () if str(name) in words]
-    takes = [str(name) for name in node.get("knobs") or () if str(name) in words]
+    words, gives = context["words"], context["gives"]
+    written = [words[str(name)] for name in [*(node.get("writes") or ()), *(node.get("produces") or ())]
+               if str(name) in gives and str(name) in words]
     if kind == "gate":
-        return "checks the work and decides"
+        return _gate_what(node, context)
     if kind == "fork":
         return "starts the parallel branches"
     if kind == "join":
         return "gathers the parallel branches"
     if kind == "data":
         return "runs the steps below once per item"
-    if gives:
-        return "writes the " + _listed(gives)
+    if written:
+        return "writes the " + _listed(written)
+    said = readable(node.get("notes") or "", context, str(node["id"]))
+    if said:
+        return said
     if kind == "agent":
-        return "drafts the work"
-    if takes:
-        return "reads the inputs and gets the work ready"
-    return "carries the work to the next step"
+        return "does the step's model work"
+    return "runs the step's code"
 
 
-def step_what(node: dict[str, Any], words: dict[str, str]) -> tuple[str, str]:
+def step_what(node: dict[str, Any], context: dict[str, Any]) -> tuple[str, str]:
     """What a step does in plain words, and where the words came from: ``plan`` (the
     planner's ``does``) or ``fallback`` (`fallback_what`)."""
     does = " ".join(str(node.get("does") or "").split()).rstrip(".")
     if does and not plain_problem(does):
         return does, "plan"
-    return fallback_what(node, words), "fallback"
+    return fallback_what(node, context), "fallback"
 
 
 def _loops_back(source: str, target: str, edges: list[tuple[str, str, str]]) -> bool:
@@ -232,13 +331,13 @@ def step_lines(raw: str, contract: Any = None) -> list[str]:
     if plan is None:
         return []
     nodes, edges, _start = plan
-    words = _contract_words(contract)
+    context = _context(_payload(raw) or {}, nodes, edges, contract)
     lines: list[str] = []
     for index, node in enumerate(nodes[:MAX_STEPS]):
         node_id = str(node["id"])
         kind = str(node.get("kind") or "")
         who = WHO.get(kind, kind or "step")
-        what, _source = step_what(node, words)
+        what, _source = step_what(node, context)
         exits = _exits(node_id, edges, node.get("max_iterations"))
         lines.append(f"- {index + 1}. {node_id} ({who}): {what} {exits}")
     more = len(nodes) - MAX_STEPS
@@ -250,8 +349,10 @@ def step_lines(raw: str, contract: Any = None) -> list[str]:
 def sources(raw: str, contract: Any = None) -> dict[str, str]:
     """Where each planned step's words came from (`step_what`), by step id."""
     plan = _plan(raw)
-    words = _contract_words(contract)
-    return {str(node["id"]): step_what(node, words)[1] for node in (plan[0] if plan else [])}
+    if plan is None:
+        return {}
+    context = _context(_payload(raw) or {}, plan[0], plan[1], contract)
+    return {str(node["id"]): step_what(node, context)[1] for node in plan[0]}
 
 
 def _main_path(start: str, edges: list[tuple[str, str, str]]) -> list[str]:

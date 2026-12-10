@@ -85,8 +85,9 @@ def test_the_design_gate_shows_takes_and_gives_on_the_card(tmp_path):
     assert card.startswith("What it will build: ")
     # Under what it needs, so the inputs are said once (gate fix A).
     assert card.index("What it needs:") < card.index("- Takes: ") < card.index("Success check")
-    assert ("\n- Takes: the number to count to (`target`, integer)\n"
-            "- Gives: the best count (`best.json`, json)") in card, card
+    # In words up top; the names and formats in the technical details.
+    assert "\n- Takes: the number to count to\n- Gives: the best count" in card, card
+    assert "- contract: takes target (integer); gives best.json (json)" in card
     create_ops.gate_package_design_review(ctx)
     assert ctx.facts["design_card"].count("- Takes: ") == 1
 

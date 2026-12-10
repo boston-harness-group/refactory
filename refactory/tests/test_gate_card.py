@@ -162,9 +162,13 @@ def test_every_former_section_is_up_top_or_in_technical_details(tmp_path):
     flat = " ".join(card.split())
     summary = " ".join(design_contract.parse(DESIGN).summary.split())
     assert summary in flat
-    for line in design_contract.section_body(DESIGN, "Success check").splitlines():
-        line = line.removeprefix("- ").removeprefix("Condition: ")
-        assert " ".join(line.split()) in flat, line
+    success = _paragraph(card, "How success is checked:")
+    condition, *outputs = design_contract.section_body(DESIGN, "Success check").splitlines()
+    assert " ".join(condition.removeprefix("Condition: ").split()) in " ".join(success.split())
+    # Each output by what it is; the labels and paths are in design.md.
+    for line in outputs:
+        for item in re.findall(r"— ([^,`]+)", line):
+            assert item.strip().rstrip(".") in success, item
     # Each choice by its lead; what the tool needs in plain words, its asides moved down.
     for lead in re.findall(r"^- \*\*(.+?)\*\*", design_contract.section_body(
             DESIGN, "Decisions made for you"), re.M):
@@ -175,8 +179,11 @@ def test_every_former_section_is_up_top_or_in_technical_details(tmp_path):
     technical = _paragraph(card, design_ops.TECHNICAL_HEADING)
     for name in files:
         assert f"`{name}`" in technical, name
-    for line in package_contract.card_lines(ctx.workdir)[1:]:
+    # Takes and gives in words up top; their names and formats in the technical details.
+    for line in package_contract.plain_lines(ctx.workdir, ["target", "bug_report"])[1:]:
         assert "- " + line[2:3].upper() + line[3:] in card, line
+    for entry in CONTRACT["modes"][0]["takes"] + CONTRACT["modes"][0]["gives"]:
+        assert f"{entry['name']} ({entry['format']})" in technical, entry["name"]
     assert "needs, as the design says: requirements.txt is empty" in technical
     for line in ("Design review: PASS, nothing blocks the build; Strategy review: PASS",
                  "  - wiring: repaired: emit_scope added to `prepare`'s produces"):
@@ -357,18 +364,25 @@ def test_forks_many_exits_and_long_plans_stay_readable():
 
 
 def test_steps_are_said_in_plain_words_without_code_names():
-    """C1's plan predates the planner's ``does``: every step falls back to words from its
-    role and the contract draft, and none carries a code, file or field name."""
+    """C1's plan predates the planner's ``does``: every step falls back to concrete words
+    from the plan itself, and none carries a code, file or field name."""
     assert set(plan_walkthrough.sources(PLAN, CONTRACT).values()) == {"fallback"}
     steps = plan_walkthrough.step_lines(PLAN, CONTRACT)
     whats = [step.split("): ", 1)[1].split(" → ", 1)[0] for step in steps]
     assert whats == [
-        "reads the inputs and gets the work ready",
-        "checks the work and decides",
+        # The notes' first clause, an input's name in words.
+        "reads the bug report file to get the bug text",
+        # A check that ends honestly before any loop: the plan's claim.
+        "checks the claim holds: a bug exists in the target repo",
+        # What it writes, as the contract names it.
         "writes the run result with verdict, test file path, and claim status",
-        "drafts the work",
-        "carries the work to the next step",
-        "checks the work and decides",
+        # The notes, with the file the step itself writes dropped.
+        "writes the test file",
+        # The notes, a call dropped and another step's file said as its output.
+        "applies emit's output to the worktree copy",
+        # The check that loops back on the work: the success condition.
+        "checks the generated pytest test fails on the code as it is today because of the "
+        "described bug",
         "writes the run result with verdict, test file path, and claim status, and the "
         "two-sentence explanation of what the test pins down",
     ]
@@ -394,7 +408,8 @@ def test_the_planners_plain_line_is_used_when_it_is_plain():
     assert steps["judge"] == (
         "- 6. judge (check): was only the new test file added, and do its assertions use the "
         "repo's real values? → loop back to emit (at most 6) / honest exit / next: report")
-    assert steps["materialise"].startswith("- 5. materialise (code): carries the work")
+    assert steps["materialise"].startswith(
+        "- 5. materialise (code): applies emit's output to the worktree copy")
 
 
 @pytest.mark.parametrize("text, problem", [
@@ -419,14 +434,14 @@ def test_the_strategy_schema_asks_for_the_plain_line():
 # ── what it won't do; success said once; nested inputs ───────────────────────────────
 
 
-def test_what_it_wont_do_comes_from_the_plan_and_the_forbidding_asks(tmp_path):
+def test_what_it_wont_do_comes_from_the_plan(tmp_path):
     card = _card(tmp_path)
     wont = _paragraph(card, design_ops.WONT_DO_LABEL).splitlines()
     plan = json.loads(PLAN)
     assert wont[1:1 + len(plan["will_not"])] == [f"- {item}" for item in plan["will_not"]]
-    assert wont[-1] == ('- you asked: "should not fix the bug itself and must not change any '
-                        'existing code or tests" → held by `output_scope` on mode + `judge` '
-                        "git diff check: only the new test file added")
+    # The asks that forbid something are in the ask mapping, not said twice.
+    assert len(wont) == 1 + len(plan["will_not"])
+    assert "- you asked:" not in card
     # A design's own Non-goals win over the plan's will_not.
     design = DESIGN.replace("## Tests", "## Non-goals\n\n- Fix the code\n\n## Tests", 1)
     wont = _paragraph(_card(tmp_path / "b", design=design), design_ops.WONT_DO_LABEL)
@@ -452,3 +467,47 @@ def test_what_it_needs_is_plain_lines(tmp_path):
         "- Inputs: the Python repository or plain folder containing the bug; path to a "
         "plain-text file describing the bug; optional path to a git diff-format patch that "
         "fixes the bug")
+
+
+# ── plain takes and gives, outputs in words, readable phrases ────────────────────────
+
+
+def test_takes_and_gives_are_plain_words(tmp_path):
+    needs = _paragraph(_card(tmp_path), "What it needs:").splitlines()
+    assert needs[2] == (
+        "- Takes: Python repository or folder containing the bug; plain-text file describing "
+        "the bug to reproduce; optionally inline bug description, path for the new test file "
+        "relative to the repository root, git-diff patch that fixes the bug and how many "
+        "test-writing attempts the agent may try")
+    assert needs[3] == ("- Gives: run result with verdict, test file path, and claim status; "
+                        "two-sentence explanation of what the test pins down; the new test "
+                        "file as a git-apply patch")
+    for code in ("`", "(folder)", "(text)", "bug_report"):
+        assert code not in needs[2] + needs[3], code
+
+
+def test_what_success_writes_is_said_in_words(tmp_path):
+    success = _paragraph(_card(tmp_path), "How success is checked:").splitlines()
+    assert success[1:] == [
+        "- Writes: the new test as a patch; the test file itself; verdict and metadata; "
+        "two-sentence explanation of what the test pins down"]
+    assert "writes_test" not in "\n".join(success)
+
+
+def test_the_needs_detail_is_cut_at_a_clause(tmp_path):
+    technical = _paragraph(_card(tmp_path), design_ops.TECHNICAL_HEADING)
+    needs = next(line for line in technical.splitlines() if line.startswith("- needs, as"))
+    assert "…" not in needs
+    assert needs.endswith("; writable copy")
+
+
+@pytest.mark.parametrize("text, said", [
+    ("reads the bug_report file to get the bug text (falls back)", "reads the bug report file to get the bug text"),
+    ("repo_change.materialise_node() applies emit.txt to the copy, constrained by x", "applies emit's output to the copy"),
+    ("if claim_holds is false, route to honest", ""),
+    ("calls outcomes.not_reproducible(); writes result.json", ""),
+    ("the agent writes the test file as a block in out.txt", "writes the test file"),
+])
+def test_a_notes_clause_is_made_readable_or_dropped(text, said):
+    context = {"writers": {"emit.txt": "emit", "out.txt": "me"}, "knobs": {"bug_report"}}
+    assert plan_walkthrough.readable(text, context, "me") == said

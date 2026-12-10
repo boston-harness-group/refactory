@@ -19,6 +19,7 @@ approves it with the design, and the build is held to it:
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -173,6 +174,61 @@ def card_lines(workdir: Path | str) -> list[str]:
                      "checks it has one" for give in mode["gives"] if not give["format"])
     lines.extend(f"- the draft {problem}" for problem in problems)
     return lines
+
+
+def _plain(entry: dict[str, str], *, first_clause: bool) -> str:
+    """A take or give as a person names it: what it is (a take's first clause, an
+    "optional" dropped), never its name or format; its name in words when it says nothing."""
+    what = entry["what"] or entry["name"].replace("_", " ")
+    if first_clause:
+        what = what.split(", ", 1)[0]
+    what = re.sub(r"^optional(ly)?\s+", "", what.strip(), flags=re.I)
+    return re.sub(r"\b(\w+)_(\w+)\b", r"\1 \2", what)
+
+
+def plain_lines(workdir: Path | str, required: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """The approval card's takes and gives in plain words, for the person (gate fix A):
+    `HEADING`, then per mode the inputs it needs (*required* first, the rest "optionally";
+    all plainly when none is required)
+    and what it gives, with no names or formats (`technical_line` has those); `card_lines`
+    when there is no draft to read."""
+    raw, _unreadable = read(workdir)
+    if raw is None:
+        return card_lines(workdir)
+    modes, problems = parse(raw)
+    lines = [HEADING]
+    for mode in modes:
+        prefix = "" if len(modes) == 1 else f"{mode['mode']} "
+        must = [_plain(t, first_clause=True) for t in mode["takes"] if t["name"] in required]
+        may = [_plain(t, first_clause=True) for t in mode["takes"] if t["name"] not in required]
+        takes = "; ".join(must)
+        if may:
+            optional = may[0] if len(may) == 1 else ", ".join(may[:-1]) + " and " + may[-1]
+            takes += ("; optionally " + optional) if takes else optional
+        lines.append(f"- {prefix}takes: {takes or 'nothing'}")
+        gives = "; ".join(_plain(g, first_clause=False) for g in mode["gives"])
+        lines.append(f"- {prefix}gives: {gives or 'nothing'}")
+        lines.extend(f"- {prefix}gives `{give['name']}` with no format named; the build "
+                     "checks it has one" for give in mode["gives"] if not give["format"])
+    lines.extend(f"- the draft {problem}" for problem in problems)
+    return lines
+
+
+def technical_line(workdir: Path | str) -> str:
+    """The contract's names and formats in one line, for the card's technical details;
+    '' without a draft."""
+    raw, _unreadable = read(workdir)
+    if raw is None:
+        return ""
+    modes, _problems = parse(raw)
+
+    def named(entries: list[dict[str, str]]) -> str:
+        return ", ".join(f"{e['name']} ({e['format']})" if e["format"] else e["name"]
+                         for e in entries) or "nothing"
+
+    return "; ".join(
+        ("" if len(modes) == 1 else f"{mode['mode']}: ")
+        + f"takes {named(mode['takes'])}; gives {named(mode['gives'])}" for mode in modes)
 
 
 def _port_hint(name: str, fmt: str) -> str:

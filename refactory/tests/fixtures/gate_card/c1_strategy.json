@@ -229,5 +229,11 @@
   "fix the bug — the brief explicitly says 'it should not fix the bug itself'",
   "provide semantic verification that the test targets *this specific bug* without a fix_patch — a known limitation documented in the reference's README",
   "bundle the user's invoicekit sample repo as a fixture — package fixtures use a minimal calc.py pattern for fast adversarial checks"
- ]
+ ],
+ "claim": "bug_report: the plain-english bug report is a claim that a bug exists in the target repo; the judge node records it with outcomes.record_claim and the reproduced/honest branch ends not_reproducible when the claim does not hold",
+ "needs": {
+  "libraries": "none",
+  "programs": "pytest (to run the generated test against the repo code)",
+  "services": "none"
+ }
 }
