@@ -4076,13 +4076,19 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                                   f"{reason}")
             continue
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
+        # Named relative to the run directory, as the smoke's failure names its folder.
+        run_dir = Path(ctx.workdir).resolve()
+        workdir = Path(entry["workdir"]).resolve()
+        folder = (workdir.relative_to(run_dir).as_posix()
+                  if workdir.is_relative_to(run_dir) else "")
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,
             smoke_score=smoke_score, returncode=result.returncode,
             task_bound=task_bound,
             timeout_kind=result.timeout_kind,
             elapsed_s=result.elapsed_s,
-            model_calls=result.payload.get("model_calls") if result.payload else None)
+            model_calls=result.payload.get("model_calls") if result.payload else None,
+            folder=folder, files=adversarial.evidence_files(workdir) if folder else ())
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
         entry["ran"] = True

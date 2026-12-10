@@ -218,6 +218,34 @@ def _has_fixture(case: dict[str, Any]) -> bool:
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
 
 
+#: How many of a case's run folder's entries a finding lists.
+EVIDENCE_SHOWN = 8
+
+
+def evidence_files(folder: Path) -> list[str]:
+    """The entries of a case's run folder, as a finding lists them: its files, then its
+    folders (``name/``), each sorted, hidden ones left out; empty when it is not there."""
+    try:
+        entries = [entry for entry in Path(folder).iterdir() if not entry.name.startswith(".")]
+    except OSError:
+        return []
+    return ([e.name for e in sorted(entries) if not e.is_dir()]
+            + [f"{e.name}/" for e in sorted(entries) if e.is_dir()])
+
+
+def evidence_note(folder: str, files: list[str] | tuple[str, ...] = ()) -> str:
+    """Where a failing case's run is, for the builder to see what the mode did there (as
+    the smoke's failure names its folder): ``folder`` relative to the run directory, and
+    ``files`` what it holds (`evidence_files`), up to `EVIDENCE_SHOWN`; empty when the run
+    is not in the run directory."""
+    if not folder:
+        return ""
+    shown = list(files)[:EVIDENCE_SHOWN]
+    more = len(files) - len(shown)
+    holds = (", ".join(shown) + (f" and {more} more" if more else "")) if shown else "nothing"
+    return f" (what the mode did on this case is in the run directory's {folder}: {holds})"
+
+
 def _case_fix(case: dict[str, Any]) -> str:
     """Advice specific to this case's family, or empty when the ``why`` suffices."""
     text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
@@ -236,8 +264,14 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             task_bound: bool = False,
             timeout_kind: str | None = None,
             elapsed_s: float | None = None,
-            model_calls: int | None = None) -> tuple[str, str]:
+            model_calls: int | None = None,
+            folder: str = "",
+            files: list[str] | tuple[str, ...] = ()) -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
+
+    ``folder``: the case's run folder, relative to the run directory, and ``files`` what
+    it holds; a finding names both (`evidence_note`), so the builder reads what the mode
+    did there, not only the verdict.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
     reports what the Task scores; it cannot produce a false success because it has no
@@ -255,7 +289,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             evidence = _timeout_evidence(elapsed_s, model_calls)
             return "finding", (
                 f"the case {name!r} ran until the backstop"
-                f"{evidence}: the mode kept running instead of stopping")
+                f"{evidence}: the mode kept running instead of stopping"
+                f"{evidence_note(folder, files)}")
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:
         # The mode's own failure is what the case wants, whatever its words say ("timed
@@ -267,7 +302,7 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
     fix = _case_fix(case)
-    tail = (f" ({why})" if why else "") + fix
+    tail = (f" ({why})" if why else "") + fix + evidence_note(folder, files)
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
         scored = smoke_score is not None and smoke_score > 0 and score is not None
