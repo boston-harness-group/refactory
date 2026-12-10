@@ -102,26 +102,95 @@ def test_a_sample_kept_only_by_its_parent_or_already_taken_is_not_declared(acme)
     assert json.loads(fixed)["inputs"] == ["folder"]
 
 
+def test_a_file_inside_a_folder_an_input_takes_is_not_declared(acme):
+    """The knob's sample lies under the folder an input already takes (the folder is
+    "above" it): that input covers it, so it is not a second input."""
+    text = f"the invoices are in {acme}/invoices; start with {acme}/invoices/jan.pdf."
+    raw = _plan(["folder"], {"folder": f"{acme}/invoices", "first": f"{acme}/invoices/jan.pdf"},
+                {"folder": "", "first": ""})
+    assert create_ops.declare_sampled_inputs(raw, {"name": "n", "brief": text},
+                                             project=acme) == (raw, [])
+    # And the other way: the input takes a file inside the folder the knob samples.
+    raw = _plan(["first"], {"first": f"{acme}/invoices/jan.pdf", "folder": f"{acme}/invoices"},
+                {"first": "", "folder": ""})
+    assert create_ops.declare_sampled_inputs(raw, {"name": "n", "brief": text},
+                                             project=acme) == (raw, [])
+
+
+def test_a_sample_not_written_as_the_brief_writes_it_is_not_declared(acme):
+    """Adoption keeps only a sample the brief names whole, so declaring an input for
+    ``./invoices`` (the brief writes the absolute path) would leave it empty."""
+    raw = _plan(["prices"], {"prices": f"{acme}/prices.csv", "folder": "./invoices"},
+                {"prices": "", "folder": ""})
+    assert create_ops.declare_sampled_inputs(raw, _brief(acme), project=acme) == (raw, [])
+
+
+@pytest.mark.parametrize("case", ["output name", "written", "own default", "a value",
+                                  "missing path", "setting"])
+def test_only_a_certain_input_is_declared(acme, case):
+    """The reviewer's unintended inputs, made up: an output folder (by its knob's name, or
+    because a node writes there), a knob with a default of its own, a value that is no
+    path, a path that does not exist."""
+    extra = (f"write the totals into {acme}/out/totals; use the threshold 0.5; old prices "
+             f"were in {acme}/gone/prices.csv; the guide is {acme}/docs/style.md.")
+    both = {"folder": f"{acme}/invoices", "prices": f"{acme}/prices.csv"}
+    knob, value, default, nodes = {
+        "output name": ("out_dir", f"{acme}/out/totals", "", []),
+        "written": ("dest", f"{acme}/out/totals", "", [{"id": "w", "writes": [
+            f"{acme}/out/totals/sum.csv"]}]),
+        "own default": ("guide", f"{acme}/docs/style.md", f"{acme}/docs/style.md", []),
+        "a value": ("threshold", "0.5", "", []),
+        "missing path": ("old_prices", f"{acme}/gone/prices.csv", "", []),
+        "setting": ("style_config", f"{acme}/docs/style.md", "", []),
+    }[case]
+    raw = _plan(["folder", "prices"], {**both, knob: value},
+                {"folder": "", "prices": "", knob: default}, nodes=nodes)
+    assert create_ops.declare_sampled_inputs(raw, _brief(acme, extra), project=acme) == (raw, [])
+    # Nor does the plan's sample for it send the plan back: it is advice at most.
+    assert _check(raw, _brief(acme, extra), acme)[0] == []
+
+
 # ── (3) an input the plan declares must end with a value ─────────────────────────────
 
 
 def test_an_input_left_without_a_value_is_sent_back_offered_or_not(acme):
-    """With a sample the brief does not name, and with no sample at all (a re-plan that
-    drops the sample must not hide the empty input)."""
-    brief = {"name": "n", "brief": "a tool that fixes the tax rounding in our invoices"}
-    offered, _ = _check(_plan(["target"], {"target": "./examples/bills"}), brief, acme)
-    dropped, _ = _check(_plan(["target"], {}), brief, acme)
+    """The brief names its samples; the plan's ``currency`` has none, with a sample the brief
+    does not name or with none at all (a re-plan that drops the sample must not hide it)."""
+    both = {"folder": f"{acme}/invoices", "prices": f"{acme}/prices.csv"}
+    offered, _ = _check(_plan(["folder", "prices", "currency"], {**both, "currency": "EUR-old"}),
+                        _brief(acme), acme)
+    dropped, _ = _check(_plan(["folder", "prices", "currency"], both), _brief(acme), acme)
     assert offered == [
-        "The plan declares the input `target` but gives it no sample from the brief and no "
-        "default (its sample './examples/bills' is not written that way in the brief, so it "
-        "was not used), so the mode's test runs would start with `target` empty. Give "
-        "`target` the value the brief names for it, copied exactly as the brief writes it, "
-        "give it a default, or stop declaring it as an input."]
-    assert dropped == [
-        "The plan declares the input `target` but gives it no sample from the brief and no "
-        "default, so the mode's test runs would start with `target` empty. Give `target` the "
+        "The plan declares the input `currency` but gives it no sample from the brief and no "
+        "default (its sample 'EUR-old' is not written that way in the brief, so it was not "
+        "used), so the mode's test runs would start with `currency` empty. Give `currency` the "
         "value the brief names for it, copied exactly as the brief writes it, give it a "
         "default, or stop declaring it as an input."]
+    assert dropped == [
+        "The plan declares the input `currency` but gives it no sample from the brief and no "
+        "default, so the mode's test runs would start with `currency` empty. Give `currency` "
+        "the value the brief names for it, copied exactly as the brief writes it, give it a "
+        "default, or stop declaring it as an input."]
+
+
+def test_with_no_path_in_the_brief_an_input_without_a_value_is_advice(acme):
+    """c1_proof3's shape, made up (its run passed): the brief names no path, so the built
+    mode may bring its own value."""
+    brief = {"name": "n", "brief": "a tool that fixes the tax rounding in our invoices"}
+    problems, advisories = _check(_plan(["target"], {"target": "./examples/bills"}), brief, acme)
+    assert problems == []
+    assert advisories == [
+        "The plan declares the input `target` with no sample from the brief and no default "
+        "(its sample './examples/bills' is not written that way in the brief, so it was not "
+        "used); the mode's test runs need the built mode to bring its own value for `target`."]
+
+
+def test_an_edit_is_not_held_to_its_originals_inputs(acme):
+    """e2_edit's shape, made up (its runs passed): an edit re-declares the inputs of the
+    mode it revises, whose own samples and defaults it keeps."""
+    raw = _plan(["folder", "prices", "currency"], {"folder": f"{acme}/invoices"})
+    assert _check(raw, _brief(acme, mode="totals/sum"), acme)[0] == []
+    assert _check(raw, _brief(acme), acme)[0]
 
 
 def test_an_input_with_a_value_passes(acme):
@@ -143,29 +212,57 @@ def test_an_input_with_a_value_passes(acme):
 # ── (2) a named path: binding when the plan references it, else advice ───────────────
 
 
-def test_a_named_path_the_plan_mentions_but_no_input_takes_is_sent_back(acme):
-    raw = _plan(["folder"], {"folder": f"{acme}/invoices"},
-                nodes=[{"id": "load", "notes": f"read prices from {acme}/prices.csv"}])
+def test_a_named_path_the_plan_samples_but_no_input_takes_is_sent_back(acme):
+    """The plan samples it under a name it declares no knob for, so code cannot declare it."""
+    raw = _plan(["folder"], {"folder": f"{acme}/invoices", "price_list": f"{acme}/prices.csv"})
     problems, advisories = _check(raw, _brief(acme), acme)
-    assert problems == [f"The brief names {acme}/prices.csv and the plan mentions it, but none "
-                        "of the plan's inputs takes it, so the mode's test runs would not use "
-                        f"it. Declare an input for it, with {acme}/prices.csv as that input's "
-                        "sample."]
+    assert problems == [f"The brief names {acme}/prices.csv and the plan gives it to one of its "
+                        "settings, but none of the plan's inputs takes it, so the mode's test "
+                        "runs would not use it. Declare an input for it, with "
+                        f"{acme}/prices.csv as that input's sample."]
     assert advisories == []
+
+
+@pytest.mark.parametrize("plan_says", ["node", "output knob", "written"])
+def test_a_path_named_only_in_text_or_as_an_output_is_advice(acme, plan_says):
+    """A node's prompt naming the output folder, an output knob's default, a path a node
+    writes: none is an input the plan forgot."""
+    extra = f"write the totals into {acme}/out/totals."
+    both = {"folder": f"{acme}/invoices", "prices": f"{acme}/prices.csv"}
+    raw = {"node": _plan(["folder", "prices"], both,
+                         nodes=[{"id": "w", "prompt_template": f"save to {acme}/out/totals"}]),
+           "output knob": _plan(["folder", "prices"], both,
+                                {"folder": "", "prices": "", "out_dir": f"{acme}/out/totals"}),
+           "written": _plan(["folder", "prices"], {**both, "dest": f"{acme}/out/totals"},
+                            {"folder": "", "prices": "", "dest": ""},
+                            nodes=[{"id": "w", "writes": [f"{acme}/out/totals/sum.csv"]}]),
+           }[plan_says]
+    problems, advisories = _check(raw, _brief(acme, extra), acme)
+    assert problems == [] and len(advisories) == 1
 
 
 def test_a_mention_in_the_samples_or_in_another_spelling_counts(acme):
-    """The plan samples the path under a name no knob declares (so code cannot declare it),
-    or holds the brief's ``./`` path in its absolute form (a knob's default): both are the
-    plan's own."""
+    """The plan samples the brief's ``./`` path in its absolute form, under a name no knob
+    declares: still the plan's own mention of it."""
     raw = _plan(["folder"], {"folder": f"{acme}/invoices", "pricelist": f"{acme}/prices.csv"})
     assert _check(raw, _brief(acme), acme)[0][0].startswith(f"The brief names {acme}/prices.csv")
     text = "the invoices are in ./invoices and the prices in ./prices.csv."
-    raw = _plan(["folder"], {"folder": "./invoices"},
-                {"folder": "", "price_list": f"{acme}/prices.csv"})
+    raw = _plan(["folder"], {"folder": "./invoices", "price_list": f"{acme}/prices.csv"},
+                {"folder": ""})
     problems, advisories = _check(raw, {"name": "n", "brief": text}, acme)
     assert [p[:32] for p in problems] == ["The brief names ./prices.csv and"]
     assert advisories == []
+
+
+def test_a_knob_defaulting_to_the_sample_takes_it(acme):
+    """eb1-ref's shape, made up (an edit plan whose run passed): its knobs default to the
+    brief's samples, so its runs use them although it declares no inputs."""
+    both = {"folder": f"{acme}/invoices", "prices": f"{acme}/prices.csv"}
+    raw = _plan([], both, both)
+    assert _check(raw, _brief(acme), acme) == ([], [])
+    out = _plan([], {"out_dir": f"{acme}/invoices"}, {"out_dir": f"{acme}/invoices"})
+    # An output knob's default takes nothing: the folder stays untaken (advice).
+    assert any(f"{acme}/invoices," in a for a in _check(out, _brief(acme), acme)[1])
 
 
 def test_a_named_path_the_plan_never_mentions_is_only_advice(acme):
@@ -219,11 +316,13 @@ def test_inputs_from_the_command_line_are_never_checked(acme):
     assert _check(raw, _brief(acme), acme) != ([], [])
 
 
-def test_the_words_are_plain():
+def test_the_words_are_plain(acme):
     """The card says what is missing and what to declare: no rule code, no field names."""
-    brief = {"name": "n", "brief": "x"}
-    problems, _ = create_ops.plan_input_problems(_plan(["target"], {}), brief, project=Path("/"))
-    assert problems and not any("V22" in p or "[" in p or "`samples`" in p for p in problems)
+    raw = _plan(["folder", "target"], {"folder": f"{acme}/invoices",
+                                       "price_list": f"{acme}/prices.csv"})
+    problems, advisories = _check(raw, _brief(acme), acme)
+    assert len(problems) == 2
+    assert not any("V22" in p or "[" in p or "`samples`" in p for p in problems + advisories)
 
 
 # ── which paths count ─────────────────────────────────────────────────────────────────
