@@ -445,7 +445,9 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
                 # Its commands get the cover alone (`run_confine.agent_cover`): the
                 # person's credentials read empty, and nothing else is changed.
                 assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
-                assert runners[0][-2] == "asis" and runners[0][-3] == ""
+                # (Nothing kept read only but refactory's own checkout, where it is under /tmp.)
+                assert runners[0][-2] == "asis"
+                assert not [part for part in runners[0][-3].split(":") if part and not part.startswith("+")]
             else:
                 assert runners == []
 
@@ -633,7 +635,9 @@ def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monke
     runner = run_confine.agent_cover(route, ROOT, place)
     assert runner[1].endswith("run_shield.sh") and runner[3] == "bwrap"
     cover, keep, network = runner[7], runner[8], runner[9]
-    assert str(home / ".enmaas-key") in cover.split(":") and (keep, network) == ("", "asis")
+    # Nothing is kept read only but refactory's own checkout, where that is under /tmp.
+    assert str(home / ".enmaas-key") in cover.split(":") and network == "asis"
+    assert [part for part in keep.split(":") if part and not part.startswith("+")] == []
     assert not any(part.startswith("/var/run") or part.endswith(".sock") for part in cover.split(":"))
     assert run_confine.agent_cover({"worker_backend": "codex"}, ROOT, place) is None
     assert run_confine.agent_cover({"worker_backend": "dsh", "permission_mode": "default"}, ROOT, place) is None
@@ -1151,6 +1155,56 @@ def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
     assert mark not in result["stdout"] + result["stderr"]
 
 
+def test_a_checkout_kept_under_tmp_is_put_back_for_a_confined_command(tmp_path, monkeypatch, request_cleanup):
+    """The shield gives a command a /tmp of its own. When refactory's checkout, its virtual
+    environment or the interpreter that points to are kept under /tmp (a CI clone, a
+    scratch checkout), the shield is told to put each back read only (``+path`` among the
+    paths it keeps), outermost first and none twice: without them every command that
+    runs the run's Python ends with "No such file or directory" (exit 127). Kept anywhere
+    else they are read as they are, and nothing is named. The real effect is
+    `test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it`, which
+    runs this interpreter inside the shield.
+
+    Mutation: name nothing → a checkout under /tmp is not visible to the command."""
+    import tempfile
+
+    checkout = Path(tempfile.mkdtemp(dir="/tmp", prefix="refactory-confine-checkout-")).resolve()
+    request_cleanup.append(checkout)
+    venv, base = checkout / ".venv", checkout / "python" / "3.12"
+    for folder in (venv / "bin", base / "bin", checkout / "refactory"):
+        folder.mkdir(parents=True)
+    (base / "bin" / "python3.12").write_text("")
+    monkeypatch.setattr(run_confine.sys, "prefix", str(venv))
+    monkeypatch.setattr(run_confine.sys, "exec_prefix", str(venv))
+    monkeypatch.setattr(run_confine.sys, "base_prefix", "/usr")
+    monkeypatch.setattr(run_confine.sys, "executable", str(base / "bin" / "python3.12"))
+    monkeypatch.setattr(run_confine, "__file__", str(checkout / "refactory" / "refactory_dsh" / "run_confine.py"))
+    run = Path(tempfile.mkdtemp(dir="/tmp", prefix="refactory-confine-run-")).resolve()
+    request_cleanup.append(run)
+    # The checkout whole covers its environment; an interpreter kept elsewhere under /tmp
+    # is named beside it.
+    assert run_confine._runtime_under_tmp(checkout, run) == [str(checkout)]
+    elsewhere = Path(tempfile.mkdtemp(dir="/tmp", prefix="refactory-confine-python-")).resolve()
+    request_cleanup.append(elsewhere)
+    (elsewhere / "python3.12").write_text("")
+    monkeypatch.setattr(run_confine.sys, "executable", str(elsewhere / "python3.12"))
+    assert run_confine._runtime_under_tmp(checkout, run) == sorted([str(checkout), str(elsewhere / "python3.12")])
+    # The folder the command works in is its own to write: never put back read only.
+    assert run_confine._runtime_under_tmp(checkout, checkout) == [str(elsewhere / "python3.12")]
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    runner, why = run_confine.shield("bwrap", checkout, run_confine.find(run), run)
+    assert runner is not None, why
+    assert [part for part in runner[8].split(":") if part.startswith("+")] == [
+        f"+{path}" for path in sorted([str(checkout), str(elsewhere / "python3.12")])]
+    # Kept outside /tmp, nothing is named.
+    for name in ("prefix", "exec_prefix", "base_prefix"):
+        monkeypatch.setattr(run_confine.sys, name, "/usr")
+    monkeypatch.setattr(run_confine.sys, "executable", "/usr/bin/python3")
+    monkeypatch.setattr(run_confine, "__file__", "/opt/refactory/refactory/refactory_dsh/run_confine.py")
+    assert run_confine._runtime_under_tmp(Path("/opt/refactory"), run) == []
+
+
 @needs_node
 @pytest.mark.parametrize("arm", ["as-this-machine", "landlock-only"])
 def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkeypatch, arm):
@@ -1191,10 +1245,7 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
                 'pathlib.Path(d, \'x\').write_text(\'x\'); print(\'made\', d)"',
                 # What it was handed before: inside the folder that is read only to it.
                 'mkdir -p .refactory/agent/tmp/x']
-    if not str(Path(sys.executable).resolve()).startswith(("/tmp/", "/var/tmp/")) \
-            and not sys.executable.startswith("/tmp/"):
-        # (The shield gives a command a /tmp of its own: an interpreter kept there is not seen.)
-        commands.insert(2, f"{sys.executable} -m pytest -q -p no:cacheprovider test_tmp.py")
+    commands.insert(2, f"{sys.executable} -m pytest -q -p no:cacheprovider test_tmp.py")
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(call.runner),
                                    "env": {name: value for name, value in call.env.items() if value is not None}}))

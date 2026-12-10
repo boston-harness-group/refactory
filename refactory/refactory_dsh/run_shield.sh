@@ -115,6 +115,11 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     IFS=: read -r -a reads <<< "${REFACTORY_SHIELD_READS:-}"
     IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
     unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+    # And what $keep names +path: refactory's own checkout and interpreter under /tmp.
+    IFS=: read -r -a kept <<< "$keep"
+    for k in "${kept[@]}"; do
+        case "$k" in +*) reads+=("${k#+}") ;; esac
+    done
     held=()
     for p in "${reads[@]}" "${writes[@]}"; do
         case "$p/" in /tmp/*) ;; *) held+=(-); continue ;; esac
@@ -154,8 +159,8 @@ if [ "${1:-}" = refactory-shield-inner ]; then
             mount -n --bind /dev/null "$c" || fail "cannot cover $c"
         fi
     done
-    IFS=: read -r -a kept <<< "$keep"
     for k in "${kept[@]}"; do
+        case "$k" in +*) continue ;; esac
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
@@ -195,10 +200,24 @@ fi
 case "$kind" in
     bwrap)
         extra=()
+        IFS=: read -r -a kept <<< "$keep"
         if [ "$network" != asis ]; then
             case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
             [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
         fi
+        # The command has a /tmp of its own (DSH's profile gives it one, or the lines above
+        # do): what $keep names +path is put back there read only -- refactory's checkout
+        # and interpreter, when they are kept under /tmp -- and then every folder the
+        # profile lets the command write that lies inside one of them, the one it works
+        # in among them.
+        for k in "${kept[@]}"; do
+            case "$k" in +*) ;; *) continue ;; esac
+            k="${k#+}"; [ -e "$k" ] || continue
+            extra+=(--ro-bind "$k" "$k")
+            for b in "${binds[@]}"; do
+                case "$b/" in "$k"/*) [ -e "$b" ] && extra+=(--bind "$b" "$b") ;; esac
+            done
+        done
         [ "$network" = none ] && extra+=(--unshare-net)
         IFS=: read -r -a covered <<< "$cover"
         # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
@@ -208,8 +227,8 @@ case "$kind" in
             c="$(readlink -f -- "$c")"
             if [ -d "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
         done
-        IFS=: read -r -a kept <<< "$keep"
         for k in "${kept[@]}"; do
+            case "$k" in +*) continue ;; esac
             [ -n "$k" ] && [ -e "$k" ] || continue
             k="$(readlink -f -- "$k")"
             extra+=(--ro-bind "$k" "$k")

@@ -912,8 +912,11 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         root = Path(root).resolve()
         cover = [path for path in known if not (Path(path) == root or Path(path) in root.parents)]
         script = Path(__file__).with_name("run_shield.sh")
+        # DSH's own profile gives the command a /tmp of its own under bubblewrap: what it
+        # needs of refactory there is put back (`_runtime_under_tmp`).
+        shown = ":".join(f"+{path}" for path in _runtime_under_tmp(runtime_root, root))
         return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
-                str(os.getgid()), ":".join(cover), "", "asis", names), ""
+                str(os.getgid()), ":".join(cover), shown, "asis", names), ""
     from refactory_dsh.secrets import DUMMY_ENV
     dummy = os.environ.get(DUMMY_ENV) == "1"
     network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
@@ -926,6 +929,10 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     own = confinement.run / ".refactory"
     kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
     kept += [path for path in also_keep if ":" not in path]
+    # The command gets a /tmp of its own, and what it must still find there is put back
+    # read only (``+path`` to the script): refactory's checkout and interpreter, when
+    # they are kept under /tmp (a CI clone, a scratch checkout).
+    kept += [f"+{path}" for path in _runtime_under_tmp(runtime_root, root)]
     cover = [path for path in (*_socket_files(), *known)
              if not (Path(path) == root or Path(path) in root.parents)]
     script = Path(__file__).with_name("run_shield.sh")
@@ -988,6 +995,33 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
 
 
 # ── a package's own code (its ops, and create's smoke of it) ─────────────────
+
+def _runtime_under_tmp(runtime_root: Path | None, root: Path) -> list[str]:
+    """What a confined command needs of refactory itself that lies under ``/tmp``: the
+    checkout (its DSH runtime, its tools), the package's source, the virtual environment
+    and the interpreter it points to. A shield that gives a command its own /tmp puts
+    these back, read only; none when refactory is kept anywhere else, where the command
+    reads it as it is. Not ``root`` (the folder the command works in) or anything in it."""
+    from refactory_dsh.paths import dsh_root
+
+    tmp = Path("/tmp")
+    found: set[Path] = set()
+    for path in (runtime_root or dsh_root(), Path(__file__).resolve().parents[1],
+                 sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.realpath(sys.executable)):
+        try:
+            real = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if tmp in real.parents and real.exists() and real != root and root not in real.parents \
+                and ":" not in str(real):
+            found.add(real)
+    # Outermost first, and nothing named twice: a folder inside one already put back.
+    kept: list[Path] = []
+    for real in sorted(found, key=lambda path: (len(path.parts), str(path))):
+        if not any(other in real.parents for other in kept):
+            kept.append(real)
+    return [str(path) for path in kept]
+
 
 def _code_reads() -> list[Path]:
     """What a process running a package's code must still read: this interpreter and
