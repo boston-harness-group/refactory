@@ -1101,6 +1101,13 @@ def review_design(ctx: Any) -> str:
         notes += filled
         ctx.write_text("strategy.json", raw)
         ctx.set_fact("strategy", raw)
+    # An input the plan gives a sample and a knob but left out of ``inputs`` is declared in
+    # code (`declare_sampled_inputs`), with no model call, before the input check below.
+    raw, declared = _declare_sampled_inputs(ctx, raw)
+    if declared:
+        notes += declared
+        ctx.write_text("strategy.json", raw)
+        ctx.set_fact("strategy", raw)
     form, wiring = _review_parts(raw)
     # C46: a fact an agent names that a node of the strategy provably produces (it calls a
     # platform op that declares it) is declared in code, with no model call.
@@ -1111,6 +1118,11 @@ def review_design(ctx: Any) -> str:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
             form, wiring = _review_parts(raw)
+    # The plan's inputs against the samples the brief names (`PLAN_INPUTS_RULE`): wiring,
+    # so binding, and never a repair (a repair cannot add an input); a named path the plan
+    # never references is advice only.
+    unset, unsure = _plan_input_check(ctx, raw)
+    wiring += unset
     problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
@@ -1119,6 +1131,7 @@ def review_design(ctx: Any) -> str:
                     f"{type(exc).__name__}: {exc}"]
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
+    advisories += [f"- inputs: {line}" for line in unsure]
     if notes:
         advisories.insert(0, "- wiring: " + "; ".join(notes))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
@@ -1154,6 +1167,26 @@ def review_design(ctx: Any) -> str:
     _adopt_strategy_inputs(ctx, raw)
     _reference_for_strategy(ctx, raw)
     return "proceed"
+
+
+def _declare_sampled_inputs(ctx: Any, raw: str) -> tuple[str, list[str]]:
+    """`declare_sampled_inputs` for the run's brief; the plan as it was when it cannot run
+    (the input check after it then names what is missing)."""
+    try:
+        return declare_sampled_inputs(raw, ctx.read_json("brief.json", {}) or {})
+    except Exception:
+        return raw, []
+
+
+def _plan_input_check(ctx: Any, raw: str) -> tuple[list[str], list[str]]:
+    """`plan_input_problems` for the run's brief and the person's ``--sample`` values; a
+    check that cannot run is named as a problem, never a crash (C34)."""
+    try:
+        return plan_input_problems(raw, ctx.read_json("brief.json", {}) or {},
+                                   given=_sample_knobs(ctx.knob("sample_knobs", "")))
+    except Exception as exc:
+        return [f"The plan's inputs could not be checked against the brief's samples "
+                f"({type(exc).__name__}: {exc})."], []
 
 
 def _reference_for_strategy(ctx: Any, raw: str) -> None:
@@ -1649,28 +1682,8 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     plan-sourced inputs the fallback applies only when a parent path of the proposed
     value IS named in the brief (the plan extended a known path with a subfolder the
     brief mentions separately, e.g. ``sample: inputs/`` → ``sample/inputs/``)."""
-    text = str(brief.get("brief") or "")
-    raw = payload.get("samples")
-    samples: dict[str, str] = {}
-    if isinstance(raw, dict):
-        for name, value in raw.items():
-            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-            if name in inputs and value and _named_in(value, text):
-                samples[str(name)] = value
-    required = set(brief.get("requires_input") or ())
-    if isinstance(raw, dict):
-        for name, value in raw.items():
-            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-            if name in inputs and name in required and value and name not in samples:
-                if source == "--input":
-                    samples[str(name)] = value
-                else:
-                    parent = str(Path(value).parent)
-                    while len(parent) > 1:
-                        if _named_in(parent, text):
-                            samples[str(name)] = value
-                            break
-                        parent = str(Path(parent).parent)
+    samples = _kept_samples(str(brief.get("brief") or ""), payload.get("samples"), inputs,
+                            set(brief.get("requires_input") or ()), source=source)
     if samples:
         brief["samples"] = samples
     else:
@@ -1678,6 +1691,34 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     ctx.write_json("brief.json", brief)
     ctx.set_fact("requires_input", _requires_input_fact(
         tuple(inputs), source=source, samples=samples))
+
+
+def _kept_samples(text: str, raw: Any, inputs: Sequence[str], required: set[str], *,
+                  source: str) -> dict[str, str]:
+    """The plan's ``samples`` (``raw``) that `_adopt_strategy_samples` keeps for ``inputs``:
+    one the brief ``text`` names whole, else, for a ``required`` input, the plan's value
+    (from ``--input``) or one under a parent path the brief names (from the plan). The one
+    reading for adoption and for the plan's input check (`plan_input_problems`)."""
+    samples: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return samples
+    values = {name: str(value).strip() if isinstance(value, (str, int, float)) else ""
+              for name, value in raw.items()}
+    for name, value in values.items():
+        if name in inputs and value and _named_in(value, text):
+            samples[str(name)] = value
+    for name, value in values.items():
+        if name in inputs and name in required and value and name not in samples:
+            if source == "--input":
+                samples[str(name)] = value
+            else:
+                parent = str(Path(value).parent)
+                while len(parent) > 1:
+                    if _named_in(parent, text):
+                        samples[str(name)] = value
+                        break
+                    parent = str(Path(parent).parent)
+    return samples
 
 
 def _named_in(value: str, text: str) -> bool:
@@ -1713,6 +1754,244 @@ def _blank_named(value: str, text: str) -> str:
             result[start:end] = [" "] + [""] * (end - start - 1)
         start = text.find(value, start + 1)
     return "".join(result)
+
+
+#: Create's own rule at the plan gate, beside the graph validator's (`nn.validate.RULES`,
+#: which cannot see the brief): the plan declares an input for every sample the brief names
+#: and it references, and every input it declares ends with a value (`plan_input_problems`).
+#: A plan that misses either smokes its mode with the input empty (c2_rc4_1210_0550: builds
+#: 2-4 failed on it), and no build can fix it, as the builder never changes ``brief.json``.
+#: What code can settle it settles first (`declare_sampled_inputs`); the rest sends the plan
+#: back whole: a repair changes only the nodes' wiring, never ``inputs`` (`_repairable`,
+#: which these problems never match, as they carry no rule code).
+PLAN_INPUTS_RULE = "V22"
+#: A path the brief names: absolute (two parts at least, so ``/tmp`` alone is not one),
+#: under ``~/``, or ``./`` or ``../`` relative to the project, never inside a longer word
+#: or a URL. A bare relative path (``billing/old_api.py``) is left out: it is as often a
+#: path inside the sample as a sample.
+_BRIEF_PATH = re.compile(r"(?<![\w./~-])((?:/[\w.@+%-]+){2,}/?|(?:~|\.{1,2})(?:/[\w.@+%-]+)+/?)")
+#: Where a named path is the system's, not a sample (a program the brief says to use).
+_SYSTEM_PATHS = ("/usr/", "/bin/", "/sbin/", "/etc/", "/proc/", "/dev/", "/sys/", "/lib/",
+                 "/lib64/")
+
+
+def _resolved(path: str, project: Path) -> str:
+    """``path`` as one comparable string: ``~`` expanded, a relative one under ``project``."""
+    found = Path(path.rstrip("/") or "/").expanduser()
+    return os.path.normpath(found if found.is_absolute() else project / found)
+
+
+def brief_sample_paths(text: str, project: Path) -> list[str]:
+    """The paths the brief names, as it writes them, in order: a path `_BRIEF_PATH` finds,
+    named whole (`_named_in`), that exists, and is not the system's (`_SYSTEM_PATHS`). Not
+    every one is a sample (an output folder, a guide, a mode to copy): `plan_input_problems`
+    holds the plan to one only when the plan itself references it."""
+    found: list[str] = []
+    for match in _BRIEF_PATH.finditer(text):
+        path = match.group(1).rstrip(".")
+        where = _resolved(path, project)
+        if (path in found or not _named_in(path, text) or (where + "/").startswith(_SYSTEM_PATHS)
+                or not os.path.exists(where)):
+            continue
+        found.append(path)
+    return found
+
+
+def _plan_payload(raw: str) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _plan_inputs(payload: dict[str, Any]) -> list[str]:
+    declared = payload.get("inputs") if isinstance(payload.get("inputs"), list) else []
+    return list(dict.fromkeys(name.strip() for name in declared
+                              if isinstance(name, str) and name.strip()))
+
+
+def _plan_samples(payload: dict[str, Any]) -> dict[str, Any]:
+    return payload.get("samples") if isinstance(payload.get("samples"), dict) else {}
+
+
+def _plan_knobs(payload: dict[str, Any]) -> dict[str, Any]:
+    """The plan's knobs by name, each to its default."""
+    knobs = payload.get("knobs") if isinstance(payload.get("knobs"), list) else []
+    return {str(knob["name"]): knob.get("default") for knob in knobs
+            if isinstance(knob, dict) and knob.get("name")}
+
+
+#: A knob named for what the mode writes (``out_dir``, ``output``, ``results_path``): never
+#: an input, whatever its sample (`declare_sampled_inputs`), and its default takes no sample.
+_OUTPUT_KNOB = re.compile(r"(?:^|_)(?:out|outs|output|outputs|result|results)(?:_|$)")
+#: A knob named for a setting (``config``, ``settings_file``): what the mode is told, not
+#: the data it runs on, so code never declares it an input nor holds the plan to it.
+_SETTING_KNOB = re.compile(r"(?:^|_)(?:config|configs|cfg|conf|settings|options|prefs)(?:_|$)")
+
+
+def _not_an_input(name: str) -> bool:
+    return bool(_OUTPUT_KNOB.search(name.lower()) or _SETTING_KNOB.search(name.lower()))
+
+
+def _written_by_plan(payload: dict[str, Any], where: str, project: Path) -> bool:
+    """Whether a node of the plan writes to ``where`` (or into it)."""
+    nodes = payload.get("nodes") if isinstance(payload.get("nodes"), list) else []
+    for node in nodes:
+        writes = node.get("writes") if isinstance(node, dict) else None
+        for item in writes if isinstance(writes, list) else ():
+            if isinstance(item, str) and "/" in item:
+                written = _resolved(item, project)
+                if written == where or written.startswith(where + "/"):
+                    return True
+    return False
+
+
+def declare_sampled_inputs(raw: str, brief: dict[str, Any], *,
+                           project: Path | None = None) -> tuple[str, list[str]]:
+    """Add to the plan's ``inputs``, in code, a knob the plan forgot to declare as one, when
+    the plan's own ``samples`` and ``knobs`` say it is: no model call is needed
+    (c2_rc4_1210_0550 and d1_m7C_1201_0700 had the sample repo under ``target`` in both,
+    not in ``inputs``). Only a knob that is certainly an input is added:
+
+    - its sample is a path the brief names that exists (`brief_sample_paths`), so not a
+      value (a threshold) nor a path only kept by its parent (lidar's optional
+      ``labels.csv`` beside the ``inputs/`` folder an input takes);
+    - no input already takes that path (the same path, one under it, or one above it);
+    - the knob has no default of its own;
+    - it is no output and no setting: its name is not an output's or a setting's
+      (`_not_an_input`), and no node of the plan writes to the path.
+
+    Nothing for ``--input`` (the person stated the inputs). Returns the plan (as JSON) and
+    one note per input added."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or brief.get("requires_input_source") == "--input":
+        return raw, []
+    project = Path(project or project_for_nodes())
+    inputs = _plan_inputs(payload)
+    knobs = _plan_knobs(payload)
+    text = str(brief.get("brief") or "")
+    samples = _plan_samples(payload)
+    named = {_resolved(path, project) for path in brief_sample_paths(text, project)}
+    taken = [_resolved(value, project) for value in
+             _kept_samples(text, samples, inputs, set(inputs), source="the plan").values()]
+    notes: list[str] = []
+    for name, value in samples.items():
+        name, value = str(name).strip(), str(value).strip() if isinstance(value, str) else ""
+        default = knobs.get(name)
+        if (name in inputs or name not in knobs or not value or not _named_in(value, text)
+                or (default is not None and str(default).strip()) or _not_an_input(name)):
+            continue
+        where = _resolved(value, project)
+        if where not in named or _written_by_plan(payload, where, project):
+            continue
+        if any(other == where or other.startswith(where + "/") or where.startswith(other + "/")
+               for other in taken):
+            continue
+        inputs.append(name)
+        taken.append(where)
+        notes.append(f"`{name}` added to the plan's inputs: the plan gives it the brief's "
+                     f"sample {value} and declares a knob for it")
+    if not notes:
+        return raw, []
+    payload["inputs"] = inputs
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string inside a plan's JSON value, keys of objects included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for key, item in value.items() for s in [str(key), *_strings(item)]]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
+def _input_mentions(payload: dict[str, Any]) -> list[str]:
+    """The values the plan gives its knobs, as paths it may mean as inputs: its samples and
+    knob defaults, never a node's or a prompt's text, and never an output's or a setting's
+    knob (`_not_an_input`)."""
+    values = [*_plan_samples(payload).items(), *_plan_knobs(payload).items()]
+    return [value for name, value in values if isinstance(value, str) and "/" in value
+            and not _not_an_input(str(name))]
+
+
+def plan_input_problems(raw: str, brief: dict[str, Any], *, given: dict[str, str] | None = None,
+                        project: Path | None = None) -> tuple[list[str], list[str]]:
+    """The plan's inputs against the brief's samples (`PLAN_INPUTS_RULE`), in plain words:
+    ``(problems, advisories)``. Problems send the plan back:
+
+    - an input the plan declares (each becomes required: `_adopt_strategy_inputs`) left with
+      no sample after `_kept_samples` and the person's ``--sample`` values (``given``), and
+      no default of its own, while the brief names sample paths (`brief_sample_paths`): the
+      smoke would run it empty, whether or not the plan offered a sample the brief does not
+      name. When the brief names no path, the built mode may bring its own fixture, so it
+      is only advice; an edit re-declares its original's inputs, so it is not checked;
+    - a path the brief names that the plan gives one of its knobs in its samples (never an
+      output knob's, nor a node's text, nor a path the plan writes), but that neither an
+      input's sample nor a knob's own default takes (the same path, one under it, or one
+      above it).
+
+    Any other named path may be no sample at all (an output folder, a guide, a mode to
+    model it on), so it is only advice for the card. Nothing for a brief whose inputs came
+    from ``--input``, or a plan that is not a JSON object (the review already names that)."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or brief.get("requires_input_source") == "--input":
+        return [], []
+    project = Path(project or project_for_nodes())
+    text = str(brief.get("brief") or "")
+    inputs = _plan_inputs(payload)
+    proposed = _plan_samples(payload)
+    have = {**_kept_samples(text, proposed, inputs, set(inputs), source="the plan"),
+            **{name: value for name, value in (given or {}).items() if name in inputs}}
+    defaults = _plan_knobs(payload)
+    named = brief_sample_paths(text, project)
+    problems: list[str] = []
+    advisories: list[str] = []
+    for name in inputs if not brief.get("mode") else ():
+        default = defaults.get(name)
+        if name in have or (default is not None and str(default).strip()):
+            continue
+        offered = str(proposed.get(name) or "").strip()
+        unused = (f" (its sample {offered!r} is not written that way in the brief, so it "
+                  "was not used)") if offered else ""
+        if named:
+            problems.append(
+                f"The plan declares the input `{name}` but gives it no sample from the brief "
+                f"and no default{unused}, so the mode's test runs would start with `{name}` "
+                f"empty. Give `{name}` the value the brief names for it, copied exactly as the "
+                "brief writes it, give it a default, or stop declaring it as an input.")
+        else:
+            advisories.append(
+                f"The plan declares the input `{name}` with no sample from the brief and no "
+                f"default{unused}; the mode's test runs need the built mode to bring its own "
+                f"value for `{name}`.")
+    # A knob whose own default is the path runs on it too (an edit's knobs often do).
+    taken = [_resolved(value, project) for value in [
+        *have.values(), *(str(value) for name, value in defaults.items()
+                          if isinstance(value, str) and "/" in value
+                          and not _OUTPUT_KNOB.search(name.lower()))]]
+    mentioned = _input_mentions(payload)
+    for path in named:
+        where = _resolved(path, project)
+        if any(value == where or value.startswith(where + "/") or where.startswith(value + "/")
+               for value in taken):
+            continue
+        if not _written_by_plan(payload, where, project) and any(
+                _named_in(path, item) or _resolved(item, project) == where for item in mentioned):
+            problems.append(
+                f"The brief names {path} and the plan gives it to one of its settings, but "
+                "none of the plan's inputs takes it, so the mode's test runs would not use it. "
+                f"Declare an input for it, with {path} as that input's sample.")
+        else:
+            advisories.append(
+                f"The brief names {path}, which none of the plan's inputs takes. If the tool "
+                "should run on it, declare an input for it with that path as its sample.")
+    return problems, advisories
 
 
 def _brief_samples(ctx: Any) -> dict[str, str]:

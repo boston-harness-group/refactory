@@ -641,7 +641,11 @@ def test_a_strategy_that_failed_review_still_has_its_inputs_adopted(tmp_path):
 
     ctx = _create_review_ctx(tmp_path, {}, considered=1)
     strategy = json.loads(ctx.read_text("strategy.json"))
-    ctx.write_text("strategy.json", json.dumps({**strategy, "inputs": ["input_dir"]}))
+    # The input has its sample, so only the form problem (one approach) is left (V22).
+    ctx.write_json("brief.json", {"name": "x", "brief": "analyse the plates in /data/plates",
+                                  "requires_input": []})
+    ctx.write_text("strategy.json", json.dumps({**strategy, "inputs": ["input_dir"],
+                                                "samples": {"input_dir": "/data/plates"}}))
     assert create_ops.review_design(ctx) == "proceed"
     assert ctx.facts["strategy_review_status"].startswith("Strategy review: FAIL")
     assert ctx.read_json("brief.json", {})["requires_input"] == ["input_dir"]
