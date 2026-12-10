@@ -423,9 +423,11 @@ PLATFORM_LIBRARY_RULE = (
 )
 
 #: The review nodes (code reviewer, QA director, overwatch) write their findings to their
-#: own report or verdict; to-do and goal tools cost them 4-7 calls each and fed nothing.
+#: own report or verdict; to-do and goal tools cost them 4-7 calls each and fed nothing. A
+#: node's completion has no goal tools at all (`patches/agent-node.yml`), so only the to-do
+#: tool is named.
 REVIEW_TOOLS_RULE = (
-    "\nUse no to-do or goal tools (todo_write, create_goal, get_goal, update_goal).\n"
+    "\nUse no to-do tool (todo_write).\n"
 )
 #: The nodes `REVIEW_TOOLS_RULE` goes to.
 REVIEW_NODES = (*REVIEWERS, "overwatch")
