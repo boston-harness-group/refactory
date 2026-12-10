@@ -187,7 +187,12 @@ def _clone(tmp_path: Path, repo: Path) -> Path:
     return target_snapshot.clone_repository(repo, run)
 
 
-def test_relative_submodule_urls_resolve_as_in_the_persons_repository(tmp_path):
+def test_relative_submodule_urls_resolve_as_in_the_persons_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "gc.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "0")
     lib = git_repo(tmp_path / "lib")
     repo = git_repo(tmp_path / "person")
     git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "../lib", "lib")
