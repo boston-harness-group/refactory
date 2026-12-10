@@ -904,6 +904,7 @@ def test_research_director_footprint_instruction_clauses():
 _CARD_DESIGN = (
     "# Make the tool print what it built\n\n## Summary\n\nThe tool prints the name it built. "
     "Nothing else changes. A third sentence the card leaves out.\n\n"
+    "## How it works\n\nA box diagram and step explanations.\n\n"
     "## What the tool needs\n\nnone — no numerical work.\n\n"
     "## Changes\n\n- `tool.py` — print the built name\n\n"
     "## Tests\n\n- `tests/test_tool.py::test_build` — the name is printed\n\n"
@@ -938,10 +939,10 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     assert ctx.facts["design_card"] == (
         "What it will build: The tool prints the name it built. Nothing else changes. "
         "A third sentence the card leaves out.\n\n"
+        "How it works:\n"
+        "- A box diagram and step explanations.\n\n"
         "What it needs:\n"
         "- none \u2014 no numerical work.\n\n"
-        "How it works:\n"
-        "- `tool.py` \u2014 print the built name\n\n"
         "Design review: PASS, nothing blocks the build\n\n"
         "Scale: scoped \u2014 one file\n\n"
         "Unverified claims (high, advisory): 1\n"
@@ -967,9 +968,11 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     card_parts = failed.facts["design_card"].split("\n\n")
     assert card_parts[0] == ("What it will build: The tool prints the name it built. Nothing else changes. "
                              "A third sentence the card leaves out.")
-    assert card_parts[1] == ("What it needs:\n"
+    assert card_parts[1] == ("How it works:\n"
+                             "- A box diagram and step explanations.")
+    assert card_parts[2] == ("What it needs:\n"
                              "- none — no numerical work.")
-    assert card_parts[2] == ("Design review: FAIL, 1 unresolved\n"
+    assert card_parts[3] == ("Design review: FAIL, 1 unresolved\n"
                              "- the design is missing the section the build needs, or it is empty: ## Changes")
 
     # A design with no Anti-patterns section: its pitfalls are listed all the same.
@@ -986,6 +989,12 @@ _FULL_DESIGN = (
     "# Rewrite the logger\n\n"
     "## Summary\n\nThe logger drops messages when the buffer is full. This "
     "replaces the fixed buffer with a ring buffer so nothing is lost.\n\n"
+    "## How it works\n\n"
+    "┌─────────┐    ┌───────────┐\n"
+    "│ Producer │───►│ RingBuffer│\n"
+    "└─────────┘    └───────────┘\n"
+    "1. Producer writes to the ring buffer.\n"
+    "2. When the buffer wraps, the oldest entry is overwritten.\n\n"
     "## Changes\n\n"
     "- `logger.py` — replace FixedBuffer with RingBuffer\n"
     "- `config.py` — add ring_size setting\n\n"
@@ -1012,10 +1021,9 @@ def test_card_shows_all_design_sections_in_order():
                              "buffer is full. This replaces the fixed buffer with a ring "
                              "buffer so nothing is lost.")
 
-    changes_para = paragraphs[1]
-    assert changes_para.startswith("How it works:")
-    assert "- `logger.py` — replace FixedBuffer with RingBuffer" in changes_para
-    assert "- `config.py` — add ring_size setting" in changes_para
+    how_para = paragraphs[1]
+    assert how_para.startswith("How it works:")
+    assert "RingBuffer" in how_para
 
     success_para = paragraphs[2]
     assert success_para.startswith("How success is checked:")
@@ -1041,18 +1049,19 @@ def test_card_shows_all_design_sections_in_order():
 
 def test_card_truncates_long_sections():
     """A section with more than 10 lines is truncated with a marker."""
-    long_changes = "\n".join(f"- `file{i}.py` — change {i}" for i in range(15))
+    long_how = "\n".join(f"- Step {i}: do thing {i}" for i in range(15))
     design = (
         "# Big change\n\n## Summary\n\nA big change.\n\n"
-        f"## Changes\n\n{long_changes}\n\n"
+        f"## How it works\n\n{long_how}\n\n"
+        "## Changes\n\n- `tool.py` — the tool\n\n"
         "## Tests\n\n- smoke\n"
     )
     ctx = _card(design)
     card = ctx.facts["design_card"]
     assert "... (5 more lines in the full design)" in card
-    assert "file0.py" in card
-    assert "file9.py" in card
-    assert "file10.py" not in card
+    assert "Step 0" in card
+    assert "Step 9" in card
+    assert "Step 10" not in card
 
 
 def test_card_renders_cleanly_without_optional_sections():
@@ -1065,7 +1074,7 @@ def test_card_renders_cleanly_without_optional_sections():
     ctx = _card(minimal)
     card = ctx.facts["design_card"]
     assert "What it will build: Fixes a typo." in card
-    assert "How it works:" in card
+    assert "How it works:" not in card
     assert "Choices made for you:" not in card
     assert "What it won't do:" not in card
     assert "How success is checked:" not in card

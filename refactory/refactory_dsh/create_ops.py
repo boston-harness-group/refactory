@@ -3155,6 +3155,8 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
     ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
+    from refactory_dsh.design_contract import BUILDER_SPEC
+    ctx.write_text(BUILDER_SPEC, "")
     return {
         **prepared,
         **loop,

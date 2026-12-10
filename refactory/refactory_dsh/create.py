@@ -415,7 +415,8 @@ DESIGN_LAYOUT = (
     "{% if revision_of %}" + REVISION_CLAIMS + "{% endif %}"
     + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
     + "\nThe person who approves the design reads it before anything is "
-    "built: keep it short.\n"
+    "built: keep it short.\n\n"
+    + design_contract.builder_spec_contract() + "\n"
 )
 
 #: The merged plan's code spec (`plan_step.CODESPEC`, C49, TEMPORARY): with the switch
@@ -590,9 +591,10 @@ CREATE_EMIT_PROMPT = (
     + HARNESS_RULES
     + "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
     "run directory.\n\n"
-    "## The design\nRead the approved design from `design.md` in the run directory. It "
-    "contains the package design with all operations, nodes, knobs, and score "
-    "definitions.\n\n"
+    "## The design\nRead the approved design from `design.md` in the run directory, and "
+    "the builder-only code spec from `design-spec.md`. The design has the human-readable "
+    "summary, requirements, acceptance criteria and scope; the spec has the graph, files, "
+    "knobs, fixtures and adversarial samples.\n\n"
     + CODESPEC_START
     + "## What this mode must take as input\n{{requires_input}}\n\n"
     "## API\n{{api}}\n\n"
@@ -611,7 +613,8 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
+CREATE_EMIT_READS = ("brief.json", "design.md", design_contract.BUILDER_SPEC,
+                     "strategy.json", "check.txt",
                      "check-record.json", API_FILE, REFERENCE_FILE, package_contract.DRAFT)
 
 
@@ -824,7 +827,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
                     "check-record.json", "check.txt", "feedback-initial.json", "delivery.md",
-                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
+                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE,
+                    design_contract.BUILDER_SPEC),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
@@ -914,7 +918,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                           API_FILE, REFERENCE_FILE),
             # The contract draft, beside the design (`package_contract`): the card shows it
             # and the build is checked against it.
-            design_writes=("design.md", package_contract.DRAFT),
+            design_writes=("design.md", design_contract.BUILDER_SPEC, package_contract.DRAFT),
             check_claims_call=f"{OPS}:check_package_claims",
             design_review_evaluator=f"{OPS}:gate_package_design_review",
             design_review_reads=("design.md", "brief.json", "research/", "strategy/",
@@ -965,7 +969,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "route_design", "gate", evaluator="refactory_dsh.plan_step:route_design",
-            writes=("design.md", package_contract.DRAFT),
+            writes=("design.md", design_contract.BUILDER_SPEC, package_contract.DRAFT),
             knobs=("plan_step",),
             max_iterations=16,
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): after the review, write the design, "
@@ -986,7 +990,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "research/", "strategy/", SURVEY_FILE,
                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
             writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC,
-                    package_contract.DRAFT),
+                    design_contract.BUILDER_SPEC, package_contract.DRAFT),
             produces=("strategy",),
             notes="TEMPORARY (C49): write the strategy and the design from it in one step",
         ))

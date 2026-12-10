@@ -25,6 +25,13 @@ import re
 
 TITLE = "Title"
 SUMMARY = "Summary"
+HOW_IT_WORKS = "How it works"
+REQUIREMENTS = "Requirements"
+ACCEPTANCE_CRITERIA = "Acceptance criteria"
+DECISIONS = "Decisions for you"
+SCOPE = "Scope"
+REVIEW_RESULTS = "Review results"
+TECHNICAL_DETAILS = "Technical details"
 FAILURE_TRACE = "Failure trace"
 ASK_MAPPING = "Ask mapping"
 RULE_AND_SITES = "Rule and sites"
@@ -37,6 +44,8 @@ NEEDS = "What the tool needs"
 ANTI_PATTERNS = "Anti-patterns to avoid"
 #: Added by apply_corrections when the person corrected the design at the approval gate.
 CORRECTIONS = "Corrections at approval"
+#: The builder-only code spec, written alongside design.md.
+BUILDER_SPEC = "design-spec.md"
 #: What design must write (the light template). Every other section is optional,
 #: and each consumer of one treats its absence as a design without it.
 REQUIRED_SECTIONS = (SUMMARY, NEEDS, CHANGES, TESTS)
@@ -567,15 +576,29 @@ def find_near_miss_markers(site_text: str) -> list[str]:
 PACKAGE_WORDING = {
     "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
               "name alone as the title."),
-    "summary": "`## Summary` — what the package does and for whom, in two to four sentences.",
-    "needs": ("`## What the tool needs` — one compact list: "
-              "third-party libraries and why (→ `requirements.txt`); "
+    "summary": ("`## Summary` — what the package builds, who it is for, and the "
+                "request in the person's own words. Say plainly that it builds a "
+                "refactory PACKAGE `<name>/<mode>`, installed in the project and run "
+                "with `refactory run …`. Two to four sentences."),
+    "how_it_works": ("`## How it works` — right under the summary:\n"
+                     "  1. A box-drawn diagram of the steps (use box-drawing characters "
+                     "┌─┐│└┘►).\n"
+                     "  2. Each step explained in one sentence.\n"
+                     "  3. An example run: the command and what the output looks like."),
+    "needs": ("`## What the tool needs` — in words: "
+              "third-party libraries and why; "
               "external programs it runs (node, ffmpeg, …); "
-              "outside services and the keys they need (→ `SECRETS`, `NETWORK`); "
-              "its inputs — which knob takes which sample or folder (→ `INPUTS`; "
-              "the knob already points at a writable copy inside the run, so ops use "
-              "ctx.knob() directly — never construct a path to input-copies/). "
+              "outside services and the keys they need; "
+              "its inputs and outputs. "
               "Say `none` for any category that does not apply."),
+    "acceptance": ("`## Acceptance criteria` — for each request in the brief: "
+                   "how it is met, how it is tested, and why it matters. "
+                   "One bullet per request."),
+    "decisions": ("`## Decisions for you` — the choices made and the gaps "
+                  "written as real questions the person can answer."),
+    "scope": ("`## Scope` — what it will not do, and what is deferred."),
+    "review_results": ("`## Review results` — filled in by the review steps; "
+                       "write `(not yet reviewed)` on the first pass."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
                 "`path` — what it holds. For a revision, only the files it adds, changes "
@@ -591,26 +614,39 @@ PACKAGE_WORDING = {
         "Test |`, one row per ask, quoting the brief verbatim.\n"
         "- `## Behaviour changes` — for a revision: each behaviour of the package a user "
         "will see change.\n"
-        "- `## Decisions made for you` — each decision the brief left open and what "
-        "was chosen, one bullet per decision. Shown to the person at the approval "
-        "gate.\n"),
+        "- `## Non-goals` — what the package will not do.\n"),
 }
 
 
 def prompt_contract(wording: dict[str, str] | None = None) -> str:
-    """The text the design prompt appends: the light template.
+    """The text the design prompt appends: the human-first template.
 
-    Three sections are required; the rest are optional, and every consumer of an
-    optional section treats its absence as a design without it. ``wording`` replaces the
-    title, the three required sections' descriptions and the optional list (a package's:
-    `PACKAGE_WORDING`); without it, the text is design mode's.
+    The document is for a person to review: it opens with what is built and
+    how, before anything technical.  ``## Changes`` (the one section the build
+    cannot proceed without) stays in design.md for compatibility; the detailed
+    code spec goes to ``design-spec.md``.
     """
     said = {
         "title": ("An H1 heading (`#`) that says what the change does. Never use "
                   "the run name or artifact name as the title."),
-        "summary": "`## Summary` — the problem and the change, in two to four sentences.",
-        "needs": ("`## What the tool needs` — any libraries, programs, services or "
-                  "inputs the change adds, removes or alters, or `none changed`."),
+        "summary": ("`## Summary` — what it builds, who it is for, and the request "
+                    "in the person's own words (quote the brief). Two to four sentences "
+                    "of prose."),
+        "how_it_works": ("`## How it works` — right under the summary:\n"
+                         "  1. A box-drawn diagram of the steps (use box-drawing characters "
+                         "┌─┐│└┘►).\n"
+                         "  2. Each step explained in one sentence.\n"
+                         "  3. An example run: the command and what the output looks like."),
+        "needs": ("`## What the tool needs` — in words: libraries, programs, "
+                  "services and keys, inputs and outputs."),
+        "acceptance": ("`## Acceptance criteria` — for each request in the brief: "
+                       "how it is met, how it is tested, and why it matters. "
+                       "One bullet per request."),
+        "decisions": ("`## Decisions for you` — the choices made and the gaps "
+                      "written as real questions the person can answer."),
+        "scope": ("`## Scope` — what it will not do, and what is deferred."),
+        "review_results": ("`## Review results` — filled in by the review steps; "
+                           "write `(not yet reviewed)` on the first pass."),
         "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
                     "`path` — what changes. This is the one section the build cannot "
                     "proceed without."),
@@ -626,34 +662,35 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "marked [changed] or [left: <reason>].\n"
             "- `## Test guardedness exemptions` — when a new test passes on the base (for "
             "example one that pins existing behaviour), its file path and why it cannot "
-            "fail without the change. A new test that passes on the base and is not listed "
-            "here is rejected.\n"
+            "fail without the change.\n"
             "- `## Site revert exemptions` — a changed site that a mechanical "
-            "revert-and-test cannot catch (logging, a side channel no test observes), as "
-            "`path:line` and the reason.\n"
+            "revert-and-test cannot catch, as `path:line` and the reason.\n"
             "- `## Anti-patterns to avoid` — for a high-risk pitfall, the site or "
             "§ section that handles it, or `[set-aside: <reason>]`.\n"
             "- `## Docs` — the docs that describe the changed behaviour, and the update "
             "each needs.\n"
             "- `## Core` and `## Behaviour changes` — when the brief asks the pull request for "
-            "them: the core of the change, and each behaviour a user will see change. Delivery "
-            "carries both into the pull request's description as written.\n"
+            "them: the core of the change, and each behaviour a user will see change.\n"
             "- `## Runtime coverage` — which runtimes run the changed code, and how each "
             "is covered.\n"
-            "- `## Decisions made for you` — each decision the brief left open and what "
-            "was chosen, one bullet per decision. Shown to the person at the approval "
-            "gate.\n"
             "- `## Knobs` — each open decision mapped to a declared knob with its range "
             "and whether it is frozen.\n"),
         **(wording or {}),
     }
     return (
-        "Your design.md must contain, in this order:\n\n"
+        "Your design.md is a HUMAN-FIRST document: the person reads it to decide "
+        "whether to approve the design. Lead with what is built and how, then the "
+        "technical details. It must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
-        f"3. {said['needs']}\n\n"
-        f"4. {said['changes']}\n\n"
-        f"5. {said['tests']}\n\n"
+        f"3. {said['how_it_works']}\n\n"
+        f"4. {said['needs']}\n\n"
+        f"5. {said['acceptance']}\n\n"
+        f"6. {said['decisions']}\n\n"
+        f"7. {said['scope']}\n\n"
+        f"8. {said['review_results']}\n\n"
+        f"9. {said['changes']}\n\n"
+        f"10. {said['tests']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"
@@ -661,3 +698,28 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "the ones that would say nothing:\n"
         + said["optional"]
     )
+
+
+def builder_spec_contract(wording: dict[str, str] | None = None) -> str:
+    """The text for the design-spec.md prompt: the builder-only code spec.
+
+    Covers the technical details the builder needs that do not belong in the
+    human-first design.md: file list with knob details, step wiring, the graph,
+    fixtures, adversarial samples.
+    """
+    said = {
+        "intro": ("Write `design-spec.md` as the BUILDER-ONLY code specification. "
+                  "The person does not read this file; the builder does. It contains "
+                  "the technical details that the builder needs to implement the design."),
+        "sections": (
+            "1. `## Graph` — the full graph: each node with its kind, call or prompt, "
+            "reads, writes, produces, knobs. Use a text diagram.\n"
+            "2. `## Files` — one bullet per file, with its purpose and what it exports.\n"
+            "3. `## Knobs` — each knob with its type, default, range, and description.\n"
+            "4. `## Fixtures` — the test fixtures the package ships.\n"
+            "5. `## Adversarial samples` — each case with its name, what it tempts, "
+            "and the expected outcome.\n"
+        ),
+        **(wording or {}),
+    }
+    return f"{said['intro']}\n\n{said['sections']}"

@@ -1491,21 +1491,20 @@ def _card_section(design_text: str, heading: str, label: str, lines: list[str]) 
 
 
 def design_card(facts: dict, design_text: str = "") -> str:
-    """The approval gate's card: the design's substance, then review status (dm-163).
+    """The approval gate's card: design.md's human-first sections, then review status.
 
     '' while `design_review_status` has not been set. Otherwise, in order:
 
     1. What it will build — the Summary in full (trimmed only past 800 chars).
-    2. How it works — the ``## Changes`` section.
-    3. How success is checked — ``## Success check``.
-    4. Choices made for you — ``## Decisions made for you``.
-    5. What it won't do — ``## Non-goals``.
-    6. The review status, advisories, pitfalls and codespec card.
-    7. Full design: design.md in the run directory.
-
-    Each item and the ``- `` lines under it are one paragraph, set apart by a
-    blank line, so the question card, which renders it as text, keeps the lines
-    apart.
+    2. How it works — the ``## How it works`` section (diagram, steps, example).
+    3. What it needs — ``## What the tool needs``.
+    4. How success is checked — ``## Success check`` (optional, kept for compat).
+    5. Acceptance criteria — ``## Acceptance criteria``.
+    6. Choices made for you — ``## Decisions for you`` or ``## Decisions made for you``.
+    7. What it won't do — ``## Scope`` or ``## Non-goals``.
+    8. Takes and gives — from the design contract, when present.
+    9. The review status, advisories, pitfalls and codespec card.
+    10. Full design: design.md in the run directory.
     """
     status = design_review_status(facts)
     if not status:
@@ -1521,23 +1520,39 @@ def design_card(facts: dict, design_text: str = "") -> str:
         lines.append(f"What it will build: {shown}")
 
     if design_text:
-        # 2. What the tool needs.
+        # 2. How it works: the new human-first section (diagram + steps + example).
+        _card_section(design_text, "How it works", "How it works:", lines)
+
+        # 3. What the tool needs.
         _card_section(design_text, "What the tool needs", "What it needs:", lines)
 
-        # 3+4. Inputs and outputs / How it works: the Changes bullets.
-        _card_section(design_text, "Changes", "How it works:", lines)
-
-        # 4. How success is checked.
+        # 4. How success is checked (optional, for packages that have it).
         _card_section(design_text, "Success check", "How success is checked:", lines)
 
-        # 5. Choices made for you.
-        _card_section(design_text, "Decisions made for you",
-                      "Choices made for you:", lines)
+        # 5. Acceptance criteria.
+        _card_section(design_text, "Acceptance criteria",
+                      "What you asked for, and how it is handled:", lines)
 
-        # 6. What it won't do.
-        _card_section(design_text, "Non-goals", "What it won't do:", lines)
+        # 6. Choices made for you: try new heading first, fall back to old.
+        if design_contract.has_non_empty_section(design_text, "Decisions for you"):
+            _card_section(design_text, "Decisions for you",
+                          "Choices made for you:", lines)
+        else:
+            _card_section(design_text, "Decisions made for you",
+                          "Choices made for you:", lines)
 
-    # 7. Review status, advisories, pitfalls, codespec — unchanged.
+        # 7. What it won't do: try Scope first, fall back to Non-goals.
+        if design_contract.has_non_empty_section(design_text, "Scope"):
+            _card_section(design_text, "Scope", "What it won't do:", lines)
+        else:
+            _card_section(design_text, "Non-goals", "What it won't do:", lines)
+
+    # 8. Takes and gives: from the contract, when present.
+    takes_gives = str(facts.get("takes_gives") or "").strip()
+    if takes_gives:
+        lines.append(f"Takes and gives:\n{takes_gives}")
+
+    # 9. Review status, advisories, pitfalls, codespec.
     head, *rest = status.splitlines()
     lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
     lines.extend(rest)
@@ -1552,7 +1567,7 @@ def design_card(facts: dict, design_text: str = "") -> str:
         else:
             lines.append(f"Pitfalls: {coverage}")
 
-    # 8. Pointer to the full document.
+    # 10. Pointer to the full document.
     lines.append("Full design: design.md in the run directory")
 
     return card_text(lines)
