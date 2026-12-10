@@ -1088,6 +1088,27 @@ def test_a_smoke_of_a_task_bound_mode_runs_a_parallel_sample_of_its_train_part(
     assert _most_at_once(spans) == at_once
 
 
+def test_a_smoke_reports_the_declared_default_of_a_knob_it_ran_at_the_sample_width(tmp_path):
+    """A frozen `data_parallelism` declared 24 runs a 3-item smoke at 3 (`smoke_sample`
+    sets it to the sample's width). The edit's "changed defaults" read what the code
+    declares, so an unchanged source records no change: the game24 edit recorded
+    ``data_parallelism 8 → 3`` from the held value though mode.py still said 8."""
+    from refactory_dsh.create_ops import _changed_defaults
+
+    _stage(tmp_path, _SAMPLED)
+    result = sandbox.smoke(f"{NAME}/knobbed", tmp_path / "run", project=tmp_path,
+                           model=False, smoke_items=3, timeout_s=120)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    assert result.payload["knobs"]["data_parallelism"] == 3, "the run held the sample width"
+    declared = result.payload["declared_knobs"]
+    assert declared["data_parallelism"] == {"default": 24, "frozen": True}
+    source = {"data_parallelism": {"default": 24, "frozen": True}}
+    assert _changed_defaults(source, declared, {}) == []
+    # A declared default the revision did change is still named.
+    assert _changed_defaults({"data_parallelism": {"default": 8, "frozen": True}},
+                             declared, {}) == ["data_parallelism 8 → 24"]
+
+
 def _held_out(ids: list[str], holdout: float) -> set[str]:
     """Which of the sampled Task's ids a run with ``holdout`` holds out."""
     from refactory_dsh import task as task_module
