@@ -171,6 +171,7 @@ requires fresh synthesis before the gate can proceed.
 | `refactory list modes --json` | the catalogue as JSON, with each mode's `action`, parameters and guidance. |
 | `refactory package verify <package>` | import every mode and validate its graph. |
 | `refactory package show <package>/<mode>` | one mode, described. |
+| `refactory mode card <package>/<mode> [--json]` | the mode's [contract card](contracts.md): what it takes, gives and needs, and whether it is scored. Also takes a package folder, and prints a card per mode. |
 | `refactory package tools <package>` | the tools it declares, and whether this machine has them. |
 | `refactory package add <dir>` | install a package from a directory (`--as` to rename). |
 | `refactory package import <dir-or-git-url>` | import one, recording where it came from (`--ref`, `--as`). |
