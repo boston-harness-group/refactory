@@ -893,8 +893,8 @@ def _prepare_scratch(root: Path, node: str, declared: dict[str, str]) -> Workspa
 def confinement(route: dict[str, Any] | None, runtime_root: Path | None = None) -> tuple[str, str]:
     """Which DSH sandbox runner confines a workspace's tools here, or "" and why none does.
 
-    Only the ``dsh`` backend is given a policy row (`workers.permission_patch`):
-    another backend brings its own sandbox.
+    Only the ``dsh`` backend in ``skip`` mode is given a policy row (`workers.permission_patch`):
+    another backend brings its own sandbox, and ``default`` keeps DSH's own default.
     DSH fails a confined command closed where its runner chain has no working runner, so
     the policy is set only where one works here: bubblewrap or Landlock on Linux,
     Seatbelt on macOS. Elsewhere the node keeps today's full access, and the dispatch
@@ -904,8 +904,8 @@ def confinement(route: dict[str, Any] | None, runtime_root: Path | None = None) 
     backend = route.get("worker_backend", "dsh") or "dsh"
     if backend != "dsh":
         return "", f"the {backend} worker backend runs the agent under its own sandbox settings"
-    # The credential cover applies in every permission mode: DSH's sandbox runner
-    # (runnerCommand) is independent of its sandbox-policy (permission mode).
+    if (route.get("permission_mode") or "skip") != "skip":
+        return "", "the route's permission mode is 'default', so DSH's own policy applies"
     if _opted_in(UNCONFINED_OPT_IN):
         return "", f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]}"
     if runtime_root is None:

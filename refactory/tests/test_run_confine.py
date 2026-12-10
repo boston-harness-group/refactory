@@ -640,8 +640,7 @@ def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monke
     assert [part for part in keep.split(":") if part and not part.startswith("+")] == []
     assert not any(part.startswith("/var/run") or part.endswith(".sock") for part in cover.split(":"))
     assert run_confine.agent_cover({"worker_backend": "codex"}, ROOT, place) is None
-    default_runner = run_confine.agent_cover({"worker_backend": "dsh", "permission_mode": "default"}, ROOT, place)
-    assert default_runner is not None and default_runner[3] == "bwrap"
+    assert run_confine.agent_cover({"worker_backend": "dsh", "permission_mode": "default"}, ROOT, place) is None
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
     with pytest.raises(run_confine.ConfinementRefused) as refused:
         run_confine.agent_cover(route, ROOT, place)
