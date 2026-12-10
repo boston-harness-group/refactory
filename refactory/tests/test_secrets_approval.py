@@ -268,6 +268,7 @@ def test_allow_secret_env_allows(tmp_path, monkeypatch):
     monkeypatch.chdir(project)
     monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
     monkeypatch.setenv(secrets.ALLOW_SECRET_ENV, "SLACK_TOKEN")
+    monkeypatch.setenv("REFACTORY_RUN_NETWORK", "1")
     mode = registry.resolve(project, "allow_pkg/probe")[1]
     result = mode().run(tmp_path / "run")
     assert result.exit_ok, result.error
@@ -301,15 +302,14 @@ def test_approved_network_true_when_approved(tmp_path):
     assert approved_network(pkg) is True
 
 
-def test_approved_network_false_when_unapproved(tmp_path, capsys):
+def test_approved_network_refused_when_unapproved(tmp_path):
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     (pkg / "__init__.py").write_text(
         'PACKAGE = "x"\nNETWORK = True\n')
     (pkg / ".origin.json").write_text('{"confined": true}')
-    assert approved_network(pkg) is False
-    captured = capsys.readouterr()
-    assert "not approved" in captured.err
+    with pytest.raises(RuntimeError, match="not approved"):
+        approved_network(pkg)
 
 
 def test_approved_network_true_for_non_built(tmp_path):
@@ -362,3 +362,76 @@ def test_write_read_approval(tmp_path):
     assert secrets.read_approval(pkg) == expected
     data = json.loads((pkg / ".origin.json").read_text())
     assert data["confined"] is True, "write_approval must preserve existing fields"
+
+
+# ── --allow-secret CLI parser ──────────────────────────────────────────
+
+def test_allow_secret_cli_parser():
+    """--allow-secret parses through run_flags and lands in args.allow_secrets."""
+    import argparse
+    from refactory_dsh import run_flags
+    parser = argparse.ArgumentParser()
+    run_flags.add_run_arguments(parser)
+    args = parser.parse_args(["--allow-secret", "A", "--allow-secret", "B"])
+    assert args.allow_secrets == ["A", "B"]
+
+
+def test_allow_secret_cli_parser_mutation():
+    """Mutation: without --allow-secret, allow_secrets is empty."""
+    import argparse
+    from refactory_dsh import run_flags
+    parser = argparse.ArgumentParser()
+    run_flags.add_run_arguments(parser)
+    args = parser.parse_args([])
+    assert args.allow_secrets == []
+
+
+def test_allow_secret_forwarded():
+    """interactive_options forwards --allow-secret to child args."""
+    import argparse
+    from refactory_dsh import run_flags
+    parser = argparse.ArgumentParser()
+    run_flags.add_run_arguments(parser)
+    args = parser.parse_args(["--allow-secret", "X"])
+    forwarded = run_flags.interactive_options(args)
+    assert "--allow-secret" in forwarded
+    idx = forwarded.index("--allow-secret")
+    assert forwarded[idx + 1] == "X"
+
+
+# ── approved_access ────────────────────────────────────────────────────
+
+def test_approved_access_present(tmp_path):
+    """approved_access reads the access field from design-contract.json."""
+    contract = {"modes": [], "access": {"secrets": ["SLACK_TOKEN"], "network": True}}
+    (tmp_path / "design-contract.json").write_text(json.dumps(contract))
+    result = secrets.approved_access(tmp_path)
+    assert result == (("SLACK_TOKEN",), True)
+
+
+def test_approved_access_absent(tmp_path):
+    """approved_access returns None when no access field exists."""
+    contract = {"modes": []}
+    (tmp_path / "design-contract.json").write_text(json.dumps(contract))
+    assert secrets.approved_access(tmp_path) is None
+
+
+def test_approved_access_no_contract(tmp_path):
+    """approved_access returns None when design-contract.json is missing."""
+    assert secrets.approved_access(tmp_path) is None
+
+
+def test_approved_access_absent_mutation(tmp_path):
+    """Mutation: when access IS present, it is not None."""
+    contract = {"modes": [], "access": {"secrets": [], "network": False}}
+    (tmp_path / "design-contract.json").write_text(json.dumps(contract))
+    result = secrets.approved_access(tmp_path)
+    assert result is not None
+
+
+def test_approved_access_sorts_names(tmp_path):
+    """Secret names are sorted for deterministic hashing."""
+    contract = {"modes": [], "access": {"secrets": ["Z", "A", "M"], "network": False}}
+    (tmp_path / "design-contract.json").write_text(json.dumps(contract))
+    result = secrets.approved_access(tmp_path)
+    assert result == (("A", "M", "Z"), False)

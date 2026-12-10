@@ -877,13 +877,17 @@ def approved_network(root: Path | None) -> bool:
         return False
     if not is_built(root):
         return True
-    from refactory_dsh.secrets import is_approved
+    from refactory_dsh.secrets import is_approved, DUMMY_ENV
     if is_approved(root):
         return True
-    print("refactory: this package declares NETWORK = True but its network access "
-          "was not approved at install time. To allow it, pass --network or set "
-          f"{NETWORK_ENV}=1", file=sys.stderr)
-    return False
+    if os.environ.get(DUMMY_ENV) == "1":
+        return True
+    if os.environ.get(NETWORK_ENV) == "1":
+        return True
+    raise RuntimeError(
+        "refactory: this package declares NETWORK = True but its network access "
+        "was not approved at install time. To allow it, pass --network or set "
+        f"{NETWORK_ENV}=1")
 
 
 def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[str]:

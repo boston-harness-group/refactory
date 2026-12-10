@@ -154,6 +154,32 @@ def write_approval(root: Path, secret_names: tuple[str, ...], network: bool) -> 
     path.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def approved_access(workdir: Path) -> tuple[tuple[str, ...], bool] | None:
+    """The person-approved secrets and network from the run's design contract.
+
+    Returns ``(secret_names, network)`` from design-contract.json's top-level
+    ``"access"`` field, or None when the field is absent (pre-rc7 runs, edits
+    without a contract).
+    """
+    import json
+    from refactory_dsh.package_contract import DRAFT
+    path = Path(workdir) / DRAFT
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    access = data.get("access")
+    if not isinstance(access, dict):
+        return None
+    names = tuple(sorted(str(s) for s in access.get("secrets", []) if isinstance(s, str)))
+    network = bool(access.get("network", False))
+    return names, network
+
+
 def is_approved(root: Path | None) -> bool:
     """Whether the package's declared SECRETS and NETWORK match its recorded approval.
 

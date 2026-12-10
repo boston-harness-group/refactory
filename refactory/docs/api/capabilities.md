@@ -5476,6 +5476,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode create; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -5996,7 +6010,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
-  "reviewed_schema": "a38ae7a02ac5999ff9bc8cd4399eca97b3f71cb2f3e322ab4f73b844666120b7"
+  "reviewed_schema": "a2391bf897e168d1eb614ab5a1a6086fe54528c5bec7c479a435f519dd4a8a83"
 }
 ```
 
@@ -6025,6 +6039,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode design; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -6545,7 +6573,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "4c5255e6e00f34f90b30c08591e5c503976e767559050f8bb756c93698567e7d"
+  "reviewed_schema": "913f452fa52be80e1cfc1e2abee17da54bdc2c2f84e00dcd918d3d639b211d6a"
 }
 ```
 
@@ -6641,6 +6669,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode edit; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -7161,7 +7203,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
-  "reviewed_schema": "b255c7d9249f99f24d940ed1124d6cf18af1addc14001d436088af22ed02537a"
+  "reviewed_schema": "956bdbe702a3becd899448093323ba7090d8a23e18f866b599f3ce03e34f7cae"
 }
 ```
 
@@ -8187,6 +8229,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -8718,7 +8774,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "ce50dc6e50c23b51028a90a4475541ad447d915bd8d3b375c1dd0ff557fa0985"
+  "reviewed_schema": "0206be2d868b924a2a9c4af6802e7f37bdd02d1292fa7f49beeef19cfe88e210"
 }
 ```
 

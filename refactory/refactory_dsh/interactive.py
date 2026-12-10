@@ -987,6 +987,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if getattr(args, "network", False):
         os.environ["REFACTORY_RUN_NETWORK"] = "1"
+    if getattr(args, "allow_secrets", []):
+        from refactory_dsh.secrets import ALLOW_SECRET_ENV
+        os.environ[ALLOW_SECRET_ENV] = ":".join(args.allow_secrets)
     workdir = Path(args.workdir) if args.workdir else None
     try:
         code = run(

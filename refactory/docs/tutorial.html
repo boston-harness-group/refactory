@@ -270,9 +270,10 @@
                                       [--source-format {,directory,jsonl,csv}]
                                       [--timeout TIMEOUT] [--headless]
                                       [--omit-steering] [--network]
-                                      [--data-node] [--input NAME]
-                                      [--sample NAME=VALUE] [--task TASK_REF]
-                                      [--single] [--resume RUN_DIR]
+                                      [--allow-secret NAME] [--data-node]
+                                      [--input NAME] [--sample NAME=VALUE]
+                                      [--task TASK_REF] [--single]
+                                      [--resume RUN_DIR]
                                       [--acknowledge-failure]
                                       [--smoke-timeout SMOKE_TIMEOUT_S]
 
@@ -392,6 +393,9 @@ options:
                         enforcement still apply
   --network             allow outbound network for the built tool&#x27;s confined
                         agents; equivalent to REFACTORY_RUN_NETWORK=1
+  --allow-secret NAME   allow a model-written package&#x27;s declared secret for
+                        this run (repeatable; equivalent to
+                        REFACTORY_ALLOW_SECRETS=NAME1:NAME2)
   --data-node           build the package as a DataNode that runs its subgraph
                         once per item; naming a Task implies this, so it is
                         only for a caller that wants to be explicit
