@@ -632,14 +632,45 @@ class TestCLIPath:
 
     def test_chain_folder_needs_workspace(self, tmp_path):
         """A chain folder whose component lives only in the workspace must load it."""
-        import shutil
-
-        fixture = Path("/home/churwitz/work/agent-logs/rev-chainfix/scratch/proj")
         project = tmp_path / "proj"
-        shutil.copytree(fixture, project)
-        chain_src = project / ".factory" / "packages" / "revchain"
-        chain_copy = tmp_path / "revchain"
-        shutil.copytree(chain_src, chain_copy)
+        packages = project / ".factory" / "packages"
+
+        comp_dir = packages / "comp"
+        comp_dir.mkdir(parents=True)
+        (comp_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.graph import Graph, Node\n"
+            "class Run(Mode):\n"
+            "    name = 'run'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        g = Graph()\n"
+            "        g.add(Node('s', 'op', call='os:getcwd', writes=('o.txt',)))\n"
+            "        return g\n"
+            "PACKAGE = Package(name='comp', modes=(Run,), description='component')\n"
+        )
+
+        chained_dir = packages / "chained"
+        chained_dir.mkdir(parents=True)
+        (chained_dir / "__init__.py").write_text(
+            "from refactory_dsh.nn import Package\n"
+            "from refactory_dsh.nn.mode import Mode\n"
+            "from refactory_dsh.nn.chain import Chain, Component\n"
+            "class Seq(Mode):\n"
+            "    name = 'seq'\n"
+            "    unscored_reason = 'test'\n"
+            "    def build(self):\n"
+            "        c = Chain(self)\n"
+            "        c.add(Component('first', 'comp/run'))\n"
+            "        c.add(Component('second', 'comp/run'))\n"
+            "        return c.compile()\n"
+            "PACKAGE = Package(name='chained', modes=(Seq,), description='chain')\n"
+        )
+
+        import shutil
+        chain_copy = tmp_path / "chained"
+        shutil.copytree(chained_dir, chain_copy)
 
         import os
         env = {**_unconfined_env(), "REFACTORY_PROJECT": str(project)}
@@ -650,7 +681,7 @@ class TestCLIPath:
             env=env,
         )
         assert result.returncode == 0, result.stderr
-        assert "Contract for revchain/" in result.stdout
+        assert "Contract for chained/" in result.stdout
 
     def test_chain_folder_broken_import_no_traceback(self, tmp_path):
         """A chain folder with an unresolvable import gives a plain message, no traceback."""
