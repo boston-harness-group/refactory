@@ -383,6 +383,44 @@ def test_a_copy_of_an_input_file_under_a_new_name_is_given(tmp_path, project, pl
     _given_and_called(ctx, monkeypatch, act, match="ran mine.py, a copy of the input's .*repro/r1.py")
 
 
+def test_a_given_test_run_by_its_pytest_node_id_is_given(tmp_path, project, plates,
+                                                         monkeypatch):
+    """`pytest repro/test_r1.py::test_a`, the usual way to run one test, runs the input's
+    test file. Fails on 3587ba67b8 (the node id named no file).
+
+    Mutation: keep the ``::test_a`` suffix → not given, a pass."""
+    (plates / "repro").mkdir()
+    (plates / "repro" / "test_r1.py").write_text(
+        "import pathlib\n\ndef test_a():\n"
+        "    assert not any('A1,0.1' in p.read_text() for p in pathlib.Path('.').glob('*.csv'))\n")
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+
+    def act(workdir, knobs):
+        copy = _worktree(workdir, knobs)
+        _run_and_stop(workdir, copy, [sys.executable, "-m", "pytest", "-q", "-p",
+                                      "no:cacheprovider", "repro/test_r1.py::test_a"])
+
+    _given_and_called(ctx, monkeypatch, act,
+                      match="ran repro/test_r1.py, a copy of the input's .*repro/test_r1.py")
+
+
+def test_a_byte_copy_of_a_crlf_reproducer_is_given(tmp_path, project, plates, monkeypatch):
+    """An input reproducer with CRLF line ends, copied byte for byte: compared as bytes, as
+    the platform hashed it. Fails on 3587ba67b8 (read as text, its line ends changed).
+
+    Mutation: hash ``read_text().encode()`` again → not given, a pass."""
+    (plates / "repro").mkdir()
+    (plates / "repro" / "r1.py").write_bytes(CHECK.replace("\n", "\r\n").encode())
+    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
+
+    def act(workdir, knobs):
+        copy = _worktree(workdir, knobs)
+        (copy / "mine.py").write_bytes((copy / "repro" / "r1.py").read_bytes())
+        _run_and_stop(workdir, copy, [sys.executable, "mine.py"])
+
+    _given_and_called(ctx, monkeypatch, act, match="ran mine.py, a copy of the input's .*repro/r1.py")
+
+
 def test_the_inputs_reproducer_run_where_the_platform_put_it_is_given(tmp_path, project,
                                                                      plates, monkeypatch):
     """Mutation: drop the path rule (`copied`) and the byte rule → not given, a pass."""

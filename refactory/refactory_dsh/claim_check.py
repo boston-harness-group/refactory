@@ -383,9 +383,12 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
                    and prefix + where.relative_to(root).as_posix() in snapshot
                    for root, prefix in roots)
 
-    def copy_of(text: str | None) -> str:
-        """The input file ``text`` is a byte-for-byte copy of, or ''."""
-        return "" if text is None else inputs.get(_sha(text.encode()), "")
+    def copy_of(data: bytes | str | None) -> str:
+        """The input file ``data`` is a byte-for-byte copy of, or ''. A file is read as
+        bytes (a CRLF copy is a copy); kept or inline text is encoded as it was kept."""
+        if data is None:
+            return ""
+        return inputs.get(_sha(data if isinstance(data, bytes) else data.encode()), "")
 
     given: list[str] = []
     for invocation in invocations:
@@ -397,6 +400,8 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
             if copy_of(text):
                 given.append(f"its inline check is the input's {copy_of(text)}")
         for name, ran in [*((name, True) for name in runs), *((name, False) for name in args)]:
+            # A test named by its pytest node id (``repro/r1.py::test_a``) is its file.
+            name = name.split("::", 1)[0]
             path = Path(name) if Path(name).is_absolute() else cwd / name
             if not ran and not (_is_repro_file(path) or Path(name).suffix in REPRO_SUFFIXES):
                 continue
@@ -405,13 +410,13 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
                 given.append(f"the check {how} {name}, a file the platform copied in as an input")
                 continue
             try:
-                text = path.read_text(encoding="utf-8") if path.is_file() else None
-            except (OSError, UnicodeDecodeError):
-                text = None
-            if text is None:
-                text = kept.get(name, kept.get(Path(name).as_posix()))
-            if copy_of(text):
-                given.append(f"the check {how} {name}, a copy of the input's {copy_of(text)}")
+                data: bytes | str | None = path.read_bytes() if path.is_file() else None
+            except OSError:
+                data = None
+            if data is None:
+                data = kept.get(name, kept.get(Path(name).as_posix()))
+            if copy_of(data):
+                given.append(f"the check {how} {name}, a copy of the input's {copy_of(data)}")
     return list(dict.fromkeys(given))
 
 
