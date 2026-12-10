@@ -156,6 +156,19 @@ mode `textstats/count`. Stages run in the order you add them.
 `wire={"n": "count.words"}` feeds the `words` fact of the `count` stage into the
 `judge` stage's input `n`.
 
+**Trust the project** before you use refactory's commands on it (`run`, `list`,
+`mode card`, `optimize`, `edit`, `graph-op`). A project's packages are code, so
+refactory uses them only once you trust the folder:
+
+```bash
+uv run --project ~/refactory refactory trust ~/chain-demo
+```
+
+Trust is recorded in refactory's own folder (`~/.refactory`), never in the
+project. Without it, a command run in `~/chain-demo` says the project is not
+trusted, or that there is no package `pipeline` here. Instead of trusting it, you
+can name the project for one command with `REFACTORY_PROJECT=~/chain-demo`.
+
 **Run it** from the project folder:
 
 ```bash
@@ -225,29 +238,28 @@ full naming rules for authors of advanced chains.
 ## Limits in this release
 
 - **The outer loop and edit mode refuse chains.** To improve a chain, improve
-  one of its stages, then run the chain again. `refactory edit "make it better"
-  --revise pipeline/pipeline` prints:
+  one of its stages, then run the chain again. From the trusted project,
+  `refactory edit "make it better" --revise pipeline/pipeline` prints:
 
   ```text
-  refactory: pipeline/pipeline is a chain of textstats/count, verdict/judge. In this release the outer loop and edit mode work on single modes, not chains. Optimize or edit a stage's own mode, e.g. `refactory edit --revise textstats/count`, then run the chain again.
+  refactory: pipeline/pipeline is a chain of textstats/count, verdict/judge. In this release the outer loop and edit mode work on single modes, not chains. Pick the stage to change and edit it directly, e.g. `refactory edit "describe the change" --revise textstats/count`, then run the chain again.
   ```
 
-  `refactory optimize pipeline/pipeline` gives the same message. In this release
-  it prints it as JSON on stderr (`{"error": "pipeline/pipeline is a chain of
-  ..."}`); a pending fix prints it as the plain line above.
-  `refactory adopt` and `refactory graph-op` refuse chains the same way.
+  `refactory optimize pipeline/pipeline` prints the same first two sentences and
+  ends: "Optimize a stage's own mode, e.g. `refactory optimize textstats/count`,
+  then run the chain again." `refactory graph-op` refuses chains the same way.
+  `refactory adopt` refuses a chain too. It does not use trust to find your
+  project, so name the project when you run it:
+  `REFACTORY_PROJECT=~/chain-demo uv run --project ~/refactory refactory adopt ...`.
 - **No automatic wiring.** You list the stages and write each `wire=` yourself.
   Refactory does not yet match one stage's outputs to the next stage's inputs.
 - **No breaking-change warnings.** If you change a stage so that it no longer
   gives what the next stage takes, the chain is not warned. Check the stage's
   [contract card](contracts.md) before and after a change.
-- **Showing a chain's card.** `refactory mode card <package>/<mode>` finds
-  packages in this checkout, or in the project that `REFACTORY_PROJECT` names. For
-  a chain in your own project, run
-  `REFACTORY_PROJECT=$PWD uv run --project ~/refactory refactory mode card pipeline/pipeline`.
-  Pointing `mode card` at a chain package's folder fails with an error trace in
-  this release, because it cannot find the stages; a pending fix resolves them.
-  Reading a card loads the package's code in your own process, so do it only for
-  packages you trust ([Contracts](contracts.md#see-a-card)).
+- **Showing a chain's card.** From the trusted project,
+  `uv run --project ~/refactory refactory mode card pipeline/pipeline` prints the
+  chain's card. Pointing it at the chain's folder works too
+  (`refactory mode card .factory/packages/pipeline`); see
+  [Contracts](contracts.md#see-a-card) for what each form runs.
 
 See [Known gaps](known-gaps.md) for everything else that comes after this release.

@@ -40,10 +40,11 @@ do in the meantime.
   `apiKeyEnv` must be the name of an environment variable, such as
   `MYPROVIDER_KEY`. A stored-key reference such as `@scope/name` is refused.
   *Meanwhile:* export the key under a plain variable name.
-- **`refactory mode card` runs the package's code.** Reading the card of a
-  package folder, or of a mode by name, loads the package in your own process,
-  without the wall. *Meanwhile:* for a package create built, read `CONTRACT.md`
-  in its folder instead.
+- **`refactory mode card <package>/<mode>` runs the package's code unwalled.**
+  A card by name loads the package in your own process, with your access (on
+  macOS, a card from a folder does too). *Meanwhile:* on Linux, give the
+  package's folder instead, which loads it behind the wall, or read `CONTRACT.md`
+  in a package create built.
 - **A model-built package's step can write into other runs' working copies**
   (their git worktrees), not only its own run folder. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care
