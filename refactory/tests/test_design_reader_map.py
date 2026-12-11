@@ -80,7 +80,7 @@ def test_card_reads_human_sections_from_design_md():
     assert "## Scope" in card
     assert "## Changes" not in card
     assert "## Tests" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_card_reads_numbered_sections():
@@ -110,7 +110,7 @@ def test_card_reads_numbered_sections():
     assert "## 5. Decisions for you" in card
     assert "## 6. Scope" in card
     assert "## Changes" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_delivery_reads_summary_changes_from_design_md():

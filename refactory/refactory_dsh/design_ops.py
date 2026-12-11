@@ -1657,7 +1657,12 @@ def design_card(facts: dict, design_text: str = "") -> str:
 
 
 def _review_results_table(facts: dict) -> str:
-    """Section 7's review-results table, filled from the run's review facts."""
+    """Section 7's review-results table, filled from the run's review facts.
+
+    One row per review (Design review, Strategy review when present), plus a
+    single Notes row with the count and file pointer when there are advisory
+    notes.  No Scale row, no rule ids, no ``- `` prefixes.
+    """
     status = design_review_status(facts)
     if not status:
         return ""
@@ -1665,7 +1670,15 @@ def _review_results_table(facts: dict) -> str:
     if head == "Design review: PASS":
         result, words = "passed", "nothing blocks the build"
     elif head.startswith("Design review: FAIL"):
-        result, words = "gaps", head.split(", ", 1)[1] if ", " in head else "see below"
+        blocking: list[str] = []
+        for ln in status.splitlines()[1:]:
+            if ln.startswith("- "):
+                blocking.append(ln[2:].strip())
+            else:
+                break
+        words = "; ".join(blocking[:2]) if blocking else (
+            head.split(", ", 1)[1] if ", " in head else "see below")
+        result = "gaps"
     else:
         result, words = head.split(": ", 1) if ": " in head else ("—", head)
     rows = [
@@ -1678,27 +1691,53 @@ def _review_results_table(facts: dict) -> str:
         line = line.strip()
         if not line:
             continue
-        if line.startswith("Scale:"):
-            rows.append(f"| Scale | — | {line.split(':', 1)[1].strip()} |")
-        elif line.startswith("Strategy review:"):
+        if line.startswith("Strategy review:"):
             sr_head = line
             if "PASS" in sr_head:
-                rows.append("| Strategy review | passed | — |")
+                sr_detail = _strategy_gap_plain(facts)
+                rows.append(f"| Approach review | passed | {sr_detail} |")
             elif "FAIL" in sr_head:
-                detail = sr_head.split(", ", 1)[1] if ", " in sr_head else "see below"
-                rows.append(f"| Strategy review | gaps | {detail} |")
+                sr_detail = _strategy_gap_plain(facts)
+                rows.append(f"| Approach review | gaps | {sr_detail} |")
             else:
-                rows.append(f"| Strategy review | — | {sr_head} |")
-        elif "advisory" in line.lower() or line.startswith("- "):
-            rows.append(f"| Notes | — | {line} |")
-    for extra_key in ("design_review_advisory", "codespec_card"):
-        extra = str(facts.get(extra_key) or "").strip()
-        if extra:
-            for extra_line in extra.splitlines():
-                extra_line = extra_line.strip()
-                if extra_line:
-                    rows.append(f"| Notes | — | {extra_line} |")
+                rows.append(f"| Approach review | — | {sr_head} |")
+    note_count = _advisory_note_count(facts)
+    if note_count > 0:
+        files = [f for k, f in ADVISORY_FILES.items() if facts.get(k)]
+        where = files[0] if len(files) == 1 else "strategy-review.txt"
+        rows.append(f"| Notes | {note_count} | "
+                    f"{'points' if note_count > 1 else 'point'} "
+                    f"the design did not use; none changes what you get |")
     return "\n".join(rows)
+
+
+def _advisory_note_count(facts: dict) -> int:
+    """Total advisory notes across all review sources."""
+    count = 0
+    for key in ("design_review_advisory", "strategy_review_advisory",
+                "research_advisory", "pitfalls_advisory"):
+        text = str(facts.get(key) or "")
+        count += sum(1 for ln in text.splitlines() if ln.startswith("- "))
+    return count
+
+
+def _strategy_gap_plain(facts: dict) -> str:
+    """Plain-words summary of strategy review gaps, without rule ids."""
+    sr = str(facts.get("strategy_review_status") or "")
+    lines = [ln.strip() for ln in sr.splitlines() if ln.strip() and not ln.strip().startswith("Strategy")]
+    if not lines:
+        return "—"
+    cleaned = []
+    for ln in lines:
+        ln = ln.lstrip("- ").strip()
+        ln = _RULE_ID_RE.sub("", ln).strip()
+        ln = ln.strip(",").strip()
+        if ln:
+            cleaned.append(ln)
+    unresolved = len([ln for ln in sr.splitlines() if ln.strip().startswith("- ")])
+    if unresolved:
+        return f"{unresolved} gap{'s' if unresolved != 1 else ''}: {'; '.join(cleaned[:2])}"
+    return "; ".join(cleaned[:2]) if cleaned else "—"
 
 
 def card_text(lines: list[str]) -> str:

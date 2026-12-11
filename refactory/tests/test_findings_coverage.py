@@ -482,8 +482,8 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     # Design's card, after the design (C36-3): the summary, both reviews, the advisory.
     assert "counts up to a target" in question, question
     assert "| Design review | passed | nothing blocks the build |" in question
-    assert "Technical details: design-spec.md in the run folder." in question
-    assert "research: 1 finding not mapped to a node or knob" in question
+    assert "design-spec.md in the run folder" in question
+    assert "| Notes |" in question
     assert "Your approval. Nothing is built until you answer." in question
 
 
@@ -852,8 +852,7 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx = RunContext(workdir)
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "| Strategy review | gaps | 1 unresolved |" in question, question
-    assert "V15 [explain]: needs {{plan_notes}}" in question, question
+    assert "| Approach review | gaps |" in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):
@@ -1149,7 +1148,8 @@ def test_status_line_agrees_with_section_7(review, expected_fragment):
 
 # ── footer checks ────────────────────────────────────────────────────────────
 
-def test_footer_no_delivery_md_suffix_and_no_trailing_question():
+def test_footer_no_delivery_md_suffix_and_no_stray_second_approval():
+    import re
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
     for mode_cls in [CreateMode, DesignMode]:
@@ -1157,7 +1157,13 @@ def test_footer_no_delivery_md_suffix_and_no_trailing_question():
         notes = graph.nodes["gate_strategy"].notes
         assert "delivery.md there says more" not in notes, f"{mode_cls.__name__} still has delivery.md suffix"
         assert not notes.rstrip().endswith("?"), f"{mode_cls.__name__} still has trailing question"
-        assert notes.rstrip().endswith("Your approval."), f"{mode_cls.__name__} should end with 'Your approval.'"
+        paragraphs = re.split(r'\n[ \t]*\n', notes.strip())
+        ask = paragraphs[-1].strip()
+        detail = "\n\n".join(paragraphs[:-1]).strip()
+        assert detail.count("Your approval.") == 1, (
+            f"{mode_cls.__name__} detail has {detail.count('Your approval.')} "
+            "'Your approval.' (want 1)")
+        assert ask == "Your approval."
 
 
 # ── title prompt carries "— design for your approval" in both modes ──────────
@@ -1169,3 +1175,119 @@ def test_both_modes_require_design_for_your_approval_title():
         graph = mode_cls().build()
         prompt = graph.nodes["design"].prompt_template
         assert "design for your approval" in prompt, f"{mode_cls.__name__} design prompt missing title suffix"
+
+
+# ── _review_results_table: no duplicates, notes count, no Scale ──────────────
+
+class TestReviewResultsTable:
+    def _facts(self, **overrides):
+        base = {
+            "design_review_attempts_used": 1,
+            "design_review_blocking": "",
+            "design_review_findings": "(none: nothing blocks the build)",
+            "design_review_advisory": "- sections 1-7 internals\n- 5 lines over 100 columns",
+        }
+        base.update(overrides)
+        return base
+
+    def test_no_duplicate_notes(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts()
+        table = _review_results_table(facts)
+        note_rows = [r for r in table.splitlines() if r.startswith("| Notes")]
+        assert len(note_rows) == 1, f"Expected 1 Notes row, got {len(note_rows)}: {note_rows}"
+
+    def test_notes_show_count(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts()
+        table = _review_results_table(facts)
+        assert "| Notes | 2 |" in table
+
+    def test_no_scale_row(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts(research_scope_reason="touches 1 function")
+        table = _review_results_table(facts)
+        assert "Scale" not in table
+
+    def test_no_rule_ids_in_strategy_gaps(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts(
+            strategy_review_status="Strategy review: FAIL, 1 unresolved\n- closest_existing names 'X'")
+        table = _review_results_table(facts)
+        assert "PIT-" not in table
+        assert "FND-" not in table
+        assert "| Approach review | gaps |" in table
+
+    def test_strategy_pass_renamed_to_approach(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts(strategy_review_status="Strategy review: PASS")
+        table = _review_results_table(facts)
+        assert "| Approach review | passed |" in table
+        assert "Strategy review" not in table
+
+    def test_design_fail_shows_blocking_detail(self):
+        from refactory_dsh.design_ops import _review_results_table
+        facts = self._facts(
+            design_review_blocking="- missing ## Changes",
+            design_review_findings="- missing ## Changes")
+        table = _review_results_table(facts)
+        assert "missing ## Changes" in table
+
+
+# ── delivery text: relative path, no jargon ──────────────────────────────────
+
+def test_package_delivery_plan_uses_relative_path():
+    from pathlib import Path
+    from refactory_dsh.package_delivery import plan
+    text = plan(Path("/some/project"), "my_pkg", "")
+    assert ".factory/packages/my_pkg" in text
+    assert "/some/project" not in text
+    assert "No pull request is opened" in text
+
+
+def test_delivery_pr_off_no_jargon():
+    from refactory_dsh.delivery import plan as delivery_plan
+    from pathlib import Path
+    result = delivery_plan(Path("/tmp/repo"), base="abc", branch="b", enabled=False)
+    assert "`pr` is off" not in result["summary"]
+    assert "--no-pr" not in result["summary"]
+
+
+# ── unattended-stop line ─────────────────────────────────────────────────────
+
+def test_unattended_stop_line_has_read_and_approve(tmp_path):
+    import json as _json
+    from refactory_dsh import narration
+    run_dir = tmp_path / "run"
+    (run_dir / ".refactory").mkdir(parents=True)
+    (run_dir / ".refactory" / "run-config.json").write_text(_json.dumps(
+        {"mode": "default_pack/create", "runtime": "spine",
+         "resume_command": f"refactory graph-control resume --run {run_dir}"}))
+    narrator = narration.Narrator(run_dir)
+    design_rec = {"kind": "graph_state", "status": "executing",
+                  "nodes": ["design"], "running_nodes": [{"id": "design", "kind": "agent"}],
+                  "at": "2026-01-01T00:03:00Z"}
+    narrator.feed(design_rec)
+    wait_rec = {"kind": "graph_state", "status": "waiting_user",
+                "nodes": ["gate_strategy"],
+                "running_nodes": [{"id": "gate_strategy", "kind": "gate"}],
+                "at": "2026-01-01T00:12:00Z"}
+    lines = narrator.feed(wait_rec)
+    assert len(lines) == 1
+    assert "Waiting for your approval" in lines[0]
+    assert "design.md" in lines[0]
+    assert "gate_strategy=proceed" in lines[0]
+    assert "gate gate_strategy" not in lines[0]
+
+
+# ── technical details line ───────────────────────────────────────────────────
+
+def test_technical_details_not_doubled():
+    from refactory_dsh.design_contract import gate_visible_text
+    text = ("# T — design for your approval\n\n"
+            "Status: ready · no decisions · (not yet reviewed)\n\n"
+            "## 1. Summary\n\nShort.\n\n"
+            "## Changes\n\n- file.py\n")
+    result = gate_visible_text(text)
+    assert result.count("Technical details") == 1
+    assert "Not shown here" in result

@@ -103,16 +103,16 @@ def destination(project: Path, name: str) -> Path:
 
 def plan(project: Path, name: str, revision_of: str) -> str:
     """Where the package goes once its reviews pass, as the approval card says it."""
-    where = destination(project, name)
+    rel = f".factory/packages/{name}"
     source = revision_of.split("/", 1)[0] if revision_of else ""
     if source and source != name:
-        return (f"the revised package is installed as a new package at {where}, once its "
-                f"reviews pass; {source} is left as it is, and no pull request is opened")
+        return (f"it is built, reviewed, then installed in this project "
+                f"({rel}). No pull request is opened")
     if source:
-        return (f"the revised package replaces {where} once its reviews pass (the package "
-                "there stays as it is until then), and no pull request is opened")
-    return (f"the package is installed at {where} once its reviews pass; nothing is "
-            "installed before then, and no pull request is opened")
+        return (f"the revised package replaces {rel} once its reviews pass (the package "
+                "there stays as it is until then). No pull request is opened")
+    return (f"it is built, reviewed, then installed in this project "
+            f"({rel}). No pull request is opened")
 
 
 def delivery_md(text: str, located: dict[str, Any], *,

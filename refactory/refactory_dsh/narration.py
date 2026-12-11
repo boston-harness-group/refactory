@@ -278,9 +278,10 @@ class Narrator:
             self.active = []
             self._node_since.clear()
             self._last_heartbeat.clear()
-            waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
-                       f"`{steer_command(self.workdir, gate, self.resume_command)}` (add --note "
-                       "\"...\" to correct it)")
+            approve_cmd = steer_command(self.workdir, gate, self.resume_command)
+            waiting = (f"Waiting for your approval. "
+                       f"Read: {self.workdir}/design.md · "
+                       f"Approve: {approve_cmd}")
             if self.phase == APPROVAL:
                 # The gate was due already: this is the same change, said now that it waits.
                 return [f"{PREFIX}{waiting}"]

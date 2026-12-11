@@ -304,7 +304,7 @@ def gate_visible_text(text: str, review_results: str = "") -> str:
     out.append("")
     out.append("## 8. Technical details")
     out.append("")
-    out.append("Technical details: design-spec.md in the run folder.")
+    out.append("Not shown here: files, settings, step wiring, test fixtures → design-spec.md in the run folder.")
     return "\n".join(out)
 
 
