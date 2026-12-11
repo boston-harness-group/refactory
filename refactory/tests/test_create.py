@@ -4352,7 +4352,9 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     # builder (`create.REVISION_CLAIMS`, `create.EDIT_SCOPE`), counted apart the same way.
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000,
-              "design": 7200,
+              # 7300 since 0.6.0: the human-first design document and the edit scope guard
+              # together put an edit's design at 7208 (rc/stable-6); a test bound only.
+              "design": 7300,
               "emit": 7500 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
         shared = (DRAFT_TASK, REVISION_CLAIMS, EDIT_SCOPE) if node == "design" else ()
