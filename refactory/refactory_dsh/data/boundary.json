@@ -139,6 +139,7 @@
     "refactory_dsh.quiet_guard",
     "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
+    "refactory_dsh.repro_gate",
     "refactory_dsh.package_env",
     "refactory_dsh.secrets",
     "refactory_dsh.registry",
