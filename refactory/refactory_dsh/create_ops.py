@@ -4642,7 +4642,8 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
             timeout_kind=result.timeout_kind,
             elapsed_s=result.elapsed_s,
             model_calls=result.payload.get("model_calls") if result.payload else None,
-            folder=folder, files=adversarial.evidence_files(workdir) if folder else ())
+            folder=folder, files=adversarial.evidence_files(workdir) if folder else (),
+            crashed=adversarial.run_crashed(workdir))
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
         entry["ran"] = True
