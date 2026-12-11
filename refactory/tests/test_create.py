@@ -4350,7 +4350,7 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     from refactory_dsh.design_contract import builder_spec_contract
     bounds = {"research_director": 6000,
               "synthesize_strategy": 12000,
-              "design": 6700,
+              "design": 7200,
               "emit": 7500 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
         size = len(prompt) - (len(DRAFT_TASK) if node == "design" and DRAFT_TASK in prompt else 0)

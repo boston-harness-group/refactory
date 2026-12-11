@@ -219,17 +219,33 @@ _GATE_END_SECTIONS = (
 )
 
 
+def _status_review_fragment(review_results: str) -> str:
+    """Derive the status line's review fragment from the review-results table."""
+    if not review_results:
+        return "(not yet reviewed)"
+    if "| gaps |" in review_results or "| gaps|" in review_results:
+        return "review found gaps (section 7)"
+    if "| passed |" in review_results or "| passed|" in review_results:
+        return "reviews passed"
+    return "(not yet reviewed)"
+
+
+_STATUS_RE = re.compile(r'^(Status:\s.*)$')
+
+
 def gate_visible_text(text: str, review_results: str = "") -> str:
     """The portion of design.md shown at the approval gate: title, status line,
     and sections 1 through 7, with original markdown formatting preserved.
 
     Section 7 (Review results) is replaced with *review_results* when given.
+    The status line's review fragment is rewritten to agree with section 7.
     A one-line section 8 (Technical details) is appended.
     """
     lines = text.splitlines()
     out: list[str] = []
     in_section_7 = False
-    section_7_replaced = False
+    skipping_section_7 = False
+    had_section_7 = False
     past_gate = False
 
     for line in lines:
@@ -244,20 +260,21 @@ def gate_visible_text(text: str, review_results: str = "") -> str:
                     past_gate = True
             if _names_match(bare, REVIEW_RESULTS) or _names_match(bare, "Review results"):
                 in_section_7 = True
+                had_section_7 = True
                 if review_results:
                     out.append(stripped)
                     out.append("")
                     out.append(review_results.rstrip())
-                    section_7_replaced = True
+                    skipping_section_7 = True
                     continue
             elif in_section_7:
                 in_section_7 = False
-                section_7_replaced = False
+                skipping_section_7 = False
 
-        if in_section_7 and section_7_replaced:
+        if in_section_7 and skipping_section_7:
             if stripped.startswith("## "):
                 in_section_7 = False
-                section_7_replaced = False
+                skipping_section_7 = False
             else:
                 continue
 
@@ -267,11 +284,25 @@ def gate_visible_text(text: str, review_results: str = "") -> str:
 
     while out and not out[-1].strip():
         out.pop()
-    if review_results and not section_7_replaced:
+    if review_results and not had_section_7:
         out.append("")
         out.append("## Review results")
         out.append("")
         out.append(review_results.rstrip())
+    # Rewrite the status line's review fragment to match section 7.
+    review_frag = _status_review_fragment(review_results)
+    for i, line in enumerate(out):
+        m = _STATUS_RE.match(line)
+        if m:
+            full = m.group(1).rstrip()
+            last_dot = full.rfind("·")
+            if last_dot >= 0:
+                out[i] = full[:last_dot].rstrip() + " · " + review_frag
+            else:
+                out[i] = full + " · " + review_frag
+            break
+    out.append("")
+    out.append("## 8. Technical details")
     out.append("")
     out.append("Technical details: design-spec.md in the run folder.")
     return "\n".join(out)
@@ -708,10 +739,12 @@ def find_near_miss_markers(site_text: str) -> list[str]:
 #: steps read (``apply_corrections``, the QA synthesis, delivery's restore guard), said of
 #: a package's files and checks, and only the optional sections a package's build uses.
 PACKAGE_WORDING = {
-    "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
+    "title": ("An H1 heading (`#`) that says what the package does, ending with "
+              "`— design for your approval`. Never use the package "
               "name alone as the title. Under the title add a status line: "
               "`Status: ready to build · N decisions for you (section 5) · reviews passed` "
-              "(or `no decisions for you` when there are none)."),
+              "(or `no decisions for you` when there are none, and note any "
+              "blocking review or gap)."),
     "summary": ("`## 1. Summary` — what the package builds, who it is for, and the "
                 "request in the person's own words (quote them). Say plainly that it builds a "
                 "refactory PACKAGE `<name>/<mode>`, installed in the project and run "
@@ -732,7 +765,8 @@ PACKAGE_WORDING = {
     "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with columns "
                    "`| You asked | How it is met | How it is tested | Why it matters |`. "
                    "One row per phrase of the request, quoted. An untested row says "
-                   "NOT TESTED in capitals and points to a decision."),
+                   "NOT TESTED in capitals and points to a decision. Never claim a test "
+                   "exists unless the design's own Tests section lists it."),
     "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, real "
                   "question the person can answer, with options labelled a) and b) and "
                   "a recommended answer marked `(recommended)`. At most five decisions; "
@@ -780,9 +814,9 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
                   "`Status: ready to build · N decisions for you (section 5) · reviews "
                   "passed` (or `no decisions for you` when there are none, and note any "
                   "blocking review or gap)."),
-        "summary": ("`## 1. Summary` — what it builds, who it is for, and the request "
-                    "in the person's own words (quote the brief). Two to four sentences "
-                    "of prose."),
+        "summary": ("`## 1. Summary` — what it changes, in which repo, and that it ends "
+                    "in a pull request. Quote the request in the person's own words. "
+                    "Two to four sentences of prose."),
         "how_it_works": ("`## 2. How it works` — right under the summary:\n"
                          "  1. A box-drawn diagram (use box-drawing characters "
                          "┌─┐│└┘►▶▼). For design mode: show the change itself "
@@ -803,7 +837,8 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
                        "columns `| You asked | How it is met | How it is tested | "
                        "Why it matters |`. One row per phrase of the request, quoted. "
                        "An untested row says NOT TESTED in capitals and points to a "
-                       "decision."),
+                       "decision. Never claim a test exists unless the design's own "
+                       "Tests section lists it."),
         "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, "
                       "real question the person can answer, with options labelled a) "
                       "and b) and a recommended answer marked `(recommended)`. At most "
@@ -854,8 +889,18 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "whether to approve the design. Lead with what is built and how, then the "
         "technical details. Sections 1-7 are for the person: NO backticked dotted "
         "names (`module.function`) or function calls (`func(...)`) in those sections. "
+        "No rule ids (PIT-…, FND-…, or similar), no file:line citations. "
+        "Diagram boxes use the numbered step names, not node ids or verdict labels. "
+        "None of these words: reloop, gate_strategy, emit, materialise, smoke, "
+        "adversarial, knob, fact, op, spine, walker, DSH. "
+        "Say step (not node), setting (not knob), check (not smoke), "
+        "trial run (not adversarial), tricky cases (not pitfalls), "
+        "build round (not reloop). "
         "Use plain language; save code names for ## Changes, ## Tests and "
-        "design-spec.md. It must contain, in this order:\n\n"
+        "design-spec.md.\n\n"
+        "Length budgets: sections 1-7 must fit in 120 lines (50 for a small change). "
+        "Lines must be at most 100 columns. Keep table cells short.\n\n"
+        "It must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
         f"3. {said['how_it_works']}\n\n"

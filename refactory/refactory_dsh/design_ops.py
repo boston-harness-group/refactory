@@ -987,11 +987,20 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
             advisories.append(
                 "the design's title is the run name; it must say what the change does"
             )
-        code_names = _code_names_in_gate_sections(design_text)
-        if code_names:
+        internals = _internals_in_gate_sections(design_text)
+        if internals:
             advisories.append(
                 "sections 1-7 are for the person, not the builder — "
-                "remove code names: " + ", ".join(code_names[:5])
+                "remove internals: " + ", ".join(internals[:5])
+            )
+        budget_problems = _length_width_problems(design_text)
+        if budget_problems:
+            advisories.extend(budget_problems)
+        untested = _untested_claims(design_text)
+        if untested:
+            advisories.append(
+                "acceptance row claims a test the Tests section does not list: "
+                + "; ".join(untested[:3])
             )
 
     # ── advisory 4: where the design cites each pitfall ──
@@ -1478,19 +1487,111 @@ def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
 _CODE_NAME_RE = _re.compile(
     r'`([^`]*(?:\.\w+\(|[a-z_]\w*\.[a-z_]\w*)[^`]*)`')
 
-def _code_names_in_gate_sections(design_text: str) -> list[str]:
-    """Backticked dotted names or calls in sections 1-7 (the human-facing part)."""
+_RULE_ID_RE = _re.compile(r'\b(?:PIT|FND|RUL|CHK|ADV)-[A-Za-z0-9_-]+')
+
+_FILE_LINE_RE = _re.compile(r'`[^`]*:\d+`|(?<!\w)[A-Za-z_][\w/.-]*\.[a-z]+:\d+')
+
+_BANNED_WORDS = frozenset({
+    "reloop", "gate_strategy", "emit", "materialise", "smoke",
+    "adversarial", "knob", "fact", "op", "spine", "walker", "dsh",
+})
+_BANNED_WORD_RE = _re.compile(
+    r'\b(?:' + '|'.join(_re.escape(w) for w in sorted(_BANNED_WORDS)) + r')\b',
+    _re.IGNORECASE,
+)
+
+def _internals_in_gate_sections(design_text: str) -> list[str]:
+    """Backticked code names, rule ids, file:line citations, and banned words
+    in sections 1-7 (the human-facing part)."""
     from refactory_dsh import design_contract
     gate_text = design_contract.gate_visible_text(design_text)
     found: list[str] = []
-    for m in _CODE_NAME_RE.finditer(gate_text):
-        content = m.group(1)
-        if content.startswith("refactory ") or content == "refactory":
+    in_code_block = False
+    for line in gate_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
             continue
-        if content.startswith("pytest ") or content.startswith("python "):
+        if in_code_block:
             continue
-        found.append(f"`{content}`")
+        for m in _CODE_NAME_RE.finditer(line):
+            content = m.group(1)
+            if content.startswith("refactory ") or content == "refactory":
+                continue
+            if content.startswith("pytest ") or content.startswith("python "):
+                continue
+            found.append(f"`{content}`")
+        for m in _RULE_ID_RE.finditer(line):
+            found.append(m.group(0))
+        for m in _FILE_LINE_RE.finditer(line):
+            found.append(m.group(0))
+        for m in _BANNED_WORD_RE.finditer(line):
+            found.append(m.group(0))
     return found
+
+
+def _untested_claims(design_text: str) -> list[str]:
+    """Acceptance rows that claim a specific test the Tests section doesn't list."""
+    from refactory_dsh import design_contract
+    tests_body = design_contract.section_body(design_text, "Tests")
+    tests_lower = tests_body.lower() if tests_body else ""
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body or not tests_lower:
+        return []
+    problems: list[str] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        # The "How it is tested" column is the 4th (index 3 after split)
+        if len(cells) < 4:
+            continue
+        tested_cell = cells[3]
+        if not tested_cell or "NOT TESTED" in tested_cell.upper():
+            continue
+        # Look for test file references (test_*.py or *_test.py patterns)
+        test_refs = _re.findall(r'test_\w+\.py(?:::\w+)?|\w+_test\.py(?:::\w+)?', tested_cell)
+        for ref in test_refs:
+            if ref.lower() not in tests_lower:
+                problems.append(ref)
+    return problems
+
+
+_GATE_LINE_BUDGET = 120
+_GATE_LINE_BUDGET_SMALL = 50
+_GATE_COL_BUDGET = 100
+
+
+def _length_width_problems(design_text: str) -> list[str]:
+    """Advisory findings for sections 1-7 that exceed the length or width budgets."""
+    from refactory_dsh import design_contract
+    gate_text = design_contract.gate_visible_text(design_text)
+    lines = gate_text.splitlines()
+    # Count lines before ## 8 / Technical details
+    body_lines = []
+    for line in lines:
+        s = line.strip()
+        if s.startswith("## 8.") or s == "## 8. Technical details":
+            break
+        body_lines.append(line)
+    problems: list[str] = []
+    if len(body_lines) > _GATE_LINE_BUDGET:
+        problems.append(
+            f"sections 1-7 have {len(body_lines)} lines "
+            f"(budget: {_GATE_LINE_BUDGET})"
+        )
+    over_width = [line for line in body_lines if len(line) > _GATE_COL_BUDGET]
+    if over_width:
+        longest = max(len(line) for line in over_width)
+        problems.append(
+            f"{len(over_width)} lines over {_GATE_COL_BUDGET} columns "
+            f"(longest: {longest})"
+        )
+    return problems
 
 
 _CARD_SECTION_MAX_LINES = 10

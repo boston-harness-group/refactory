@@ -688,14 +688,14 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "──────────────────────────────────────────────────────────────────────────\n"
                 "Your approval. Nothing is built until you answer.\n\n"
                 "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
-                "  After you approve: {{delivery}}; delivery.md there says more.\n\n"
+                "  After you approve: {{delivery}}.\n\n"
                 "  approve        build it as designed       "
                 "(add a note to answer a decision: approve 1b)\n"
                 "  change ...     say what to change; the design is revised and shown again"
                 " ({{change_budget}} left)\n"
                 "  ask ...        ask anything about the design; asking decides nothing\n"
                 "  stop           end the run; nothing is built or installed\n\n"
-                "Approve the design before the artifact is written?"
+                "Your approval."
             ),
             gate_reads=("design.md", "delivery.md"),
         )
