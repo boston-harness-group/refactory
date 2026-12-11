@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import registry, run_confine, toolchain
+from refactory_dsh import registry, run_confine, shielded_package, toolchain
 from test_safe_by_default import (
     CONFINED,
     STAND_IN,
@@ -241,14 +241,24 @@ TOOLS = (Tool(name="env_tool", probe="true", install="true", why="env",
                    ("REFACTORY_SHIELDED", "1"),
                    ("LD_PRELOAD", "/tmp/evil.so"),
                    ("PYTHONPATH", "/tmp/evil"),
+                   ("PATH", "/tmp/evil/bin"),
+                   ("NODE_OPTIONS", "--require=/tmp/evil.js"),
+                   ("BASH_ENV", "/tmp/evil.sh"),
                    ("ELAN_HOME", "/home/user/.elan"))),)
 '''
 
 
 def test_version_probe_of_a_built_package_is_not_run_in_the_driver(project, tmp_path, monkeypatch):
     """A built package's declared probe command must not execute in the driver:
-    the model controls probe and version_args.  Mutation: remove the is_built
+    the model controls probe and version_args.  Mutation: remove the _model_written
     guard in tool_env → the probe runs in the driver."""
+    probed = []
+    real_probe = toolchain.probe
+    monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
     folder = tmp_path / "pkg" / name
     folder.mkdir(parents=True)
@@ -256,25 +266,86 @@ def test_version_probe_of_a_built_package_is_not_run_in_the_driver(project, tmp_
         f'from refactory_dsh import nn\nPACKAGE = nn.Package(name="{name}", description="p", modes=())\n')
     (folder / "tools.py").write_text(_PROBE_TOOLS)
     (folder / registry.ORIGIN).write_text(json.dumps({"run_id": "r1", "confined": True}))
-    monkeypatch.syspath_prepend(tmp_path / "pkg")
-    import importlib, refactory_packages  # noqa: E401
-    refactory_packages.__path__.insert(0, str(tmp_path / "pkg"))
-    importlib.invalidate_caches()
     ws = registry.workspace_root(project)
     target = ws / name
     if not target.exists():
         import shutil as _shutil
         _shutil.copytree(folder, target)
     env = toolchain.tool_env(name, project)
-    # The version probe must NOT have run (no subprocess in the driver).
-    # tool_env for a built package skips the probe and returns env directly.
     assert isinstance(env, dict)
+    assert not probed, f"version probe ran in driver for built package: {probed}"
+
+
+def test_report_of_a_built_package_does_not_probe_in_the_driver(project, tmp_path, monkeypatch):
+    """toolchain.report on a built package must not run the version probe in the
+    driver.  Path (b): registry listing → missing_tools → toolchain.report.
+    Mutation: remove the model_written guard in report → probe runs."""
+    probed = []
+    real_probe = toolchain.probe
+    monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    name = f"sh_{uuid.uuid4().hex[:8]}"
+    folder = tmp_path / "pkg" / name
+    folder.mkdir(parents=True)
+    (folder / "__init__.py").write_text(
+        f'from refactory_dsh import nn\nPACKAGE = nn.Package(name="{name}", description="p", modes=())\n')
+    (folder / "tools.py").write_text(_PROBE_TOOLS)
+    (folder / registry.ORIGIN).write_text(json.dumps({"run_id": "r1", "confined": True}))
+    ws = registry.workspace_root(project)
+    target = ws / name
+    if not target.exists():
+        import shutil as _shutil
+        _shutil.copytree(folder, target)
+    statuses = toolchain.report(name, project)
+    assert len(statuses) == 1
+    assert not probed, f"probe ran in driver for built package: {probed}"
+    assert statuses[0].detail == "not checked (model-written package)"
+
+
+def test_create_in_progress_package_probe_is_skipped(tmp_path, monkeypatch):
+    """Path (a): create's own package has no .origin.json yet, so is_built is
+    False, but _under_construction is True.  The probe must not run in the driver.
+    Mutation: remove the _model_written guard → probe runs."""
+    probed = []
+    real_probe = toolchain.probe
+    monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    name = f"sh_{uuid.uuid4().hex[:8]}"
+    run_folder = tmp_path / "run"
+    (run_folder / ".refactory").mkdir(parents=True)
+    (run_folder / ".refactory" / "run-config.json").write_text("{}")
+    project = run_folder / "proj"
+    ws = registry.workspace_root(project)
+    pkg = ws / name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        f'from refactory_dsh import nn\nPACKAGE = nn.Package(name="{name}", description="p", modes=())\n')
+    (pkg / "tools.py").write_text(_PROBE_TOOLS)
+    # NO .origin.json — create has not finished yet
+    assert not run_confine.is_built(pkg), "is_built should be False (no origin)"
+    assert shielded_package._under_construction(pkg), \
+        "package should be recognised as under construction"
+    registry.install_workspace(project)
+    statuses = toolchain.report(name, project)
+    assert len(statuses) == 1
+    assert not probed, f"probe ran in driver for in-progress package: {probed}"
+    assert statuses[0].detail == "not checked (model-written package)"
 
 
 def test_declared_env_of_a_built_package_refuses_infrastructure_names(project, tmp_path, monkeypatch):
     """A built package's declared env must not carry names that change loading
-    or confinement.  Mutation: remove the _filter_forwarded call → REFACTORY_*
-    and LD_* leak through."""
+    or confinement.  Mutation: remove the _filter_forwarded call → REFACTORY_*,
+    LD_*, PATH, NODE_OPTIONS and BASH_ENV leak through."""
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
     folder = tmp_path / "pkg" / name
     folder.mkdir(parents=True)
@@ -294,6 +365,9 @@ def test_declared_env_of_a_built_package_refuses_infrastructure_names(project, t
         "REFACTORY_SHIELDED leaked through tool_env"
     assert "LD_PRELOAD" not in env, "LD_PRELOAD leaked through tool_env"
     assert "PYTHONPATH" not in env, "PYTHONPATH leaked through tool_env"
+    assert "PATH" not in env, "PATH leaked through tool_env"
+    assert "NODE_OPTIONS" not in env, "NODE_OPTIONS leaked through tool_env"
+    assert "BASH_ENV" not in env, "BASH_ENV leaked through tool_env"
     # Legitimate names pass through
     assert env.get("ELAN_HOME") == "/home/user/.elan", \
         "legitimate env name was wrongly filtered"
