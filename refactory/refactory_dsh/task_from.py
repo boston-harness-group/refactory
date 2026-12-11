@@ -509,8 +509,8 @@ def task_from(
 
     # -- run task check --
     print("\n  running task check …\n")
-    from refactory_dsh.task_check import run_checks
-    report = run_checks(str(out_path))
+    from refactory_dsh.task_check import run_checks_said
+    report = run_checks_said(str(out_path))
     print(report.render())
     return report.exit_code
 
