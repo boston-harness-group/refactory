@@ -272,6 +272,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_check",
       "command_timeout_s": 130200,
       "gate_prompt": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the judge by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "gate_ask": "",
       "max_iterations": 8,
       "_type": "GateNode"
     },
@@ -293,6 +294,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:gate_package_design_review",
       "command_timeout_s": 3600,
       "gate_prompt": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "gate_ask": "",
       "max_iterations": 6,
       "_type": "GateNode"
     },
@@ -322,6 +324,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_judges",
       "command_timeout_s": 3600,
       "gate_prompt": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
+      "gate_ask": "",
       "max_iterations": 12,
       "_type": "GateNode"
     },
@@ -339,6 +342,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:gate_design_research",
       "command_timeout_s": 3600,
       "gate_prompt": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
+      "gate_ask": "",
       "max_iterations": 8,
       "_type": "GateNode"
     },
@@ -354,7 +358,8 @@
       "evaluator_type": "user",
       "evaluator_role": null,
       "evaluator_command": null,
-      "gate_prompt": "{{design_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed\n\nYour approval.",
+      "gate_prompt": "{{design_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed",
+      "gate_ask": "Your approval.",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -386,6 +391,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.package_delivery:gate_install",
       "command_timeout_s": 3600,
       "gate_prompt": "done once installed or delivered as draft; a conflict halts the run, the work kept on its branch",
+      "gate_ask": "",
       "max_iterations": 2,
       "_type": "GateNode"
     },
@@ -454,6 +460,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:pick_gate_corrections",
       "command_timeout_s": 3600,
       "gate_prompt": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
+      "gate_ask": "",
       "max_iterations": 2,
       "_type": "GateNode"
     },
@@ -551,6 +558,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:prepare_check",
       "command_timeout_s": 130200,
       "gate_prompt": "settle the commit the check and the reviews see; every attempt's self-check runs the tests the change touches here (first or fix-up): a failure goes back to emit as a fix-up, spending no attempt and running no review; the full check runs beside the reviews in fork_qa; a limit stop with an applied commit and current check evidence goes to the report as a draft",
+      "gate_ask": "",
       "max_iterations": 45,
       "_type": "GateNode"
     },
@@ -606,6 +614,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.design_ops:read_overwatch",
       "command_timeout_s": 3600,
       "gate_prompt": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
+      "gate_ask": "",
       "max_iterations": 4,
       "_type": "GateNode"
     },
@@ -714,6 +723,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:review_design",
       "command_timeout_s": 3600,
       "gate_prompt": "check the intended graph before any code exists",
+      "gate_ask": "",
       "max_iterations": 16,
       "_type": "GateNode"
     },
@@ -731,6 +741,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.plan_step:route_design",
       "command_timeout_s": 3600,
       "gate_prompt": "Routes only. TEMPORARY (C49): after the review, write the design, or make the plan's design design.md",
+      "gate_ask": "",
       "max_iterations": 16,
       "_type": "GateNode"
     },
@@ -747,6 +758,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.plan_step:route_perspectives",
       "command_timeout_s": 3600,
       "gate_prompt": "Routes only. TEMPORARY (C49): the perspectives run, or the plan weighs the approaches itself",
+      "gate_ask": "",
       "max_iterations": 16,
       "_type": "GateNode"
     },
@@ -760,6 +772,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.plan_step:route_plan",
       "command_timeout_s": 3600,
       "gate_prompt": "Routes only. TEMPORARY (C49): plan in two steps (synthesize_strategy, design) or one (plan)",
+      "gate_ask": "",
       "max_iterations": 16,
       "_type": "GateNode"
     },
@@ -773,6 +786,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.plan_step:route_plan_step",
       "command_timeout_s": 3600,
       "gate_prompt": "Routes only. TEMPORARY (C49): a design sent back is rewritten by design, or by plan",
+      "gate_ask": "",
       "max_iterations": 16,
       "_type": "GateNode"
     },
@@ -794,6 +808,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.create_ops:scope_strategy_reloop",
       "command_timeout_s": 3600,
       "gate_prompt": "route the reloop to the right target",
+      "gate_ask": "",
       "max_iterations": 4,
       "_type": "GateNode"
     },

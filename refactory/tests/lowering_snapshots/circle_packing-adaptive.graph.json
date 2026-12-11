@@ -42,6 +42,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.circle_packing.ops:budget_check",
       "command_timeout_s": 3600,
       "gate_prompt": "reloop while budget remains",
+      "gate_ask": "",
       "max_iterations": 64,
       "_type": "GateNode"
     },

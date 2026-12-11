@@ -12,6 +12,7 @@
       "evaluator_role": null,
       "evaluator_command": null,
       "gate_prompt": "the person approves the draft, or halts the run",
+      "gate_ask": "",
       "max_iterations": 1,
       "_type": "GateNode"
     },
@@ -27,6 +28,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.review_pack.ops:check",
       "command_timeout_s": 3600,
       "gate_prompt": "reloop while the draft is too thin to be worth a person's time",
+      "gate_ask": "",
       "max_iterations": 3,
       "_type": "GateNode"
     },
