@@ -618,12 +618,17 @@ def structural_unjudged(receipt: dict[str, Any]) -> bool:
 
 
 def warning(receipt: dict[str, Any] | None) -> str:
-    """The line a person reads when the check did not judge the mode; empty otherwise."""
+    """The line a person reads when the check did not judge the mode for a reason they can
+    act on; empty otherwise (a mode the check does not apply to included)."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
     if receipt["status"] == "platform_error":
         return (f"PLATFORM ERROR: the empty-input check did not judge {receipt.get('mode')} "
                 f"(a refactory bug, not the mode's): {receipt.get('reason')}")
+    if receipt["status"] == "not_applicable":
+        # A mode with no input to empty: nothing for a person to do. The receipt keeps
+        # why (the run record's empty_input_check), and no line is printed.
+        return ""
     if receipt["status"] in ("as_original", "original_unjudged"):
         return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")

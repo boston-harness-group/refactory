@@ -237,7 +237,7 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
         lines.append(f"  Installed at: {installed}")
     if modes and project is not None:
         lines.append(f"  Results: {results_line(installed, project, modes[0])}")
-    compared = comparison_line(facts, created)
+    compared = comparison_line(facts, created, workdir)
     if compared:
         lines.append(f"  Compared: {compared}")
     from refactory_dsh.secrets import declared
@@ -248,19 +248,52 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
     return lines
 
 
-def comparison_line(facts: dict[str, Any], created: dict[str, Any]) -> str:
-    """An edit's comparison with the mode it revises: before and after scores, and
-    ``regressed`` when it did; '' for a run that compared nothing."""
+def plain_score(value: Any) -> str:
+    """A score as a person reads it: two decimals at most (0.6666… is ``0.67``, 3.0 is
+    ``3``), and ``not measured`` when there is none."""
+    if value is None or isinstance(value, bool):
+        return "not measured"
+    try:
+        return format(round(float(value), 2), "g")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _items_passed(workdir: Path | None) -> str:
+    """``(2 of 3)``: how many of the smoke's items passed, from the item records its run
+    folder kept; '' when they are not there."""
+    if workdir is None:
+        return ""
+    smoke_dir = _json(Path(workdir) / "smoke.json").get("workdir")
+    if not smoke_dir:
+        return ""
+    try:
+        records = json.loads((Path(smoke_dir) / "item_records.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(records, list) or not records:
+        return ""
+    passed = sum(1 for record in records if isinstance(record, dict) and record.get("passed"))
+    return f" ({passed} of {len(records)})"
+
+
+def comparison_line(facts: dict[str, Any], created: dict[str, Any],
+                    workdir: Path | None = None) -> str:
+    """An edit's comparison with the mode it revises, in plain words:
+    ``before: not measured · after: 0.67 (2 of 3)``, then ``regressed`` (with why the
+    revision was kept, when it says) when it did; '' for a run that compared nothing."""
     before = facts.get("before_score", created.get("before_score"))
     after = facts.get("after_score", created.get("after_score"))
     note = str(facts.get("revision_note") or created.get("revision_note") or "")
     if before is None and after is None and not note:
         return ""
     regressed = facts.get("regressed", created.get("regressed"))
-    line = f"score before {before}, after {after}"
+    line = f"before: {plain_score(before)} · after: {plain_score(after)}"
+    if after is not None:
+        line += _items_passed(workdir)
     if regressed:
-        line += " -- regressed"
-    return line + (f" ({note})" if note and note not in line else "")
+        line += " · regressed" + (f" ({note})" if note else "")
+    return line
 
 
 def _modes(facts: dict[str, Any], created: dict[str, Any], name: str) -> list[str]:
@@ -366,9 +399,9 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         elif smoke == 1.0 and facts.get("smoke_ok", True):
             parts.append("all checks passed")
         elif facts.get("smoke_ok", True):
-            parts.append(f"checks scored {smoke}")
+            parts.append(f"checks scored {plain_score(smoke)}")
         else:
-            parts.append(f"checks scored {smoke} (failed)")
+            parts.append(f"checks scored {plain_score(smoke)} (failed)")
     return " · ".join(parts) if parts else "no check recorded"
 
 
