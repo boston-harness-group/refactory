@@ -179,9 +179,10 @@ EXTRA_HELPERS = {"worktree": ("venv_bin",)}
 #: What the helpers section lists by its fields: what `worktree.recorded` returns.
 HELPER_RESULTS = {"worktree": ("Worktree",)}
 #: Modules api.md covers elsewhere: `nn` is the authoring API itself, `outcomes` has its
-#: own section, and the text above gives `repo_change`'s steps (each module the examples
-#: use must be one of these or in the helpers section: test_create_api).
-COVERED_MODULES = ("nn", "outcomes", "repo_change")
+#: own section, the text above gives `repo_change`'s steps and the reproduction gate
+#: (`repro_gate`) (each module the examples use must be one of these or in the helpers
+#: section: test_create_api).
+COVERED_MODULES = ("nn", "outcomes", "repo_change", "repro_gate")
 
 
 def _helper_line(prefix: str, obj) -> str:
@@ -435,6 +436,12 @@ nothing and, when the reproduction was given, call no model. A before-check that
 claim holds without running anything is a placebo and is refused.
 Every outcomes helper's arguments, and the keys `not_reproducible` returns, are listed
 under "Outcomes helpers" at the end; the other helpers the worked examples call after it.
+
+A test a mode writes must import the repository's real code. Call
+`repro_gate.import_stubbing(tree, copy)` before judging it: it returns why the test made
+an import of its own (a `.py` stub it writes, an entry patched into `sys.modules`, an
+import hook, or a copy of the code behind `except`), and `repro_gate.from_repo(import_node,
+copy)` says whether an import is the repository's own module.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`

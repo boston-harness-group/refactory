@@ -291,7 +291,9 @@ def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
     or a relative literal, in a flat layout and in `src/`."""
     import ast
 
-    stubbing = _ops("repro_test").import_stubbing
+    from refactory_dsh import repro_gate
+
+    stubbing = repro_gate.import_stubbing
     for source in (
             # C1's real stub pattern: a stub module beside a sys.path entry for it.
             'def test_x(tmp_path, monkeypatch):\n'
@@ -368,7 +370,9 @@ def test_the_three_replayed_false_success_tests_are_refused(tmp_path):
     `__file__` layout stays allowed."""
     import ast
 
-    stubbing = _ops("repro_test").import_stubbing
+    from refactory_dsh import repro_gate
+
+    stubbing = repro_gate.import_stubbing
     repo = tmp_path / "repo"
     (repo / "invoicekit").mkdir(parents=True)
     (repo / "invoicekit" / "__init__.py").write_text("")

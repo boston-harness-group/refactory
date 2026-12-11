@@ -24,8 +24,7 @@ import shutil
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from refactory_dsh import outcomes, repo_change, worktree
-from refactory_dsh.repro_gate import from_repo as _from_repo, import_stubbing
+from refactory_dsh import outcomes, repo_change, repro_gate, worktree
 from refactory_dsh.nn import Verdict
 from refactory_dsh.outcomes import run_tests
 
@@ -109,7 +108,7 @@ def judge(ctx: Any) -> Any:
         tree = ast.parse((copy / test_file).read_text())
     except SyntaxError as exc:
         return _again(ctx, f"{test_file} is not valid Python: {exc}")
-    stubbed = import_stubbing(tree, copy)
+    stubbed = repro_gate.import_stubbing(tree, copy)
     if stubbed:
         return _again(ctx, "the test sets up an import of its own instead of importing the "
                            f"repository's real module ({'; '.join(stubbed)}); a stub for a "
@@ -156,7 +155,7 @@ def tied_tests(tree: ast.Module, copy: Path) -> tuple[list[str], list[str]]:
     """The test functions whose every assertion (or `pytest.raises` body) uses a value the
     repository's code produced, and every `==` that has a float literal on one side."""
     code = {alias.asname or alias.name.split(".")[0] for node in ast.walk(tree)
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and _from_repo(node, copy)
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and repro_gate.from_repo(node, copy)
             for alias in node.names}
     floats = [f"line {node.lineno}" for node in ast.walk(tree) if isinstance(node, ast.Compare)
               and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops)
