@@ -1149,3 +1149,158 @@ def test_only_a_step_that_could_not_be_resolved_is_not_a_stop():
     judged = empty_input.against_original({"status": "finding", "reason": "exited 0"},
                                           original, f"{NAME}/plate")
     assert judged["status"] == "original_unjudged"
+
+
+# ── an edit of a package a model wrote: the original loads as the revision does ──────────
+#
+# ref5-ea2: the original growth_curves package was built by create, so it loads only behind
+# the shield; the check imported its ops in a plain process, the import guard refused
+# (`shielded_package._Refusing`), and the check went "original_unjudged" on every edit.
+
+#: What create records of a package it built: it loads only behind the shield.
+CONFINED = {"run_id": "r1", "confined": True}
+#: A shield that runs the command as it is (the runner's kind follows ``refactory-shield``).
+STAND_IN = ("/bin/sh", "-c", 'shift; exec "$@"', "refactory-shield", "stand-in")
+#: The import guard's words in ref5-ea2's receipt.
+EA2_REFUSAL = ("ImportError: refactory_packages.growth_pkg is code a model wrote, which runs "
+               "only behind the shield (refactory_dsh.shielded_package): this process may "
+               "ask its package for a mode through the registry, and may not import it")
+
+
+def _built_edit(tmp_path: Path, project: Path, plates: Path, monkeypatch, *, original: str,
+                revised: str, real_shield: bool = False) -> Ctx:
+    """`_edit_check` shaped like ref5-ea2: both packages are ones create built. Here the
+    driver loads them behind a stand-in shield (unless ``real_shield``); the sandboxed
+    describe and runs take this machine's own path."""
+    from refactory_dsh import run_confine
+
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=revised)
+    for root in (registry.workspace_root(project) / NAME, registry.workspace_root(ctx.view) / NAME):
+        (root / registry.ORIGIN).write_text(json.dumps(CONFINED))
+    if not real_shield:
+        monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+        monkeypatch.setattr(run_confine, "_linux", lambda: True)
+        monkeypatch.setattr(run_confine, "_opted_out", lambda: False)
+        monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    return ctx
+
+
+def _asked(monkeypatch, fail: Exception | None = None) -> list[dict]:
+    """Each question the driver asks a shielded child, recorded; ``fail`` is raised for
+    the empty-input check's own question (its ops) instead of asking."""
+    from refactory_dsh import shielded_package
+
+    asked: list[dict] = []
+    real = shielded_package.ask
+
+    def ask(name, project, package_dir, request, **kwargs):
+        asked.append({"name": name, "project": str(project), **request})
+        if fail is not None and request.get("do") == "load_ops":
+            raise fail
+        return real(name, project, package_dir, request, **kwargs)
+
+    monkeypatch.setattr(shielded_package, "ask", ask)
+    return asked
+
+
+def test_a_built_originals_ops_load_behind_the_shield_and_the_edit_is_sent_back(
+        tmp_path, project, plates, monkeypatch):
+    """The original stops on empty input, the revision exits 0: the original's ops are
+    imported behind the shield from the person's project, the comparison runs, and the
+    edit is sent back.
+
+    Mutation: `import_ops` answers False (ops imported in the describe's plain process,
+    as before) → no load_ops question is asked."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES, revised=FABRICATES)
+    asked = _asked(monkeypatch)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding", receipt
+    assert receipt["original"]["status"] == "pass", receipt["original"]
+    assert "holds no CSV files" in receipt["original"]["error"]
+    assert f"The mode it revises ({NAME}/plate) stops on the same empty input" in receipt["reason"]
+    loaded = [one for one in asked if one["do"] == "load_ops"]
+    assert loaded == [{"name": NAME, "project": str(project), "do": "load_ops",
+                       "answer_with": "refactory_dsh.empty_input:ops_answer"}], asked
+
+
+def test_a_built_original_that_also_exits_0_is_advisory(tmp_path, project, plates,
+                                                         monkeypatch, capfd):
+    """Both exit 0 on empty input: compared, and a note, not a send-back."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REPORTS_NONE,
+                      revised=FABRICATES)
+    asked = _asked(monkeypatch)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "as_original", receipt
+    assert receipt["original"]["status"] == "finding", receipt["original"]
+    assert any(one["do"] == "load_ops" for one in asked)
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_a_built_original_whose_ops_do_not_import_is_still_unjudged(tmp_path, project, plates,
+                                                                    monkeypatch):
+    """Its own code does not load behind the shield (a library it never got): unjudged,
+    advisory, as #979 decided, never a platform error."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch,
+                      original=NO_LIBRARY + REFUSES, revised=FABRICATES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "original_unjudged", receipt
+    assert receipt["original"]["status"] == "inconclusive", receipt["original"]
+    assert "not_a_library_anyone_installed" in receipt["original"]["reason"]
+
+
+@pytest.mark.parametrize("fail", [
+    RuntimeError(f"package {NAME!r} could not be loaded behind the shield (exit 1): bwrap: no"),
+    ImportError(EA2_REFUSAL),
+], ids=["shield-did-not-answer", "import-guard-refused"])
+def test_a_failure_to_load_the_original_in_our_setup_is_a_visible_platform_error(
+        tmp_path, project, plates, monkeypatch, capfd, fail):
+    """The shield could not load the original's ops: our setup, so ``platform_error`` and a
+    PLATFORM ERROR warning, never the silent ``original_unjudged`` and never a send-back.
+
+    Mutation: drop the platform branch in `run` → ``original_unjudged``."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES, revised=FABRICATES)
+    _asked(monkeypatch, fail=fail)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "platform_error", receipt
+    assert receipt["original"]["status"] == "platform_error", receipt["original"]
+    assert "a platform error, not the mode's code" in receipt["original"]["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "platform_error"
+    assert "run warning: PLATFORM ERROR: the empty-input check did not judge" in capfd.readouterr().err
+
+
+def test_the_ea2_refusal_from_the_describe_is_a_platform_error(tmp_path, project, monkeypatch):
+    """ref5-ea2's own words, from the describe's process: a platform error, not unjudged."""
+    def refused(*args, **kwargs):
+        raise ValueError(f"the mode could not be described for the empty-input check: {EA2_REFUSAL}")
+
+    monkeypatch.setattr(empty_input, "describe", refused)
+    receipt = empty_input.run(f"{NAME}/plate", tmp_path / "run", project=project, samples={},
+                              declared=("input_dir",), model=False, timeout_s=60)
+    assert receipt["status"] == "platform_error", receipt
+    judged = empty_input.against_original({"status": "finding", "reason": "r"}, receipt, "x/y")
+    assert judged["status"] == "platform_error"
+    assert empty_input.warning(judged).startswith("PLATFORM ERROR")
+
+
+@pytest.mark.usefixtures("_machine_shields")
+def test_a_built_original_is_compared_behind_the_real_shield(tmp_path, project, plates,
+                                                             monkeypatch, _machine_shields):
+    """ref5-ea2 end to end on a machine that shields (CI): no stand-in anywhere; the
+    revision that lost the original's stop is sent back."""
+    import sys
+
+    from refactory_dsh import run_confine, workspace
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    if not sys.platform.startswith("linux") or not _machine_shields:
+        pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
+    monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    workspace._sandbox_runner.cache_clear()
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES,
+                      revised=FABRICATES, real_shield=True)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt

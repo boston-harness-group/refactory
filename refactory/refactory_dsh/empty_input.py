@@ -64,11 +64,82 @@ DESCRIBE_TIMEOUT_S = 180
 
 #: The statuses a person is warned about: the check did not judge the mode, or (an edit)
 #: the revision reported on empty input as the mode it revises does (`against_original`).
-UNJUDGED = ("inconclusive", "not_applicable", "as_original", "original_unjudged")
+UNJUDGED = ("inconclusive", "not_applicable", "as_original", "original_unjudged",
+            "platform_error")
+
+#: What the import guard says when this process imports a module a model wrote, which
+#: runs only behind the shield (`shielded_package._Refusing`): our setup loaded the mode
+#: the wrong way, never the mode's own code failing.
+_SHIELD_REFUSAL = "runs only behind the shield (refactory_dsh.shielded_package)"
 
 #: System locations: a default pointing under one names a tool, not input.
 _SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/opt", "/etc", "/Library", "/System",
                     "/Applications")
+
+
+class PlatformError(RuntimeError):
+    """The mode could not be loaded for the check because of refactory's own setup (the
+    shield refused a load, or could not answer), not because of the mode's code. Never
+    advisory: the check did not run, and a person is told so (`warning`)."""
+
+
+def platform_failure(error: str) -> bool:
+    """Whether a load failure's words are the import guard refusing this process a module
+    a model wrote (`_SHIELD_REFUSAL`): our setup, not the mode's code."""
+    return _SHIELD_REFUSAL in error
+
+
+def import_ops(identifier: str, project: Path) -> bool:
+    """Import the ops of the mode's package the way its steps import them, before its
+    empty-input run (`run`'s ``load_ops``): True when done here, False when the package
+    loads in process and `describe` imports them in its sandbox.
+
+    A package a model wrote is never imported in this process (`shielded_package`): its
+    ops are imported behind the shield, in a child that loads the package as its steps
+    load it, with its own environment active (`ops_answer`). Raises `ValueError` when its
+    own code does not import (a library its environment never got), and `PlatformError`
+    when the shield refused or could not answer.
+    """
+    from refactory_dsh import registry, shielded_package
+
+    name = registry.split(identifier)[0]
+    registry.install_workspace(Path(project))
+    package_dir = registry.where(name, Path(project))
+    if not shielded_package.wanted(package_dir):
+        return False
+    try:
+        # Loads the package behind the shield, and builds its environment here first.
+        registry.load(name, Path(project))
+        shielded_package.ask(name, Path(project), Path(package_dir), {
+            "do": "load_ops", "answer_with": "refactory_dsh.empty_input:ops_answer"})
+    except shielded_package._Failed as exc:  # noqa: SLF001 - the package's own code raised
+        if platform_failure(str(exc)):
+            raise PlatformError(f"the shield refused its own child the package: {exc}") from None
+        raise ValueError(f"its ops do not import: {exc}") from None
+    except registry.PackageError as exc:
+        if platform_failure(str(exc)) or isinstance(exc, shielded_package._refused_type()):
+            raise PlatformError(str(exc)) from None
+        raise ValueError(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - the shield itself did not answer
+        raise PlatformError(f"its ops could not be imported behind the shield: "
+                            f"{type(exc).__name__}: {exc}") from None
+    return True
+
+
+def ops_answer(request: dict[str, Any]) -> dict[str, Any]:
+    """Behind the shield (`shielded_package.child_main`): load the package and import each
+    of its ops modules as a step does (`run._run_op`: its own environment first on the
+    path). Whatever raises is the package's own failure, answered as data."""
+    import importlib
+
+    from refactory_dsh import package_env, registry
+
+    project = Path(request["project"]) if request.get("project") else None
+    package = registry.load(request["name"], project)
+    for module in package.ops:
+        package_env.activate_for(module)
+        importlib.import_module(module)
+    return {"ops": list(package.ops)}
 
 
 class Finding(ValueError):
@@ -367,8 +438,11 @@ def run(
 ) -> dict[str, Any]:
     """Run the mode once with its inputs empty and return the receipt.
 
-    ``load_ops`` is `describe`'s: an edit's original is described with its ops imported,
-    so that one whose code does not load is unjudged, not "stopped" (`against_original`).
+    ``load_ops``: an edit's original has its ops imported before it is described, so
+    that one whose code does not load is unjudged, not "stopped" (`against_original`):
+    behind the shield, as its steps import them, for a package a model wrote
+    (`import_ops`), else in `describe`'s sandbox. A load that fails because of refactory's
+    own setup is ``platform_error``, never ``inconclusive`` (`PlatformError`).
 
     ``run_root`` is the run's folder, a scratch location for `plan` (default: the
     empty-input run's own ``workdir``).
@@ -397,10 +471,19 @@ def run(
     backstop = sandbox.smoke_backstop_s(int(timeout_s))
     started = time.monotonic()
     try:
+        # A model-written package's ops are imported behind the shield, as its steps
+        # import them; any other package's in `describe`'s sandbox, as before.
+        imported = load_ops and import_ops(identifier, modes_from or project)
         described = describe(identifier, modes_from or project,
                              timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))),
-                             **({"load_ops": True} if load_ops else {}))
+                             **({"load_ops": True} if load_ops and not imported else {}))
     except Exception as exc:  # noqa: BLE001 - any failure to describe leaves it unjudged
+        if isinstance(exc, PlatformError) or platform_failure(str(exc)):
+            # Our setup, not the mode: never an advisory that quietly turns the check off.
+            return {**receipt, "status": "platform_error",
+                    "reason": "refactory could not load the mode for the empty-input check "
+                              "(a platform error, not the mode's code), so the empty-input "
+                              f"run did not start: {type(exc).__name__}: {exc}"}
         return {**receipt, "status": "inconclusive",
                 "reason": f"the mode could not be described, so the empty-input run did "
                           f"not start: {type(exc).__name__}: {exc}"}
@@ -475,15 +558,25 @@ def against_original(receipt: dict[str, Any], original: dict[str, Any],
       check can empty, or a knob outside the declared inputs that defaults to an existing
       path): the finding stands, as for a new mode -- the revision is judged alone;
     * the original could not be judged for how its run went (a timeout, an unavailable
-      model or library, a mode that could not be loaded or described):
+      model or library, a mode whose own code could not be loaded or described):
       ``original_unjudged``, advisory -- nothing shows the edit made it worse, and a
-      send-back would push the builder outside what was asked (ea2).
+      send-back would push the builder outside what was asked (ea2);
+    * refactory could not load the original (``platform_error``, `run`): the comparison
+      did not happen because of our setup, so ``platform_error``, a warning that says so
+      -- never ``original_unjudged``, which would turn the check off unseen (ref5-ea2:
+      the original was imported outside the shield), and never a send-back.
 
     The original's run is kept under ``original`` either way.
     """
     kept = {key: original.get(key) for key in ("mode", "status", "reason", "workdir",
                                                 "exit_ok", "error", "produced")}
     judged = {**receipt, "original": kept}
+    if original.get("status") == "platform_error":
+        return {**judged, "status": "platform_error", "reason": (
+            f"with its input empty the revision exited 0, and refactory could not run the "
+            f"mode it revises ({revision}) on the same input to compare: "
+            f"{original.get('reason')}. Not sent back (the builder did not cause it); "
+            f"the empty-input check did not judge this edit. {receipt.get('reason')}")}
     if original.get("status") == "finding":
         return {**judged, "status": "as_original", "reason": (
             f"with its input empty the revision exited 0, as the mode it revises "
@@ -528,6 +621,9 @@ def warning(receipt: dict[str, Any] | None) -> str:
     """The line a person reads when the check did not judge the mode; empty otherwise."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
+    if receipt["status"] == "platform_error":
+        return (f"PLATFORM ERROR: the empty-input check did not judge {receipt.get('mode')} "
+                f"(a refactory bug, not the mode's): {receipt.get('reason')}")
     if receipt["status"] in ("as_original", "original_unjudged"):
         return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")
