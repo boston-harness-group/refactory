@@ -21,6 +21,8 @@ export interface NodeView {
   /** For an `fn` gate: the command whose last stdout line is the verdict, and any lines before it the reason. */
   evaluator_command?: string
   gate_prompt?: string
+  /** For a `user` gate: the one-line question title, kept out of the displayed `gate_prompt`. */
+  gate_ask?: string
   /**
    * For a gate: the verdict labels it accepts, derived from its outgoing
    * conditional edges. A gate with a `proceed` label may also fall through its
