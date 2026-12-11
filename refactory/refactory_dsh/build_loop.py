@@ -6,8 +6,8 @@ attempt (`BUILDER_WORKSPACE`), ``materialise``, ``prepare_check`` (the self-chec
 review fork (``fork_qa``: the code reviewer, which also runs the artifact, the QA
 director's live runs and the binding check), ``join_qa`` and
 ``gate_check``, the judged QA (`wire_judged_qa`), ``pick_corrections`` and
-``apply_corrections``, then ``report``, delivery and ``done``, with every edge back to
-the builder.
+``apply_corrections`` (and ``show_corrections``, which prints what it wrote), then
+``report``, delivery and ``done``, with every edge back to the builder.
 
 `wire_build_loop` adds it to a graph. A mode keeps its own front (research, strategy,
 the design and its approval gate) and connects its approval to `ENTRY`. What differs
@@ -34,7 +34,8 @@ from refactory_dsh import judges, repo_change
 from refactory_dsh.code_graph import GRAPH_CONTEXT
 from refactory_dsh.authoring_evidence import CORRECTION_SITES
 from refactory_dsh.create_ops import API_FILE, MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.design_ops import CORRECTIONS_PICKED, FINDINGS_FILE, UPDATED_TESTS
+from refactory_dsh.design_ops import (CORRECTIONS_PICKED, CORRECTIONS_SHOWN_FACT, FINDINGS_FILE,
+                                      UPDATED_TESTS)
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, EVIDENCE, SELF_CHECK_RECORD
 from refactory_dsh.model import DEFAULT_INACTIVITY_S
 from refactory_dsh.nn import Graph, Knob, Node
@@ -1145,6 +1146,14 @@ def wire_build_loop(
         writes=("design.md", *corrected),
         notes="revise design.md with the person's corrections before the builder runs",
     ))
+    # The person sees how their note was taken: the section apply_corrections wrote, in
+    # the run output, once (`design_ops.show_corrections`, `narration.CORRECTIONS_SHOWN`).
+    graph.add(Node(
+        "show_corrections", "op", call=f"{OPS}:show_corrections",
+        reads=("design.md",), produces=(CORRECTIONS_SHOWN_FACT,),
+        notes="print the design's ## Corrections at approval to the run output, so the "
+              "person sees how their note at the approval was taken",
+    ))
     # The delivery nodes are the mode's (design's open a pull request): the gate after them
     # routes `reloop` back to the builder and `proceed` to done.
     graph.add(deliver)
@@ -1158,6 +1167,7 @@ def wire_build_loop(
     # person gives after the approval is applied to design.md before the builder's next
     # round (dm-226); with nothing new it skips straight to emit.
     graph.connect("pick_corrections", "apply_corrections", condition="proceed")
+    graph.connect("apply_corrections", "show_corrections")
     if acceptance == "package":
         # The success author (C55, advisory) starts before the builder's first round, from
         # the success condition as the person approved it, corrections applied, and works
@@ -1172,11 +1182,11 @@ def wire_build_loop(
                   "design's success check, never the package",
         ))
         graph.connect("pick_corrections", "start_success_author", condition="skip")
-        graph.connect("apply_corrections", "start_success_author")
+        graph.connect("show_corrections", "start_success_author")
         graph.connect("start_success_author", "emit")
     else:
         graph.connect("pick_corrections", "emit", condition="skip")
-        graph.connect("apply_corrections", "emit")
+        graph.connect("show_corrections", "emit")
     graph.connect("emit", "materialise")
     graph.connect("materialise", "prepare_check")
     graph.connect("prepare_check", ENTRY, condition="reloop")

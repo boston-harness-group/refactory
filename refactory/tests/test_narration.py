@@ -391,3 +391,57 @@ def test_first_line_of_progress_is_the_outcome(tmp_path):
     narrator = narration.Narrator(_run(tmp_path))
     lines = _said(narrator, [_spine("executing", "prepare", minute=0)])
     assert lines == ["refactory: started: setup"]
+
+
+# ---- How the person's note at the approval was taken (`design_ops.show_corrections`) ----
+
+SECTION = '- "count in steps of two" — ## Changes, ## Tests'
+DESIGN = f"# Counter\n\n## Summary\n\nCounts.\n\n## Corrections at approval\n\n{SECTION}\n"
+
+
+def _show(workdir: Path, design: str | None, facts: dict | None = None) -> dict:
+    from refactory_dsh import nn
+    from refactory_dsh.design_ops import show_corrections
+
+    if design is not None:
+        (workdir / "design.md").write_text(design)
+    return show_corrections(nn.RunContext(workdir, facts=dict(facts or {}), knobs={}))
+
+
+def _shown(workdir: Path) -> list[dict]:
+    return [record for record in live.events(workdir)[0]
+            if record.get("kind") == narration.CORRECTIONS_SHOWN]
+
+
+def test_the_section_apply_corrections_wrote_is_recorded_once_and_printed(tmp_path):
+    """After an approval with a note, the section is one journal record (the GUI lists it)
+    and the narrator prints it under one heading; the same section is not shown twice."""
+    _run(tmp_path)
+    facts = _show(tmp_path, DESIGN)
+    [record] = _shown(tmp_path)
+    assert record["text"] == SECTION and record["node_id"] == "apply_corrections"
+    assert "count in steps of two" in record["summary"]
+    assert narration.Narrator(tmp_path).poll() == [
+        "refactory: how your note at the approval was taken (design.md, ## Corrections at approval):",
+        f"  {SECTION}"]
+    _show(tmp_path, DESIGN, facts)  # the step again, nothing new: nothing more said
+    assert len(_shown(tmp_path)) == 1
+    _show(tmp_path, DESIGN + '- "start at one" — ## Changes\n', facts)  # a later note
+    assert len(_shown(tmp_path)) == 2
+
+
+def test_a_design_without_the_section_says_so_in_one_line(tmp_path):
+    _run(tmp_path)
+    _show(tmp_path, "# Counter\n\n## Summary\n\nCounts.\n")
+    [line] = narration.Narrator(tmp_path).poll()
+    assert line.startswith("refactory: your note at the approval was applied, but design.md has no")
+
+
+def test_a_long_section_is_printed_compactly(tmp_path):
+    _run(tmp_path)
+    bullets = "\n".join(f"- note {n} — ## Changes" for n in range(20))
+    _show(tmp_path, f"# C\n\n## Corrections at approval\n\n{bullets}\n\n## Tests\n\n- t\n")
+    lines = narration.Narrator(tmp_path).poll()
+    assert len(lines) == 1 + narration.CORRECTIONS_LINES + 1
+    assert lines[-1] == "  … 8 more lines in design.md"
+    assert "## Tests" not in "\n".join(lines)

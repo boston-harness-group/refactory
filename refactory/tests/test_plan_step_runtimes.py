@@ -274,3 +274,51 @@ def test_an_edit_brings_the_spec_into_the_package_it_revises(worlds, runtime):
     assert "For a revision, draft only the files it adds or changes" in plan
     installed = world.project / ".factory" / "packages" / NAME
     assert (installed / "README.md").read_text() == EDITED["README.md"]
+
+
+#: The heading the run output prints over the design's ``## Corrections at approval``.
+SHOWN = "how your note at the approval was taken"
+
+
+def _shown(world: World) -> list[dict]:
+    from refactory_dsh import live
+    from refactory_dsh.narration import CORRECTIONS_SHOWN
+
+    return [record for record in live.events(world.run)[0]
+            if record.get("kind") == CORRECTIONS_SHOWN]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_approval_with_a_note_prints_how_the_note_was_taken(worlds, runtime):
+    """The person approved at the real gate with a note: once apply_corrections wrote the
+    section, the run output (the run's stderr: its terminal and log) prints it once, and
+    the journal the GUI's activity reads carries it."""
+    from refactory_dsh.design_contract import CORRECTIONS, section_body
+
+    world = worlds["sendback", runtime]
+    section = section_body((world.run / "design.md").read_text(), CORRECTIONS)
+    assert CORRECTION in section
+    [record] = _shown(world)
+    assert record["text"] == section and CORRECTION in record["summary"]
+    # After it was written: the record follows apply_corrections' journal and precedes
+    # the builder's first start.
+    from refactory_dsh import live
+    from refactory_dsh.narration import _ids
+
+    records = live.events(world.run)[0]
+    running = [(index, _ids(r.get("running_nodes")) or _ids(r.get("nodes")))
+               for index, r in enumerate(records) if r.get("kind") == "graph_state"]
+    at = records.index(record)
+    assert any("apply_corrections" in nodes and index < at for index, nodes in running)
+    assert not any("emit" in nodes and index < at for index, nodes in running)
+    output = "".join(world.stderr)
+    assert output.count(SHOWN) == 1, output[-4000:]
+    assert f"  {section.splitlines()[0]}" in output.split(SHOWN, 1)[1]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_plain_approval_prints_nothing_extra(worlds, runtime):
+    world = worlds["merged", runtime]
+    assert not _shown(world)
+    assert SHOWN not in "".join(world.stderr)
+    assert "corrections_shown" not in _facts(world)

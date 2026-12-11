@@ -374,6 +374,45 @@ def pick_gate_corrections(ctx: Any) -> str:
     return "proceed"
 
 
+#: The fact `show_corrections` keeps the shown section's digest in, so one section is
+#: shown once even when the step runs again with nothing new.
+CORRECTIONS_SHOWN_FACT = "corrections_shown"
+
+
+def show_corrections(ctx: Any) -> dict[str, Any]:
+    """Op, right after ``apply_corrections``: put the design's ``## Corrections at
+    approval`` in the run output, so the person sees how their note was taken.
+
+    It records the section once as a `narration.CORRECTIONS_SHOWN` journal record, which
+    the narration prints (terminal and run log, both runtimes) and the GUI's activity
+    lists. A plain approval never reaches it
+    (``pick_corrections`` skips the agent), and a section already shown is not shown again.
+    """
+    import hashlib
+
+    from refactory_dsh import live
+    from refactory_dsh.design_contract import CORRECTIONS, section_body
+    from refactory_dsh.narration import CORRECTIONS_SHOWN
+
+    try:
+        text = (Path(ctx.workdir) / "design.md").read_text()
+    except OSError:
+        text = ""
+    body = section_body(text, CORRECTIONS)
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    if ctx.facts.get(CORRECTIONS_SHOWN_FACT) == digest:
+        return {CORRECTIONS_SHOWN_FACT: digest}
+    if body:
+        bullets = [line.lstrip("-* ").strip() for line in body.splitlines()]
+        summary = " · ".join(bullet for bullet in bullets if bullet)
+    else:
+        summary = (f"your note at the approval was applied, but design.md has no "
+                   f"`## {CORRECTIONS}` section: read design.md to see how it was taken")
+    live.emit(Path(ctx.workdir), CORRECTIONS_SHOWN, node_id="apply_corrections",
+              state="how your note was taken", summary=summary, text=body)
+    return {CORRECTIONS_SHOWN_FACT: digest}
+
+
 def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None = None,
                    acceptance: str = TESTS) -> dict[str, Any]:
     """Read the brief, and what the brief says counts as done.

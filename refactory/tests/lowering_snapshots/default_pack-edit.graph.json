@@ -792,6 +792,19 @@
       "max_iterations": 4,
       "_type": "GateNode"
     },
+    "show_corrections": {
+      "id": "show_corrections",
+      "reads": [
+        "design.md"
+      ],
+      "writes": [],
+      "blocking": true,
+      "command": "python -m refactory_dsh.run refactory_dsh.design_ops:show_corrections",
+      "callable_name": "refactory_dsh.design_ops:show_corrections",
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
+      "command_timeout_s": 3600,
+      "_type": "FnNode"
+    },
     "start_success_author": {
       "id": "start_success_author",
       "reads": [
@@ -892,7 +905,7 @@
   "edges": [
     {
       "source": "apply_corrections",
-      "target": "start_success_author",
+      "target": "show_corrections",
       "condition": null
     },
     {
@@ -1164,6 +1177,11 @@
       "source": "scope_reloop",
       "target": "route_redesign",
       "condition": "document"
+    },
+    {
+      "source": "show_corrections",
+      "target": "start_success_author",
+      "condition": null
     },
     {
       "source": "start_success_author",
