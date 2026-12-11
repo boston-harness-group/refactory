@@ -154,7 +154,8 @@ def _waiting_gate(record: dict[str, Any]) -> str | None:
     ``waiting_user``, or the walker's refusal at a gate with no answer."""
     status = str(record.get("status") or "")
     error = str(record.get("error") or "")
-    if status == "waiting_user" or (status == "refused" and "waiting for a person" in error):
+    if status == "waiting_user" or (status == "refused" and (
+            "waiting for a person" in error or "is answered by a person" in error)):
         nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
         return nodes[0] if nodes else "the gate"
     return None
@@ -306,9 +307,10 @@ class Narrator:
             self.active = []
             self._node_since.clear()
             self._last_heartbeat.clear()
-            waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
-                       f"`{steer_command(self.workdir, gate, self.resume_command)}` (add --note "
-                       "\"...\" to correct it)")
+            approve_cmd = steer_command(self.workdir, gate, self.resume_command)
+            waiting = (f"Waiting for your approval. "
+                       f"Read: {self.workdir}/design.md · "
+                       f"Approve: {approve_cmd}")
             if self.phase == APPROVAL:
                 # The gate was due already: this is the same change, said now that it waits.
                 return [f"{PREFIX}{waiting}"]

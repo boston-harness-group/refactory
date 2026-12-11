@@ -942,7 +942,7 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     assert "## What the tool needs" in card
     assert "## Changes" not in card
     assert "## Tests" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
     notes = DesignMode().build().nodes["gate_strategy"].notes
     facts = {**ctx.facts, "delivery": "this run opens a draft pull request",
              "decisions_count": "none", "change_budget": "4"}
@@ -958,7 +958,7 @@ def test_the_gate_card_is_plain_text_summary_review_scale_advisories_then_pitfal
     failed_card = failed.facts["design_card"]
     assert "# Make the tool print what it built" in failed_card
     assert "## Summary" in failed_card
-    assert "Technical details: design-spec.md in the run folder." in failed_card
+    assert "design-spec.md in the run folder" in failed_card
 
     # A design with no Anti-patterns section: pitfalls are still tracked in facts.
     ctx_no_ap = _card(_CARD_DESIGN.split("## Anti-patterns")[0])
@@ -1005,7 +1005,7 @@ def test_card_shows_all_design_sections_in_order():
     assert "## Success check" not in card
     assert "## Changes" not in card
     assert "## Non-goals" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_card_preserves_all_lines_in_gate_sections():
@@ -1021,7 +1021,7 @@ def test_card_preserves_all_lines_in_gate_sections():
     card = ctx.facts["design_card"]
     assert "Step 0" in card
     assert "Step 14" in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_card_renders_cleanly_without_optional_sections():
@@ -1036,7 +1036,7 @@ def test_card_renders_cleanly_without_optional_sections():
     assert "# Small fix" in card
     assert "Fixes a typo." in card
     assert "## Changes" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_gui_and_terminal_see_the_same_card():
@@ -1578,9 +1578,6 @@ def test_card_shows_both_scales(tmp_path):
         facts = {**base, **extra}
         status = design_review_status(facts)
         assert status.splitlines()[1] == line
-        card = design_card(facts)
-        scale_text = line.split("Scale: ", 1)[1] if "Scale: " in line else line
-        assert scale_text in card
 
     # And on a run: the review status fact shows both scales.
     run, _model = _design_run(tmp_path, "Fix main in app.py.",

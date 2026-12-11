@@ -304,7 +304,7 @@ def gate_visible_text(text: str, review_results: str = "") -> str:
     out.append("")
     out.append("## 8. Technical details")
     out.append("")
-    out.append("Technical details: design-spec.md in the run folder.")
+    out.append("Not shown here: files, settings, step wiring, test fixtures → design-spec.md in the run folder.")
     return "\n".join(out)
 
 
@@ -763,10 +763,12 @@ PACKAGE_WORDING = {
               "secret by its env-var name (never a value), always say `network: yes` "
               "or `network: no`, and `secrets: none` when there are none."),
     "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with columns "
-                   "`| You asked | How it is met | How it is tested | Why it matters |`. "
-                   "One row per phrase of the request, quoted. An untested row says "
-                   "NOT TESTED in capitals and points to a decision. Never claim a test "
-                   "exists unless the design's own Tests section lists it."),
+                   "`| You asked | Met by | Tested by | Why |`. "
+                   "One row per phrase of the request, quoted. Each cell ≤ 40 characters. "
+                   "A claim whose test needs an optional input the brief did not give "
+                   "is untested: write NOT TESTED in the Tested by cell and add a "
+                   "decision in section 5. Never claim a test exists unless the design's "
+                   "own Tests section lists it."),
     "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, real "
                   "question the person can answer, with options labelled a) and b) and "
                   "a recommended answer marked `(recommended)`. At most five decisions; "
@@ -818,8 +820,14 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
                     "in a pull request. Quote the request in the person's own words. "
                     "Two to four sentences of prose."),
         "how_it_works": ("`## 2. How it works` — right under the summary:\n"
-                         "  1. A box-drawn diagram (use box-drawing characters "
-                         "┌─┐│└┘►▶▼). For design mode: show the change itself "
+                         "  For a small change (one or a few lines, budget: 50 lines "
+                         "for sections 1-7), section 2 is exactly two lines:\n"
+                         "  `Before: <the line as it reads now>`\n"
+                         "  `After: <the line as it will read>`\n"
+                         "  No line numbers, no repeated placement text from section 1.\n"
+                         "  For a larger change:\n"
+                         "  1. A compact box-drawn diagram (at most 15 lines; use "
+                         "box-drawing characters ┌─┐│└┘►▶▼) showing the change itself "
                          "(before/after or a changes table) instead of a diagram, unless "
                          "3 or more parts interact.\n"
                          "  2. Each step explained in one sentence.\n"
@@ -834,11 +842,14 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
                   "secret by its env-var name (never a value), always say `network: yes` "
                   "or `network: no`, and `secrets: none` when there are none."),
         "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with "
-                       "columns `| You asked | How it is met | How it is tested | "
-                       "Why it matters |`. One row per phrase of the request, quoted. "
-                       "An untested row says NOT TESTED in capitals and points to a "
-                       "decision. Never claim a test exists unless the design's own "
-                       "Tests section lists it."),
+                       "columns `| You asked | Met by | Tested by | Why |`. "
+                       "One row per phrase of the request, quoted. Each cell ≤ 40 "
+                       "characters. Every row must fit on ONE line within 100 columns; "
+                       "never continue a cell on the next line. A claim whose test "
+                       "needs an optional input the brief did not give is untested: "
+                       "write NOT TESTED in the Tested by cell and add a decision in "
+                       "section 5. Never claim "
+                       "a test exists unless the design's own Tests section lists it."),
         "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, "
                       "real question the person can answer, with options labelled a) "
                       "and b) and a recommended answer marked `(recommended)`. At most "

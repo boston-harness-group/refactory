@@ -974,10 +974,10 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "  change ...     say what to change; the design is revised and shown again"
                 " ({{change_budget}} left)\n"
                 "  ask ...        ask anything about the design; asking decides nothing\n"
-                "  stop           end the run; nothing is built or installed\n\n"
-                "Your approval."
+                "  stop           end the run; nothing is built or installed"
             ),
             gate_reads=("design.md", "brief.json", "delivery.md"),
+            gate_ask="Your approval.",
         )
 
         # ── create-specific: C49 routers, strategy review, merged plan ──

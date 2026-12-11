@@ -8,7 +8,7 @@ export const IR_NODE_FIELDS = {
   DataNode: ['blocking', 'id', 'inline_items', 'limit', 'max_items', 'parallelism', 'reads', 'resource_role', 'shuffle', 'shuffle_seed', 'source_format', 'source_path', 'split', 'subgraph_entry', 'subgraph_exit', 'task_ref', 'writes'],
   FnNode: ['blocking', 'callable_name', 'command', 'command_timeout_s', 'falls_back', 'id', 'knob_outputs', 'knobs', 'notes', 'produces', 'reads', 'resource_role', 'writes'],
   ForkNode: ['blocking', 'id', 'optional_targets', 'reads', 'resource_role', 'targets', 'writes'],
-  GateNode: ['blocking', 'command_timeout_s', 'evaluator_command', 'evaluator_role', 'evaluator_type', 'gate_prompt', 'id', 'max_iterations', 'on_exhausted', 'reads', 'resource_role', 'writes'],
+  GateNode: ['blocking', 'command_timeout_s', 'evaluator_command', 'evaluator_role', 'evaluator_type', 'gate_ask', 'gate_prompt', 'id', 'max_iterations', 'on_exhausted', 'reads', 'resource_role', 'writes'],
   JoinNode: ['blocking', 'id', 'reads', 'resource_role', 'sources', 'writes'],
 } as const
 

@@ -67,6 +67,18 @@ def _fact(facts: dict[str, Any], key: str) -> Any:
     return value
 
 
+def _user_gate_approval_line(workdir: Path, status_record: dict[str, Any]) -> str:
+    """The approval line for a user gate the spine could not ask (§2.3)."""
+    import re
+    from refactory_dsh.narration import steer_command
+    error = str(status_record.get("error") or "")
+    m = re.search(r"gate (\S+) is answered by a person", error)
+    gate = m.group(1) if m else "the_gate"
+    cmd = steer_command(workdir, gate)
+    return (f"refactory: Waiting for your approval. "
+            f"Read: {workdir}/design.md · Approve: {cmd}")
+
+
 def launcher() -> str:
     """How a person types refactory: ``refactory`` when it is on PATH, else this
     checkout's own launcher by its full path, so the printed command runs as it is."""
@@ -88,9 +100,12 @@ def ending(workdir: Path) -> str:
     workdir = Path(workdir).resolve()
     status_record = _json(workdir / ".refactory" / "spine-status.json")
     status = str(status_record.get("status") or "")
+    error_text = str(status_record.get("error") or "")
     if status in ("waiting_user", "paused") or (
-            status == "refused" and "waiting for a person" in str(status_record.get("error") or "")):
+            status == "refused" and "waiting for a person" in error_text):
         return ""
+    if status == "refused" and "is answered by a person" in error_text:
+        return _user_gate_approval_line(workdir, status_record)
     facts = _json(workdir / "facts.json")
     config = _json(workdir / ".refactory" / "run-config.json")
     mode = str(config.get("mode") or "")

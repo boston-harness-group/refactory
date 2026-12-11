@@ -13,6 +13,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.loop_mode.ops:again",
       "command_timeout_s": 3600,
       "gate_prompt": "loop back to forward, or leave for the report",
+      "gate_ask": "",
       "max_iterations": 64,
       "_type": "GateNode"
     },

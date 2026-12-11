@@ -85,7 +85,7 @@ def test_the_design_gate_shows_design_sections_on_the_card(tmp_path):
     assert "## Summary" in card
     assert "## What the tool needs" in card
     assert "## Changes" not in card
-    assert "Technical details: design-spec.md in the run folder." in card
+    assert "design-spec.md in the run folder" in card
 
 
 def test_a_missing_draft_is_said_on_the_card(tmp_path):

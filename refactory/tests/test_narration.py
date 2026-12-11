@@ -132,10 +132,10 @@ def test_a_run_waiting_at_a_gate_says_so_once_with_its_runtimes_command(tmp_path
     _said(narrator, [_spine("executing", "design", minute=3)])
     lines = _said(narrator, [record, record])
     steer = f"refactory steer --run {tmp_path} --verdict gate_strategy=proceed"
-    command = (f"`{steer} --resume`" if runtime == "spine"
-               else f"`{steer}`, then `python -m refactory_dsh.create --resume {tmp_path}`")
-    assert lines == [f"refactory: design done (9 min) · waiting for you at the gate gate_strategy: "
-                     f"approve it and continue with {command} (add --note \"...\" to correct it)"]
+    command = (f"{steer} --resume" if runtime == "spine"
+               else f"{steer}`, then `python -m refactory_dsh.create --resume {tmp_path}")
+    assert lines == [f"refactory: design done (9 min) · Waiting for your approval. "
+                     f"Read: {tmp_path}/design.md · Approve: {command}"]
 
 
 def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
@@ -149,9 +149,9 @@ def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
     assert lines == [
         "refactory: started: design",
         "refactory: design done (5 min) · now: approval",
-        f"refactory: waiting for you at the gate gate_strategy: approve it and continue with "
-        f"`refactory steer --run {tmp_path} --verdict gate_strategy=proceed --resume` (add --note "
-        "\"...\" to correct it)",
+        f"refactory: Waiting for your approval. "
+        f"Read: {tmp_path}/design.md · Approve: "
+        f"refactory steer --run {tmp_path} --verdict gate_strategy=proceed --resume",
     ]
 
 

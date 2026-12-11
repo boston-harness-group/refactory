@@ -451,8 +451,8 @@ def plan(target: Path, *, base: str, branch: str, head: str = "", rev: str = "",
               "owner": owner, "visibility": visibility, "refine": refine}
     try:
         if not enabled:
-            return {"action": "none", "chosen": True, "why": "`pr` is off (--no-pr)",
-                    "summary": "won't open a pull request, because `pr` is off (--no-pr)", "inputs": inputs}
+            return {"action": "none", "chosen": True, "why": "No pull request is opened.",
+                    "summary": "delivers the branch but does not open a pull request", "inputs": inputs}
         if visibility not in VISIBILITIES:
             raise NotDelivered(f"repo_visibility is {visibility!r}, not one of {', '.join(VISIBILITIES)}")
         _require_login()

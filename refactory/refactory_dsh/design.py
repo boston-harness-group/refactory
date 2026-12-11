@@ -694,10 +694,10 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "  change ...     say what to change; the design is revised and shown again"
                 " ({{change_budget}} left)\n"
                 "  ask ...        ask anything about the design; asking decides nothing\n"
-                "  stop           end the run; nothing is built or installed\n\n"
-                "Your approval."
+                "  stop           end the run; nothing is built or installed"
             ),
             gate_reads=("design.md", "delivery.md"),
+            gate_ask="Your approval.",
         )
 
         # ── design-specific: pitfalls fact, scale classification, research widening ──

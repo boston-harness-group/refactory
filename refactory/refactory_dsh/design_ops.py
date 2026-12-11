@@ -1041,6 +1041,28 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
                 "acceptance row claims a test the Tests section does not list: "
                 + "; ".join(untested[:3])
             )
+        cell_width_problems = _acceptance_cell_width_problems(design_text)
+        if cell_width_problems:
+            advisories.extend(cell_width_problems)
+        if brief_text:
+            brief_cov = _brief_coverage_problems(design_text, brief_text)
+            if brief_cov:
+                advisories.extend(brief_cov)
+        from refactory_dsh import package_contract
+        contract_data, _ = package_contract.read(ctx.workdir)
+        if contract_data:
+            given = set()
+            for mode in contract_data.get("modes", []):
+                for take in mode.get("takes", []):
+                    if ctx.knob(take["name"], ""):
+                        given.add(take["name"])
+            opt_claims = _optional_input_claims(design_text, contract_data, given)
+            if opt_claims:
+                design_text = _rewrite_optional_untested(design_text, opt_claims)
+                advisories.append(
+                    f"{len(opt_claims)} acceptance row(s) depend on optional "
+                    f"input(s) not given; rewritten to NOT TESTED"
+                )
 
     # ── advisory 4: where the design cites each pitfall ──
     # Quoted, never judged (dm-262): whether a line answers its pitfall is the person's
@@ -1586,7 +1608,7 @@ def _untested_claims(design_text: str) -> list[str]:
         if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
             continue
         cells = [c.strip() for c in line.split("|")]
-        # The "How it is tested" column is the 4th (index 3 after split)
+        # The "Tested by" column is the 4th (index 3 after split)
         if len(cells) < 4:
             continue
         tested_cell = cells[3]
@@ -1600,9 +1622,195 @@ def _untested_claims(design_text: str) -> list[str]:
     return problems
 
 
+def _optional_input_claims(design_text: str, contract: dict | None,
+                           given_inputs: set[str]) -> list[tuple[str, str]]:
+    """Acceptance rows whose test depends on an optional input not provided.
+
+    Returns (request_text, input_name) pairs.
+    """
+    if not contract:
+        return []
+    from refactory_dsh import design_contract
+    optional_inputs: set[str] = set()
+    for mode in contract.get("modes", []):
+        for take in mode.get("takes", []):
+            what = str(take.get("what", ""))
+            if "optional" in what.lower():
+                optional_inputs.add(take["name"])
+    missing_optional = optional_inputs - given_inputs
+    if not missing_optional:
+        return []
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    results: list[tuple[str, str]] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 5:
+            continue
+        request = cells[1]
+        met_by = cells[2]
+        tested_by = cells[3]
+        if not request or request.lower().startswith("you asked"):
+            continue
+        if "NOT TESTED" in tested_by.upper():
+            continue
+        combined = f"{met_by} {tested_by}".lower()
+        for input_name in missing_optional:
+            variants = {input_name.lower(), input_name.replace("_", " ").lower()}
+            if any(v in combined for v in variants):
+                results.append((request.strip('"').strip(), input_name))
+                break
+    return results
+
+
+def _rewrite_optional_untested(design_text: str,
+                               claims: list[tuple[str, str]]) -> str:
+    """Rewrite acceptance rows for optional-input claims to NOT TESTED and
+    append decisions to section 5."""
+    if not claims:
+        return design_text
+    request_set = {req for req, _ in claims}
+    lines = design_text.splitlines()
+    out: list[str] = []
+    for line in lines:
+        if "|" in line and not line.strip().startswith("|--") and not line.strip().startswith("|-"):
+            cells = [c.strip() for c in line.split("|")]
+            if len(cells) >= 5:
+                req = cells[1].strip('"').strip()
+                if req in request_set:
+                    cells[3] = "NOT TESTED"
+                    line = "| " + " | ".join(c for c in cells[1:-1]) + " |"
+        out.append(line)
+    decision_lines: list[str] = []
+    existing_decisions = _decisions_count("\n".join(out))
+    for i, (req, inp) in enumerate(claims, start=existing_decisions + 1):
+        decision_lines.append(
+            f"{i}. Should \"{req}\" be tested? "
+            f"It needs `{inp}`, which you didn't give."
+        )
+    result = "\n".join(out)
+    from refactory_dsh import design_contract
+    decisions_body = design_contract.section_body(result, "Decisions for you")
+    if decisions_body is not None:
+        insert_text = "\n".join(decision_lines)
+        if decisions_body.strip().lower().startswith("no") or \
+           decisions_body.strip().lower().startswith("none"):
+            result = result.replace(decisions_body.split("\n")[0],
+                                    insert_text, 1)
+        else:
+            last_line = decisions_body.rstrip().rsplit("\n", 1)[-1]
+            result = result.replace(last_line,
+                                    last_line + "\n" + insert_text, 1)
+    return result
+
+
+def _acceptance_cell_width_problems(design_text: str) -> list[str]:
+    """Check acceptance table cells are ≤ 40 characters."""
+    from refactory_dsh import design_contract
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    over = 0
+    longest = 0
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 4:
+            continue
+        if cells[1].lower().startswith("you asked"):
+            continue
+        for cell in cells[1:-1]:
+            if len(cell) > 40:
+                over += 1
+                longest = max(longest, len(cell))
+    if over:
+        return [f"acceptance table: {over} cells over 40 chars (longest: {longest})"]
+    return []
+
+
+def _brief_coverage_problems(design_text: str, brief_text: str) -> list[str]:
+    """Check that every request clause in the brief has an acceptance row."""
+    from refactory_dsh import design_contract
+    if not brief_text:
+        return []
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    asked_texts: list[str] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) >= 2 and cells[1] and not cells[1].lower().startswith("you asked"):
+            asked_texts.append(_re.sub(r'\s+', ' ', cells[1].strip('"')).lower())
+    if not asked_texts:
+        return []
+    asked_words = set()
+    for text in asked_texts:
+        asked_words.update(text.split())
+    _STOP = {"a", "an", "the", "and", "or", "it", "its", "is", "to", "of",
+             "by", "in", "on", "i", "i'd", "like", "that", "this", "with"}
+    brief_collapsed = _re.sub(r'\s+', ' ', brief_text).strip()
+    clauses = [c.strip() for c in _re.split(r'[.;]\s+', brief_collapsed)]
+    sub_clauses: list[str] = []
+    for clause in clauses:
+        sub_clauses.extend(c.strip() for c in _re.split(r',\s+', clause)
+                           if len(c.strip()) > 10)
+    missing: list[str] = []
+    for clause in sub_clauses:
+        words = [w for w in clause.lower().split() if w not in _STOP]
+        if len(words) < 2:
+            continue
+        matched = sum(1 for w in words if w in asked_words)
+        if matched >= len(words) * 0.6:
+            continue
+        missing.append(clause.strip())
+    if missing:
+        return [f"brief request not in acceptance table: {missing[0]!r}"]
+    return []
+
+
 _GATE_LINE_BUDGET = 120
 _GATE_LINE_BUDGET_SMALL = 50
 _GATE_COL_BUDGET = 100
+
+
+def _is_small_change(design_text: str) -> bool:
+    """A small change edits one or a few lines in one file."""
+    from refactory_dsh import design_contract
+    changes = design_contract.section_body(design_text, "Changes")
+    if not changes:
+        return False
+    bullets = [ln for ln in changes.splitlines() if ln.strip().startswith("- ")]
+    if len(bullets) != 1:
+        return False
+    lower = changes.lower()
+    return any(phrase in lower for phrase in (
+        "one line", "one sentence", "single line", "append one",
+        "add one", "1 line",
+    ))
+
+
+def _rendered_line_count(lines: list[str], col_budget: int) -> int:
+    """Lines as a terminal would show them: each line wider than *col_budget* wraps."""
+    import math
+    return sum(max(1, math.ceil(len(line) / col_budget)) for line in lines)
 
 
 def _length_width_problems(design_text: str) -> list[str]:
@@ -1610,7 +1818,6 @@ def _length_width_problems(design_text: str) -> list[str]:
     from refactory_dsh import design_contract
     gate_text = design_contract.gate_visible_text(design_text)
     lines = gate_text.splitlines()
-    # Count lines before ## 8 / Technical details
     body_lines = []
     for line in lines:
         s = line.strip()
@@ -1618,10 +1825,12 @@ def _length_width_problems(design_text: str) -> list[str]:
             break
         body_lines.append(line)
     problems: list[str] = []
-    if len(body_lines) > _GATE_LINE_BUDGET:
+    budget = _GATE_LINE_BUDGET_SMALL if _is_small_change(design_text) else _GATE_LINE_BUDGET
+    rendered = _rendered_line_count(body_lines, _GATE_COL_BUDGET)
+    if rendered > budget:
         problems.append(
-            f"sections 1-7 have {len(body_lines)} lines "
-            f"(budget: {_GATE_LINE_BUDGET})"
+            f"sections 1-7 have {rendered} rendered lines "
+            f"(budget: {budget})"
         )
     over_width = [line for line in body_lines if len(line) > _GATE_COL_BUDGET]
     if over_width:
@@ -1696,7 +1905,12 @@ def design_card(facts: dict, design_text: str = "") -> str:
 
 
 def _review_results_table(facts: dict) -> str:
-    """Section 7's review-results table, filled from the run's review facts."""
+    """Section 7's review-results table, filled from the run's review facts.
+
+    One row per review (Design review, Strategy review when present), plus a
+    single Notes row with the count and file pointer when there are advisory
+    notes.  No Scale row, no rule ids, no ``- `` prefixes.
+    """
     status = design_review_status(facts)
     if not status:
         return ""
@@ -1704,7 +1918,15 @@ def _review_results_table(facts: dict) -> str:
     if head == "Design review: PASS":
         result, words = "passed", "nothing blocks the build"
     elif head.startswith("Design review: FAIL"):
-        result, words = "gaps", head.split(", ", 1)[1] if ", " in head else "see below"
+        blocking: list[str] = []
+        for ln in status.splitlines()[1:]:
+            if ln.startswith("- "):
+                blocking.append(ln[2:].strip())
+            else:
+                break
+        words = "; ".join(blocking[:2]) if blocking else (
+            head.split(", ", 1)[1] if ", " in head else "see below")
+        result = "gaps"
     else:
         result, words = head.split(": ", 1) if ": " in head else ("—", head)
     rows = [
@@ -1717,27 +1939,59 @@ def _review_results_table(facts: dict) -> str:
         line = line.strip()
         if not line:
             continue
-        if line.startswith("Scale:"):
-            rows.append(f"| Scale | — | {line.split(':', 1)[1].strip()} |")
-        elif line.startswith("Strategy review:"):
+        if line.startswith("Strategy review:"):
             sr_head = line
             if "PASS" in sr_head:
-                rows.append("| Strategy review | passed | — |")
+                rows.append("| Approach review | passed | the plan covers every request |")
             elif "FAIL" in sr_head:
-                detail = sr_head.split(", ", 1)[1] if ", " in sr_head else "see below"
-                rows.append(f"| Strategy review | gaps | {detail} |")
+                sr_detail = _strategy_gap_plain(facts)
+                rows.append(f"| Approach review | gaps | {sr_detail} |")
             else:
-                rows.append(f"| Strategy review | — | {sr_head} |")
-        elif "advisory" in line.lower() or line.startswith("- "):
-            rows.append(f"| Notes | — | {line} |")
-    for extra_key in ("design_review_advisory", "codespec_card"):
-        extra = str(facts.get(extra_key) or "").strip()
-        if extra:
-            for extra_line in extra.splitlines():
-                extra_line = extra_line.strip()
-                if extra_line:
-                    rows.append(f"| Notes | — | {extra_line} |")
-    return "\n".join(rows)
+                rows.append(f"| Approach review | — | {sr_head} |")
+    note_count = _advisory_note_count(facts)
+    if note_count > 0:
+        files = [f for k, f in ADVISORY_FILES.items() if facts.get(k)]
+        where = files[0] if len(files) == 1 else "strategy-review.txt"
+        rows.append(f"| Notes | {note_count} | "
+                    f"{'points' if note_count > 1 else 'point'} "
+                    f"the design did not use; none changes what you get |")
+    parts: list[str] = ["\n".join(rows)]
+    probe = str(facts.get("check_probe_warning") or "").strip()
+    if probe:
+        parts.append(probe)
+    codespec = str(facts.get("codespec_card") or "").strip()
+    if codespec:
+        parts.append(codespec)
+    return "\n\n".join(parts)
+
+
+def _advisory_note_count(facts: dict) -> int:
+    """Total advisory notes across all review sources."""
+    count = 0
+    for key in ("design_review_advisory", "strategy_review_advisory",
+                "research_advisory", "pitfalls_advisory"):
+        text = str(facts.get(key) or "")
+        count += sum(1 for ln in text.splitlines() if ln.startswith("- "))
+    return count
+
+
+def _strategy_gap_plain(facts: dict) -> str:
+    """Plain-words summary of strategy review gaps, without rule ids."""
+    sr = str(facts.get("strategy_review_status") or "")
+    lines = [ln.strip() for ln in sr.splitlines() if ln.strip() and not ln.strip().startswith("Strategy")]
+    if not lines:
+        return "—"
+    cleaned = []
+    for ln in lines:
+        ln = ln.lstrip("- ").strip()
+        ln = _RULE_ID_RE.sub("", ln).strip()
+        ln = ln.strip(",").strip()
+        if ln:
+            cleaned.append(ln)
+    unresolved = len([ln for ln in sr.splitlines() if ln.strip().startswith("- ")])
+    if unresolved:
+        return f"{unresolved} gap{'s' if unresolved != 1 else ''}: {'; '.join(cleaned[:2])}"
+    return "; ".join(cleaned[:2]) if cleaned else "—"
 
 
 def card_text(lines: list[str]) -> str:

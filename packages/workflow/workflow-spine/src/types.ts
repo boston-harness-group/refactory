@@ -83,6 +83,8 @@ export interface WorkflowNode {
   evaluator_command?: string
   /** `GateNode`: what the person or the driving agent is asked. */
   gate_prompt?: string
+  /** `GateNode` with `evaluator_type` `user`: the one-line question title, kept out of the displayed `gate_prompt`. When absent, `splitGatePrompt` extracts it from the prompt's last paragraph. */
+  gate_ask?: string
   /** `ForkNode`: the branch entry nodes, which are reached through this list and not through edges. */
   targets?: string[]
   /** `ForkNode`: targets whose failure does not fail the fork. */

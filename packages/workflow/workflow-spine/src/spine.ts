@@ -21,6 +21,8 @@ export interface NodeView {
   /** For an `fn` gate: the command whose last stdout line is the verdict, and any lines before it the reason. */
   evaluator_command?: string
   gate_prompt?: string
+  /** For a `user` gate: the one-line question title, kept out of the displayed `gate_prompt`. */
+  gate_ask?: string
   /**
    * For a gate: the verdict labels it accepts, derived from its outgoing
    * conditional edges. A gate with a `proceed` label may also fall through its
@@ -767,6 +769,7 @@ export class Spine {
       if (node.evaluator_command !== undefined) view.evaluator_command = node.evaluator_command
       if (node.command_timeout_s !== undefined) view.command_timeout_s = node.command_timeout_s
       view.gate_prompt = node.gate_prompt ?? ''
+      if (typeof node.gate_ask === 'string' && node.gate_ask !== '') view.gate_ask = node.gate_ask
       view.reads = node.reads ?? []
       view.verdicts = this.acceptedVerdicts(nid)
       if (typeof node.max_iterations === 'number') view.max_iterations = node.max_iterations
