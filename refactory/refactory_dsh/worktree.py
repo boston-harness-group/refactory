@@ -88,7 +88,9 @@ from refactory_dsh.invocations import WRAPPER  # canonical in invocations
 #: The environment names a check in a worktree is given, besides PATH and HOME. Nothing
 #: of refactory's own -- ``PYTHONPATH``, ``REFACTORY_KNOBS``, ``DSH_WORKFLOW_NODE`` --
 #: reaches a target's tests (#330 E1).
-CHECK_ENV = ("LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
+#: ``REFACTORY_AGENT_SHELL`` (`workspace.AGENT_SHELL_ENV`) is passed on when it is set: a
+#: check an agent's own command starts is still that agent's.
+CHECK_ENV = ("LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT", "REFACTORY_AGENT_SHELL")
 
 from refactory_dsh.invocations import CHECK_HOME  # canonical in invocations
 from refactory_dsh.invocations import BASE_CHECK_HOME  # canonical in invocations
@@ -1911,6 +1913,12 @@ def write_wrapper(found: Worktree, run: Path) -> Path:
     home = run / CHECK_HOME
     home.mkdir(parents=True, exist_ok=True)
     env = check_environment(Path(found.path), home)
+    # Everything run through the wrapper is an agent's command, and ``env -i`` below takes
+    # away the DSH home that would say so: the mark says it (`workspace.in_tool_shell`),
+    # so a mode run asked for there is refused in one line, not sent to set a machine up.
+    from refactory_dsh.workspace import AGENT_SHELL_ENV
+
+    env[AGENT_SHELL_ENV] = str(run)
     assignments = " ".join(f"{name}={shlex.quote(value)}" for name, value in sorted(env.items()))
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(

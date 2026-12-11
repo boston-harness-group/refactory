@@ -763,13 +763,25 @@ def _is_tool_home(value: str) -> bool:
     return path.name == "dsh-home" and path.parent.name == OWN
 
 
+#: Set, to the run's folder, in the environment of every command an agent runs through the
+#: run's ``in-worktree`` wrapper (`worktree.write_wrapper`). The wrapper starts the command
+#: with ``env -i``, which takes ``DSH_HOME`` away with everything else: this is what still
+#: says the command is an agent's. Not a secret; passed on by the sandbox's and the check's
+#: allowlists (`sandbox._ALLOWED_ENV`, `worktree.CHECK_ENV`).
+AGENT_SHELL_ENV = "REFACTORY_AGENT_SHELL"
+
+
 def in_tool_shell(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether this process runs in an agent's shell: its ``DSH_HOME`` (or the model home
-    a nested command is told, ``REFACTORY_MODEL_DSH_HOME``) is a workspace's own
-    (`tool_dsh_home`, ``<workspace>/.refactory/dsh-home``), which holds no profile and no
-    key. Not the person's home, and not a confined run's (``<run>/.agent/dsh-home``,
+    """Whether this process runs in an agent's shell: it is marked as one
+    (`AGENT_SHELL_ENV`, a command run through the run's ``in-worktree`` wrapper), or its
+    ``DSH_HOME`` (or the model home a nested command is told,
+    ``REFACTORY_MODEL_DSH_HOME``) is a workspace's own (`tool_dsh_home`,
+    ``<workspace>/.refactory/dsh-home``), which holds no profile and no key. Not the
+    person's home, and not a confined run's (``<run>/.agent/dsh-home``,
     `run_confine.prepare_dsh_home`), whose agents have the run's model."""
     env = os.environ if environ is None else environ
+    if (env.get(AGENT_SHELL_ENV) or "").strip():
+        return True
     return any(_is_tool_home(env.get(name) or "") for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"))
 
 
@@ -778,16 +790,22 @@ def tool_shell_refusal(environ: Mapping[str, str] | None = None) -> str:
     package run's own folder, whose QA writes ``qa-cases/`` (its ``facts.json`` says
     ``acceptance`` ``package``); `TOOL_SHELL_REFUSAL_ANY` anywhere else."""
     env = os.environ if environ is None else environ
+    runs: list[Path] = []
+    # The run the wrapper's mark names, then the run each tool home lies in.
+    marked = (env.get(AGENT_SHELL_ENV) or "").strip()
+    if marked.startswith(("/", "~")):
+        runs.append(Path(marked).expanduser())
     for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
         value = env.get(name) or ""
         if _is_tool_home(value):
-            run = Path(value.strip()).expanduser().resolve().parent.parent
-            try:
-                facts = json.loads((run / "facts.json").read_text())
-            except (OSError, ValueError):
-                continue
-            if isinstance(facts, dict) and facts.get("acceptance") == "package":
-                return TOOL_SHELL_REFUSAL
+            runs.append(Path(value.strip()).expanduser().resolve().parent.parent)
+    for run in runs:
+        try:
+            facts = json.loads((run / "facts.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(facts, dict) and facts.get("acceptance") == "package":
+            return TOOL_SHELL_REFUSAL
     return TOOL_SHELL_REFUSAL_ANY
 
 

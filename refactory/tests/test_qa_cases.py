@@ -82,6 +82,76 @@ def test_a_mode_run_in_an_agents_shell_refuses_with_one_plain_line(tmp_path, com
     assert ("qa-cases" in done.stderr) is package_run
 
 
+def _wrapper(tmp_path: Path, *, package_run: bool) -> tuple[Path, Path]:
+    """A run's ``in-worktree`` wrapper as the platform writes it, and its worktree."""
+    from types import SimpleNamespace
+
+    from refactory_dsh import worktree
+
+    run, tree = tmp_path / "run", tmp_path / "worktree"
+    run.mkdir()
+    tree.mkdir()
+    if package_run:
+        (run / "facts.json").write_text(json.dumps({"acceptance": "package"}))
+    return worktree.write_wrapper(SimpleNamespace(path=str(tree)), run), run
+
+
+@pytest.mark.parametrize("command", [
+    ["-m", "refactory_dsh.cli", "run", f"{NAME}/count", "--knob", "input_dir=in"],
+    ["-c", "from refactory_dsh import sandbox; sandbox.smoke('plate_pkg/count', 'w')"],
+], ids=["refactory-run", "sandbox-smoke"])
+@pytest.mark.parametrize("package_run", [True, False], ids=["package-qa", "other-shell"])
+def test_a_mode_run_through_the_runs_wrapper_refuses_with_the_same_one_line(tmp_path, command,
+                                                                            package_run):
+    """QA ran ``<run>/.refactory/in-worktree refactory run <pkg>/<mode>`` (c1, rc5). The
+    wrapper starts a command with ``env -i``, so the DSH home that says "an agent's shell"
+    is gone, and the run was told to set a machine up ("the DSH profile 'graph' does not
+    exist at <run>/.refactory/check-home/.dsh/…"), which stops a create run. The wrapper
+    now marks its commands as an agent's (`workspace.AGENT_SHELL_ENV`, the run's folder),
+    and they get the one line: the QA line in a package run, the other anywhere else.
+
+    Mutation: drop the mark from `worktree.write_wrapper` → the machine-setup text."""
+    wrapper, run = _wrapper(tmp_path, package_run=package_run)
+    assert f"{workspace.AGENT_SHELL_ENV}={run}" in wrapper.read_text()
+    # As QA's shell has it: its own DSH home, which the wrapper takes away.
+    env = {**os.environ, "DSH_HOME": str(_tool_home(tmp_path, package_run=package_run)),
+           "REFACTORY_PROJECT": str(tmp_path)}
+    env.pop("REFACTORY_MODEL_DSH_HOME", None)
+    done = subprocess.run([str(wrapper), "env", f"PYTHONPATH={REFACTORY}", sys.executable, *command],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    _refusal_checks(done, workspace.TOOL_SHELL_REFUSAL if package_run
+                    else workspace.TOOL_SHELL_REFUSAL_ANY)
+    seen = subprocess.run([str(wrapper), "env"], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=60).stdout
+    assert "DSH_HOME=" not in seen and f"{workspace.AGENT_SHELL_ENV}={run}" in seen.splitlines()
+
+
+def test_the_mark_is_read_first_and_a_persons_own_shell_has_none(tmp_path, monkeypatch):
+    """The mark alone makes a shell an agent's; it names the run whose QA is told about
+    ``qa-cases/``. It is handed on to a sandboxed run and to a check an agent's command
+    starts. A person's own shell has no mark and runs modes as before.
+
+    Mutation: read only the DSH homes in `in_tool_shell` → the marked shell is a person's."""
+    from refactory_dsh import sandbox, worktree
+
+    run = tmp_path / "run"
+    run.mkdir()
+    assert workspace.in_tool_shell({workspace.AGENT_SHELL_ENV: str(run)})
+    assert workspace.in_tool_shell({workspace.AGENT_SHELL_ENV: "1"})
+    assert not workspace.in_tool_shell({}) and not workspace.in_tool_shell({workspace.AGENT_SHELL_ENV: " "})
+    assert not workspace.in_tool_shell({"DSH_HOME": str(tmp_path / ".dsh"), "HOME": str(tmp_path)})
+    assert workspace.tool_shell_refusal({workspace.AGENT_SHELL_ENV: str(run)}) == workspace.TOOL_SHELL_REFUSAL_ANY
+    (run / "facts.json").write_text(json.dumps({"acceptance": "package"}))
+    assert workspace.tool_shell_refusal({workspace.AGENT_SHELL_ENV: str(run)}) == workspace.TOOL_SHELL_REFUSAL
+    assert workspace.tool_shell_refusal({workspace.AGENT_SHELL_ENV: "1"}) == workspace.TOOL_SHELL_REFUSAL_ANY
+    assert sandbox.scrub({workspace.AGENT_SHELL_ENV: str(run), "PATH": "/bin"})[workspace.AGENT_SHELL_ENV] == str(run)
+    assert workspace.AGENT_SHELL_ENV not in sandbox.scrub({"PATH": "/bin"})
+    monkeypatch.setenv(workspace.AGENT_SHELL_ENV, str(run))
+    assert worktree.check_environment(tmp_path, tmp_path / "home")[workspace.AGENT_SHELL_ENV] == str(run)
+    monkeypatch.delenv(workspace.AGENT_SHELL_ENV)
+    assert workspace.AGENT_SHELL_ENV not in worktree.check_environment(tmp_path, tmp_path / "home")
+
+
 def test_the_profile_requirement_names_no_profile_in_an_agents_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("DSH_HOME", str(_tool_home(tmp_path, package_run=False)))
     said = dsh_profile.requirement()
