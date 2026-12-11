@@ -1708,7 +1708,14 @@ def _review_results_table(facts: dict) -> str:
         rows.append(f"| Notes | {note_count} | "
                     f"{'points' if note_count > 1 else 'point'} "
                     f"the design did not use; none changes what you get |")
-    return "\n".join(rows)
+    parts: list[str] = ["\n".join(rows)]
+    probe = str(facts.get("check_probe_warning") or "").strip()
+    if probe:
+        parts.append(probe)
+    codespec = str(facts.get("codespec_card") or "").strip()
+    if codespec:
+        parts.append(codespec)
+    return "\n\n".join(parts)
 
 
 def _advisory_note_count(facts: dict) -> int:
