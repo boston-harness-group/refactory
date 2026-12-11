@@ -1291,3 +1291,166 @@ def test_technical_details_not_doubled():
     result = gate_visible_text(text)
     assert result.count("Technical details") == 1
     assert "Not shown here" in result
+
+
+# ── _optional_input_claims: fix 2 ────────────────────────────────────────────
+
+_C1_CONTRACT = {
+    "modes": [{
+        "mode": "write_test",
+        "takes": [
+            {"name": "target", "what": "the Python repository or folder with the bug", "format": "folder"},
+            {"name": "bug_report", "what": "a plain-English bug report file", "format": "text"},
+            {"name": "test_file", "what": "where the new test goes", "format": "text"},
+            {"name": "fix_patch", "what": "optional: a patch file that fixes the bug; when given, the test must also pass on fixed code", "format": "text"},
+        ],
+        "gives": [
+            {"name": "result.json", "what": "test result", "format": "json"},
+        ],
+    }],
+}
+
+
+class TestOptionalInputClaims:
+    def test_flags_fix_patch_row_in_c1(self):
+        from refactory_dsh.design_ops import _optional_input_claims
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        claims = _optional_input_claims(design, _C1_CONTRACT, {"target", "bug_report"})
+        assert len(claims) >= 1
+        reqs = [r for r, _ in claims]
+        assert any("fix" in r.lower() for r in reqs)
+        inputs = [i for _, i in claims]
+        assert "fix_patch" in inputs
+
+    def test_given_optional_passes(self):
+        from refactory_dsh.design_ops import _optional_input_claims
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        claims = _optional_input_claims(design, _C1_CONTRACT,
+                                        {"target", "bug_report", "fix_patch"})
+        assert claims == []
+
+    def test_no_contract_passes(self):
+        from refactory_dsh.design_ops import _optional_input_claims
+        assert _optional_input_claims("anything", None, set()) == []
+
+
+class TestRewriteOptionalUntested:
+    def test_rewrites_tested_by_and_adds_decision(self):
+        from refactory_dsh.design_ops import _rewrite_optional_untested
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        claims = [("will pass once it's fixed", "fix_patch")]
+        result = _rewrite_optional_untested(design, claims)
+        assert "NOT TESTED" in result
+        assert 'Should "will pass once it\'s fixed" be tested?' in result
+        assert "fix_patch" in result
+
+    def test_no_claims_returns_original(self):
+        from refactory_dsh.design_ops import _rewrite_optional_untested
+        d = "some text"
+        assert _rewrite_optional_untested(d, []) is d
+
+
+# ── acceptance table: fix 3 ──────────────────────────────────────────────────
+
+class TestAcceptanceTableHeaders:
+    def test_prompt_uses_spec_headers(self):
+        from refactory_dsh.design_contract import prompt_contract
+        text = prompt_contract()
+        assert "| You asked | Met by | Tested by | Why |" in text
+
+    def test_create_prompt_uses_spec_headers(self):
+        from refactory_dsh.design_contract import prompt_contract, PACKAGE_WORDING
+        text = prompt_contract(PACKAGE_WORDING)
+        assert "| You asked | Met by | Tested by | Why |" in text
+
+    def test_prompt_says_40_char_cell_limit(self):
+        from refactory_dsh.design_contract import prompt_contract
+        text = prompt_contract()
+        assert "40" in text and "cell" in text.lower()
+
+    def test_prompt_says_optional_input_untested(self):
+        from refactory_dsh.design_contract import prompt_contract
+        text = prompt_contract()
+        assert "optional" in text.lower() and "NOT TESTED" in text
+
+
+class TestAcceptanceCellWidth:
+    def test_flags_wide_cells_in_canary(self):
+        from refactory_dsh.design_ops import _acceptance_cell_width_problems
+        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
+        problems = _acceptance_cell_width_problems(design)
+        assert len(problems) >= 1
+        assert "over 40 chars" in problems[0]
+
+    def test_short_cells_pass(self):
+        from refactory_dsh.design_ops import _acceptance_cell_width_problems
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · (not yet reviewed)\n\n"
+             "## 4. Acceptance criteria and your requests\n\n"
+             "| You asked | Met by | Tested by | Why |\n"
+             "|---|---|---|---|\n"
+             '| "do it" | done | test | core |\n\n'
+             "## Changes\n\n- file.py\n")
+        assert _acceptance_cell_width_problems(d) == []
+
+
+class TestBriefCoverage:
+    def test_flags_missing_request_in_c1(self):
+        from refactory_dsh.design_ops import _brief_coverage_problems
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        brief = ("i'd like a tool that takes a python repo and a plain-english bug "
+                 "report and writes a pytest test that fails right now because of "
+                 "the bug and will pass once it's fixed. it should not fix the bug "
+                 "itself, must not change existing code or tests, check its work by "
+                 "running the test, and explain what the test pins down")
+        problems = _brief_coverage_problems(design, brief)
+        assert len(problems) >= 1
+        assert "not fix the bug" in problems[0].lower() or "should not fix" in problems[0].lower()
+
+    def test_fully_covered_passes(self):
+        from refactory_dsh.design_ops import _brief_coverage_problems
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · (not yet reviewed)\n\n"
+             "## 4. Acceptance criteria and your requests\n\n"
+             "| You asked | Met by | Tested by | Why |\n"
+             "|---|---|---|---|\n"
+             '| "do the thing" | done | test | core |\n\n'
+             "## Changes\n\n- file.py\n")
+        assert _brief_coverage_problems(d, "do the thing") == []
+
+
+# ── small change detection: fix 5 ────────────────────────────────────────────
+
+class TestSmallChangeDetection:
+    def test_canary_is_small_change(self):
+        from refactory_dsh.design_ops import _is_small_change
+        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
+        assert _is_small_change(design)
+
+    def test_c1_is_not_small_change(self):
+        from refactory_dsh.design_ops import _is_small_change
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        assert not _is_small_change(design)
+
+    def test_canary_exceeds_50_line_budget(self):
+        from refactory_dsh.design_ops import _length_width_problems
+        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
+        problems = _length_width_problems(design)
+        assert any("budget: 50" in p for p in problems)
+
+    def test_c1_uses_120_line_budget(self):
+        from refactory_dsh.design_ops import _length_width_problems
+        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
+        problems = _length_width_problems(design)
+        assert not any("budget: 50" in p for p in problems)
+
+    def test_design_prompt_has_before_after_for_small(self):
+        from refactory_dsh.design_contract import prompt_contract
+        text = prompt_contract()
+        assert "Before:" in text and "After:" in text
+        assert "50" in text
+
+    def test_design_prompt_no_line_numbers_for_small(self):
+        from refactory_dsh.design_contract import prompt_contract
+        text = prompt_contract()
+        assert "No line numbers" in text
