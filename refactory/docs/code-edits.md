@@ -8,8 +8,6 @@ into a copy of the searched mode's `mode.py` as the smallest change that builds 
 (`refactory_dsh/writeback.py`). The author's loops, helpers and comments stay, and the change
 reads as a diff.
 
-Chains are not yet supported: edit a stage's own mode and re-run the chain.
-
 This replaced an earlier design where every candidate *was* code and every edit a code
 patch (`edit_route="code"`). That design made the loop's correctness depend on patching any
 author's code, and on keeping a code planner and a graph planner in agreement; the
