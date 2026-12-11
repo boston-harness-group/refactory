@@ -161,7 +161,14 @@ def stage_says(ctx: Any, stage: str) -> str:
         found = receipt.get("findings") or []
         shown = "; ".join(found[:2])
         more = f" (and {len(found) - 2} more)" if len(found) > 2 else ""
-        return f"the mode's agent reached outside its run folder: {shown}{more}"
+        said = f"the mode's agent reached outside its run folder: {shown}{more}"
+        # The reach takes precedence, but a false success (or a time-out) on the same
+        # case is still reported, as a second finding.
+        cases = _cases_says(receipt)
+        return f"{said}; {cases}" if cases else said
+
+    if receipt.get("status") == "timed_out":
+        return str(receipt.get("message") or fallback)
 
     if receipt.get("status") == "finding" and receipt.get("findings"):
         found = receipt.get("findings") or []

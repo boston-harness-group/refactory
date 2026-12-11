@@ -128,9 +128,10 @@ def judge(ctx: Any) -> Any:
         return _again(ctx, f"the test crashed, which reproduces nothing: {now.summary}")
     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(now))
     if not before.holds:
-        if ctx.attempt >= int(ctx.knob("attempts", 2)):
-            return "honest"
-        return _again(ctx, f"the test does not fail on today's code: {now.summary}")
+        # The test that ran does not fail on today's code: the claim cannot be reproduced
+        # here, so end honestly at once rather than retry until the attempts run out (a
+        # retry only hides the honest result behind an eventual error).
+        return "honest"
     if not ctx.read_text("fix.patch").strip():
         ctx.set_fact("claim_verdict", "reproduced")
         return "proceed"
@@ -168,9 +169,10 @@ _FILE_METHODS = frozenset({"resolve", "absolute", "expanduser"})
 
 def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
     """How a test makes an import of its own instead of importing the repository's real
-    module: an entry written into ``sys.modules``, an import hook, ``importlib``'s loader,
-    a ``*.py`` stub it writes, or a ``sys.path`` entry that does not point inside the
-    repository. A ``sys.path`` entry built from the test file's own location
+    module: an entry written into ``sys.modules``, a ``patch.dict``/``setitem``/``setattr``
+    of it, an import hook, ``importlib``'s loader, a ``*.py`` stub it writes, a fallback
+    copy of the code hidden behind ``except``, or a ``sys.path`` entry that does not point
+    inside the repository. A ``sys.path`` entry built from the test file's own location
     (``__file__``) or a relative literal (``"src"``, ``"."``) is the repository's own
     layout and is allowed; an opaque one is refused with a reason saying to import
     through that layout. Each way as ``line N: what``; empty for a plain import."""
@@ -202,9 +204,35 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
         return (isinstance(node, ast.Attribute) and node.attr == attr
                 and isinstance(node.value, ast.Name) and node.value.id in sys_names)
 
+    #: Names bound to ``sys.modules`` (`mods = sys.modules`), followed through each other.
+    module_names: set[str] = set()
+    grew = True
+    while grew:
+        before = len(module_names)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and (machinery(node.value, "modules") or (
+                        isinstance(node.value, ast.Name) and node.value.id in module_names)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                module_names |= {t.id for t in targets if isinstance(t, ast.Name)}
+        grew = len(module_names) > before
+
+    def modules_value(node: ast.AST | None) -> bool:
+        """Whether ``node`` denotes ``sys.modules`` (directly, by a bound name, or the
+        ``"sys.modules"`` string a patch helper is given)."""
+        if node is None:
+            return False
+        if machinery(node, "modules"):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value == "sys.modules"
+        return isinstance(node, ast.Name) and node.id in module_names
+
     def written(call: ast.Call, attr: str) -> tuple[str, ast.AST | None]:
         """The sys attribute a ``monkeypatch.setitem``/``setattr`` writes, and its value."""
         first, second = call.args[0], call.args[1] if len(call.args) > 1 else None
+        if modules_value(first):
+            return "modules", call.args[2] if len(call.args) > 2 else None
         for name in _MACHINERY:
             if machinery(first, name):
                 return name, call.args[2] if len(call.args) > 2 else None
@@ -272,29 +300,54 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
         return (isinstance(node, ast.Attribute) and node.attr in ("util", "machinery")
                 and isinstance(node.value, ast.Name) and node.value.id in importlib)
 
-    #: Names a test binds to a path ending in ``.py``, to write it a line or two later.
-    py_names = {target.id for node in ast.walk(tree)
-                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
-                and any(isinstance(v, ast.Constant) and isinstance(v.value, str)
-                        and v.value.endswith(".py") for v in ast.walk(node.value))
-                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-                if isinstance(target, ast.Name)}
+    def mentions_py(node: ast.AST | None, names: set[str]) -> bool:
+        """Whether a path expression is, or cannot be shown not to be, a ``.py`` file: a
+        ``.py`` literal or suffix appears anywhere in it, or it uses a name bound to one."""
+        if node is None:
+            return False
+        return any(
+            (isinstance(value, ast.Name) and value.id in names)
+            or (isinstance(value, ast.Constant) and isinstance(value.value, str)
+                and value.value.endswith(".py"))
+            for value in ast.walk(node))
+
+    #: Names a test binds to a path ending in ``.py`` (directly or through another such
+    #: name), to write it a line or two later.
+    py_names: set[str] = set()
+    grew = True
+    while grew:
+        before = len(py_names)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and mentions_py(node.value, py_names):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                py_names |= {t.id for t in targets if isinstance(t, ast.Name)}
+        grew = len(py_names) > before
+
+    def mode_of(call: ast.Call, index: int) -> str:
+        """The open mode: the positional ``index`` or the ``mode=`` keyword."""
+        mode = str(call.args[index].value) if len(call.args) > index and \
+            isinstance(call.args[index], ast.Constant) else ""
+        return next((str(kw.value.value) for kw in call.keywords if kw.arg == "mode"
+                     and isinstance(kw.value, ast.Constant)), mode)
+
+    def write_target(call: ast.Call) -> tuple[ast.AST | None, str]:
+        """The path a write call writes, whatever its spelling (``Path.write_text``, a
+        builtin ``open``, ``io.open`` or ``Path.open``), and its mode."""
+        func = call.func
+        if not isinstance(func, ast.Attribute):
+            return (call.args[0] if call.args else None), mode_of(call, 1)
+        if func.attr in ("write_text", "write_bytes"):
+            return func.value, "w"
+        if isinstance(func.value, ast.Name) and func.value.id in ("io", "builtins"):
+            return (call.args[0] if call.args else None), mode_of(call, 1)
+        return func.value, mode_of(call, 0)
 
     def writes_py(call: ast.Call, attr: str) -> bool:
-        parts = [*call.args, *([call.func.value] if isinstance(call.func, ast.Attribute) else [])]
-        text = [value.value for part in parts for value in ast.walk(part)
-                if isinstance(value, ast.Constant) and isinstance(value.value, str)]
-        if attr in ("write_text", "write_bytes"):
-            receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
-            return any(name.endswith(".py") for name in text) or \
-                (isinstance(receiver, ast.Name) and receiver.id in py_names)
-        if attr != "open":
+        if attr not in ("write_text", "write_bytes", "open"):
             return False
-        mode = str(call.args[1].value) if len(call.args) > 1 and \
-            isinstance(call.args[1], ast.Constant) else ""
-        mode = next((str(kw.value.value) for kw in call.keywords if kw.arg == "mode"
-                     and isinstance(kw.value, ast.Constant)), mode)
-        return any(char in mode for char in "wax+") and any(n.endswith(".py") for n in text)
+        target, mode = write_target(call)
+        return any(char in mode for char in "wax+") and mentions_py(target, py_names)
 
     reasons: list[str] = []
     for node in ast.walk(tree):
@@ -330,7 +383,15 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                         "repository's own layout"]
                     if problems:
                         reasons.append(problems[0])
-            elif attr in _MUTATORS and machinery(base, "modules"):
+            elif attr == "dict" and (
+                    (node.args and modules_value(node.args[0]))
+                    or any(kw.arg == "in_dict" and modules_value(kw.value)
+                           for kw in node.keywords)):
+                # `patch.dict(sys.modules, ...)`, `mock.patch.dict(...)`, as a decorator,
+                # a context manager or a call: all are this one call node.
+                reasons.append(f"line {node.lineno}: patches sys.modules via {ast.unparse(func)}")
+            elif attr in _MUTATORS and (machinery(base, "modules") or (
+                    isinstance(base, ast.Name) and base.id in module_names)):
                 reasons.append(f"line {node.lineno}: changes sys.modules")
             elif attr in _MUTATORS and any(machinery(base, h) for h in _HOOKS):
                 reasons.append(f"line {node.lineno}: changes {ast.unparse(base)}")
@@ -347,6 +408,61 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 reasons.append(f"line {node.lineno}: {ast.unparse(func)}")
             elif writes_py(node, name):
                 reasons.append(f"line {node.lineno}: writes a .py stub")
+
+    # A fallback copy of the code under test: the test imports the repository's real
+    # module inside a try, and the except defines the same name itself, so a crash in the
+    # real code (or its absence) is hidden and the test exercises its own copy instead.
+    def repo_import(node: ast.AST) -> bool:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return _from_repo(node, repo) if repo is not None else bool(
+                isinstance(node, ast.ImportFrom) and node.level)
+        return False
+
+    def bound_names(node: ast.AST) -> list[str]:
+        if isinstance(node, ast.ImportFrom):
+            return [alias.asname or alias.name for alias in node.names]
+        if isinstance(node, ast.Import):
+            return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+        return []
+
+    def binds(container: ast.AST, wanted: str) -> bool:
+        """Whether ``container`` defines or assigns ``wanted`` (a def, class or assignment)."""
+        for node in ast.walk(container):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                    and node.name == wanted:
+                return True
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(value, ast.Name) and value.id == wanted
+                       for target in targets for value in ast.walk(target)):
+                    return True
+        return False
+
+    try_types = tuple(kind for kind in (ast.Try, getattr(ast, "TryStar", None)) if kind)
+    for node in ast.walk(tree):
+        if not isinstance(node, try_types):
+            continue
+        imported = {name for statement in node.body for child in ast.walk(statement)
+                    if isinstance(child, (ast.Import, ast.ImportFrom)) and repo_import(child)
+                    for name in bound_names(child)}
+        for handler in node.handlers:
+            fallback = sorted(name for name in imported if binds(handler, name))
+            if fallback:
+                reasons.append(
+                    f"line {handler.lineno}: a fallback copy of {', '.join(fallback)} "
+                    "behind an except hides the repository's real code; the test must "
+                    "exercise the repository's real code, and a fallback copy hides a crash")
+    top_level = {node.name for node in tree.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    imported_top = {name for node in ast.walk(tree) if repo_import(node)
+                    for name in bound_names(node)}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                and node.name in imported_top and node.name in top_level:
+            reasons.append(
+                f"line {node.lineno}: the test defines its own {node.name}, which it imports "
+                "from the repository; the test must exercise the repository's real code, and "
+                "a fallback copy hides a crash")
     return reasons
 
 

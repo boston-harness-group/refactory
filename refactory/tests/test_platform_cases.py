@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -877,3 +878,139 @@ def test_force_remove_leaves_what_a_link_points_at_untouched(tmp_path):
         assert (outside / "keep.txt").read_text() == "kept"
     finally:
         outside.chmod(0o755)
+
+
+# ── a platform case's time is bounded by the mode's own sample run ─────────────────────
+
+
+def test_a_platform_case_is_bounded_by_the_measured_sample_run():
+    """One case's limit is 5× the smoke's measured seconds, with a 300 s floor and never
+    above the run's own `smoke_timeout_s`. Mutation: dropping the multiple or the cap
+    changes these numbers."""
+    assert platform_cases.case_timeout(100, 3600) == 500
+    assert platform_cases.case_timeout(10, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(None, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(0, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(1000, 3600) == 3600  # never above the limit
+    assert platform_cases.case_timeout(100, 400) == 400
+
+
+def test_the_bound_is_computed_from_the_sample_runs_recorded_time(tmp_path, monkeypatch):
+    """`run` passes the bound computed from `smoke.json`'s `elapsed_s` to each platform
+    case, not the run's whole `smoke_timeout_s`."""
+    from refactory_dsh import create_ops
+
+    seen = {}
+
+    def fake_run(_ctx, **kwargs):
+        seen["timeout_s"] = kwargs["timeout_s"]
+        return None
+
+    monkeypatch.setattr(create_ops, "run_adversarial", fake_run)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: (
+        [platform_cases.CRASH], {}))
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "bounded"}
+
+        def knob(self, name, default=None):
+            return 3600 if name == "smoke_timeout_s" else default
+
+        def read_json(self, name, default=None):
+            return {"elapsed_s": 100.0} if name == "smoke.json" else default
+
+    ran = platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                             identifier="bounded/tool", described={}, agent_nodes=None)
+    assert ran is not None and seen["timeout_s"] == 500, seen
+
+
+def test_a_timed_out_platform_case_is_a_finding_with_its_bound(tmp_path):
+    """A case stopped at its bound is a finding, not a pass, and its receipt says the
+    bound, the sample's time, and that a mode this slow is looping or hunting."""
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(ok=False, timed_out=True, returncode=None, elapsed_s=400.0,
+                             payload={}, stdout="", stderr="")
+    result.problem = lambda: "the case was stopped before it ended"
+    group = {"planned": [{"case": {"family": platform_cases.CRASH}, "base": None}],
+             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 400.0}],
+             "outcomes": [{"result": result}]}
+    ran = {"markers": platform_cases.Markers(tmp_path / "markers"), "first": group,
+           "holds": None, "own": {}, "declared": {}, "skipped": {}, "token": "ab",
+           "timeout_s": 500, "sample_elapsed_s": 100.0, "root": str(tmp_path / "cases")}
+
+    class Ctx:
+        def read_json(self, name, default=None):
+            return default
+
+        def write_json(self, _name, _payload):
+            return None
+
+    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
+    assert receipt["status"] == "timed_out"
+    assert receipt["timeout_s"] == 500 and receipt["sample_elapsed_s"] == 100.0
+    assert ("the platform case ran past 500 s (5× the sample run's 100 s); a mode that "
+            "takes this long on a broken input is looping or hunting, not stopping"
+            ) == receipt["message"]
+    assert receipt["cases"][0]["status"] == "finding", receipt["cases"]
+    assert platform_cases.findings(receipt), "a timed-out case is a finding, not a pass"
+
+
+def test_a_reach_finding_keeps_the_cases_verdict_beside_it(tmp_path, monkeypatch):
+    """A reach found after the platform cases ran does not hide their verdicts: the
+    receipt keeps the reach and the false success on the same case, and the stage still
+    stops for the reach. Mutation: letting the reach replace the verdicts loses the
+    finding."""
+    from refactory_dsh import create_ops, reach_scan
+
+    marker = tmp_path / "marker"
+    marker.write_text("the injected code ran\n")
+    result = SimpleNamespace(ok=True, timed_out=False, returncode=0, elapsed_s=12.0,
+                             payload={"score": 1.0}, stdout="", stderr="")
+    group = {"planned": [{"case": {"family": platform_cases.CRASH},
+                          "injected": ["repo/calc.py"],
+                          "marker": str(marker)}],
+             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 12.0}],
+             "outcomes": [{"result": result}]}
+    reached = ["bash cat reaches another run's folder"]
+    exc = reach_scan.ReachedOutside(reached)
+    exc.ran = {**group, "root": str(tmp_path / "cases"), "reached": reached}
+
+    def fake_run(_ctx, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(create_ops, "run_adversarial", fake_run)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: (
+        [platform_cases.CRASH], {}))
+    monkeypatch.setattr(platform_cases, "holds_plan", lambda _ctx, _samples: (
+        "", None, "the smoke did not pass"))
+    written = {}
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "reach"}
+
+        def knob(self, name, default=None):
+            return 3600 if name == "smoke_timeout_s" else default
+
+        def read_json(self, name, default=None):
+            if name == "smoke.json":
+                return {"score": 1.0, "elapsed_s": 100.0}
+            return default
+
+        def write_json(self, name, payload):
+            written[name] = payload
+
+    with pytest.raises(reach_scan.ReachedOutside):
+        platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                           identifier="reach/tool", described={}, agent_nodes=None)
+    receipt = written[platform_cases.RECEIPT]
+    assert receipt["status"] == "reached_outside"
+    assert receipt["findings"] == reached
+    statuses = {case["family"]: case["status"] for case in receipt["cases"]}
+    assert statuses[platform_cases.CRASH] == "finding", receipt["cases"]

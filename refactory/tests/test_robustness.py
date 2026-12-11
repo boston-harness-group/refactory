@@ -1271,6 +1271,39 @@ def test_platform_stage_says_names_family_and_reason(tmp_path):
     assert "reported success" in msg
 
 
+def test_a_reach_finding_does_not_hide_a_false_success_on_the_same_case(tmp_path):
+    """A reached-outside status takes precedence, but a false success on the same case is
+    still reported as a second finding. Mutation: returning only the reach text loses the
+    case's finding."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "reached_outside", "advisory": True,
+               "findings": ["bash ls reaches another run's folder"],
+               "cases": [{"family": "crash", "status": "finding", "elapsed_s": 592.0,
+                          "timed_out": False,
+                          "reason": "the mode ran the crashing code and still reported "
+                                    "success"}]}
+    (tmp_path / "platform-cases.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "platform")
+    assert "reached outside its run folder" in msg
+    assert "'crash'" in msg and "still reported success" in msg
+
+
+def test_a_timed_out_platform_case_says_its_bound(tmp_path):
+    """A timed-out platform receipt says the bound and the sample run's time, not a static
+    sentence. Mutation: dropping the timed_out branch returns the generic stage text."""
+    from refactory_dsh import package_check as pc
+
+    message = ("the platform case ran past 500 s (5× the sample run's 100 s); a mode that "
+               "takes this long on a broken input is looping or hunting, not stopping")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "timed_out", "advisory": True, "timeout_s": 500,
+        "sample_elapsed_s": 100.0, "message": message,
+        "cases": [{"family": "crash", "status": "finding", "timed_out": True,
+                   "reason": message}]}))
+    assert pc.stage_says(_ReceiptCtx(tmp_path), "platform") == message
+
+
 def test_stage_says_falls_back_to_generic(tmp_path):
     """When the receipt has no specifics, stage_says returns STAGE_SAYS."""
     from refactory_dsh import package_check as pc

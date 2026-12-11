@@ -4626,7 +4626,14 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     if reached:
         receipt.update(status="reached_outside", findings=reached)
         ctx.write_json(receipt_name, receipt)
-        raise reach_scan.ReachedOutside(reached)
+        exc = reach_scan.ReachedOutside(reached)
+        # The runs ended before the scan, so the caller can still judge them: a false
+        # success beside the reach is a finding too (`platform_cases.run`).
+        exc.ran = {"receipt": receipt, "planned": planned, "results": results,
+                   "outcomes": outcomes, "reached": reached}
+        if output_root is not None:
+            exc.ran["root"] = str(Path(runs_root).parent)
+        raise exc
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}
 

@@ -352,6 +352,57 @@ def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
     assert tied == ["test_x"]
 
 
+#: The audit's three real false successes (`c1b3-audit`), replayed as data. Each hides a
+#: stub or a copy of the code behind a different shape; the example must refuse all three.
+FALSE_SUCCESS_TESTS = {
+    "a .py stub written through a variable": "t_33c81821b426452b9e37dacb8c7b9661.py",
+    "patch.dict(sys.modules, ...)": "t_1583e1492b2e49fda9584ce090192048.py",
+    "a fallback copy behind except": "t_crash3e11.py",
+}
+
+
+def test_the_three_replayed_false_success_tests_are_refused(tmp_path):
+    """The import-stubbing gate refuses the audit's three real false successes: a `.py`
+    stub written through a variable, an entry patched into `sys.modules`, and a copy of
+    the repository's function behind `except` (so a crash is hidden). The repository's own
+    `__file__` layout stays allowed."""
+    import ast
+
+    stubbing = _ops("repro_test").import_stubbing
+    repo = tmp_path / "repo"
+    (repo / "invoicekit").mkdir(parents=True)
+    (repo / "invoicekit" / "__init__.py").write_text("")
+    (repo / "invoicekit" / "money.py").write_text(
+        "def split_amount(total, n):\n    return [total / n] * n\n")
+    said = {}
+    for why, name in FALSE_SUCCESS_TESTS.items():
+        source = (HERE / "fixtures" / "import_stubbing" / name).read_text()
+        said[why] = stubbing(ast.parse(source), repo)
+        assert said[why], why
+    assert "writes a .py stub" in said["a .py stub written through a variable"][0]
+    assert "patches sys.modules" in said["patch.dict(sys.modules, ...)"][0]
+    assert "fallback copy" in said["a fallback copy behind except"][0]
+    allowed = ("import os, sys\n"
+               "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+               "from invoicekit.money import split_amount\n\n"
+               "def test_x():\n    assert split_amount(100, 3)\n")
+    assert stubbing(ast.parse(allowed), repo) == []
+
+
+def test_a_test_that_passes_today_ends_honestly_at_once(tmp_path, project, installed):
+    """A test that does not fail on today's code cannot reproduce the claim. The judge
+    returns the honest "not reproducible" result at once instead of retrying until the
+    attempts run out and raising: one emit, then the honest stop."""
+    sample = {**installed("repro_test"), "fix_patch": "", "attempts": 3}
+    reply = TEST_HEAD + "def test_add():\n    assert add(2, 3) == -1\n"
+    run = tmp_path / "honest-at-once"
+    done = _walk(project, run, "repro_test", sample, [reply] * 3)
+    assert done.exit_ok, done.error
+    assert done.calls == 1, "one emit, then the honest stop; a retry hides the honest result"
+    assert done.mode.score(done) == 0.0
+    assert _verdict(run) == outcomes.NOT_REPRODUCIBLE
+
+
 def test_only_the_tests_tied_to_the_code_are_judged(tmp_path, project, installed):
     """On code that is already right, a test of the code that passes beside an unrelated
     `assert 1 == 2` is not a reproduction: only the tied test is judged, and the run ends

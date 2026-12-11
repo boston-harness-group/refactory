@@ -102,6 +102,31 @@ def test_a_self_check_send_back_says_the_attempt_and_what_it_found(tmp_path):
                      "samples, fixing"]
 
 
+def test_the_self_check_line_says_what_the_platform_receipt_says(tmp_path):
+    """The progress line quotes the receipt (a reach, a false success, a time-out), not the
+    static stage text. Mutation: going back to `STAGE_SAYS.get` loses both specifics."""
+    (tmp_path / SELF_CHECK_RECORD).write_text(json.dumps(
+        {"attempt": 1, "outcome": "fixup", "failing_ids": [], "stage": "platform"}) + "\n")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "reached_outside", "advisory": True,
+        "findings": ["read another run's files"],
+        "cases": [{"family": "crash", "status": "finding",
+                   "reason": "the mode reported success on a crashing input"}]}))
+    said = narration.self_check_finding(tmp_path)
+    assert "reached outside its run folder" in said
+    assert "reported success on a crashing input" in said
+    assert said != ("the mode reported a false success on one of the platform's own "
+                    "cases: its input's code crashing, an unrelated failing test, or its "
+                    "own result run again")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "timed_out", "advisory": True, "timeout_s": 500,
+        "sample_elapsed_s": 100.0,
+        "message": ("the platform case ran past 500 s (5× the sample run's 100 s); a mode "
+                    "that takes this long on a broken input is looping or hunting, not "
+                    "stopping")}))
+    assert "ran past 500 s" in narration.self_check_finding(tmp_path)
+
+
 def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
     lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),

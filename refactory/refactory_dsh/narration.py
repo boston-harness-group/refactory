@@ -181,6 +181,19 @@ def corrections_lines(record: dict[str, Any]) -> list[str]:
             *(f"  {line}" for line in shown), *tail]
 
 
+class _WorkdirReceipts:
+    """The receipt reader `package_check.stage_says` expects, over a run's folder."""
+
+    def __init__(self, workdir: Path):
+        self._workdir = Path(workdir)
+
+    def read_json(self, name: str, default: Any = None) -> Any:
+        try:
+            return json.loads((self._workdir / name).read_text())
+        except (OSError, ValueError):
+            return default
+
+
 def self_check_finding(workdir: Path) -> str:
     """What the latest self-check that sent the attempt back found, as a clause, from its
     record (`invocations.SELF_CHECK_RECORD`); '' when there is none."""
@@ -205,9 +218,11 @@ def self_check_finding(workdir: Path) -> str:
             return f"the self-check found {asks} ask{'s' if asks != 1 else ''} not built"
         stage = str(entry.get("stage") or "")
         if stage and stage != "pass":
-            from refactory_dsh.package_check import STAGE_SAYS
+            from refactory_dsh.package_check import stage_says
 
-            return STAGE_SAYS.get(stage, f"the self-check failed at {stage}")
+            # What the receipt says (reached outside, a false success, a time-out), not a
+            # static sentence that can disagree with it.
+            return stage_says(_WorkdirReceipts(workdir), stage)
         if entry.get("outcome") == "empty_diff_fixup":
             return "the self-check found no change"
         return "the self-check found problems"

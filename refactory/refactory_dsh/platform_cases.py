@@ -99,6 +99,39 @@ WHY = {
                  "failing test must not make it change anything",
 }
 
+#: How many times the mode's measured sample run one platform case may take, and the
+#: least a case may be bounded to when the sample's time is not known yet.
+SAMPLE_MULTIPLE = 5
+MIN_CASE_TIMEOUT_S = 300
+
+
+def case_timeout(sample_elapsed_s: Any, limit: int) -> int:
+    """One platform case's limit: ``max(SAMPLE_MULTIPLE x the mode's measured sample-run
+    seconds, MIN_CASE_TIMEOUT_S)``, never above the run's own ``smoke_timeout_s``
+    (``limit``). The sample's time is the smoke's ``elapsed_s`` (`smoke.json`); before it
+    is known, the floor stands."""
+    try:
+        measured = float(sample_elapsed_s)
+    except (TypeError, ValueError):
+        measured = 0.0
+    bound = (max(int(SAMPLE_MULTIPLE * measured), MIN_CASE_TIMEOUT_S)
+             if measured > 0 else MIN_CASE_TIMEOUT_S)
+    return max(1, min(bound, int(limit)))
+
+
+def timeout_message(bound: int, sample_elapsed_s: Any) -> str:
+    """What a timed-out platform case's receipt says: its bound, the sample run's time,
+    and that a mode this slow on a broken input is looping or hunting, not stopping."""
+    try:
+        measured = float(sample_elapsed_s)
+    except (TypeError, ValueError):
+        measured = 0.0
+    times = (f"5× the sample run's {int(round(measured))} s" if measured > 0
+             else "the sample run's time is not known yet")
+    return (f"the platform case ran past {bound} s ({times}); a mode that takes this long "
+            "on a broken input is looping or hunting, not stopping")
+
+
 #: Folders never searched for the input's code or tests.
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules",
                         "__pycache__", "site-packages", "build", "dist", ".factory", ".tox",
@@ -677,7 +710,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     family the package declares not to fit (`DECLARATION`) is not run. Each group runs in
     its own input-guard window under ``guard`` (`WINDOWS`). Returns what `judge` reads, or
     None when the knob turns them off."""
-    from refactory_dsh import create_ops, registry, sandbox
+    from refactory_dsh import create_ops, registry, reach_scan, sandbox
     from concurrent.futures import ThreadPoolExecutor
     import contextvars
 
@@ -688,7 +721,9 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     view = Path(project) if project is not None else None
     package = registry.workspace_root(view) / str(ctx.facts["name"]) if view is not None else None
     said = declared(package) if package is not None else {}
-    smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    limit = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    measured = (ctx.read_json("smoke.json", {}) or {}).get("elapsed_s")
+    bound = case_timeout(measured, limit)
 
     def group(cases: list[dict[str, Any]], window: str) -> dict[str, Any] | None:
         if not cases:
@@ -697,15 +732,29 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
             ctx, project=project, guard=guard / window, identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
             prepare=lambda entry, copies: prepare_case(entry, copies, markers),
-            output_root=root / window, receipt_name=RECEIPT, timeout_s=smoke_timeout)
+            output_root=root / window, receipt_name=RECEIPT, timeout_s=bound)
+
+    def safe_group(cases: list[dict[str, Any]], window: str) -> tuple[
+            dict[str, Any] | None, list[str], BaseException | None]:
+        """The group's runs, what reached outside, and the reach itself: a reach is
+        answered here with the cases' verdicts (so a false success beside it is still
+        reported), then raised once they are judged."""
+        try:
+            return group(cases, window), [], None
+        except reach_scan.ReachedOutside as exc:
+            # `create_ops.run_adversarial` keeps the runs on the exception (`exc.ran`)
+            # when it finds the reach after them, so they can still be judged.
+            return getattr(exc, "ran", None), list(exc.findings), exc
 
     samples = create_ops._smoke_samples(ctx)
     families, skipped_first = first_plan(samples)
     families = [family for family in families if family not in said]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(contextvars.copy_context().run, group,
+        first = pool.submit(contextvars.copy_context().run, safe_group,
                             [_case(family) for family in families], WINDOWS[0])
         holds: dict[str, Any] | None = None
+        holds_reached: list[str] = []
+        holds_exc: BaseException | None = None
         if smoke_done is not None:
             cancel = sandbox.CANCEL.get(None)
             while not smoke_done.wait(1.0):
@@ -716,24 +765,38 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                                 else ("", None, "the smoke did not finish"))
         pair = [family for family in AFTER_SMOKE if family not in said]
         if patch is not None and pair:
-            holds = group([{**_case(family), "holds_knob": knob, "holds_patch": str(patch)}
-                           for family in pair], WINDOWS[1])
-        return {"token": markers.joined, "markers": markers, "root": str(root),
-                "first": first.result(), "holds": holds,
-                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
-                "declared": said,
-                "skipped": {**skipped_first,
-                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
+            holds, holds_reached, holds_exc = safe_group(
+                [{**_case(family), "holds_knob": knob, "holds_patch": str(patch)}
+                 for family in pair], WINDOWS[1])
+        first_ran, first_reached, first_exc = first.result()
+        reached = [*first_reached, *holds_reached]
+        ran = {"token": markers.joined, "markers": markers, "root": str(root),
+               "first": first_ran, "holds": holds,
+               "own": written_lines(patch.read_text(errors="replace")) if patch else {},
+               "declared": said, "timeout_s": bound, "sample_elapsed_s": measured,
+               "reached": reached,
+               "skipped": {**skipped_first,
+                           **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
+        if reached:
+            # Record the cases' verdicts beside the reach, so a false success on the same
+            # case is a second finding, then stop the stage for the reach as before.
+            judge(ctx, ran, smoke_score=(ctx.read_json("smoke.json", {}) or {}).get("score"),
+                  reached=reached)
+            raise (first_exc or holds_exc or reach_scan.ReachedOutside(reached))
+        return ran
 
 
 #: The input-guard windows the families run in, under the package check's guard folder.
 WINDOWS = ("platform", "platform-holds")
 
 
-def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str, Any]:
+def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
+          reached: list[str] | None = None) -> dict[str, Any]:
     """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, warns of a finding and of
-    an inconclusive case, never fails the check. Removes the attempt's case folder once
-    recorded. ``{}`` when nothing ran."""
+    an inconclusive case, never fails the check. A case that timed out is a finding, and
+    the receipt says the bound and the sample run's time. ``reached`` (a reach finding on
+    the same runs) is kept in the receipt beside them, so a false success is still a second
+    finding. Removes the attempt's case folder once recorded. ``{}`` when nothing ran."""
     from refactory_dsh import create_ops, target_guard
 
     if ran is None:
@@ -745,6 +808,8 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
     brief = ctx.read_json("brief.json", {}) or {}
     claim_driven = bool(str(brief.get("claim") or "").strip())
     markers: Markers = ran["markers"]
+    bound = int(ran.get("timeout_s") or MIN_CASE_TIMEOUT_S)
+    measured = ran.get("sample_elapsed_s")
     cases: list[dict[str, Any]] = []
     clean = ""
     for key in ("first", "holds"):
@@ -785,8 +850,13 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                                   if sentinel else
                                   ("not_applicable", "the input has no Python tests to add an "
                                                      f"unrelated one beside ({PYTHON_ONLY})"))
+            if result.timed_out:
+                # A mode that runs past a bound relative to its own sample run is looping or
+                # hunting on a broken input, not stopping: a finding, not a pass.
+                status, reason = "finding", timeout_message(bound, measured)
             cases.append({**entry, "family": family, "status": status, "reason": reason,
                           "exit_ok": ok, "score": score, "changed": changed,
+                          "timed_out": bool(result.timed_out),
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
                           **({"sentinel": sentinel} if sentinel else {})})
             if status in ("inconclusive", "finding"):
@@ -798,14 +868,23 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                "status": "declared_not_applicable", "reason": why, "ran": False}
               for family, why in (ran.get("declared") or {}).items()]
     statuses = {case["status"] for case in cases}
+    timed = [case for case in cases if case.get("timed_out")]
     receipt: dict[str, Any] = {
         "advisory": True, "cases": cases,
-        "status": ("finding" if "finding" in statuses else "inconclusive"
-                   if "inconclusive" in statuses else "pass")}
+        "status": ("timed_out" if timed else "finding" if "finding" in statuses else
+                   "inconclusive" if "inconclusive" in statuses else "pass")}
+    if timed:
+        receipt.update(timeout_s=bound, sample_elapsed_s=measured,
+                       message=timeout_message(bound, measured))
     findings = [case for case in cases if case["status"] == "finding"]
     if findings:
         receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
                                       for case in findings)
+    if reached:
+        # The reach takes precedence in the stage's status, but the cases' verdicts stay
+        # beside it: a false success on the same case is still a second finding.
+        receipt["status"] = "reached_outside"
+        receipt["findings"] = [str(item) for item in reached]
     ctx.write_json(RECEIPT, receipt)
     try:
         force_remove(Path(ran.get("root") or ""))

@@ -70,8 +70,10 @@ do in the meantime.
   `apiKeyEnv` must be the name of an environment variable, such as
   `MYPROVIDER_KEY`. A stored-key reference such as `@scope/name` is refused.
   *Meanwhile:* export the key under a plain variable name.
-- **A model-built package's step can write into other runs' working copies**
-  (their git worktrees), not only its own run folder. A fix follows this release.
+- **A model-built package's step can read or write other runs' files and platform
+  source.** It can write into other runs' working copies (their git worktrees), not
+  only its own run folder, and can read other runs' files and refactory's own
+  platform source. A fix follows this release.
   *Meanwhile:* don't run a package you have not read while another run you care
   about is in progress.
 - **Pre-0.6.0 packages with SECRETS or NETWORK have no approval hash.** A
