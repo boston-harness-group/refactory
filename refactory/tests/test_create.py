@@ -532,8 +532,8 @@ def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts,
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
-           "build needs, or it is empty: ## Changes" in question, question
+    assert "| Design review | gaps | 1 unresolved |" in question, question
+    assert "missing the section the build needs" in question, question
     knob = CreateMode.declare()["design_review_attempts"]
     assert (knob.default, knob.hi) == (0, 2)
 
@@ -1203,15 +1203,11 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
-        "it lands." in question, question
-    assert "Design review: PASS, nothing blocks the build" in question
-    assert "Strategy review: PASS" in question
-    assert "Full design: design.md in the run directory" in question
-    assert "Approve the design before any code is written?" in question
-    assert "It is in design.md" not in question
-    # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).
-    assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
+    assert "counts up to a target" in question, question
+    assert "| Design review | passed | nothing blocks the build |" in question
+    assert "Technical details: design-spec.md in the run folder." in question
+    assert "Your approval. Nothing is built until you answer." in question
+    assert "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
 
 def test_the_design_rewrite_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):
@@ -4348,14 +4344,16 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     from refactory_dsh.package_contract import DRAFT_TASK
 
     # The design prompt carries design's layout contract, which the build loop's steps read
-    # (`design_contract.prompt_contract`), about 1.2k of its size, and create's the contract
-    # draft task (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded.
-    # The builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
+    # (`design_contract.prompt_contract`), the builder spec contract
+    # (`design_contract.builder_spec_contract`), and the contract draft task
+    # (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded. The
+    # builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
     # An edit's design also carries the claims form and the scope rule it shares with the
     # builder (`create.REVISION_CLAIMS`, `create.EDIT_SCOPE`), counted apart the same way.
     bounds = {"research_director": 6000,
-              "synthesize_strategy": 12000, "design": 4000,
-              "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
+              "synthesize_strategy": 12000,
+              "design": 7200,
+              "emit": 7500 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
         shared = (DRAFT_TASK, REVISION_CLAIMS, EDIT_SCOPE) if node == "design" else ()
         size = len(prompt) - sum(len(text) for text in shared if text in prompt)

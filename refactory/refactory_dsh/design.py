@@ -92,6 +92,7 @@ DESIGN_EMIT_PROMPT = (
     "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
     "run directory.\n\n"
     "## The design\nRead the approved design from `design.md` in the run directory"
+    " and the builder-only code spec from `design-spec.md` (when it exists)"
     "{% if graph_context %}, and the map of the code it touches from `"
     + GRAPH_CONTEXT + "`{% endif %}.\n\n"
     "## What went wrong last time\n{{validation}}\n\n"
@@ -665,6 +666,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             ),
             design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
                           "pitfalls.json", "research/", "strategy/", GRAPH_CONTEXT),
+            design_writes=("design.md",),
             check_claims_call="refactory_dsh.design_claims:check_design_claims",
             design_review_evaluator=f"{OPS}:gate_design_review",
             design_review_reads=("design.md", "brief.json", "pitfalls.json", "research/", "strategy/"),
@@ -672,6 +674,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
+                                    "decisions_count", "change_budget",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -682,10 +685,17 @@ class DesignMode(build_loop.LoopLimits, Mode):
                             "gate_strategy_feedback", "gate_revision_instruction"),
             gate_notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before the artifact is written? "
-                "Then, {{delivery}}; delivery.md there says more. "
-                "Answer proceed to build and deliver it that way, or reloop to have the "
-                "plan redone."
+                "──────────────────────────────────────────────────────────────────────────\n"
+                "Your approval. Nothing is built until you answer.\n\n"
+                "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
+                "  After you approve: {{delivery}}.\n\n"
+                "  approve        build it as designed       "
+                "(add a note to answer a decision: approve 1b)\n"
+                "  change ...     say what to change; the design is revised and shown again"
+                " ({{change_budget}} left)\n"
+                "  ask ...        ask anything about the design; asking decides nothing\n"
+                "  stop           end the run; nothing is built or installed\n\n"
+                "Your approval."
             ),
             gate_reads=("design.md", "delivery.md"),
         )

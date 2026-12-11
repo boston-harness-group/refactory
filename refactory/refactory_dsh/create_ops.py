@@ -1369,23 +1369,18 @@ def _supersede_research(ctx: Any) -> None:
 def gate_package_design_review(ctx: Any) -> str:
     """Design's design review (`design_ops.gate_design_review`) for create and edit, with
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
-    times, whatever ``design_review_attempts`` says (its knob bound says so too). The card
-    also says how success is checked and what each mode takes and gives
-    (`package_contract.card_lines`)."""
-    from refactory_dsh import success_check
-    from refactory_dsh.design_ops import card_text, gate_design_review
+    times, whatever ``design_review_attempts`` says (its knob bound says so too).
+    Validates the access declaration in design-contract.json."""
+    from refactory_dsh.design_ops import gate_design_review
 
     routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
-    card = str(ctx.facts.get("design_card") or "")
-    if card and "How success is checked:" not in card:
-        card = card.rstrip() + "\n\n" + card_text(
-            success_check.card(success_check.read(ctx.workdir)).splitlines())
-        ctx.set_fact("design_card", card)
-    # What each mode takes and gives, from the planner's contract draft: the person
-    # approves it with the design, and the build is checked against it (`check_package`).
-    if card and package_contract.HEADING not in card:
-        ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
-            package_contract.card_lines(ctx.workdir)))
+    # Access declaration: validate from design-contract.json.
+    draft_raw, _ = package_contract.read(ctx.workdir)
+    access_probs = package_contract.access_problems(draft_raw)
+    if access_probs:
+        existing = str(ctx.facts.get("design_review_findings") or "")
+        combined = existing.rstrip() + "\n" + "\n".join(f"- {p}" for p in access_probs)
+        ctx.set_fact("design_review_findings", combined.strip())
     return routed
 
 
@@ -3320,9 +3315,13 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
     ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
                                   "check": package_check.COMMAND})
     planned = package_delivery.plan(project, name, revision_of)
-    ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
+    where = package_delivery.destination(project, name)
+    ctx.write_text("delivery.md", package_delivery.delivery_md(
+        planned, located, name=name, where=str(where)))
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
+    from refactory_dsh.design_contract import BUILDER_SPEC
+    ctx.write_text(BUILDER_SPEC, "")
     return {
         **prepared,
         **loop,

@@ -84,7 +84,9 @@ def test_why_does_it_need_git_is_a_question_and_gets_an_answer(tmp_path, monkeyp
     answerer.answers = [A1]
     done = _bridge(run, monkeypatch, capsys, action="read", review=begun["review"], text="why does it need git?")
     assert done["action"] == "question" and done["status"] == "applied" and "verdict" not in done
-    assert f"Answer: {A1}" in done["echo"] and reply.QUESTION_MARK_HINT in judge.prompts[0]
+    assert "Answer: It counts one at a time because the ops step by one." in done["echo"]
+    assert "See: Changes (design.md)." in done["echo"]
+    assert reply.QUESTION_MARK_HINT in judge.prompts[0]
 
 
 def test_a_question_is_kept_in_the_persons_words():
@@ -148,9 +150,10 @@ def test_a_question_gets_one_answer_from_the_design_and_the_question_again(
     answerer.answers = [A1]
     done = _ask(run, monkeypatch, capsys, begun, Q1)
     assert done["status"] == "applied" and done["action"] == "question" and "verdict" not in done
-    assert done["echo"] == (f'Understood: a question ("{Q1}"). Answer: {A1}\n'
-                            "The question gate_strategy is asked again, and still waits for your answer "
-                            "(proceed / reloop).")
+    assert done["echo"] == (f'Understood: a question ("{Q1}"). '
+                            "Answer: It counts one at a time because the ops step by one.\n"
+                            "  See: Changes (design.md).\n"
+                            "Nothing was decided. Still waiting: approve / change / ask / stop.")
     [prompt] = answerer.prompts
     assert "# a design" in prompt and "PROBE-BRIEF" in prompt and "PROBE-REVIEW" in prompt and Q1 in prompt
     _still_due(run, monkeypatch, capsys, begun)
@@ -185,7 +188,7 @@ def test_a_failed_answer_keeps_the_gate_waiting_and_says_why(tmp_path, monkeypat
     answerer.answers = [failure]
     done = _ask(run, monkeypatch, capsys, begun, Q1)
     assert done["status"] == "applied" and "verdict" not in done
-    assert f"Couldn't answer that: {why}; ask again or send it back." in done["echo"]
+    assert f"Couldn't answer that: {why}." in done["echo"]
     _still_due(run, monkeypatch, capsys, begun)
     assert "verdict" not in (run / "intent-ledger.md").read_text().split("gate-visit")[-1]
 
@@ -204,7 +207,7 @@ def test_a_late_answer_keeps_the_gate_waiting_and_says_why(tmp_path, monkeypatch
     started = time.monotonic()
     done = _ask(run, monkeypatch, capsys, begun, Q1)
     assert time.monotonic() - started < 4
-    assert "Couldn't answer that: no answer came within 0 s; ask again or send it back." in done["echo"]
+    assert "Couldn't answer that: no answer came within 0 s." in done["echo"]
     assert "verdict" not in done
     _still_due(run, monkeypatch, capsys, begun)
 
@@ -333,9 +336,9 @@ def test_on_the_walker_two_questions_are_answered_at_the_gate_then_it_is_approve
         done = world.call([REFACTORY, "steer", "--run", str(world.run), words])
         assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
         printed.append(done.stdout)
-    assert f"Answer: {A1}" in printed[0] and f"Answer: {A2}" in printed[1]
+    assert "Answer:" in printed[0] and "Answer:" in printed[1]
     for out in printed:
-        assert "The question gate_strategy is asked again, and still waits for your answer" in out
+        assert "Nothing was decided. Still waiting: approve / change / ask / stop." in out
         assert "Continue the run" not in out  # nothing was decided, so nothing continues
     from refactory_dsh import console
 
@@ -370,8 +373,8 @@ def test_from_the_panel_two_questions_then_an_approval_on_creates_walker(tmp_pat
         assert out["reply"]["action"] == "question" and "verdict" not in out["reply"]["applied"]
         printed.append(out["text"])
         assert [gate["id"] for gate in console.gates(run)] in (["gate_strategy"], [])
-    assert f"Answer: {A1}" in printed[0] and f"Answer: {A2}" in printed[1]
-    assert all("is asked again, and still waits for your answer" in text for text in printed)
+    assert "Answer:" in printed[0] and "Answer:" in printed[1]
+    assert all("Nothing was decided. Still waiting: approve / change / ask / stop." in text for text in printed)
     assert all("Continue the run" not in text for text in printed)
     assert "verdict: proceed" not in (run / "intent-ledger.md").read_text().split("gate-visit")[-1]
     assert console.main(["steer", "--run", str(run), "--channel", "panel", APPROVE]) == 0

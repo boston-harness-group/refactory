@@ -43,7 +43,7 @@ def test_prompt_contract_section_order():
 def test_prompt_contract_requires_summary_needs_changes_and_tests():
     text = prompt_contract()
     required, optional = text.split("Add any of these optional sections")
-    for section in ("## Summary", "## What the tool needs", "## Changes", "## Tests"):
+    for section in ("## 1. Summary", "## 3. Requirements", "## Changes", "## Tests"):
         assert section in required, section
     for section in ("## Failure trace", "## Ask mapping", "## Rule and sites",
                     "## Test guardedness exemptions", "## Site revert exemptions",
@@ -156,20 +156,20 @@ def test_gate_accepts_both_sections_present():
 
 
 def test_design_template_includes_needs_section():
-    """The design template (both default and package wording) requires What the tool needs."""
+    """The design template (both default and package wording) requires Requirements."""
     from refactory_dsh.design_contract import PACKAGE_WORDING
     default = prompt_contract()
     package = prompt_contract(PACKAGE_WORDING)
     for label, text in [("default", default), ("package", package)]:
-        assert "## What the tool needs" in text, f"{label} template missing ## What the tool needs"
+        assert "## 3. Requirements" in text, f"{label} template missing ## 3. Requirements"
 
 
 def test_needs_is_required_not_optional():
-    """What the tool needs appears in the required items, not in the optional block."""
+    """Requirements appears in the required items, not in the optional block."""
     text = prompt_contract()
     required, optional = text.split("Add any of these optional sections")
-    assert "## What the tool needs" in required
-    assert "## What the tool needs" not in optional
+    assert "## 3. Requirements" in required
+    assert "## 3. Requirements" not in optional
 
 
 def test_builder_brief_carries_needs_line():

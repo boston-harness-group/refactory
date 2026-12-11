@@ -847,10 +847,8 @@ def test_prompt_sizes_are_bounded():
     from refactory_dsh.create import CREATE_EMIT_PROMPT
     from refactory_dsh.design import DESIGN_EMIT_PROMPT
 
-    # 16500: raised from 16400 for the inline self-check exit-condition wording (W15);
-    # 16600 for the impossible-case rule (rc5 C2, D2), net +87 after trimming the
-    # Task-binding sentence
-    assert len(CREATE_EMIT_PROMPT) < 16600, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
+    # 16700: raised from 16500 for human-first design doc instructions (code-names ban, services row)
+    assert len(CREATE_EMIT_PROMPT) < 16700, f"CREATE_EMIT_PROMPT is {len(CREATE_EMIT_PROMPT)} chars"
     assert len(DESIGN_EMIT_PROMPT) < 5000, f"DESIGN_EMIT_PROMPT is {len(DESIGN_EMIT_PROMPT)} chars"
 
 

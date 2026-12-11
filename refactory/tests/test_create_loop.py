@@ -357,7 +357,7 @@ def test_creates_design_has_designs_layout_in_a_packages_words(mode):
 
     prompt = mode().build().nodes["design"].prompt_template
     assert design_contract.prompt_contract(design_contract.PACKAGE_WORDING) in prompt
-    for section in ("`## Summary`", "`## What the tool needs`", "`## Changes`", "`## Tests`"):
+    for section in ("`## 1. Summary`", "`## 3. Requirements`", "`## Changes`", "`## Tests`"):
         assert section in prompt
     assert "relative to the package's root" in prompt
     assert "## Failure trace" not in prompt and "## Runtime coverage" not in prompt

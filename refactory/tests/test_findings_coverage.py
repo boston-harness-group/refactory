@@ -480,14 +480,11 @@ def test_scripted_create_run_finding_coverage(tmp_path, monkeypatch):
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
     # Design's card, after the design (C36-3): the summary, both reviews, the advisory.
-    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
-        "it lands." in question, question
-    assert "Design review: PASS, nothing blocks the build" in question
-    assert "Strategy review: PASS" in question
-    assert "Full design: design.md in the run directory" in question
-    assert "- research: 1 finding not mapped to a node or knob, nor set aside " \
-        "(FND-api-surface-1; strategy-review.txt lists each)" in question
-    assert "Approve the design before any code is written?" in question
+    assert "counts up to a target" in question, question
+    assert "| Design review | passed | nothing blocks the build |" in question
+    assert "Technical details: design-spec.md in the run folder." in question
+    assert "research: 1 finding not mapped to a node or knob" in question
+    assert "Your approval. Nothing is built until you answer." in question
 
 
 def _create_review_ctx(tmp_path, findings: dict, *, considered: int = 2, unwired: bool = False):
@@ -855,8 +852,8 @@ def test_an_exhausted_create_review_reaches_the_gate_instead_of_stopping_the_run
     ctx = RunContext(workdir)
     ctx.facts = json.loads((workdir / "facts.json").read_text())
     question = render(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert ("\n\nStrategy review: FAIL, 1 unresolved\n"
-            "- V15 [explain]: needs {{plan_notes}}") in question, question
+    assert "| Strategy review | gaps | 1 unresolved |" in question, question
+    assert "V15 [explain]: needs {{plan_notes}}" in question, question
 
 
 def test_status_shows_the_create_strategy_review_at_the_gate(tmp_path):
@@ -1000,3 +997,175 @@ def test_a_hash_line_in_a_code_fence_does_not_end_a_headings_entry():
              '### FND-foo-1\n\n```python\n# the key is read once\nkey = read()\n```\n\n'
              'Addressed at `file.py:1`.\n')
     assert finding_coverage(design, [_finding()]) == (['FND-foo-1'], [], [])
+
+
+# ── human-first gate checks ─────────────────────────────────────────────────
+
+def _gate_design(body: str,
+                 title: str = "# My tool — design for your approval",
+                 status: str = "Status: ready to build · no decisions for you · (not yet reviewed)") -> str:
+    return (f"{title}\n\n{status}\n\n{body}\n\n"
+            "## Changes\n\n- file.py\n\n"
+            "## Tests\n\n- test_it.py::test_ok — it works\n")
+
+
+# ── _internals_in_gate_sections ──────────────────────────────────────────────
+
+class TestInternalsInGateSections:
+    def test_flags_pit_id(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 1. Summary\n\nFixes PIT-001 and moves on.")
+        assert any("PIT-001" in h for h in _internals_in_gate_sections(d))
+
+    def test_flags_fnd_id(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 1. Summary\n\nAddresses FND-explicit-framing-2.")
+        assert any("FND-explicit-framing-2" in h for h in _internals_in_gate_sections(d))
+
+    def test_flags_file_line_citation(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 2. How it works\n\nSee tool.py:42 for the entry point.")
+        assert any("tool.py:42" in h for h in _internals_in_gate_sections(d))
+
+    @pytest.mark.parametrize("word", ["reloop", "emit", "materialise", "smoke",
+                                       "adversarial", "knob", "spine", "walker", "dsh"])
+    def test_flags_principle_4_banned_word(self, word):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design(f"## 2. How it works\n\nThe {word} step runs next.")
+        found = _internals_in_gate_sections(d)
+        assert any(word.lower() in h.lower() for h in found), f"{word} not flagged in {found}"
+
+    def test_banned_word_in_code_block_skipped(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 2. How it works\n\n```\nreloop runs here\n```\n\nPlain text.")
+        found = _internals_in_gate_sections(d)
+        assert not any("reloop" in h for h in found)
+
+    def test_banned_word_outside_code_block_flagged(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 2. How it works\n\nThe reloop sends it back.\n\n"
+                         "```\nemit runs here\n```")
+        found = _internals_in_gate_sections(d)
+        assert any("reloop" in h for h in found)
+
+    def test_clean_plain_text_passes(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 1. Summary\n\nA tool that counts to a target.\n\n"
+                         "## 2. How it works\n\nStep 1 reads the input. Step 2 writes the output.")
+        assert _internals_in_gate_sections(d) == []
+
+    def test_does_not_flag_after_technical_details(self):
+        from refactory_dsh.design_ops import _internals_in_gate_sections
+        d = _gate_design("## 1. Summary\n\nA clean summary.")
+        assert _internals_in_gate_sections(d) == []
+
+
+# ── _length_width_problems ───────────────────────────────────────────────────
+
+class TestLengthWidthProblems:
+    def test_flags_over_120_lines(self):
+        from refactory_dsh.design_ops import _length_width_problems
+        body = "\n".join(f"Line {i}" for i in range(130))
+        d = _gate_design(f"## 1. Summary\n\n{body}")
+        problems = _length_width_problems(d)
+        assert any("lines" in p and "budget" in p for p in problems)
+
+    def test_flags_over_100_columns(self):
+        from refactory_dsh.design_ops import _length_width_problems
+        long_line = "x" * 150
+        d = _gate_design(f"## 1. Summary\n\n{long_line}")
+        problems = _length_width_problems(d)
+        assert any("columns" in p for p in problems)
+
+    def test_clean_design_passes(self):
+        from refactory_dsh.design_ops import _length_width_problems
+        d = _gate_design("## 1. Summary\n\nShort and clean.")
+        assert _length_width_problems(d) == []
+
+
+# ── _untested_claims ─────────────────────────────────────────────────────────
+
+class TestUntestedClaims:
+    def test_flags_test_not_in_tests_section(self):
+        from refactory_dsh.design_ops import _untested_claims
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · reviews passed\n\n"
+             "## 4. Acceptance criteria and your requests\n\n"
+             "| You asked | How | How tested | Why |\n"
+             "|---|---|---|---|\n"
+             "| do it | done | test_missing.py::test_foo | matters |\n\n"
+             "## Tests\n\n- test_real.py::test_bar — it works\n\n"
+             "## Changes\n\n- file.py\n")
+        problems = _untested_claims(d)
+        assert "test_missing.py::test_foo" in problems
+
+    def test_not_tested_with_decision_passes(self):
+        from refactory_dsh.design_ops import _untested_claims
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · reviews passed\n\n"
+             "## 4. Acceptance criteria and your requests\n\n"
+             "| You asked | How | How tested | Why |\n"
+             "|---|---|---|---|\n"
+             "| do it | done | NOT TESTED (decision 1) | matters |\n\n"
+             "## 5. Decisions for you\n\n1. Should we test this?\n\n"
+             "## Tests\n\n- test_ok.py — it works\n\n"
+             "## Changes\n\n- file.py\n")
+        assert _untested_claims(d) == []
+
+    def test_listed_test_passes(self):
+        from refactory_dsh.design_ops import _untested_claims
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · reviews passed\n\n"
+             "## 4. Acceptance criteria and your requests\n\n"
+             "| You asked | How | How tested | Why |\n"
+             "|---|---|---|---|\n"
+             "| do it | done | test_ok.py::test_bar | matters |\n\n"
+             "## Tests\n\n- test_ok.py::test_bar — it works\n\n"
+             "## Changes\n\n- file.py\n")
+        assert _untested_claims(d) == []
+
+
+# ── gate_visible_text: status line agrees with section 7 ─────────────────────
+
+@pytest.mark.parametrize("review,expected_fragment", [
+    ("| Review | Result | In plain words |\n|--|--|--|\n| Design review | passed | ok |",
+     "reviews passed"),
+    ("| Review | Result | In plain words |\n|--|--|--|\n| Design review | gaps | 1 unresolved |",
+     "review found gaps"),
+    ("", "(not yet reviewed)"),
+])
+def test_status_line_agrees_with_section_7(review, expected_fragment):
+    from refactory_dsh.design_contract import gate_visible_text
+    text = ("# My tool — design for your approval\n\n"
+            "Status: ready to build · 2 decisions · old review text\n\n"
+            "## 1. Summary\n\nSummary.\n\n"
+            "## 7. Review results\n\n(not yet reviewed)\n\n"
+            "## Changes\n\n- file.py\n")
+    result = gate_visible_text(text, review_results=review)
+    status_line = [l for l in result.splitlines() if l.startswith("Status:")][0]
+    assert expected_fragment in status_line, f"Expected '{expected_fragment}' in '{status_line}'"
+    assert "2 decisions" in status_line, "Decision count must be preserved"
+
+
+# ── footer checks ────────────────────────────────────────────────────────────
+
+def test_footer_no_delivery_md_suffix_and_no_trailing_question():
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+    for mode_cls in [CreateMode, DesignMode]:
+        graph = mode_cls().build()
+        notes = graph.nodes["gate_strategy"].notes
+        assert "delivery.md there says more" not in notes, f"{mode_cls.__name__} still has delivery.md suffix"
+        assert not notes.rstrip().endswith("?"), f"{mode_cls.__name__} still has trailing question"
+        assert notes.rstrip().endswith("Your approval."), f"{mode_cls.__name__} should end with 'Your approval.'"
+
+
+# ── title prompt carries "— design for your approval" in both modes ──────────
+
+def test_both_modes_require_design_for_your_approval_title():
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+    for mode_cls in [CreateMode, DesignMode]:
+        graph = mode_cls().build()
+        prompt = graph.nodes["design"].prompt_template
+        assert "design for your approval" in prompt, f"{mode_cls.__name__} design prompt missing title suffix"

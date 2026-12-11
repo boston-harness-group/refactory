@@ -25,6 +25,13 @@ import re
 
 TITLE = "Title"
 SUMMARY = "Summary"
+HOW_IT_WORKS = "How it works"
+REQUIREMENTS = "Requirements"
+ACCEPTANCE_CRITERIA = "Acceptance criteria"
+DECISIONS = "Decisions for you"
+SCOPE = "Scope"
+REVIEW_RESULTS = "Review results"
+TECHNICAL_DETAILS = "Technical details"
 FAILURE_TRACE = "Failure trace"
 ASK_MAPPING = "Ask mapping"
 RULE_AND_SITES = "Rule and sites"
@@ -37,6 +44,8 @@ NEEDS = "What the tool needs"
 ANTI_PATTERNS = "Anti-patterns to avoid"
 #: Added by apply_corrections when the person corrected the design at the approval gate.
 CORRECTIONS = "Corrections at approval"
+#: The builder-only code spec, written alongside design.md.
+BUILDER_SPEC = "design-spec.md"
 #: What design must write (the light template). Every other section is optional,
 #: and each consumer of one treats its absence as a design without it.
 REQUIRED_SECTIONS = (SUMMARY, NEEDS, CHANGES, TESTS)
@@ -61,16 +70,13 @@ def missing_sections(text: str, sections: tuple[str, ...] = BUILD_SECTIONS) -> l
 
 
 def has_non_empty_section(text: str, section: str) -> bool:
-    """Check if the design text has the named ``## section`` with non-empty content."""
-    lower = text.lower()
-    heading = f"## {section.lower()}"
-    pos = lower.find(heading)
-    if pos < 0:
-        return False
-    after = pos + len(heading)
-    next_heading = lower.find("\n## ", after)
-    content = text[after:next_heading].strip() if next_heading >= 0 else text[after:].strip()
-    return bool(content)
+    """Check if the design text has the named ``## section`` with non-empty content.
+
+    Accepts both ``## Scope`` and ``## 6. Scope`` as matches.
+    """
+    lines = text.splitlines()
+    body = [line for line in _section_lines(lines, section) if line]
+    return bool(body)
 
 
 @dataclasses.dataclass
@@ -112,13 +118,81 @@ def _names_match(a: str, b: str) -> bool:
     return re.sub(r'\s+', ' ', a).strip().lower() == re.sub(r'\s+', ' ', b).strip().lower()
 
 
+_NUMBERED_PREFIX = re.compile(r'^##\s+\d+\.\s+')
+
+_SECRET_NAME = re.compile(r'^[A-Z][A-Z0-9_]*$')
+
+
+def validate_access(access: object) -> list[str]:
+    """Problems with the ``access`` field of design-contract.json.
+
+    Valid shape: ``{"secrets": ["ENV_VAR", ...], "network": true|false}``.
+    """
+    if not isinstance(access, dict):
+        return ['"access" must be a JSON object with "secrets" (list) and "network" (bool)']
+    problems: list[str] = []
+    secrets = access.get("secrets")
+    if not isinstance(secrets, list):
+        problems.append('"access.secrets" must be a list of env-var names')
+    else:
+        for item in secrets:
+            if not isinstance(item, str) or not _SECRET_NAME.match(item):
+                problems.append(
+                    f'"access.secrets": {item!r} is not a valid env-var name '
+                    "(must match [A-Z][A-Z0-9_]*)")
+    network = access.get("network")
+    if not isinstance(network, bool):
+        problems.append('"access.network" must be a boolean')
+    return problems
+
+
+def render_services_row(access: dict) -> str:
+    """The Services row of the Requirements table, generated from the access field."""
+    parts = ["a model"]
+    secrets = access.get("secrets", [])
+    if secrets:
+        parts.append("secrets: " + ", ".join(secrets))
+    else:
+        parts.append("secrets: none")
+    parts.append("network: " + ("yes" if access.get("network") else "no"))
+    return "| Services | " + "; ".join(parts) + " |"
+
+_SECTION_ALIASES: dict[str, tuple[str, ...]] = {
+    "What the tool needs": ("Requirements",),
+    "Requirements": ("What the tool needs",),
+    "Acceptance criteria": ("Acceptance criteria and your requests",),
+    "Acceptance criteria and your requests": ("Acceptance criteria",),
+}
+
+
+def _heading_matches(stripped: str, heading: str) -> bool:
+    """Whether a line is ``## heading`` or ``## N. heading`` (numbered variant).
+
+    Also tries aliases: ``## Requirements`` matches when searching for
+    ``What the tool needs``, and vice versa.
+    """
+    lower = stripped.lower()
+    candidates = [heading.lower()] + [a.lower() for a in _SECTION_ALIASES.get(heading, ())]
+    for target in candidates:
+        if lower == f"## {target}":
+            return True
+        m = _NUMBERED_PREFIX.match(stripped)
+        if m and lower[m.end():] == target:
+            return True
+    return False
+
+
 def _section_lines(lines: list[str], heading: str) -> list[str]:
-    """Return the body lines between ``## heading`` and the next ``##``."""
+    """Return the body lines between ``## heading`` and the next ``##``.
+
+    Accepts both ``## Summary`` and ``## 1. Summary`` as matches for heading
+    ``Summary``.
+    """
     inside = False
     result: list[str] = []
     for line in lines:
         stripped = line.strip()
-        if stripped.lower() == f"## {heading.lower()}":
+        if _heading_matches(stripped, heading):
             inside = True
             continue
         if inside and stripped.startswith("## "):
@@ -132,6 +206,106 @@ def section_body(text: str, heading: str) -> str:
     """The body of ``## heading`` as a single string, stripped, or ``''``."""
     body = [line for line in _section_lines(text.splitlines(), heading) if line]
     return "\n".join(body)
+
+
+#: Section headings that mark the boundary of the gate-visible document.
+#: Everything after section 7 (Review results) is not shown at the gate.
+_GATE_END_SECTIONS = (
+    TECHNICAL_DETAILS, CHANGES, TESTS, "Success check", ASK_MAPPING,
+    FAILURE_TRACE, RULE_AND_SITES, GUARDEDNESS_EXEMPTIONS,
+    SITE_REVERT_EXEMPTIONS, ANTI_PATTERNS, DOCS, "Core",
+    "Behaviour changes", "Runtime coverage", "Knobs",
+    CORRECTIONS,
+)
+
+
+def _status_review_fragment(review_results: str) -> str:
+    """Derive the status line's review fragment from the review-results table."""
+    if not review_results:
+        return "(not yet reviewed)"
+    if "| gaps |" in review_results or "| gaps|" in review_results:
+        return "review found gaps (section 7)"
+    if "| passed |" in review_results or "| passed|" in review_results:
+        return "reviews passed"
+    return "(not yet reviewed)"
+
+
+_STATUS_RE = re.compile(r'^(Status:\s.*)$')
+
+
+def gate_visible_text(text: str, review_results: str = "") -> str:
+    """The portion of design.md shown at the approval gate: title, status line,
+    and sections 1 through 7, with original markdown formatting preserved.
+
+    Section 7 (Review results) is replaced with *review_results* when given.
+    The status line's review fragment is rewritten to agree with section 7.
+    A one-line section 8 (Technical details) is appended.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    in_section_7 = False
+    skipping_section_7 = False
+    had_section_7 = False
+    past_gate = False
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            heading_text = stripped[3:].strip()
+            numbered = _NUMBERED_PREFIX.match(stripped)
+            bare = stripped[numbered.end():] if numbered else heading_text
+            if any(_names_match(bare, end) for end in _GATE_END_SECTIONS):
+                if not any(_names_match(bare, r) for r in
+                           (REVIEW_RESULTS, "Review results")):
+                    past_gate = True
+            if _names_match(bare, REVIEW_RESULTS) or _names_match(bare, "Review results"):
+                in_section_7 = True
+                had_section_7 = True
+                if review_results:
+                    out.append(stripped)
+                    out.append("")
+                    out.append(review_results.rstrip())
+                    skipping_section_7 = True
+                    continue
+            elif in_section_7:
+                in_section_7 = False
+                skipping_section_7 = False
+
+        if in_section_7 and skipping_section_7:
+            if stripped.startswith("## "):
+                in_section_7 = False
+                skipping_section_7 = False
+            else:
+                continue
+
+        if past_gate:
+            break
+        out.append(line)
+
+    while out and not out[-1].strip():
+        out.pop()
+    if review_results and not had_section_7:
+        out.append("")
+        out.append("## Review results")
+        out.append("")
+        out.append(review_results.rstrip())
+    # Rewrite the status line's review fragment to match section 7.
+    review_frag = _status_review_fragment(review_results)
+    for i, line in enumerate(out):
+        m = _STATUS_RE.match(line)
+        if m:
+            full = m.group(1).rstrip()
+            last_dot = full.rfind("·")
+            if last_dot >= 0:
+                out[i] = full[:last_dot].rstrip() + " · " + review_frag
+            else:
+                out[i] = full + " · " + review_frag
+            break
+    out.append("")
+    out.append("## 8. Technical details")
+    out.append("")
+    out.append("Technical details: design-spec.md in the run folder.")
+    return "\n".join(out)
 
 
 def _bullets(lines: list[str]) -> list[str]:
@@ -565,17 +739,44 @@ def find_near_miss_markers(site_text: str) -> list[str]:
 #: steps read (``apply_corrections``, the QA synthesis, delivery's restore guard), said of
 #: a package's files and checks, and only the optional sections a package's build uses.
 PACKAGE_WORDING = {
-    "title": ("An H1 heading (`#`) that says what the package does. Never use the package "
-              "name alone as the title."),
-    "summary": "`## Summary` — what the package does and for whom, in two to four sentences.",
-    "needs": ("`## What the tool needs` — one compact list: "
-              "third-party libraries and why (→ `requirements.txt`); "
-              "external programs it runs (node, ffmpeg, …); "
-              "outside services and the keys they need (→ `SECRETS`, `NETWORK`); "
-              "its inputs — which knob takes which sample or folder (→ `INPUTS`; "
-              "the knob already points at a writable copy inside the run, so ops use "
-              "ctx.knob() directly — never construct a path to input-copies/). "
-              "Say `none` for any category that does not apply."),
+    "title": ("An H1 heading (`#`) that says what the package does, ending with "
+              "`— design for your approval`. Never use the package "
+              "name alone as the title. Under the title add a status line: "
+              "`Status: ready to build · N decisions for you (section 5) · reviews passed` "
+              "(or `no decisions for you` when there are none, and note any "
+              "blocking review or gap)."),
+    "summary": ("`## 1. Summary` — what the package builds, who it is for, and the "
+                "request in the person's own words (quote them). Say plainly that it builds a "
+                "refactory PACKAGE `<name>/<mode>`, installed in the project and run "
+                "with `refactory run …`. Two to four sentences."),
+    "how_it_works": ("`## 2. How it works` — right under the summary:\n"
+                     "  1. A box-drawn diagram of the steps (use box-drawing characters "
+                     "┌─┐│└┘►▶▼).\n"
+                     "  2. Each step explained in one sentence.\n"
+                     "  3. An example run labelled `Example (expected shape; nothing has run "
+                     "yet):`, showing the command and what the output looks like."),
+    "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
+              "Libraries, Programs, Services, You give (inputs), You get (outputs). "
+              "Say `none` for a category that does not apply. "
+              "The Services row must list access explicitly: "
+              "`Services | a model; secrets: ENV_VAR_NAME; network: yes` — name each "
+              "secret by its env-var name (never a value), always say `network: yes` "
+              "or `network: no`, and `secrets: none` when there are none."),
+    "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with columns "
+                   "`| You asked | How it is met | How it is tested | Why it matters |`. "
+                   "One row per phrase of the request, quoted. An untested row says "
+                   "NOT TESTED in capitals and points to a decision. Never claim a test "
+                   "exists unless the design's own Tests section lists it."),
+    "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, real "
+                  "question the person can answer, with options labelled a) and b) and "
+                  "a recommended answer marked `(recommended)`. At most five decisions; "
+                  "more means the design is not ready. After the questions, list anything "
+                  "chosen for them in a `Chosen for you (say so if you disagree):` paragraph."),
+    "scope": ("`## 6. Scope` — what it will not do (`Won't do:`) and what is deferred "
+              "(`Deferred:`)."),
+    "review_results": ("`## 7. Review results` — filled in by the review steps; "
+                       "write `(not yet reviewed)` on the first pass. As a table: "
+                       "`| Review | Result | In plain words |`."),
     "changes": ("`## Changes` — one bullet per file of the package, its path relative to "
                 "the package's root (`__init__.py`, `mode.py`, `ops.py`, `README.md`, ...): "
                 "`path` — what it holds. For a revision, only the files it adds, changes "
@@ -583,6 +784,9 @@ PACKAGE_WORDING = {
     "tests": ("`## Tests` — one bullet per check that shows the package works: the smoke on "
               "the brief's sample, the run with its input empty, and any run on another "
               "input, each with what it proves."),
+    "technical_details": ("`## 8. Technical details` — one line: "
+                          "`Not shown here: files, settings, step wiring, test fixtures "
+                          "→ design-spec.md in the run folder.`"),
     "optional": (
         "- `## Success check` — `Condition: <the brief's success condition, in its "
         "words>`, then `- <kind>: <what>` per output, a kind one of changes_code, "
@@ -591,31 +795,70 @@ PACKAGE_WORDING = {
         "Test |`, one row per ask, quoting the brief verbatim.\n"
         "- `## Behaviour changes` — for a revision: each behaviour of the package a user "
         "will see change.\n"
-        "- `## Decisions made for you` — each decision the brief left open and what "
-        "was chosen, one bullet per decision. Shown to the person at the approval "
-        "gate.\n"),
+        "- `## Non-goals` — what the package will not do.\n"),
 }
 
 
 def prompt_contract(wording: dict[str, str] | None = None) -> str:
-    """The text the design prompt appends: the light template.
+    """The text the design prompt appends: the human-first template.
 
-    Three sections are required; the rest are optional, and every consumer of an
-    optional section treats its absence as a design without it. ``wording`` replaces the
-    title, the three required sections' descriptions and the optional list (a package's:
-    `PACKAGE_WORDING`); without it, the text is design mode's.
+    The document is for a person to review: it opens with what is built and
+    how, before anything technical.  ``## Changes`` (the one section the build
+    cannot proceed without) stays in design.md for compatibility; the detailed
+    code spec goes to ``design-spec.md``.
     """
     said = {
-        "title": ("An H1 heading (`#`) that says what the change does. Never use "
-                  "the run name or artifact name as the title."),
-        "summary": "`## Summary` — the problem and the change, in two to four sentences.",
-        "needs": ("`## What the tool needs` — any libraries, programs, services or "
-                  "inputs the change adds, removes or alters, or `none changed`."),
+        "title": ("An H1 heading (`#`) that says what the change does, ending with "
+                  "`— design for your approval`. Never use the run name or artifact "
+                  "name as the title. Under the title add a status line: "
+                  "`Status: ready to build · N decisions for you (section 5) · reviews "
+                  "passed` (or `no decisions for you` when there are none, and note any "
+                  "blocking review or gap)."),
+        "summary": ("`## 1. Summary` — what it changes, in which repo, and that it ends "
+                    "in a pull request. Quote the request in the person's own words. "
+                    "Two to four sentences of prose."),
+        "how_it_works": ("`## 2. How it works` — right under the summary:\n"
+                         "  1. A box-drawn diagram (use box-drawing characters "
+                         "┌─┐│└┘►▶▼). For design mode: show the change itself "
+                         "(before/after or a changes table) instead of a diagram, unless "
+                         "3 or more parts interact.\n"
+                         "  2. Each step explained in one sentence.\n"
+                         "  3. An example run labelled `Example (expected shape; nothing "
+                         "has run yet):`, showing the command and what the output looks "
+                         "like."),
+        "needs": ("`## 3. Requirements` — a table with columns `| Needs | What |` listing: "
+                  "Libraries, Programs, Services, You give (inputs), You get (outputs). "
+                  "Say `none` for a category that does not apply. "
+                  "The Services row must list access explicitly: "
+                  "`Services | a model; secrets: ENV_VAR_NAME; network: yes` — name each "
+                  "secret by its env-var name (never a value), always say `network: yes` "
+                  "or `network: no`, and `secrets: none` when there are none."),
+        "acceptance": ("`## 4. Acceptance criteria and your requests` — a table with "
+                       "columns `| You asked | How it is met | How it is tested | "
+                       "Why it matters |`. One row per phrase of the request, quoted. "
+                       "An untested row says NOT TESTED in capitals and points to a "
+                       "decision. Never claim a test exists unless the design's own "
+                       "Tests section lists it."),
+        "decisions": ("`## 5. Decisions for you` — each gap or choice as a numbered, "
+                      "real question the person can answer, with options labelled a) "
+                      "and b) and a recommended answer marked `(recommended)`. At most "
+                      "five decisions; more means the design is not ready. After the "
+                      "questions, list anything chosen for them in a `Chosen for you "
+                      "(say so if you disagree):` paragraph. When there are no decisions, "
+                      "say `None. Approving builds exactly this.`"),
+        "scope": ("`## 6. Scope` — what it will not do (`Won't do:`) and what is "
+                  "deferred (`Deferred:`)."),
+        "review_results": ("`## 7. Review results` — filled in by the review steps; "
+                           "write `(not yet reviewed)` on the first pass. As a table: "
+                           "`| Review | Result | In plain words |`."),
         "changes": ("`## Changes` — one bullet per file the change adds or modifies: "
                     "`path` — what changes. This is the one section the build cannot "
                     "proceed without."),
         "tests": ("`## Tests` — one bullet per test: its repo-relative id (for example "
                   "`tests/test_foo.py::test_bar`) and what it proves."),
+        "technical_details": ("`## 8. Technical details` — one line: "
+                              "`Not shown here: files, settings, step wiring, test "
+                              "fixtures → design-spec.md in the run folder.`"),
         "optional": (
             "- `## Failure trace` — for a failure the brief reports, a file:line chain "
             "from the symptom to the root cause.\n"
@@ -626,34 +869,49 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
             "marked [changed] or [left: <reason>].\n"
             "- `## Test guardedness exemptions` — when a new test passes on the base (for "
             "example one that pins existing behaviour), its file path and why it cannot "
-            "fail without the change. A new test that passes on the base and is not listed "
-            "here is rejected.\n"
+            "fail without the change.\n"
             "- `## Site revert exemptions` — a changed site that a mechanical "
-            "revert-and-test cannot catch (logging, a side channel no test observes), as "
-            "`path:line` and the reason.\n"
+            "revert-and-test cannot catch, as `path:line` and the reason.\n"
             "- `## Anti-patterns to avoid` — for a high-risk pitfall, the site or "
             "§ section that handles it, or `[set-aside: <reason>]`.\n"
             "- `## Docs` — the docs that describe the changed behaviour, and the update "
             "each needs.\n"
             "- `## Core` and `## Behaviour changes` — when the brief asks the pull request for "
-            "them: the core of the change, and each behaviour a user will see change. Delivery "
-            "carries both into the pull request's description as written.\n"
+            "them: the core of the change, and each behaviour a user will see change.\n"
             "- `## Runtime coverage` — which runtimes run the changed code, and how each "
             "is covered.\n"
-            "- `## Decisions made for you` — each decision the brief left open and what "
-            "was chosen, one bullet per decision. Shown to the person at the approval "
-            "gate.\n"
             "- `## Knobs` — each open decision mapped to a declared knob with its range "
             "and whether it is frozen.\n"),
         **(wording or {}),
     }
     return (
-        "Your design.md must contain, in this order:\n\n"
+        "Your design.md is a HUMAN-FIRST document: the person reads it to decide "
+        "whether to approve the design. Lead with what is built and how, then the "
+        "technical details. Sections 1-7 are for the person: NO backticked dotted "
+        "names (`module.function`) or function calls (`func(...)`) in those sections. "
+        "No rule ids (PIT-…, FND-…, or similar), no file:line citations. "
+        "Diagram boxes use the numbered step names, not node ids or verdict labels. "
+        "None of these words: reloop, gate_strategy, emit, materialise, smoke, "
+        "adversarial, knob, fact, op, spine, walker, DSH. "
+        "Say step (not node), setting (not knob), check (not smoke), "
+        "trial run (not adversarial), tricky cases (not pitfalls), "
+        "build round (not reloop). "
+        "Use plain language; save code names for ## Changes, ## Tests and "
+        "design-spec.md.\n\n"
+        "Length budgets: sections 1-7 must fit in 120 lines (50 for a small change). "
+        "Lines must be at most 100 columns. Keep table cells short.\n\n"
+        "It must contain, in this order:\n\n"
         f"1. {said['title']}\n\n"
         f"2. {said['summary']}\n\n"
-        f"3. {said['needs']}\n\n"
-        f"4. {said['changes']}\n\n"
-        f"5. {said['tests']}\n\n"
+        f"3. {said['how_it_works']}\n\n"
+        f"4. {said['needs']}\n\n"
+        f"5. {said['acceptance']}\n\n"
+        f"6. {said['decisions']}\n\n"
+        f"7. {said['scope']}\n\n"
+        f"8. {said['review_results']}\n\n"
+        f"9. {said['changes']}\n\n"
+        f"10. {said['tests']}\n\n"
+        f"11. {said['technical_details']}\n\n"
         "When the person corrects the design at the approval gate, the step that "
         "applies the corrections adds `## Corrections at approval`; do not write it "
         "yourself.\n\n"
@@ -661,3 +919,28 @@ def prompt_contract(wording: dict[str, str] | None = None) -> str:
         "the ones that would say nothing:\n"
         + said["optional"]
     )
+
+
+def builder_spec_contract(wording: dict[str, str] | None = None) -> str:
+    """The text for the design-spec.md prompt: the builder-only code spec.
+
+    Covers the technical details the builder needs that do not belong in the
+    human-first design.md: file list with knob details, step wiring, the graph,
+    fixtures, adversarial samples.
+    """
+    said = {
+        "intro": ("Write `design-spec.md` as the BUILDER-ONLY code specification. "
+                  "The person does not read this file; the builder does. It contains "
+                  "the technical details that the builder needs to implement the design."),
+        "sections": (
+            "1. `## Graph` — the full graph: each node with its kind, call or prompt, "
+            "reads, writes, produces, knobs. Use a text diagram.\n"
+            "2. `## Files` — one bullet per file, with its purpose and what it exports.\n"
+            "3. `## Knobs` — each knob with its type, default, range, and description.\n"
+            "4. `## Fixtures` — the test fixtures the package ships.\n"
+            "5. `## Adversarial samples` — each case with its name, what it tempts, "
+            "and the expected outcome.\n"
+        ),
+        **(wording or {}),
+    }
+    return f"{said['intro']}\n\n{said['sections']}"

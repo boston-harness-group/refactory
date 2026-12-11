@@ -874,6 +874,26 @@ def prompts_of(prompts: list[str], graph: Any, node_id: str) -> list[str]:
 SCRIPTED_CONTRACT_DRAFT = {"modes": [{"mode": "counter", "takes": [], "gives": []}]}
 
 
+def write_builder_spec(prompt: str, root: object) -> None:
+    """Write a stub design-spec.md when the prompt asks for the builder-only spec.
+
+    Mirrors `write_contract_draft`: every output a step declares must be written
+    afresh, and a script for the step's text alone has no file for it."""
+    from pathlib import Path
+
+    from refactory_dsh.design_contract import BUILDER_SPEC
+
+    if root is None or "BUILDER-ONLY code specification" not in prompt:
+        return
+    path = Path(root) / BUILDER_SPEC
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "## Graph\n\n(scripted fixture)\n\n"
+        "## Files\n\n- tool.py — the tool\n\n"
+        "## Knobs\n\nnone.\n"
+    )
+
+
 def write_contract_draft(prompt: str, root: object) -> None:
     """As a planner (create's design step, the merged plan) or ``apply_corrections`` does
     when its prompt asks for the contract draft (`package_contract`): write it beside the
@@ -941,6 +961,7 @@ class FakeModel:
         self.envs.append(env)
         answer = self._answer(prompt, workdir)
         write_contract_draft(prompt, workdir)
+        write_builder_spec(prompt, workdir)
         # A builder that works in a workspace makes its scripted emission's changes there;
         # the runtime derives emit.txt from them (`apply_in_workspace`).
         if cwd is not None and _is_emission(answer):
