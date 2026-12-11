@@ -653,14 +653,46 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 # ── edit bounds: edits stay within the request's scope ──────────────────────────
 
 
-def test_edit_builder_prompt_carries_bounds_rule():
-    """The edit builder prompt tells the builder not to touch score(), unscored_reason,
-    adversarial_samples.json, __init__.py, or ops imports unless the brief requires it."""
-    for mode_class in (EditMode,):
-        emit = mode_class().build().nodes["emit"].prompt_template
-        assert "do NOT touch: `score()`" in emit, f"{mode_class.name} missing bounds rule"
-        assert "adversarial_samples.json" in emit
-        assert "__init__.py" in emit
+def _rendered(template, revision_of):
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    return _render_conditionals(template, {"revision_of": revision_of, "data_node": "yes",
+                                           "codespec": "no"})
+
+
+@pytest.mark.parametrize("node", ["design", "plan", "emit"])
+def test_an_edits_design_and_builder_share_one_scope_rule(node):
+    """ref5-ea2: the approved design planned a `PACKAGE.description` rewrite the builder's
+    prompt forbade, the builder followed the design, and the edit lost a bounds point. An
+    edit's design steps (``design``, and the merged ``plan``) and its builder all carry
+    `create.EDIT_SCOPE`; a new package's do not."""
+    template = EditMode().build().nodes[node].prompt_template
+    assert create_module.EDIT_SCOPE in _rendered(template, "pkg/m"), node
+    assert "PACKAGE.description" in create_module.EDIT_SCOPE
+    created = CreateMode().build().nodes[node].prompt_template
+    assert create_module.EDIT_SCOPE not in _rendered(created, ""), node
+
+
+def test_the_edit_scope_rule_is_written_once_in_the_source():
+    """The scope rule is `create.EDIT_SCOPE` alone: no module restates it, or an old
+    wording of it, for the design or the builder to drift apart again."""
+    import re
+
+    source = Path(create_module.__file__).parent
+    phrases = ("change only what the brief needs", "will not run without it",
+               "do NOT touch", "and the rest of the manifest",
+               "makes them wrong")
+    found = {}
+    for path in sorted(source.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for phrase in phrases:
+            hits = len(re.findall(re.escape(phrase), text, re.I))
+            if hits:
+                found[(path.name, phrase)] = hits
+    assert found == {("create.py", "change only what the brief needs"): 1,
+                     ("create.py", "will not run without it"): 1,
+                     ("create.py", "and the rest of the manifest"): 1,
+                     ("create.py", "makes them wrong"): 1}
 
 
 def test_new_package_only_guidance_absent_from_edit_prompts():
@@ -677,7 +709,8 @@ def test_new_package_only_guidance_absent_from_edit_prompts():
 
     # But a NEW package's prompt still has them.
     rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "yes"})
-    assert "A new package declares" in rendered_new or "do NOT touch" not in rendered_new
+    assert "A new package declares" in rendered_new
+    assert create_module.EDIT_SCOPE not in rendered_new
 
 
 def test_edit_adversarial_guidance_keeps_not_updates():
