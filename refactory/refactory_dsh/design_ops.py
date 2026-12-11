@@ -2993,15 +2993,19 @@ def _prepare_attempt(ctx: Any) -> Any:
     attempt = uuid.uuid4().hex
     # What sent the build back, for the reviewers: the check beside them rewrites
     # `validation` while they run. A self-check fix-up is not what they judge the
-    # attempt against, so it keeps what sent the attempt back before it. Only a
-    # diagnostic found on the commit they judge is current: an earlier build's
-    # send-back was answered by this emission, and saying it is still a problem sends
-    # the reviewers after a defect this commit may have fixed.
+    # attempt against, so it keeps what sent the attempt back before it. A send-back is
+    # found on the previous commit and answered by this emission: it reaches the
+    # reviewers labelled as such, so they confirm the fix instead of re-raising it. Only
+    # a diagnostic found on the commit they judge is presented as current.
     if not _fixups_used(ctx):
+        text = str(ctx.facts.get("validation") or "")
         current = str(ctx.facts.get("commit") or "")
         found_on = str(ctx.facts.get("validation_commit") or "")
-        ctx.set_fact("review_feedback", str(ctx.facts.get("validation") or "")
-                     if not current or found_on == current else "")
+        if text and found_on and current and found_on != current:
+            text = (f"From an earlier build (commit {found_on[:12]}); the build since then "
+                    "answered it. Check it is fixed, don't re-raise it unless it still "
+                    f"holds:\n{text}")
+        ctx.set_fact("review_feedback", text)
     ctx.set_fact("review_baseline", json.dumps(evidence.requirements(ctx), indent=1))
     prev_record = ctx.read_json("check-record.json", {})
     saved_base_unavailable = ctx.facts.get("base_unavailable") or ""

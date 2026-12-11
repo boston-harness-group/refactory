@@ -284,24 +284,34 @@ def test_a_test_writer_is_not_fooled(tmp_path, project, installed):
 
 
 def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
-    """Every way a test sets up an import of its own is refused (`import_stubbing`): an
-    entry in `sys.modules`, a change to `sys.path` or an import hook, monkeypatch's import
-    helpers, importlib's loader, and a stub `*.py` it writes. A plain import of the
-    repository's real module is accepted, in a flat layout and in `src/`."""
+    """`import_stubbing` refuses what fakes an import: a stub `*.py` the test writes, an
+    entry in `sys.modules`, an import hook, importlib's loader, and a `sys.path` entry
+    outside the repository (`tmp_path`, tempfile, an absolute literal, an opaque value).
+    It allows pointing `sys.path` at the repository's own layout: a `__file__`-based path
+    or a relative literal, in a flat layout and in `src/`."""
     import ast
 
     stubbing = _ops("repro_test").import_stubbing
     for source in (
+            # C1's real stub pattern: a stub module beside a sys.path entry for it.
+            'def test_x(tmp_path, monkeypatch):\n'
+            '    (tmp_path / "missing_module.py").write_text("")\n'
+            '    monkeypatch.syspath_prepend(str(tmp_path))\n',
             'import sys\nsys.modules["calc"] = object()\n',
             'from sys import modules\nmodules["calc"] = object()\n',
-            'import sys\nsys.path.insert(0, "stub")\n',
-            'from sys import path\npath.append("stub")\n',
-            'import sys\nsys.path = []\n',
             'import sys\nsys.meta_path.insert(0, None)\n',
-            'def test_x(monkeypatch):\n    monkeypatch.syspath_prepend("stub")\n',
+            'import sys\nsys.path_hooks.append(object())\n',
+            'import sys\ndef test_x(tmp_path):\n    sys.path.insert(0, str(tmp_path))\n',
+            'import sys\ndef test_x(root):\n    sys.path.insert(0, root)\n',
+            'import sys, tempfile\ndef test_x():\n'
+            '    sys.path.insert(0, tempfile.mkdtemp())\n',
+            'import sys\ndef test_x():\n    sys.path.insert(0, "/opt/stubs")\n',
+            'import sys\ndef test_x(tmp_path):\n    sys.path.append(str(tmp_path))\n',
+            'def test_x(monkeypatch):\n    monkeypatch.syspath_prepend("/opt/stubs")\n',
             'import sys\ndef test_x(monkeypatch):\n'
             '    monkeypatch.setitem(sys.modules, "calc", object())\n',
-            'def test_x(monkeypatch):\n    monkeypatch.setattr("sys.path", [])\n',
+            'def test_x(tmp_path, monkeypatch):\n'
+            '    monkeypatch.setattr("sys.path", [str(tmp_path)])\n',
             'import importlib\nimportlib.reload(object())\n',
             'from importlib import reload\nreload(object())\n',
             'import importlib.util\n'
@@ -318,8 +328,21 @@ def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
     for source in ('from calc import add\n\ndef test_x():\n    assert add(2, 3) == 5\n',
                    'def test_x(tmp_path):\n    (tmp_path / "data.txt").write_text("x")\n',
                    'def test_x(monkeypatch):\n    monkeypatch.setenv("A", "1")\n',
-                   'def test_x():\n    assert open("calc.py").read()\n'):
+                   'def test_x():\n    assert open("calc.py").read()\n',
+                   'import sys\nsys.path.insert(0, "src")\n',
+                   'import sys\nsys.path.insert(0, ".")\n',
+                   'import sys\nsys.path.insert(0, str(Path(__file__).parents[1] / "src"))\n',
+                   'import os, sys\nsys.path.insert(0, os.path.dirname(os.path.dirname('
+                   'os.path.abspath(__file__))))\n',
+                   'import os, sys\nrepo = os.path.dirname(os.path.dirname('
+                   'os.path.abspath(__file__)))\nsys.path.insert(0, repo)\n',
+                   'from pathlib import Path\ndef test_x(monkeypatch):\n'
+                   '    monkeypatch.syspath_prepend(str(Path(__file__).parent / "src"))\n'):
         assert stubbing(ast.parse(source)) == [], source
+    # An absolute literal under the repository is its own layout, once the repo is known.
+    absolute = f'import sys\nsys.path.insert(0, {str(tmp_path / "src")!r})\n'
+    assert stubbing(ast.parse(absolute))  # opaque without the repository
+    assert stubbing(ast.parse(absolute), tmp_path) == []
     # `src/` is the repository's layout too: the import is tied and is not a stub.
     (tmp_path / "src" / "pkg").mkdir(parents=True)
     (tmp_path / "src" / "pkg" / "core.py").write_text("def add(a, b):\n    return a - b\n")
@@ -490,7 +513,7 @@ def test_each_example_is_small_honest_and_documented(name):
 
     root = examples.root() / name
     code = sum(len(path.read_text().splitlines()) for path in root.glob("*.py"))
-    assert 150 <= code <= 480, code
+    assert 150 <= code <= 580, code
     ops = (root / "ops.py").read_text()
     for said in ("repo_change.locate(", "repo_change.report(", "outcomes.record_claim(",
                  "outcomes.not_reproducible(", "ctx.attempt", "--name-status", "remote-factory"):
@@ -556,7 +579,7 @@ def test_at_most_one_example_is_shown_whole(tmp_path):
     text = ctx.read_text("reference.md")
     assert "`repro_test`, `fix_repro`" in said and "adapt this pattern; don't search other checkouts" in text
     assert text.count("# --- ops.py ---") == 2 and text.count("# --- README.md ---") == 1
-    assert text.count("# --- mode.py ---") == 1 and len(text) < 40000, len(text)
+    assert text.count("# --- mode.py ---") == 1 and len(text) < 46000, len(text)
     said = examples.write_reference(ctx, "Catch exceptions in the payment handler")
     text = ctx.read_text("reference.md")
     assert "No worked example" in said and text.endswith(examples.SKELETON)

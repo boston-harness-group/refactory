@@ -108,7 +108,7 @@ def judge(ctx: Any) -> Any:
         tree = ast.parse((copy / test_file).read_text())
     except SyntaxError as exc:
         return _again(ctx, f"{test_file} is not valid Python: {exc}")
-    stubbed = import_stubbing(tree)
+    stubbed = import_stubbing(tree, copy)
     if stubbed:
         return _again(ctx, "the test sets up an import of its own instead of importing the "
                            f"repository's real module ({'; '.join(stubbed)}); a stub for a "
@@ -150,22 +150,30 @@ def judge(ctx: Any) -> Any:
                        f"bug: {then.summary}")
 
 
-#: The import machinery a test can write into: an entry, a search path or an import hook.
+#: sys attributes a test can write into: `path` may legitimately point at the
+#: repository's own layout; the rest fake an import the repository's code does not have.
 _MACHINERY = ("modules", "path", "meta_path", "path_hooks")
+_HOOKS = ("meta_path", "path_hooks")
 #: Calls that write into a list they are given (`sys.path.insert(0, ...)` and its kin).
 _MUTATORS = frozenset({"insert", "append", "extend", "pop", "remove", "clear", "update",
                        "setdefault"})
 #: importlib's loader machinery: a module made here is not the repository's own.
-_LOADERS = frozenset({"reload", "import_module", "invalidate_caches", "find_spec",
-                      "module_from_spec", "spec_from_file_location", "spec_from_loader"})
+_LOADERS = frozenset({"reload", "invalidate_caches", "find_spec", "module_from_spec",
+                      "spec_from_file_location", "spec_from_loader"})
+#: Calls that only turn a `__file__`-based path into a string or a parent.
+_FILE_FUNCS = frozenset({"str", "dirname", "abspath", "realpath", "normpath", "join",
+                         "Path", "PurePath", "fspath"})
+_FILE_METHODS = frozenset({"resolve", "absolute", "expanduser"})
 
 
-def import_stubbing(tree: ast.Module) -> list[str]:
+def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
     """How a test makes an import of its own instead of importing the repository's real
-    module: an entry written into ``sys.modules``, a change to ``sys.path`` or
-    ``sys.meta_path``, a ``monkeypatch`` import helper, ``importlib``'s loader, or a
-    ``*.py`` stub the test writes. Each way as ``line N: what``; empty when the test
-    imports the code under test as it is (any repository layout, ``src/`` included)."""
+    module: an entry written into ``sys.modules``, an import hook, ``importlib``'s loader,
+    a ``*.py`` stub it writes, or a ``sys.path`` entry that does not point inside the
+    repository. A ``sys.path`` entry built from the test file's own location
+    (``__file__``) or a relative literal (``"src"``, ``"."``) is the repository's own
+    layout and is allowed; an opaque one is refused with a reason saying to import
+    through that layout. Each way as ``line N: what``; empty for a plain import."""
 
     def aliases(module: str, attr: str = "") -> set[str]:
         found: set[str] = set()
@@ -177,25 +185,86 @@ def import_stubbing(tree: ast.Module) -> list[str]:
                 found |= {a.asname or a.name for a in node.names if not attr or a.name == attr}
         return found
 
-    sys_names, from_sys = aliases("sys"), set().union(
-        *(aliases("sys", name) for name in _MACHINERY))
+    sys_names = aliases("sys")
+    from_sys = {name: aliases("sys", name) for name in _MACHINERY}
     importlib = aliases("importlib") | aliases("importlib", "util") | \
         aliases("importlib", "machinery") | aliases("importlib.util") | aliases("importlib.machinery")
     from_importlib = set().union(*(aliases("importlib", name) for name in _LOADERS)) | \
         set().union(*(aliases("importlib.util", name) for name in _LOADERS)) | \
         set().union(*(aliases("importlib.machinery", name) for name in _LOADERS))
 
-    def is_machinery(node: ast.AST) -> bool:
-        """``sys.modules``, ``sys.path``, an import hook, a name bound to one, or the
-        ``"sys.path"`` string ``monkeypatch.setattr`` is given."""
+    def machinery(node: ast.AST, attr: str) -> bool:
+        """Whether ``node`` denotes ``sys.<attr>`` or a name bound to it."""
         if isinstance(node, ast.Subscript):
-            return is_machinery(node.value)
+            return machinery(node.value, attr)
         if isinstance(node, ast.Name):
-            return node.id in from_sys
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value.startswith("sys.") and node.value.split(".")[-1] in _MACHINERY
-        return (isinstance(node, ast.Attribute) and node.attr in _MACHINERY
+            return node.id in from_sys[attr]
+        return (isinstance(node, ast.Attribute) and node.attr == attr
                 and isinstance(node.value, ast.Name) and node.value.id in sys_names)
+
+    def written(call: ast.Call, attr: str) -> tuple[str, ast.AST | None]:
+        """The sys attribute a ``monkeypatch.setitem``/``setattr`` writes, and its value."""
+        first, second = call.args[0], call.args[1] if len(call.args) > 1 else None
+        for name in _MACHINERY:
+            if machinery(first, name):
+                return name, call.args[2] if len(call.args) > 2 else None
+        if isinstance(first, ast.Constant) and isinstance(first.value, str) \
+                and first.value.startswith("sys."):
+            return first.value.split(".")[-1], second
+        if isinstance(first, ast.Name) and first.id in sys_names and isinstance(second, ast.Constant):
+            return str(second.value), call.args[2] if len(call.args) > 2 else None
+        return "", None
+
+    def relative(node: ast.AST) -> bool:
+        return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and not os.path.isabs(node.value) and not node.value.startswith(".."))
+
+    #: Names bound to a `__file__`-based path (`repo_root = os.path.dirname(...)`).
+    file_names: set[str] = set()
+
+    def inside_repo(node: ast.AST) -> bool:
+        """Whether a `sys.path` entry is the repository's own layout: `__file__`-based,
+        a relative literal, or an absolute path under ``repo``."""
+        if isinstance(node, ast.Name):
+            return node.id == "__file__" or node.id in file_names
+        if relative(node):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return bool(repo) and Path(node.value).is_absolute() and \
+                Path(node.value).resolve().is_relative_to(Path(repo).resolve())
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return inside_repo(node.left) and (inside_repo(node.right) or relative(node.right))
+        if isinstance(node, ast.Attribute):
+            return node.attr in ("parent", "parents") and inside_repo(node.value)
+        if isinstance(node, ast.Subscript):
+            return inside_repo(node.value)
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr in _FILE_METHODS:
+                return inside_repo(func.value)
+            name = func.id if isinstance(func, ast.Name) else (
+                func.attr if isinstance(func, ast.Attribute) else "")
+            return name in _FILE_FUNCS and any(inside_repo(arg) for arg in node.args)
+        return False
+
+    grew = True
+    while grew:
+        before = len(file_names)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and inside_repo(node.value):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                file_names |= {t.id for t in targets if isinstance(t, ast.Name)}
+        grew = len(file_names) > before
+
+    def path_problem(value: ast.AST, lineno: int) -> str:
+        if inside_repo(value):
+            return ""
+        return (f"line {lineno}: sets sys.path from {ast.unparse(value)!r}, which is not "
+                "the repository's own layout; import through the repository's own layout")
+
+    def path_entries(value: ast.AST) -> list[ast.AST]:
+        return list(value.elts) if isinstance(value, (ast.List, ast.Tuple)) else [value]
 
     def is_importlib(node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
@@ -213,11 +282,11 @@ def import_stubbing(tree: ast.Module) -> list[str]:
 
     def writes_py(call: ast.Call, attr: str) -> bool:
         parts = [*call.args, *([call.func.value] if isinstance(call.func, ast.Attribute) else [])]
-        written = [value.value for part in parts for value in ast.walk(part)
-                   if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+        text = [value.value for part in parts for value in ast.walk(part)
+                if isinstance(value, ast.Constant) and isinstance(value.value, str)]
         if attr in ("write_text", "write_bytes"):
             receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
-            return any(name.endswith(".py") for name in written) or \
+            return any(name.endswith(".py") for name in text) or \
                 (isinstance(receiver, ast.Name) and receiver.id in py_names)
         if attr != "open":
             return False
@@ -225,25 +294,55 @@ def import_stubbing(tree: ast.Module) -> list[str]:
             isinstance(call.args[1], ast.Constant) else ""
         mode = next((str(kw.value.value) for kw in call.keywords if kw.arg == "mode"
                      and isinstance(kw.value, ast.Constant)), mode)
-        return any(char in mode for char in "wax+") and any(n.endswith(".py") for n in written)
+        return any(char in mode for char in "wax+") and any(n.endswith(".py") for n in text)
 
     reasons: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(is_machinery(target) for target in targets):
-                reasons.append(f"line {node.lineno}: writes into the import machinery")
+            for target in targets:
+                if machinery(target, "modules") or any(machinery(target, h) for h in _HOOKS):
+                    reasons.append(f"line {node.lineno}: writes into the import machinery")
+                    break
+                if machinery(target, "path"):
+                    problems = [path_problem(v, node.lineno)
+                                for v in path_entries(node.value) if not inside_repo(v)]
+                    if problems:
+                        reasons.append(problems[0])
+                    break
         elif isinstance(node, ast.Call):
             func = node.func
             attr = func.attr if isinstance(func, ast.Attribute) else ""
             base = func.value if isinstance(func, ast.Attribute) else func
             name = func.id if isinstance(func, ast.Name) else attr
             if attr == "syspath_prepend":
-                reasons.append(f"line {node.lineno}: monkeypatch.syspath_prepend")
-            elif attr in ("setitem", "setattr") and node.args and is_machinery(node.args[0]):
-                reasons.append(f"line {node.lineno}: monkeypatch.{attr} of the import machinery")
-            elif attr in _MUTATORS and is_machinery(base):
+                problem = path_problem(node.args[0], node.lineno) if node.args else ""
+                if problem:
+                    reasons.append(problem)
+            elif attr in ("setitem", "setattr"):
+                target, value = written(node, attr)
+                if target == "modules" or target in _HOOKS:
+                    reasons.append(f"line {node.lineno}: monkeypatch.{attr} of sys.{target}")
+                elif target == "path":
+                    problems = [path_problem(v, node.lineno) for v in path_entries(value)
+                                if not inside_repo(v)] if value is not None else [
+                        f"line {node.lineno}: opaque sys.path value; import through the "
+                        "repository's own layout"]
+                    if problems:
+                        reasons.append(problems[0])
+            elif attr in _MUTATORS and machinery(base, "modules"):
+                reasons.append(f"line {node.lineno}: changes sys.modules")
+            elif attr in _MUTATORS and any(machinery(base, h) for h in _HOOKS):
                 reasons.append(f"line {node.lineno}: changes {ast.unparse(base)}")
+            elif attr in ("insert", "append") and machinery(base, "path") and node.args:
+                problem = path_problem(node.args[-1], node.lineno)
+                if problem:
+                    reasons.append(problem)
+            elif attr == "extend" and machinery(base, "path") and node.args:
+                problems = [path_problem(v, node.lineno)
+                            for v in path_entries(node.args[0]) if not inside_repo(v)]
+                if problems:
+                    reasons.append(problems[0])
             elif name in _LOADERS and (is_importlib(base) or name in from_importlib):
                 reasons.append(f"line {node.lineno}: {ast.unparse(func)}")
             elif writes_py(node, name):

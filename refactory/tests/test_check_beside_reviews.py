@@ -392,10 +392,10 @@ def test_prepare_check_sends_back_before_the_reviews_when_last_attempts_failures
         "prepare_check send-back must not spend an attempt")
 
 
-def test_a_superseded_send_back_is_not_a_current_diagnostic(tmp_path, monkeypatch):
-    """The reviewers beside the check judge this commit: a failure found on an earlier
-    commit is not passed to them as a current problem, while one found on this commit is
-    still what sent the attempt back."""
+def test_a_send_back_from_an_earlier_build_reaches_the_reviewers_labelled(tmp_path, monkeypatch):
+    """The reviewers beside the check judge this commit. A send-back found on an earlier
+    commit still reaches them, labelled as answered by the build since then, so they
+    confirm the fix instead of re-raising it; one found on this commit is unlabelled."""
     from refactory_dsh import failfast, repo_change, test_selection
 
     ctx = _ctx(tmp_path)  # commit c1
@@ -411,8 +411,10 @@ def test_a_superseded_send_back_is_not_a_current_diagnostic(tmp_path, monkeypatc
     ctx.set_fact("validation", "build 2 failed: t.py::x")
     ctx.set_fact("validation_commit", "c0")
     assert design_ops.prepare_check(ctx) == "proceed"
-    assert ctx.facts.get("review_feedback") == ""
-    # A failure found on this commit is still the send-back the reviewers judge.
+    feedback = ctx.facts.get("review_feedback") or ""
+    assert feedback.startswith("From an earlier build (commit c0)")
+    assert "build 2 failed: t.py::x" in feedback and "Check it is fixed" in feedback
+    # A failure found on this commit is presented as the current problem, unlabelled.
     ctx.set_fact("validation", "this attempt failed: t.py::x")
     ctx.set_fact("validation_commit", "c1")
     assert design_ops.prepare_check(ctx) == "proceed"
