@@ -204,6 +204,8 @@ _FIELDS: dict[str, tuple[Aspect, Aspect]] = {
     "field_bindings": (_NEW, _DEFERRED_BINDING),
     "feedback_keys": (_NEW, _FLAG),
     "notes": (_NEW, _FLAG),
+    # A person-answered gate's one-line question title, kept out of the displayed prompt.
+    "gate_ask": (_NEW, _FLAG),
     "blocking": (_NEW, _FLAG),
     "score_effect": (_NEW, _FLAG),
     "resource_role": (_NEW, _FLAG),
