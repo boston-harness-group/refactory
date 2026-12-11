@@ -2600,6 +2600,7 @@ def evaluate_delivery_conflicts(ctx: Any) -> "Verdict | str":
     # excerpt of the hunks, never the files.
     description = _conflict_description(target_tip, conflict_files, detail)
     ctx.set_fact("validation", description)
+    ctx.set_fact("validation_commit", str(ctx.facts.get("commit") or ""))
     from refactory_dsh import finish
 
     return finish.sent_back(ctx, Verdict("reloop", description))

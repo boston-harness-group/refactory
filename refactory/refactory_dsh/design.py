@@ -124,7 +124,8 @@ def design_delivery_nodes() -> tuple[Node, Node]:
             evaluator="refactory_dsh.delivery:evaluate_delivery_conflicts",
             max_iterations=8,
             knobs=("check_attempts", "fix_rounds"),
-            produces=("validation", "delivery_conflict_reloops", "finish_rounds"),
+            produces=("validation", "validation_commit", "delivery_conflict_reloops",
+                      "finish_rounds"),
             notes="on authored-file conflict reloop to the builder; otherwise proceed to done",
         ),
     )

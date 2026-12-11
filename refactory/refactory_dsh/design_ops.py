@@ -2241,7 +2241,7 @@ def _refused_verdict(ctx: Any) -> Verdict | None:
         attempt = _uuid.uuid4().hex
         _record_prepared(ctx, attempt, None)
         _record_check_verdict(ctx, attempt, Verdict("proceed", "evidence reused"))
-        ctx.set_fact("validation", "emission empty: evidence still valid, continuing")
+        _set_validation(ctx, "emission empty: evidence still valid, continuing")
         return Verdict("proceed")
 
     if decision.case == "stuck":
@@ -2256,7 +2256,7 @@ def _refused_verdict(ctx: Any) -> Verdict | None:
         f"{decision.detail}"
     )
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     refused_record: dict[str, Any] = {
         "status": "refused", "validation": detail,
         "attempt": int(ctx.facts.get("attempts_used", 0)),
@@ -2339,7 +2339,7 @@ def _early_stop(ctx: Any, prepass: Any, prev_record: dict[str, Any],
     # Stop early: the targeted test still fails.
     detail = prepass.digest_text or "(targeted check failed)"
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
 
     # R5: keep design-constraint lines in early-stop feedback.
     left_lines = _design_constraints(ctx)
@@ -2608,7 +2608,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
                 return Verdict("reloop", detail)
             return repair(ctx, [detail])
         validation_text = detail if package else "(the check passed)"
-        ctx.set_fact("validation", validation_text)
+        _set_validation(ctx, validation_text)
         _checked = worktree.recorded(ctx.workdir)
         if _checked is not None and not merged and not package:
             # Only a run of the whole suite may stand for delivery's merged-result check:
@@ -2637,7 +2637,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         reason = f"Check did not finish (stopped: {result.stop_reason()})"
         output_tail = sandbox.output_tail(result.stdout, result.stderr, 20)
         check_failure = f"{reason}\n\n```\n{output_tail}\n```" if output_tail else reason
-        ctx.set_fact("validation", check_failure)
+        _set_validation(ctx, check_failure)
         record_check_history(ctx, "full", reason, command)
         ctx.write_json("check-record.json", {
             "status": "check_timeout",
@@ -2674,7 +2674,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         check_failure = f"code repair was not attempted: {reason}"
         if _tail:
             check_failure += f"\n\n```\n{_tail}\n```"
-        ctx.set_fact("validation", check_failure)
+        _set_validation(ctx, check_failure)
         record_check_history(ctx, "full", reason, command)
         ctx.write_json("check-record.json", {
             "status": "prep_failure",
@@ -2742,7 +2742,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             elif unbuilt_msg:
                 inherited_detail = unbuilt_msg
             validation_msg = f"(the check passed; {inherited_detail})"
-            ctx.set_fact("validation", validation_msg)
+            _set_validation(ctx, validation_msg)
             ctx.write_text("check.txt", validation_msg + "\n")
             # The receipt the reviews and the audit check is this one, which passed.
             outcome["status"] = "pass"
@@ -2971,6 +2971,14 @@ def _script_import_probe(ctx: Any) -> str | None:
     return probe_script_imports(root, changed)
 
 
+def _set_validation(ctx: Any, text: str) -> None:
+    """The send-back text, and the commit it was found on. The reviewers beside the check
+    get only diagnostics for the commit they judge, never an earlier build's
+    (``_prepare_attempt``)."""
+    ctx.set_fact("validation", text)
+    ctx.set_fact("validation_commit", str(ctx.facts.get("commit") or ""))
+
+
 def _prepare_attempt(ctx: Any) -> Any:
     """`prepare_check`'s work: prepare the attempt, then self-check it or check it whole."""
     import uuid
@@ -2985,9 +2993,15 @@ def _prepare_attempt(ctx: Any) -> Any:
     attempt = uuid.uuid4().hex
     # What sent the build back, for the reviewers: the check beside them rewrites
     # `validation` while they run. A self-check fix-up is not what they judge the
-    # attempt against, so it keeps what sent the attempt back before it.
+    # attempt against, so it keeps what sent the attempt back before it. Only a
+    # diagnostic found on the commit they judge is current: an earlier build's
+    # send-back was answered by this emission, and saying it is still a problem sends
+    # the reviewers after a defect this commit may have fixed.
     if not _fixups_used(ctx):
-        ctx.set_fact("review_feedback", str(ctx.facts.get("validation") or ""))
+        current = str(ctx.facts.get("commit") or "")
+        found_on = str(ctx.facts.get("validation_commit") or "")
+        ctx.set_fact("review_feedback", str(ctx.facts.get("validation") or "")
+                     if not current or found_on == current else "")
     ctx.set_fact("review_baseline", json.dumps(evidence.requirements(ctx), indent=1))
     prev_record = ctx.read_json("check-record.json", {})
     saved_base_unavailable = ctx.facts.get("base_unavailable") or ""
@@ -3024,7 +3038,7 @@ def _prepare_attempt(ctx: Any) -> Any:
                 detail = ("generate put back everything this attempt changed; "
                           "the attempt's tree equals its parent's")
                 ctx.write_text("check.txt", detail + "\n")
-                ctx.set_fact("validation", detail)
+                _set_validation(ctx, detail)
                 ctx.set_fact("self_check_fixup_count", used + 1)
                 ctx.set_fact("total_self_check_fixups_used", run_used + 1)
                 _record_self_check(ctx, {**entry, "outcome": "empty_diff_fixup"})
@@ -3049,7 +3063,7 @@ def _prepare_attempt(ctx: Any) -> Any:
         run_cap = allowed * int(ctx.knob("check_attempts", 3))
         if used < allowed and run_used < run_cap:
             ctx.write_text("check.txt", import_problem + "\n")
-            ctx.set_fact("validation", import_problem)
+            _set_validation(ctx, import_problem)
             ctx.set_fact("self_check_fixup_count", used + 1)
             ctx.set_fact("total_self_check_fixups_used", run_used + 1)
             entry = {
@@ -3634,7 +3648,7 @@ def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, b
         parts += ["", f"The base comparison was {base}."]
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
         found_lines += ["", prepass.digest_text]
@@ -3692,7 +3706,7 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
         parts += ["", f"The base comparison was {base}."]
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     # The builder fixes only what failed, in its own resumed session (C51, `fix_tier`).
     found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
@@ -3972,7 +3986,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
         parts.append(block)
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
@@ -5421,7 +5435,7 @@ def gate_judges(ctx: Any) -> Any:
     ctx.set_fact("overwatch_review", f"({status})")
     verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
     ctx.write_text("validation.txt", verdict_text + "\n")
-    ctx.set_fact("validation", verdict_text)
+    _set_validation(ctx, verdict_text)
     return "proceed"
 
 

@@ -105,9 +105,15 @@ def judge(ctx: Any) -> Any:
     if changes != [f"A\t{test_file}"]:
         return _again(ctx, f"only the new file {test_file} may change; this attempt changed {changes or 'nothing'}")
     try:
-        tied, floats = tied_tests(ast.parse((copy / test_file).read_text()), copy)
+        tree = ast.parse((copy / test_file).read_text())
     except SyntaxError as exc:
         return _again(ctx, f"{test_file} is not valid Python: {exc}")
+    stubbed = import_stubbing(tree)
+    if stubbed:
+        return _again(ctx, "the test sets up an import of its own instead of importing the "
+                           f"repository's real module ({'; '.join(stubbed)}); a stub for a "
+                           "dependency the code's import cannot find reproduces nothing")
+    tied, floats = tied_tests(tree, copy)
     if floats:
         return _again(ctx, "floats compared with == (" + "; ".join(floats) + "): use pytest.approx, "
                            "or decimal.Decimal for money and other decimal amounts")
@@ -142,6 +148,107 @@ def judge(ctx: Any) -> Any:
         return "proceed"
     return _again(ctx, f"the test does not pass once the fix is applied, so it does not test this "
                        f"bug: {then.summary}")
+
+
+#: The import machinery a test can write into: an entry, a search path or an import hook.
+_MACHINERY = ("modules", "path", "meta_path", "path_hooks")
+#: Calls that write into a list they are given (`sys.path.insert(0, ...)` and its kin).
+_MUTATORS = frozenset({"insert", "append", "extend", "pop", "remove", "clear", "update",
+                       "setdefault"})
+#: importlib's loader machinery: a module made here is not the repository's own.
+_LOADERS = frozenset({"reload", "import_module", "invalidate_caches", "find_spec",
+                      "module_from_spec", "spec_from_file_location", "spec_from_loader"})
+
+
+def import_stubbing(tree: ast.Module) -> list[str]:
+    """How a test makes an import of its own instead of importing the repository's real
+    module: an entry written into ``sys.modules``, a change to ``sys.path`` or
+    ``sys.meta_path``, a ``monkeypatch`` import helper, ``importlib``'s loader, or a
+    ``*.py`` stub the test writes. Each way as ``line N: what``; empty when the test
+    imports the code under test as it is (any repository layout, ``src/`` included)."""
+
+    def aliases(module: str, attr: str = "") -> set[str]:
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                found |= {a.asname or a.name.split(".")[0] for a in node.names
+                          if a.name == module}
+            elif isinstance(node, ast.ImportFrom) and node.module == module and not node.level:
+                found |= {a.asname or a.name for a in node.names if not attr or a.name == attr}
+        return found
+
+    sys_names, from_sys = aliases("sys"), set().union(
+        *(aliases("sys", name) for name in _MACHINERY))
+    importlib = aliases("importlib") | aliases("importlib", "util") | \
+        aliases("importlib", "machinery") | aliases("importlib.util") | aliases("importlib.machinery")
+    from_importlib = set().union(*(aliases("importlib", name) for name in _LOADERS)) | \
+        set().union(*(aliases("importlib.util", name) for name in _LOADERS)) | \
+        set().union(*(aliases("importlib.machinery", name) for name in _LOADERS))
+
+    def is_machinery(node: ast.AST) -> bool:
+        """``sys.modules``, ``sys.path``, an import hook, a name bound to one, or the
+        ``"sys.path"`` string ``monkeypatch.setattr`` is given."""
+        if isinstance(node, ast.Subscript):
+            return is_machinery(node.value)
+        if isinstance(node, ast.Name):
+            return node.id in from_sys
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value.startswith("sys.") and node.value.split(".")[-1] in _MACHINERY
+        return (isinstance(node, ast.Attribute) and node.attr in _MACHINERY
+                and isinstance(node.value, ast.Name) and node.value.id in sys_names)
+
+    def is_importlib(node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in importlib
+        return (isinstance(node, ast.Attribute) and node.attr in ("util", "machinery")
+                and isinstance(node.value, ast.Name) and node.value.id in importlib)
+
+    #: Names a test binds to a path ending in ``.py``, to write it a line or two later.
+    py_names = {target.id for node in ast.walk(tree)
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None
+                and any(isinstance(v, ast.Constant) and isinstance(v.value, str)
+                        and v.value.endswith(".py") for v in ast.walk(node.value))
+                for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                if isinstance(target, ast.Name)}
+
+    def writes_py(call: ast.Call, attr: str) -> bool:
+        parts = [*call.args, *([call.func.value] if isinstance(call.func, ast.Attribute) else [])]
+        written = [value.value for part in parts for value in ast.walk(part)
+                   if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+        if attr in ("write_text", "write_bytes"):
+            receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+            return any(name.endswith(".py") for name in written) or \
+                (isinstance(receiver, ast.Name) and receiver.id in py_names)
+        if attr != "open":
+            return False
+        mode = str(call.args[1].value) if len(call.args) > 1 and \
+            isinstance(call.args[1], ast.Constant) else ""
+        mode = next((str(kw.value.value) for kw in call.keywords if kw.arg == "mode"
+                     and isinstance(kw.value, ast.Constant)), mode)
+        return any(char in mode for char in "wax+") and any(n.endswith(".py") for n in written)
+
+    reasons: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(is_machinery(target) for target in targets):
+                reasons.append(f"line {node.lineno}: writes into the import machinery")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            attr = func.attr if isinstance(func, ast.Attribute) else ""
+            base = func.value if isinstance(func, ast.Attribute) else func
+            name = func.id if isinstance(func, ast.Name) else attr
+            if attr == "syspath_prepend":
+                reasons.append(f"line {node.lineno}: monkeypatch.syspath_prepend")
+            elif attr in ("setitem", "setattr") and node.args and is_machinery(node.args[0]):
+                reasons.append(f"line {node.lineno}: monkeypatch.{attr} of the import machinery")
+            elif attr in _MUTATORS and is_machinery(base):
+                reasons.append(f"line {node.lineno}: changes {ast.unparse(base)}")
+            elif name in _LOADERS and (is_importlib(base) or name in from_importlib):
+                reasons.append(f"line {node.lineno}: {ast.unparse(func)}")
+            elif writes_py(node, name):
+                reasons.append(f"line {node.lineno}: writes a .py stub")
+    return reasons
 
 
 def tied_tests(tree: ast.Module, copy: Path) -> tuple[list[str], list[str]]:

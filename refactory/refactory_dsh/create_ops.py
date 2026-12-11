@@ -4050,6 +4050,9 @@ def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
     used = int(ctx.facts.get("attempts_used", 0)) + 1
     ctx.write_text("validation.txt", feedback + "\n")
     ctx.set_fact("validation", feedback)
+    # The commit this send-back was found on: the reviewers get only a diagnostic for the
+    # commit they judge (`design_ops._prepare_attempt`).
+    ctx.set_fact("validation_commit", str(ctx.facts.get("commit") or ""))
     ctx.set_fact("attempts_used", used)
 
     if kind == "check":

@@ -341,6 +341,7 @@ def test_prepare_check_sends_back_before_the_reviews_when_last_attempts_failures
     ctx.write_json(CHECK_PREP, {"attempt": "a0", "commit": "c1", "root": str(tmp_path)})
     ctx.write_json(CHECK_VERDICT, _decision("proceed", attempt="a0"))
     ctx.set_fact("validation", "what went wrong last time")
+    ctx.set_fact("validation_commit", "c1")  # found on the commit being judged
     # The first attempt now goes to _fixup_self_check (like a fix-up).
     # With an inconclusive self-check (timed out in chunks), it proceeds to fork_qa.
     sent_back = design_ops.prepare_check(ctx)
@@ -389,6 +390,33 @@ def test_prepare_check_sends_back_before_the_reviews_when_last_attempts_failures
     # attempts_used must not have changed during the send-back
     assert int(ctx.facts.get("attempts_used", 0)) == attempts_before2, (
         "prepare_check send-back must not spend an attempt")
+
+
+def test_a_superseded_send_back_is_not_a_current_diagnostic(tmp_path, monkeypatch):
+    """The reviewers beside the check judge this commit: a failure found on an earlier
+    commit is not passed to them as a current problem, while one found on this commit is
+    still what sent the attempt back."""
+    from refactory_dsh import failfast, repo_change, test_selection
+
+    ctx = _ctx(tmp_path)  # commit c1
+    monkeypatch.setattr(repo_change, "prepare_attempt", lambda ctx, timeout: [])
+    monkeypatch.setattr(test_selection, "select",
+                        lambda *a, **k: test_selection.Selection(tests=["t.py"]))
+    go = failfast.PrepassResult(
+        ran=True, early_stop=False, targeted_command="pytest t.py::x", check_mode="full",
+        result=None, digest_text="", selection=["t.py::x"], ran_ids=["t.py::x"],
+        commands=["pytest t.py::x"])
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: go)
+    # Build 2's failure was found on c0; build 3 is c1 and its self-check passes.
+    ctx.set_fact("validation", "build 2 failed: t.py::x")
+    ctx.set_fact("validation_commit", "c0")
+    assert design_ops.prepare_check(ctx) == "proceed"
+    assert ctx.facts.get("review_feedback") == ""
+    # A failure found on this commit is still the send-back the reviewers judge.
+    ctx.set_fact("validation", "this attempt failed: t.py::x")
+    ctx.set_fact("validation_commit", "c1")
+    assert design_ops.prepare_check(ctx) == "proceed"
+    assert ctx.facts.get("review_feedback") == "this attempt failed: t.py::x"
 
 
 def test_a_failed_preparation_is_judged_by_the_whole_check_at_once(tmp_path, monkeypatch):

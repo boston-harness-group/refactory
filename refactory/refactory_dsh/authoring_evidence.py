@@ -996,7 +996,8 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
     graph.nodes["gate_judges"] = replace(
         gate, reads=(*gate.reads, EVIDENCE, AUDIT), max_iterations=12,
         writes=(*gate.writes, "validation.txt"),
-        produces=(*gate.produces, "validation", "attempts_used", "review_attempts_used"),
+        produces=(*gate.produces, "validation", "validation_commit", "attempts_used",
+                  "review_attempts_used"),
         knobs=(*gate.knobs, "review_attempts"))
     report = graph.nodes["report"]
     graph.nodes["report"] = replace(report, reads=(*report.reads, EVIDENCE, AUDIT))

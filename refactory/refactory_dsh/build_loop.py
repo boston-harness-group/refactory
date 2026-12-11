@@ -936,7 +936,8 @@ def wire_build_loop(
     # check runs as a branch of the review fork and records its decision; gate_check
     # routes on it once the reviews are done, because a node inside a fork may not
     # send the run outside it.
-    check_produces = ("validation", "check_attempts_used", "review_attempts_used",
+    check_produces = ("validation", "validation_commit", "check_attempts_used",
+                      "review_attempts_used",
                       "attempts_used", "runtime_evidence", "base_unavailable",
                       "check_failures_history", "check_blocker_history",
                       "convergence_extras_used", "convergence_granted", "inherited_failures",

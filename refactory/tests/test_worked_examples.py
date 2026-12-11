@@ -275,6 +275,58 @@ def test_a_test_writer_is_not_fooled(tmp_path, project, installed):
         assert said in done.error, (reply, done.error)
     wrong = _refused(tmp_path, project, "repro_test", sample, TEST_HEAD + "def test_x():\n    assert add(2, 3) == 6\n")
     assert "does not pass once the fix is applied" in wrong.error
+    supplied = _refused(tmp_path, project, "repro_test", report_only,
+                        TEST_HEAD + "import sys\n\n\ndef test_x(tmp_path):\n"
+                        "    (tmp_path / 'missing_module.py').write_text('')\n"
+                        "    sys.path.insert(0, str(tmp_path))\n"
+                        "    assert add(2, 3) == 5\n")
+    assert "sets up an import of its own" in supplied.error and "writes a .py stub" in supplied.error
+
+
+def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
+    """Every way a test sets up an import of its own is refused (`import_stubbing`): an
+    entry in `sys.modules`, a change to `sys.path` or an import hook, monkeypatch's import
+    helpers, importlib's loader, and a stub `*.py` it writes. A plain import of the
+    repository's real module is accepted, in a flat layout and in `src/`."""
+    import ast
+
+    stubbing = _ops("repro_test").import_stubbing
+    for source in (
+            'import sys\nsys.modules["calc"] = object()\n',
+            'from sys import modules\nmodules["calc"] = object()\n',
+            'import sys\nsys.path.insert(0, "stub")\n',
+            'from sys import path\npath.append("stub")\n',
+            'import sys\nsys.path = []\n',
+            'import sys\nsys.meta_path.insert(0, None)\n',
+            'def test_x(monkeypatch):\n    monkeypatch.syspath_prepend("stub")\n',
+            'import sys\ndef test_x(monkeypatch):\n'
+            '    monkeypatch.setitem(sys.modules, "calc", object())\n',
+            'def test_x(monkeypatch):\n    monkeypatch.setattr("sys.path", [])\n',
+            'import importlib\nimportlib.reload(object())\n',
+            'from importlib import reload\nreload(object())\n',
+            'import importlib.util\n'
+            'importlib.util.spec_from_file_location("calc", "calc.py")\n',
+            'from importlib.util import spec_from_file_location\n'
+            'spec_from_file_location("calc", "calc.py")\n',
+            'def test_x(tmp_path):\n'
+            '    (tmp_path / "missing_module.py").write_text("")\n',
+            'def test_x(tmp_path):\n'
+            '    stub = tmp_path / "missing_module.py"\n    stub.write_bytes(b"")\n',
+            'def test_x(tmp_path):\n'
+            '    with open(tmp_path / "missing_module.py", "w") as out:\n        out.write("")\n'):
+        assert stubbing(ast.parse(source)), source
+    for source in ('from calc import add\n\ndef test_x():\n    assert add(2, 3) == 5\n',
+                   'def test_x(tmp_path):\n    (tmp_path / "data.txt").write_text("x")\n',
+                   'def test_x(monkeypatch):\n    monkeypatch.setenv("A", "1")\n',
+                   'def test_x():\n    assert open("calc.py").read()\n'):
+        assert stubbing(ast.parse(source)) == [], source
+    # `src/` is the repository's layout too: the import is tied and is not a stub.
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "core.py").write_text("def add(a, b):\n    return a - b\n")
+    source = 'from pkg.core import add\n\ndef test_x():\n    assert add(2, 3) == 5\n'
+    assert stubbing(ast.parse(source)) == []
+    tied, _ = _ops("repro_test").tied_tests(ast.parse(source), tmp_path)
+    assert tied == ["test_x"]
 
 
 def test_only_the_tests_tied_to_the_code_are_judged(tmp_path, project, installed):
@@ -438,7 +490,7 @@ def test_each_example_is_small_honest_and_documented(name):
 
     root = examples.root() / name
     code = sum(len(path.read_text().splitlines()) for path in root.glob("*.py"))
-    assert 150 <= code <= 360, code
+    assert 150 <= code <= 480, code
     ops = (root / "ops.py").read_text()
     for said in ("repo_change.locate(", "repo_change.report(", "outcomes.record_claim(",
                  "outcomes.not_reproducible(", "ctx.attempt", "--name-status", "remote-factory"):
@@ -504,7 +556,7 @@ def test_at_most_one_example_is_shown_whole(tmp_path):
     text = ctx.read_text("reference.md")
     assert "`repro_test`, `fix_repro`" in said and "adapt this pattern; don't search other checkouts" in text
     assert text.count("# --- ops.py ---") == 2 and text.count("# --- README.md ---") == 1
-    assert text.count("# --- mode.py ---") == 1 and len(text) < 32000, len(text)
+    assert text.count("# --- mode.py ---") == 1 and len(text) < 40000, len(text)
     said = examples.write_reference(ctx, "Catch exceptions in the payment handler")
     text = ctx.read_text("reference.md")
     assert "No worked example" in said and text.endswith(examples.SKELETON)
