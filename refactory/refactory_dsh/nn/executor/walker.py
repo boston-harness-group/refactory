@@ -1214,7 +1214,10 @@ class Executor:
         try:
             if not parent_conn.poll(timeout):
                 raise OpTimeoutError(node.id, timeout)
-            status, payload = parent_conn.recv()
+            # A shielded child reports as JSON (no code execution on decode); a
+            # forkserver child (trusted code) reports as pickle.
+            status, payload = (parent_conn.recv_json() if shielded is not None
+                               else parent_conn.recv())
             received = True
         except (EOFError, ConnectionResetError):
             # Its side effects may already have happened. Never replay an
@@ -1285,11 +1288,13 @@ class Executor:
         # Exception from child: reconstruct and re-raise, preserving stderr.
         return self._reraise_child_error(
             payload, payload.get("_stderr", ""), payload.get("_stdout", ""),
+            trusted=shielded is None,
         )
 
     @staticmethod
     def _reraise_child_error(
         payload: dict[str, Any], stderr: str = "", stdout: str = "",
+        *, trusted: bool = True,
     ) -> Any:
         """Reconstruct and re-raise an exception sent by the child process.
 
@@ -1297,6 +1302,10 @@ class Executor:
         an op that prints and then raises is exactly the run whose diagnostics
         are wanted. stderr is appended to the exception message as well; stdout
         is only written through.
+
+        When *trusted* is False (a shielded child), the module the error names
+        is not imported: a child that names a module under ``refactory_packages``
+        would make the driver import model-written code.
         """
         if stdout:
             sys.stderr.write(stdout)
@@ -1310,15 +1319,16 @@ class Executor:
             exc_msg = f"{exc_msg}\nop stderr: {stderr.strip()}"
 
         reconstructed: BaseException | None = None
-        try:
-            import importlib as _il
+        if trusted:
+            try:
+                import importlib as _il
 
-            mod = _il.import_module(exc_module)
-            cls = getattr(mod, exc_type_name, None)
-            if cls is not None and isinstance(cls, type) and issubclass(cls, BaseException):
-                reconstructed = cls(exc_msg)
-        except Exception:
-            pass
+                mod = _il.import_module(exc_module)
+                cls = getattr(mod, exc_type_name, None)
+                if cls is not None and isinstance(cls, type) and issubclass(cls, BaseException):
+                    reconstructed = cls(exc_msg)
+            except Exception:
+                pass
 
         if reconstructed is not None:
             raise reconstructed

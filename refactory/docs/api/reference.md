@@ -836,7 +836,7 @@ What a package needs that is not Python, and how the absence reads.
 | class | `ToolStatus` | `(tool: 'Tool', present: 'bool', detail: 'str' = '', version: 'str' = '') -> None` |
 | class | `ToolchainError` | `` |
 | function | `absent` | `(statuses: 'Iterable[ToolStatus]') -> 'list[ToolStatus]'` |
-| function | `check` | `(tools: 'Iterable[Tool]') -> 'list[ToolStatus]'` |
+| function | `check` | `(tools: 'Iterable[Tool]', *, model_written: 'bool' = False) -> 'list[ToolStatus]'` |
 | function | `import_tool` | `(package: 'str', name: 'str', project: 'Path \| None' = None) -> 'Any'` |
 | function | `preflight` | `(package: 'str', project: 'Path \| None' = None) -> 'list[ToolStatus]'` |
 | function | `probe` | `(tool: 'Tool') -> 'ToolStatus'` |

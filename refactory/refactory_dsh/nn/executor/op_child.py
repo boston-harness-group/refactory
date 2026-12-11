@@ -248,7 +248,12 @@ def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[
 
 
 class _Duplex:
-    """Two one-way connections as the one the walker talks to an op's child through."""
+    """Two one-way connections as the one the walker talks to an op's child through.
+
+    The report (child → driver) is JSON, not pickle: a shielded child's report must
+    not be able to run code in the driver on decode.  The initial sends (driver →
+    child) stay as pickle because the driver is trusted.
+    """
 
     def __init__(self, reader: Any, writer: Any) -> None:
         self._reader, self._writer = reader, writer
@@ -258,6 +263,37 @@ class _Duplex:
 
     def recv(self) -> Any:
         return self._reader.recv()
+
+    def send_json(self, value: Any) -> None:
+        """Write a length-prefixed JSON message (no pickle, no code execution on decode)."""
+        import json as _json
+        import struct
+
+        data = _json.dumps(value, default=str).encode()
+        fd = self._writer.fileno()
+        os.write(fd, struct.pack("!I", len(data)))
+        os.write(fd, data)
+
+    def recv_json(self) -> Any:
+        """Read a length-prefixed JSON message (no pickle, no code execution on decode)."""
+        import json as _json
+        import struct
+
+        fd = self._reader.fileno()
+        header = b""
+        while len(header) < 4:
+            chunk = os.read(fd, 4 - len(header))
+            if not chunk:
+                raise EOFError("shielded child closed the report channel")
+            header += chunk
+        length = struct.unpack("!I", header)[0]
+        data = b""
+        while len(data) < length:
+            chunk = os.read(fd, min(65536, length - len(data)))
+            if not chunk:
+                raise EOFError("shielded child closed mid-report")
+            data += chunk
+        return _json.loads(data)
 
     def poll(self, timeout: float | None = 0.0) -> bool:
         return self._reader.poll(timeout)
@@ -400,14 +436,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool 
             _captured_stderr = _capture_stderr.getvalue()
             _captured_stdout = _capture_stdout.getvalue()
 
-            conn.send(("ok", {
+            _report = ("ok", {
                 "result": result,
                 "facts": dict(ctx.facts),
                 "writes_made": list(ctx.writes_made),
                 "_produced": list(ctx._produced),
                 "_stderr": _captured_stderr,
                 "_stdout": _captured_stdout,
-            }))
+            })
+            (conn.send_json if not own_session else conn.send)(_report)
         except SystemExit:
             raise  # propagate SIGTERM
         except BaseException as exc:
@@ -422,14 +459,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool 
                 _err_stdout = _capture_stdout.getvalue()
             except Exception:
                 _err_stdout = ""
-            conn.send(("error", {
+            _report = ("error", {
                 "type": type(exc).__qualname__,
                 "module": type(exc).__module__,
                 "message": str(exc),
                 "traceback": "".join(traceback_mod.format_exception(exc)),
                 "_stderr": _err_stderr,
                 "_stdout": _err_stdout,
-            }))
+            })
+            (conn.send_json if not own_session else conn.send)(_report)
     finally:
         activity.forget_process(record)
         conn.close()

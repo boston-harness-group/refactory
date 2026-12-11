@@ -244,6 +244,11 @@ def read_tools(package: str, project: Path | None = None) -> tuple[Tool, ...]:
         raise ToolDeclError(f"no package {package!r} in either root")
     if not path.exists():
         return ()
+    from refactory_dsh import shielded_package
+
+    package_dir = path.parent
+    if shielded_package.wanted(package_dir):
+        return _read_tools_shielded(package, project, package_dir)
     declared = getattr(_load_declaration(package, path), "TOOLS", None)
     if declared is None:
         raise ToolDeclError(
@@ -261,6 +266,27 @@ def read_tools(package: str, project: Path | None = None) -> tuple[Tool, ...]:
     if repeated:
         raise ToolDeclError(f"{path}: {repeated} are declared more than once")
     return tools
+
+
+def _read_tools_shielded(package: str, project: Path | None, package_dir: Path) -> tuple[Tool, ...]:
+    """Read a model-written package's tools.py behind the shield, getting back only data."""
+    from refactory_dsh import shielded_package
+
+    try:
+        answer = shielded_package.ask(package, project, package_dir, {"do": "read_tools"})
+    except RuntimeError as exc:
+        raise ToolDeclError(str(exc)) from None
+    tools_data = answer.get("tools")
+    if tools_data is None:
+        return ()
+    return tuple(
+        Tool(name=t["name"], kind=t.get("kind", "binary"), probe=t["probe"],
+             install=t["install"], why=t["why"],
+             version_args=tuple(t.get("version_args") or ()),
+             optional=t.get("optional", False),
+             env=tuple(tuple(pair) for pair in (t.get("env") or ())))
+        for t in tools_data
+    )
 
 
 # ── deciding whether this machine has them ─────────────────────────────────
@@ -322,8 +348,25 @@ def _probe_path(tool: Tool) -> ToolStatus:
     return ToolStatus(tool, True, str(target))
 
 
-def check(tools: Iterable[Tool]) -> list[ToolStatus]:
+def _unchecked(tool: Tool) -> ToolStatus:
+    """A tool of a model-written package: not probed in the driver."""
+    return ToolStatus(tool, True, "not checked (model-written package)")
+
+
+def _model_written(package: str, project: Path | None) -> bool:
+    """Whether ``package`` is model-written here: the shield would load it."""
+    from refactory_dsh import shielded_package
+
+    path = _module_path(package, project)
+    if path is not None and path.parent.is_dir():
+        return shielded_package.wanted(path.parent)
+    return False
+
+
+def check(tools: Iterable[Tool], *, model_written: bool = False) -> list[ToolStatus]:
     """Probe every declared tool, present or not."""
+    if model_written:
+        return [_unchecked(tool) for tool in tools]
     return [probe(tool) for tool in tools]
 
 
@@ -355,6 +398,8 @@ def require(package: str, name: str, project: Path | None = None) -> ToolStatus:
         raise ToolDeclError(
             f"{package} declares no tool {name!r}; declared: {known}"
         )
+    if _model_written(package, project):
+        return _unchecked(tool)
     status = probe(tool)
     if not status.present:
         raise ToolMissing(_absent_message(package, [status]))
@@ -384,7 +429,7 @@ def preflight(package: str, project: Path | None = None) -> list[ToolStatus]:
     modes, and refusing the whole package over one would make the modes that do not
     need them unrunnable for no reason.
     """
-    statuses = check(read_tools(package, project))
+    statuses = check(read_tools(package, project), model_written=_model_written(package, project))
     missing = [status for status in absent(statuses) if not status.tool.optional]
     if missing:
         raise ToolMissing(_absent_message(package, missing))
@@ -393,7 +438,21 @@ def preflight(package: str, project: Path | None = None) -> list[ToolStatus]:
 
 def report(package: str, project: Path | None = None) -> list[ToolStatus]:
     """Every tool a package declares, with its status on this machine."""
-    return check(read_tools(package, project))
+    return check(read_tools(package, project), model_written=_model_written(package, project))
+
+
+import re as _re
+
+_INFRA_NAME = _re.compile(
+    r"^(?:REFACTORY_|LD_|PYTHON)"
+    r"|^(?:PATH|NODE_OPTIONS|BASH_ENV)$",
+    _re.IGNORECASE,
+)
+
+
+def _filter_forwarded(env: dict[str, str]) -> dict[str, str]:
+    """Drop names that change loading or confinement from a declared tool env."""
+    return {k: v for k, v in env.items() if not _INFRA_NAME.match(k)}
 
 
 def tool_env(package: str, project: Path | None = None) -> dict[str, str]:
@@ -415,8 +474,11 @@ def tool_env(package: str, project: Path | None = None) -> dict[str, str]:
     Absent tools contribute nothing -- forwarding for a tool that is not installed
     would only add environment a run cannot use.
     """
+    tools = read_tools(package, project)
+    if _model_written(package, project):
+        return _filter_forwarded({k: v for t in tools for k, v in t.env})
     forwarded: dict[str, str] = {}
-    for status in check(read_tools(package, project)):
+    for status in check(tools):
         if status.present:
             forwarded.update(dict(status.tool.env))
     return forwarded

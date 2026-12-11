@@ -834,6 +834,7 @@ def _collect_item_scores(workdir: Path, item_scores: dict[str, float]) -> None:
 # ── the lifecycle ──────────────────────────────────────────────────────────
 def _write_origin(
     root: Path, *, origin: str, trust: str, ref: str = "", source_name: str = "",
+    confined: bool = False,
 ) -> Path:
     import datetime
 
@@ -842,14 +843,17 @@ def _write_origin(
         previous = json.loads(path.read_text()) if path.exists() else None
     except (OSError, json.JSONDecodeError):
         previous = None
-    path.write_text(json.dumps({
+    record: dict[str, Any] = {
         **({"source_provenance": previous} if isinstance(previous, dict) else {}),
         "origin": origin,
         "ref": ref,
         **({"source_package": source_name} if source_name else {}),
         "trust": trust,
         "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-    }, indent=2))
+    }
+    if confined:
+        record["confined"] = True
+    path.write_text(json.dumps(record, indent=2))
     return path
 
 
@@ -901,7 +905,10 @@ def add(project: Path, source: Path, *, as_name: str = "", trust: str = "importe
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         if original and name != original:
             package_rewrite.rename(target, original, name)
-        _write_origin(target, origin=str(source), trust=trust, source_name=original)
+        from refactory_dsh import run_confine
+
+        _write_origin(target, origin=str(source), trust=trust, source_name=original,
+                       confined=run_confine.is_built(source))
         install_workspace(project)
         # `load` refuses a package whose declared name differs, so it both checks
         # the copy and names the mismatch.
