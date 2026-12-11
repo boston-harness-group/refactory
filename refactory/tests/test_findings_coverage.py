@@ -1310,12 +1310,76 @@ _C1_CONTRACT = {
     }],
 }
 
+_C1_ACCEPTANCE = (
+    "## 4. Acceptance criteria and your requests\n\n"
+    "| You asked | Met by | Tested by | Why |\n"
+    "|---|---|---|---|\n"
+    '| "takes a python repo and a bug report" | target + bug_report settings | Check: sample inputs | Core |\n'
+    '| "writes a pytest test that fails now" | Agent writes; judge checks failure | Check: test fails | ≠ crash |\n'
+    '| "will pass once it\'s fixed" | With fix patch, judge checks pass | Check: with fix | Specific |\n'
+    '| "must not change existing code or tests" | Judge: diff = one new file only | Check: no extras | Protect |\n'
+    '| "check its work by running the test" | Judge runs pytest, records result | Check: run recorded | Verified |\n'
+    '| "explain what the test pins down" | Agent reply stored in result.json | Check: has explanation | Clarity |\n'
+)
+
+_C1_DESIGN = (
+    "# Write a regression test from a bug report — design for your approval\n\n"
+    "Status: ready to build · no decisions for you · (not yet reviewed)\n\n"
+    "## 1. Summary\n\nBuilds a package.\n\n"
+    "## 2. How it works\n\nSteps.\n\n"
+    "## 3. Requirements\n\n| Needs | What |\n|---|---|\n| Libraries | pytest |\n\n"
+    + _C1_ACCEPTANCE + "\n"
+    "## 5. Decisions for you\n\n"
+    "No decisions needed — the design follows the brief directly.\n\n"
+    "Chosen for you (say so if you disagree):\n"
+    "- An optional `fix_patch` setting lets you provide a fix.\n\n"
+    "## 6. Scope\n\nWon't do:\n- Fix the bug.\n\n"
+    "## 7. Review results\n\n(not yet reviewed)\n\n"
+    "## Changes\n\n- mode.py — the mode\n- ops.py — the ops\n\n"
+    "## Tests\n\n- test_it.py::test_ok — it works\n"
+)
+
+_CANARY_ACCEPTANCE = (
+    "## 4. Acceptance criteria and your requests\n\n"
+    "| You asked | How it is met | How it is tested | Why it matters |\n"
+    "|-----------|---------------|------------------|----------------|\n"
+    '| "add one sentence pointing a reader to the spine\'s README section \'Known Limitations and Deferred Work\'" '
+    "| A sentence starting with \"See the\" links to that heading with the exact title text "
+    "| `grep -q 'Known Limitations' refactory/docs/live-control.md` in the check command "
+    "| The cross-reference must name the target heading so readers can find it |\n"
+    '| "at the end of the \'Incomplete cursor drain\' section" '
+    "| The sentence is inserted after the last paragraph line of that section "
+    "| Visual inspection: the sentence sits between the section body and the next heading "
+    "| Placing it elsewhere would break document structure |\n"
+    '| "for the scheduler limits that can leave a run\'s cursor empty early" '
+    '| The sentence text says "for the scheduler limits that can leave a run\'s cursor empty early" '
+    "| Sentence wording checked during review "
+    "| Tells the reader why to follow the link |\n"
+    '| "Change nothing else" '
+    "| Only one line is added; no other text is modified or removed "
+    "| `pnpm test` and `pytest` pass unchanged; diff shows exactly one added line "
+    "| The brief explicitly forbids other changes |\n"
+)
+
+_CANARY_DESIGN = (
+    "# Add cross-reference — design for your approval\n\n"
+    "Status: ready to build · no decisions for you · reviews passed\n\n"
+    "## 1. Summary\n\nOne sentence is appended.\n\n"
+    "## 2. How it works\n\nInsert one line.\n\n"
+    "## 3. Requirements\n\n| Needs | What |\n|---|---|\n| Libraries | none |\n\n"
+    + _CANARY_ACCEPTANCE + "\n"
+    "## 5. Decisions for you\n\nNone. Approving builds exactly this.\n\n"
+    "## 6. Scope\n\nWon't do: modify any code.\n\n"
+    "## 7. Review results\n\n(not yet reviewed)\n\n"
+    "## Changes\n\n- `refactory/docs/live-control.md` — append one sentence after the last\n"
+    "  content line of the \"Incomplete cursor drain\" section.\n"
+)
+
 
 class TestOptionalInputClaims:
     def test_flags_fix_patch_row_in_c1(self):
         from refactory_dsh.design_ops import _optional_input_claims
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
-        claims = _optional_input_claims(design, _C1_CONTRACT, {"target", "bug_report"})
+        claims = _optional_input_claims(_C1_DESIGN, _C1_CONTRACT, {"target", "bug_report"})
         assert len(claims) >= 1
         reqs = [r for r, _ in claims]
         assert any("fix" in r.lower() for r in reqs)
@@ -1324,8 +1388,7 @@ class TestOptionalInputClaims:
 
     def test_given_optional_passes(self):
         from refactory_dsh.design_ops import _optional_input_claims
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
-        claims = _optional_input_claims(design, _C1_CONTRACT,
+        claims = _optional_input_claims(_C1_DESIGN, _C1_CONTRACT,
                                         {"target", "bug_report", "fix_patch"})
         assert claims == []
 
@@ -1337,9 +1400,8 @@ class TestOptionalInputClaims:
 class TestRewriteOptionalUntested:
     def test_rewrites_tested_by_and_adds_decision(self):
         from refactory_dsh.design_ops import _rewrite_optional_untested
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
         claims = [("will pass once it's fixed", "fix_patch")]
-        result = _rewrite_optional_untested(design, claims)
+        result = _rewrite_optional_untested(_C1_DESIGN, claims)
         assert "NOT TESTED" in result
         assert 'Should "will pass once it\'s fixed" be tested?' in result
         assert "fix_patch" in result
@@ -1375,10 +1437,9 @@ class TestAcceptanceTableHeaders:
 
 
 class TestAcceptanceCellWidth:
-    def test_flags_wide_cells_in_canary(self):
+    def test_flags_wide_cells(self):
         from refactory_dsh.design_ops import _acceptance_cell_width_problems
-        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
-        problems = _acceptance_cell_width_problems(design)
+        problems = _acceptance_cell_width_problems(_CANARY_DESIGN)
         assert len(problems) >= 1
         assert "over 40 chars" in problems[0]
 
@@ -1395,15 +1456,14 @@ class TestAcceptanceCellWidth:
 
 
 class TestBriefCoverage:
-    def test_flags_missing_request_in_c1(self):
+    def test_flags_missing_request(self):
         from refactory_dsh.design_ops import _brief_coverage_problems
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
         brief = ("i'd like a tool that takes a python repo and a plain-english bug "
                  "report and writes a pytest test that fails right now because of "
                  "the bug and will pass once it's fixed. it should not fix the bug "
                  "itself, must not change existing code or tests, check its work by "
                  "running the test, and explain what the test pins down")
-        problems = _brief_coverage_problems(design, brief)
+        problems = _brief_coverage_problems(_C1_DESIGN, brief)
         assert len(problems) >= 1
         assert "not fix the bug" in problems[0].lower() or "should not fix" in problems[0].lower()
 
@@ -1424,24 +1484,30 @@ class TestBriefCoverage:
 class TestSmallChangeDetection:
     def test_canary_is_small_change(self):
         from refactory_dsh.design_ops import _is_small_change
-        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
-        assert _is_small_change(design)
+        assert _is_small_change(_CANARY_DESIGN)
 
     def test_c1_is_not_small_change(self):
         from refactory_dsh.design_ops import _is_small_change
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
-        assert not _is_small_change(design)
+        assert not _is_small_change(_C1_DESIGN)
 
-    def test_canary_exceeds_50_line_budget(self):
+    def test_small_change_uses_50_line_budget(self):
         from refactory_dsh.design_ops import _length_width_problems
-        design = Path("~/work/agent-logs/gate-compare/rerun/canary_design.md").expanduser().read_text()
-        problems = _length_width_problems(design)
+        body = "\n".join(f"Line {i}" for i in range(60))
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · (not yet reviewed)\n\n"
+             f"## 1. Summary\n\n{body}\n\n"
+             "## Changes\n\n- `file.md` — append one sentence after the last line.\n")
+        problems = _length_width_problems(d)
         assert any("budget: 50" in p for p in problems)
 
-    def test_c1_uses_120_line_budget(self):
+    def test_non_small_uses_120_line_budget(self):
         from refactory_dsh.design_ops import _length_width_problems
-        design = Path("~/work/agent-logs/gate-compare/rerun/c1_design.md").expanduser().read_text()
-        problems = _length_width_problems(design)
+        body = "\n".join(f"Line {i}" for i in range(60))
+        d = ("# T — design for your approval\n\n"
+             "Status: ready · no decisions · (not yet reviewed)\n\n"
+             f"## 1. Summary\n\n{body}\n\n"
+             "## Changes\n\n- mode.py — the mode\n- ops.py — ops\n")
+        problems = _length_width_problems(d)
         assert not any("budget: 50" in p for p in problems)
 
     def test_design_prompt_has_before_after_for_small(self):
