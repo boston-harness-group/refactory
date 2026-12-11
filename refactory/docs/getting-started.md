@@ -175,7 +175,7 @@ Walled off means:
 - your credentials read as empty: `~/.ssh`, `~/.aws`, `~/.dsh` (DSH's settings and keys) and any other DSH home, `~/.env`, key files such as `~/.*-key` and `~/.*token*`, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names;
 - variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands;
 - the package's code writes only inside its run folder;
-- the network is off, unless the package sets `NETWORK = True` or you pass `--network`.
+- the network is off unless the package declares `NETWORK = True` and the design document listed the same access (the `access` field in `design-contract.json`, so the driver recorded an approval hash at install), or you pass `--network`; a run of a package whose `NETWORK` was not approved is refused.
 
 The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, unix sockets such as a running ssh-agent stay reachable, and agents' commands can read files under `/tmp`; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
 

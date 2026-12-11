@@ -270,6 +270,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     if draft:
         return _deliver_draft(ctx, draft, name, project, found, commit, kept, shared)
     _conflict_result = None
+    _approval_note = ""
     with _staging_lock(shared):
         try:
             install_conflict(ctx, project, kept)
@@ -307,6 +308,32 @@ def install_package(ctx: Any) -> dict[str, Any]:
                                                     origin.pop(graph_op.ORIGIN_KEY, None))
                 if ops:
                     origin[graph_op.ORIGIN_KEY] = ops
+                from refactory_dsh import secrets as _secrets
+                from refactory_dsh.run_confine import declares_network as _dn
+                _s_names = _secrets.declared(package)
+                _s_net = _dn(package)
+                _approval_note = ""
+                if _s_names or _s_net:
+                    _gate = _secrets.approved_access(Path(ctx.workdir))
+                    if _gate is not None:
+                        _gate_names, _gate_net = _gate
+                        _extra_secrets = set(_s_names) - set(_gate_names)
+                        _extra_net = _s_net and not _gate_net
+                        if not _extra_secrets and not _extra_net:
+                            origin[_secrets.APPROVAL_KEY] = _secrets.approval_hash(_s_names, _s_net)
+                        else:
+                            parts = []
+                            if _extra_secrets:
+                                parts.append(f"secrets {sorted(_extra_secrets)}")
+                            if _extra_net:
+                                parts.append("NETWORK")
+                            _approval_note = (
+                                f"approval not recorded: the package declares {', '.join(parts)} "
+                                "beyond what the design contract approved")
+                    else:
+                        _approval_note = (
+                            "approval not recorded: no access field in the design contract "
+                            "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 swap_in(package, shared)
             finally:
@@ -331,7 +358,10 @@ def install_package(ctx: Any) -> dict[str, Any]:
     ctx.write_json("registered.json", described.payload["describe"])
     delivered = ctx.read_text("delivery.md") if ctx.exists("delivery.md") else "# Delivery\n"
     head = delivered.split(package_contract.DELIVERY_HEADING)[0].rstrip("\n") + "\n"
-    ctx.write_text("delivery.md", head + card_section)
+    _delivery_body = head + card_section
+    if _approval_note:
+        _delivery_body += f"\n\n## Secrets and network approval\n\n{_approval_note}\n"
+    ctx.write_text("delivery.md", _delivery_body)
     registered = ", ".join(described.payload["ids"])
     # A platform case the mode failed on the installed commit, upheld or set aside by the
     # judge, is kept with the delivery, and the ending says it (`platform_cases.findings`).
@@ -339,11 +369,16 @@ def install_package(ctx: Any) -> dict[str, Any]:
 
     open_cases = [f"{row.get('family')} ({row.get('found_in')}): {row.get('reason') or ''}"
                   for row in platform_cases.open_findings(Path(ctx.workdir))]
+    _note_parts = [f"installed at {shared}"]
+    if dropped:
+        _note_parts.append(dropped)
+    if _approval_note:
+        _note_parts.append(_approval_note)
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
                             package_path=str(shared), registered=registered,
                             open_platform_cases=open_cases)
     return {"install_result": INSTALLED, "open_platform_cases": open_cases,
-            "install_note": f"installed at {shared}" + (f"; {dropped}" if dropped else ""),
+            "install_note": "; ".join(_note_parts),
             "package_path": str(shared), "registered": registered,
             "created": json.dumps(report, default=str), **smoke_facts(ctx)}
 
