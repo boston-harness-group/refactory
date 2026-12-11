@@ -1238,6 +1238,9 @@ def review_design(ctx: Any) -> str:
     # never references is advice only.
     unset, unsure = _plan_input_check(ctx, raw)
     wiring += unset
+    # A claim that names no input sends the plan back (`plan_claim_problems`), never a
+    # silent drop at `_adopt_claim`.
+    wiring += plan_claim_problems(raw, ctx.read_json("brief.json", {}) or {})
     problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
@@ -1773,14 +1776,65 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
 
 def _adopt_claim(brief: dict[str, Any], payload: dict[str, Any], inputs: list[str]) -> None:
     """Record the strategy's ``claim`` (the input carrying a bug report, a defect or a feature
-    request the tool acts on) in ``brief.json`` when it names one of the inputs; the package
-    check then asks for the claim's evidence (`claim_check`, C56)."""
-    claim = payload.get("claim")
-    claim = claim.strip() if isinstance(claim, str) else ""
-    if claim and claim in inputs:
-        brief["claim"] = claim
+    request the tool acts on) in ``brief.json`` as the input it names (`claim_input`); the
+    package check then asks for the claim's evidence (`claim_check`, C56). A claim that names
+    no input never gets here quietly: the strategy review sends the plan back for it
+    (`plan_claim_problems`), and out of sends-back the card shows it."""
+    name = claim_input(payload.get("claim"), inputs)
+    if name:
+        brief["claim"] = name
     else:
         brief.pop("claim", None)
+
+
+#: Where a plan's ``claim`` ends its input's name when it goes on to describe it ("report —
+#: the defect report…", "defect: …", "report the crash …"): whitespace, a colon or a dash.
+_CLAIM_NAME_END = re.compile(r"[\s:\u2014\u2013]")
+
+
+def _has_claim(claim: Any) -> bool:
+    """Whether the plan states a claim at all: anything but null or an empty string."""
+    return claim is not None and not (isinstance(claim, str) and not claim.strip())
+
+
+def claim_input(claim: Any, inputs: Sequence[str]) -> str | None:
+    """The input the plan's ``claim`` names: the claim itself when it is an input's name,
+    else its leading name (the text before " — ", " - ", ":" or a space, quotes and
+    backticks dropped) when that is one; None when it names none (rc5's D1 wrote
+    "report — the defect report…", D2 "defect — …": both name their input)."""
+    text = claim.strip() if isinstance(claim, str) else ""
+    if not text:
+        return None
+    if text in inputs:
+        return text
+    lead = _CLAIM_NAME_END.split(text, maxsplit=1)[0].strip("`'\"*")
+    return lead if lead and lead in inputs else None
+
+
+def plan_claim_problems(raw: str, brief: dict[str, Any]) -> list[str]:
+    """A plan whose ``claim`` names none of its inputs (`claim_input`), in plain words: a
+    wiring problem that sends the plan back, never a claim silently dropped (rc5's D1 and D2
+    lost their not-reproducible probe so). The inputs are ``--input``'s when the brief has
+    them, else the plan's. Nothing for a plan with no claim, or one that is not a JSON
+    object (the review already names that)."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or not _has_claim(payload.get("claim")):
+        return []
+    if brief.get("requires_input_source") == "--input":
+        inputs = [str(name) for name in brief.get("requires_input") or []]
+    else:
+        inputs = _plan_inputs(payload)
+    claim = payload.get("claim")
+    if claim_input(claim, inputs):
+        return []
+    said = _excerpt(claim if isinstance(claim, str) else json.dumps(claim), 120)
+    if not inputs:
+        return [f"The plan's claim '{said}' names no input, and the plan declares none: "
+                "declare the input that carries the claim in `inputs` and set `claim` to its "
+                "name, or set `claim` to null."]
+    return [f"The plan's claim '{said}' names no input; set `claim` to the name of one of: "
+            f"{', '.join(inputs)}."]
 
 
 def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, Any],
@@ -2221,13 +2275,12 @@ def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
                         f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
                         "no `id`")
     edges = _list_field(payload, "edges", problems)
-    claim = payload.get("claim")
-    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), list) else []
-    if isinstance(claim, str) and claim.strip() in {str(name) for name in inputs}:
+    claimed = claim_input(payload.get("claim"), _plan_inputs(payload))
+    if claimed:
         said = json.dumps(nodes).lower()
         if "not_reproducible" not in said and "not reproducible" not in said:
             problems.append(
-                f"the strategy acts on the claim in `{claim.strip()}` but no node has the "
+                f"the strategy acts on the claim in `{claimed}` but no node has the "
                 "honest branch: name the node that calls `outcomes.record_claim(..., BEFORE, "
                 "...)` and the branch that returns `outcomes.not_reproducible` when it does "
                 "not hold (the package check runs that branch)")
