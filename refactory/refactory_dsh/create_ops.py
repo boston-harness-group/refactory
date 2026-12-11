@@ -141,26 +141,137 @@ def _first_sentence(obj) -> str:
     return match.group(1) if match else text
 
 
-def _outcomes_section() -> str:
-    """Generated from outcomes.py: each helper's real signature and the first sentence of
-    its docstring, and the fields of what they return, so api.md cannot drift from the code."""
+def _example_names() -> dict[str, list[str]]:
+    """The `refactory_dsh` names the worked examples (`examples.ROOT`, what `reference.md`
+    shows a builder) use, by module, in the order first seen: `module.name` after
+    ``from refactory_dsh import module``, and ``name`` after ``from refactory_dsh.module
+    import name``."""
+    import ast
+
+    from refactory_dsh import examples
+
+    found: dict[str, list[str]] = {}
+
+    def note(module: str, name: str) -> None:
+        names = found.setdefault(module, [])
+        if name not in names:
+            names.append(name)
+
+    for path in sorted(examples.ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        modules = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh":
+                modules.update({alias.asname or alias.name: alias.name for alias in node.names})
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("refactory_dsh."):
+                for alias in node.names:
+                    note(node.module.split(".", 1)[1], alias.name)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id in modules):
+                note(modules[node.value.id], node.attr)
+    return found
+
+
+#: Called by no worked example but by builders, who guessed its arguments: a builder
+#: passed `worktree.venv_bin` an argument, and it takes none.
+EXTRA_HELPERS = {"worktree": ("venv_bin",)}
+#: What the helpers section lists by its fields: what `worktree.recorded` returns.
+HELPER_RESULTS = {"worktree": ("Worktree",)}
+#: Modules api.md covers elsewhere: `nn` is the authoring API itself, `outcomes` has its
+#: own section, and the text above gives `repo_change`'s steps (each module the examples
+#: use must be one of these or in the helpers section: test_create_api).
+COVERED_MODULES = ("nn", "outcomes", "repo_change")
+
+
+def _helper_line(prefix: str, obj) -> str:
+    return f"  {prefix}{_call_signature(obj)} — {_first_sentence(obj)}"
+
+
+def _fields(cls) -> list[str]:
     import dataclasses
 
+    public = [field.name for field in dataclasses.fields(cls) if not field.name.startswith("_")]
+    return public + [attr for attr, value in vars(cls).items()
+                     if isinstance(value, property) and not attr.startswith("_")]
+
+
+def _outcomes_section() -> str:
+    """Generated from outcomes.py: each helper's real signature and the first sentence of
+    its docstring, and the fields of what they return, so api.md cannot drift from the code.
+    The helpers are `OUTCOMES_HELPERS` and every other outcomes name the worked examples use."""
     from refactory_dsh import outcomes
 
+    used = _example_names().get("outcomes", [])
+    helpers = [*OUTCOMES_HELPERS, *(name for name in used if name not in OUTCOMES_HELPERS
+                                    and callable(getattr(outcomes, name)))]
+    constants = [name for name in used if name.isupper() and name not in ("BEFORE", "AFTER")]
     lines = ["Outcomes helpers (`from refactory_dsh import outcomes`), generated from the code; "
              "pass only these arguments:"]
-    for name in OUTCOMES_HELPERS:
-        obj = getattr(outcomes, name)
-        lines.append(f"  outcomes.{name}{_call_signature(obj)} — {_first_sentence(obj)}")
+    lines += [_helper_line(f"outcomes.{name}", getattr(outcomes, name)) for name in helpers]
     lines.append(f"  `stage` is outcomes.BEFORE ({outcomes.BEFORE!r}) or outcomes.AFTER "
-                 f"({outcomes.AFTER!r}).")
+                 f"({outcomes.AFTER!r})"
+                 + ("; the worked examples also use " if constants else "")
+                 + ", ".join(f"outcomes.{name} ({getattr(outcomes, name)!r})" for name in constants)
+                 + ".")
     for name in OUTCOMES_RESULTS:
-        cls = getattr(outcomes, name)
-        public = [field.name for field in dataclasses.fields(cls) if not field.name.startswith("_")]
-        public += [attr for attr, value in vars(cls).items()
-                   if isinstance(value, property) and not attr.startswith("_")]
-        lines.append(f"  {name}: {', '.join(public)}.")
+        if name not in helpers:
+            lines.append(f"  {name}: {', '.join(_fields(getattr(outcomes, name)))}.")
+    keys = ", ".join(outcomes.NOT_REPRODUCIBLE_KEYS)
+    lines.append(f"  outcomes.not_reproducible returns a dict with the keys {keys}: an op that "
+                 f"returns it as is lists {keys} in its produces; the worked examples remap it: "
+                 f"`{NOT_REPRODUCIBLE_REMAP}`, with claim_verdict in produces.")
+    return "\n".join(lines)
+
+
+#: How the worked examples report `not_reproducible`'s result as a fact of their own
+#: (test_create_api pins it to the examples' code).
+NOT_REPRODUCIBLE_REMAP = 'return {"claim_verdict": verdict["verdict"]}'
+
+
+def _helpers_section() -> str:
+    """Generated from the worked examples and the code: every `refactory_dsh` name the
+    examples use from a module not covered elsewhere (`COVERED_MODULES`), with
+    `EXTRA_HELPERS`; a function or class by its real signature and docstring's first
+    sentence, a constant by its value, and `HELPER_RESULTS` by their fields."""
+    from importlib import import_module
+
+    lines = ["Other helpers the worked examples call, generated from the code; pass only "
+             "these arguments:"]
+    used = _example_names()
+    for module in sorted({*used, *EXTRA_HELPERS} - set(COVERED_MODULES)):
+        loaded = import_module(f"refactory_dsh.{module}")
+        for name in [*used.get(module, ()), *EXTRA_HELPERS.get(module, ())]:
+            obj = getattr(loaded, name)
+            lines.append(_helper_line(f"{module}.{name}", obj) if callable(obj)
+                         else f"  {module}.{name} = {obj!r}")
+        for name in HELPER_RESULTS.get(module, ()):
+            lines.append(f"  {module}.{name}: {', '.join(_fields(getattr(loaded, name)))}.")
+    return "\n".join(lines)
+
+
+#: The `RunContext` attributes api.md describes from their `#:` comments in its definition.
+#: Only values that mean the same on the walker and the spine: `ctx.iteration` (a whole-run
+#: step count on the walker, always 0 on the spine) is left out, so packages never use it.
+RUN_CONTEXT_ATTRIBUTES = ("attempt",)
+
+
+def _run_context_section() -> str:
+    """Generated from RunContext's definition: the `#:` comment above each attribute in
+    `RUN_CONTEXT_ATTRIBUTES`, so api.md says what the code says it is."""
+    import inspect
+    import re
+
+    from refactory_dsh.nn.executor.context import RunContext
+
+    source = inspect.getsource(RunContext.__init__)
+    lines = []
+    for name in RUN_CONTEXT_ATTRIBUTES:
+        match = re.search(rf"((?:[ \t]*#:.*\n)+)(?:[ \t]*#(?!:).*\n)*[ \t]*self\.{name}\b", source)
+        if match is None:
+            raise ValueError(f"RunContext.{name} has no `#:` comment for api.md")
+        text = " ".join(line.strip()[2:].strip() for line in match.group(1).splitlines())
+        lines.append(f"  ctx.{name} — {text}")
     return "\n".join(lines)
 
 
@@ -248,8 +359,9 @@ An operation is a plain function of the run context:
 The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 `ctx.write_json(name, payload)`, `ctx.write_text`, `ctx.append_text`,
 `ctx.read_text`, `ctx.exists`, `ctx.set_fact(name, value)`, `ctx.facts`,
-`ctx.task` (what the run was started with), `ctx.workdir`, `ctx.iteration` and
-`ctx.model`.
+`ctx.task` (what the run was started with), `ctx.workdir`, `ctx.model`,
+`ctx.attempt` (use it for retry limits and loop visits):
+<<RUN_CONTEXT>>
 After an agent node runs on a worker or walker (the default for `refactory run` and the GUI), `ctx.facts["{node_id}_reply"]` holds its conversational reply (set automatically; no declaration needed).
 
 Missing input is an error, never a reason to invent one. When the input a run is
@@ -313,14 +425,16 @@ of the claim with `refactory_dsh.outcomes` and acts on what `record_claim` retur
     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(
         outcomes.run_tests([...], cwd=copy)))
     if not before.holds:
-        return outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
+        verdict = outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
+        return {"claim_verdict": verdict["verdict"]}   # declared in this node's produces
 
 A reproducer or fix patch given as input is checked this way before any agent; a test or
 script the agent writes is recorded on its first version. The package check runs the mode
 once with `record_claim` forced to return holds=False: it must end not reproducible, write
 nothing and, when the reproduction was given, call no model. A before-check that says the
 claim holds without running anything is a placebo and is refused.
-Every outcomes helper's arguments are listed under "Outcomes helpers" at the end.
+Every outcomes helper's arguments, and the keys `not_reproducible` returns, are listed
+under "Outcomes helpers" at the end; the other helpers the worked examples call after it.
 
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
@@ -365,8 +479,9 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
-API = (_API_BODY + "\n" + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
-       + _outcomes_section() + "\n")
+API = (_API_BODY.replace("<<RUN_CONTEXT>>", _run_context_section()) + "\n"
+       + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
+       + _outcomes_section() + "\n" + _helpers_section() + "\n")
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
