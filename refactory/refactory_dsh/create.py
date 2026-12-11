@@ -1332,9 +1332,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--task", default=None, metavar="TASK_REF", dest="task_ref",
-        help="a Task class (module:Class or a registered name) naming the class of work "
-             "the produced harness is for; the harness gets a `data` node bound to that "
-             "Task and runs its subgraph once per item",
+        help="a Task class (module:Class, a registered name, or a task card .toml) naming "
+             "the class of work the produced harness is for; the harness gets a `data` node "
+             "bound to that Task and runs its subgraph once per item",
     )
     parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",

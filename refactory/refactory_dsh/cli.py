@@ -820,8 +820,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--task", default="", metavar="TASK_REF", dest="task_ref",
         help="create only: the class of work, as a Task the produced harness binds a data "
-             "node to (module:Class, or a registered name); the harness then runs its "
-             "subgraph once per item the Task lists",
+             "node to (module:Class, a registered name, or a task card .toml); the harness "
+             "then runs its subgraph once per item the Task lists",
     )
     run_parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",

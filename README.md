@@ -32,6 +32,8 @@ The proposer reads what went wrong on each item, so changes target real failures
 
 Requires Git, [Node.js](https://nodejs.org/) `^22.19` or `>=24`, and [uv](https://docs.astral.sh/uv/).
 
+Tested on Linux. On macOS, key files (`~/.ssh`, `~/.aws`, a `.env`) are not hidden from model-written code yet; see [Known gaps](refactory/docs/known-gaps.md#safety).
+
 ```bash
 git clone https://github.com/boston-harness-group/refactory.git ~/refactory
 cd ~/refactory
@@ -159,7 +161,7 @@ If create or edit runs out of attempts, it still delivers its best attempt, as a
 
 The revised package's `.origin.json` records `revision_of`, its score after the edit (and before, when edit could compare them), and any default it changed.
 
-Edit mode is a preview in this release. `CONTRACT.md` in the package folder shows what its modes take and give ([Contracts →](refactory/docs/contracts.md)). On Linux, the code create builds runs walled off from your keys, using bubblewrap or Landlock ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-cant-read-your-keys)). What is not finished yet: [Known gaps →](refactory/docs/known-gaps.md)
+Edit mode is a preview in this release. `CONTRACT.md` in the package folder shows what its modes take and give ([Contracts →](refactory/docs/contracts.md)). On Linux, the code create builds runs walled off from your keys, using bubblewrap or Landlock ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). What is not finished yet: [Known gaps →](refactory/docs/known-gaps.md)
 
 ## Optimize your own task
 
@@ -199,7 +201,13 @@ For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.
 uv run --project ~/refactory refactory task check my_task.toml
 ```
 For this card every line reads PASS or SKIP (label balance applies only to multiple-choice tasks). On your own task, a WARN is worth a look and a FAIL names what to fix.
-**3. Build a harness for it** with create mode ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)), **then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
+**3. Build a harness for it** by handing that card to create ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
+
+```bash
+uv run --project ~/refactory refactory create "Answer these questions" --task my_task.toml --name qa_pack
+```
+
+**Then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
 
@@ -235,12 +243,12 @@ Strategies, proposers, parent pickers and rankers are library parts, so a new se
   ```bash
   uv run refactory ui --port 3081 --no-open
   ```
-- **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks. [Models →](refactory/docs/models.md)
-- **Exit status** (scripts and CI) of `refactory run`: 0 the run finished (create or edit: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes →](refactory/docs/cli.md#exit-codes)
+- **Models and workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`); use `--permission-mode default` to keep the backend's own checks (it does not hide your credentials; see [Safe by default](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). [Models →](refactory/docs/models.md)
+- **Exit status** (scripts and CI) of `refactory run`: 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes →](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More →](refactory/docs/getting-started.md#updating)
 
 ## Learn more
 
-[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
+[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
 
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).

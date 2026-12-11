@@ -896,7 +896,7 @@ items are shown, picked or analysed does not change.
   the run's records. This is the same mechanism SkillOpt's calls use; the run's own
   client keeps its tools, and a token-limited run's budget guard stays in place. Only
   the `dsh` and `claude_code` backends can run a call without tools, so a run whose
-  optimizer role is routed elsewhere (`codex`, `openshell` — experimental: depends on code being retired and may change) is refused at launch,
+  optimizer role is routed elsewhere (`codex`, `openshell` — experimental: not yet measured in our release testing) is refused at launch,
   before anything runs. The message says how to route the role, for example
   `role_routes`: `{"optimizer": {"worker_backend": "claude_code"}}`. It never runs
   the optimizer with tools.

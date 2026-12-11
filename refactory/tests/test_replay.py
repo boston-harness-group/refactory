@@ -2588,3 +2588,26 @@ def test_replay_runs_the_loop_without_retry_waits():
         assert waits == [1]
     finally:
         trace._sleep = saved
+
+
+def test_relative_skillopt_paths_resolve_under_the_home_folder_only(tmp_path, monkeypatch):
+    """A recording's relative ``split_dir`` and ``skill_init`` resolve under
+    ``~/skillopt`` and nowhere else (no machine-specific folder)."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from refactory_packages.skillopt import replay_runner
+
+    home = tmp_path / "home"
+    (home / "skillopt" / "splits" / "a").mkdir(parents=True)
+    (home / "skillopt" / "skills").mkdir(parents=True)
+    (home / "skillopt" / "skills" / "seed.md").write_text("seed skill")
+    monkeypatch.setattr(_Path, "home", classmethod(lambda cls: home))
+    out = tmp_path / "rec" / "out"
+    out.mkdir(parents=True)
+    (out / "config.json").write_text(_json.dumps(
+        {"split_dir": "splits/a", "skill_init": "skills/seed.md"}))
+    assert replay_runner._resolve_split_dir(out) == home / "skillopt" / "splits" / "a"
+    assert replay_runner._load_initial_skill(tmp_path / "rec") == "seed skill"
+    (out / "config.json").write_text(_json.dumps({"split_dir": "splits/missing"}))
+    assert replay_runner._resolve_split_dir(out) is None

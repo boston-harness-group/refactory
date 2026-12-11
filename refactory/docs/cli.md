@@ -5,6 +5,8 @@ Start with [Get started](getting-started.md) or [Terminal and GUI](interfaces.md
 
 Every command is `uv run refactory <verb>`. `uv run refactory <verb> --help` is the current truth for one verb.
 
+What stays the same from 0.6.0 until 1.0 is in the [stability promise](stability.md). In the flag tables, a flag marked *advanced* is documented but may change; an unmarked flag is stable (this does not apply to the walker's flags below, which run internal entry points).
+
 Saved configurations use [optimization profiles](optimization-profiles.md); durable observation and explicit recovery use [live controls](live-control.md).
 
 ## Create and build
@@ -32,34 +34,34 @@ names which argument was empty.
 
 | option | what it does |
 |---|---|
-| `--mode <mode>` | `design` (the default), `create`, `edit`, or `<package>/<mode>`. |
+| `--mode <mode>` | *alias:* `design` (the default), `create`, `edit`, or `<package>/<mode>`. |
 | `--name <name>` | the package or artifact name; without it your words become the name. |
 | `--check "<command>"` | run in the Design run's worktree, or its artifact directory. The check must already run on the repository as it is when the run starts; a check that cannot run stops a worktree run before research starts; without a worktree it is a warning in the run's log and, where the mode has one, on the approval card. Failures enter the bounded repair path. |
-| `--attempts <n>` | an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit. A named mode, which may declare none, refuses it. |
-| `--source-project <dir>` | Design: copy this directory into the artifact directory and apply the change there, instead of working in a worktree. |
+| `--attempts <n>` | *advanced:* an alias of the mode's attempts knob: `check_attempts` for design, `attempts` for create and edit. A named mode, which may declare none, refuses it. |
+| `--source-project <dir>` | *advanced:* Design: copy this directory into the artifact directory and apply the change there, instead of working in a worktree. |
 | `--target <repo>` | Design: the git repository to change, given by its root. The run works in a worktree of it on its own branch, `refactory/run-<id>`, and your checkout is left as it is. Without it, the run starts a new project in `~/refactory-projects/<name>`. |
-| `--base <rev>` | Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
-| `--setup "<command>"` | Design: run in the worktree before each check, for example a build. |
-| `--generate "<command>"` | Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
-| `--no-worktree` | Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
-| `--no-graph` | Design: skip the code knowledge graph build. Also `REFACTORY_CODE_GRAPH=0` or `"code_graph": {"enabled": false}` in `refactory.workers.json`. The graph is on by default. Other modes refuse it. |
-| `--no-pr` | Design: keep the work on the run's local branch; the run still writes `pull-request.md` with the title and body, and `delivery.json` records the complete commands to finish opening a pull request by hand. Without it, a run whose reviews pass opens a pull request: into the target's branch its base came from on GitHub (`--base <branch>`, or the checkout's upstream; otherwise the default branch), or, for a new project, in a GitHub repository created for it then, private and under your gh account (`--knob repo_owner=<account>` and `--knob repo_visibility=public` change that). The approval gate shows which, in its question and in `delivery.md`; a run whose gate you answer up front with `--approve` says it when it starts, as `refactory: delivery — …`, and keeps to it. |
-| `--refine <PR>` | Design: follow up an open pull request, given by its URL or `owner/repo#number`, with what you want changed as the brief. A refine skips research and strategy and goes straight to the design, because the pull request already has a design and the refine's request is usually an exact list of fixes. The run starts from the pull request's branch in a worktree of its own, goes through the full review, and pushes onto that branch, after merging the base branch in when it has moved. It pushes nothing if the PR's own branch moved meanwhile, and never changes the pull request's title or description. Without `--target`, the clone to work in is found among `refactory projects`. |
-| `--review-comments` | Design, with `--refine`: add the pull request's reviews and comments to the run's steering. |
-| `--finish` | Design, with `--refine`: finish the pull request's `## Open items` (see [Finishing a pull request](#finishing-a-pull-request)). |
-| `--items <id,id>` | Design, with `--finish`: the Open items to work on; default, every open item that is not a `judgment_call`. |
-| `--worker-backend dsh\|codex\|claude_code` | the explicit coding-worker runtime; DSH is the default. |
-| `--effort <value>` | DSH reasoning-effort override; external workers use native product settings. |
-| `--setting-sources <list>` | claude_code workers only: the Claude Code settings they load, `none` or a comma list of `user`, `project` and `local` (as `claude --setting-sources`); a node or role route still overrides it. |
-| `--claude-executable <path>` | claude_code workers only: the Claude Code they run, an absolute path, instead of the one bundled with the Agent SDK (2.1.281; the Claude 5 models need 2.1.280 or newer). Also `REFACTORY_CLAUDE_EXECUTABLE`, which the flag beats; a node or role route still overrides it. A route whose Claude Code cannot run its model is refused at launch. See [worker routing](worker-routing.md). |
-| `--permission-mode <value>` | New workers default to `skip` (full native permission bypass). Choose `default` for native checks, or a supported backend-specific policy. Saved runs/profiles retain their policies; see [worker permissions](models.md#model-provider-versus-coding-agent). |
-| `--model-timeout <seconds>` | seconds one model completion may take before it is called hung; default 1800 (30 min). Agent steps on DSH or Claude Code have no wall: they end on inactivity (`REFACTORY_MODEL_INACTIVITY_S`, default 600 s) or at the harness backstop (`REFACTORY_MODEL_BACKSTOP_S`, default 14400 s), unless the step declares `timeout_s`; this limit bounds the other calls (CEO turns, console calls, Codex steps, whose spine limit is `attempts × model-timeout + 600`). Not the same as `--timeout` (seconds to wait at a gate) or `--max-elapsed-s` (wall-clock cap on the entire run). |
-| `--max-elapsed-s <n>` / `--max-tokens <n>` | the shared resource allocation, including nested work and validation. |
-| `--validation-reserve-s <n>` / `--validation-reserve-tokens <n>` | keep part of that allocation available for required final validation. |
-| `--warn-tokens <n>` | warn once per step when a step reaches this many tokens; the run goes on. |
-| `--role-routes <JSON>` / `--node-routes <JSON>` | per-role and per-node worker routes; a node's route takes precedence over its role's, then the run's. |
+| `--base <rev>` | *advanced:* Design: the commit, branch or tag to start from (default: the target's HEAD, or a new project's `main`). |
+| `--setup "<command>"` | *advanced:* Design: run in the worktree before each check, for example a build. |
+| `--generate "<command>"` | *advanced:* Design: run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command. |
+| `--no-worktree` | *advanced:* Design: write the artifact under `.factory/artifacts/<name>` instead of a worktree. |
+| `--no-graph` | *advanced:* Design: skip the code knowledge graph build. Also `REFACTORY_CODE_GRAPH=0` or `"code_graph": {"enabled": false}` in `refactory.workers.json`. The graph is on by default. Other modes refuse it. |
+| `--no-pr` | *advanced:* Design: keep the work on the run's local branch; the run still writes `pull-request.md` with the title and body, and `delivery.json` records the complete commands to finish opening a pull request by hand. Without it, a run whose reviews pass opens a pull request: into the target's branch its base came from on GitHub (`--base <branch>`, or the checkout's upstream; otherwise the default branch), or, for a new project, in a GitHub repository created for it then, private and under your gh account (`--knob repo_owner=<account>` and `--knob repo_visibility=public` change that). The approval gate shows which, in its question and in `delivery.md`; a run whose gate you answer up front with `--approve` says it when it starts, as `refactory: delivery — …`, and keeps to it. |
+| `--refine <PR>` | *advanced:* Design: follow up an open pull request, given by its URL or `owner/repo#number`, with what you want changed as the brief. A refine skips research and strategy and goes straight to the design, because the pull request already has a design and the refine's request is usually an exact list of fixes. The run starts from the pull request's branch in a worktree of its own, goes through the full review, and pushes onto that branch, after merging the base branch in when it has moved. It pushes nothing if the PR's own branch moved meanwhile, and never changes the pull request's title or description. Without `--target`, the clone to work in is found among `refactory projects`. |
+| `--review-comments` | *advanced:* Design, with `--refine`: add the pull request's reviews and comments to the run's steering. |
+| `--finish` | *advanced:* Design, with `--refine`: finish the pull request's `## Open items` (see [Finishing a pull request](#finishing-a-pull-request)). |
+| `--items <id,id>` | *advanced:* Design, with `--finish`: the Open items to work on; default, every open item that is not a `judgment_call`. |
+| `--worker-backend dsh\|codex\|claude_code` | *advanced:* the explicit coding-worker runtime; DSH is the default. |
+| `--effort <value>` | *advanced:* DSH reasoning-effort override; external workers use native product settings. |
+| `--setting-sources <list>` | *advanced:* claude_code workers only: the Claude Code settings they load, `none` or a comma list of `user`, `project` and `local` (as `claude --setting-sources`); a node or role route still overrides it. |
+| `--claude-executable <path>` | *advanced:* claude_code workers only: the Claude Code they run, an absolute path, instead of the one bundled with the Agent SDK (2.1.281; the Claude 5 models need 2.1.280 or newer). Also `REFACTORY_CLAUDE_EXECUTABLE`, which the flag beats; a node or role route still overrides it. A route whose Claude Code cannot run its model is refused at launch. See [worker routing](worker-routing.md). |
+| `--permission-mode <value>` | *advanced:* New workers default to `skip` (full native permission bypass). Choose `default` for native checks (it does not hide your credentials; see [Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)), or a supported backend-specific policy. Saved runs/profiles retain their policies; see [worker permissions](models.md#model-provider-versus-coding-agent). |
+| `--model-timeout <seconds>` | *advanced:* seconds one model completion may take before it is called hung; default 1800 (30 min). Agent steps on DSH or Claude Code have no wall: they end on inactivity (`REFACTORY_MODEL_INACTIVITY_S`, default 600 s) or at the harness backstop (`REFACTORY_MODEL_BACKSTOP_S`, default 14400 s), unless the step declares `timeout_s`; this limit bounds the other calls (CEO turns, console calls, Codex steps, whose spine limit is `attempts × model-timeout + 600`). Not the same as `--timeout` (seconds to wait at a gate) or `--max-elapsed-s` (wall-clock cap on the entire run). |
+| `--max-elapsed-s <n>` / `--max-tokens <n>` | *advanced:* the shared resource allocation, including nested work and validation. |
+| `--validation-reserve-s <n>` / `--validation-reserve-tokens <n>` | *advanced:* keep part of that allocation available for required final validation. |
+| `--warn-tokens <n>` | *advanced:* warn once per step when a step reaches this many tokens; the run goes on. |
+| `--role-routes <JSON>` / `--node-routes <JSON>` | *advanced:* per-role and per-node worker routes; a node's route takes precedence over its role's, then the run's. |
 | `--revise <package>/<mode>` | edit only: the mode being revised. |
-| `--task <module:Class>` | create only: the class of work the produced harness binds a `data` node to. One of `--task` or `--single` is required. |
+| `--task <module:Class\|card.toml>` | create only: the class of work the produced harness binds a `data` node to, as a `module:Class`, a registered name, or a task card `.toml`. One of `--task` or `--single` is required. |
 | `--single` | create only: build a harness for one run of one thing. |
 | `--knob name=value` | set one of the authoring mode's knobs for this run, e.g. `allow_regression=1`. |
 | `--workdir <dir>` | where the run's evidence lands (default `.factory/interactive/<package>-<mode>` in the project the working directory is in, or in the working directory when it is in none). |
@@ -67,10 +69,10 @@ names which argument was empty.
 | `--model <id>` | the model this run uses, e.g. `deepseek-v4-pro`. |
 | `--approve <gate>=<value>` | answer a gate up front, e.g. `gate_strategy=proceed`, for a run with nobody at it; `--verdict` is an alias. In live mode, a user gate is shown at the terminal with its prompt and accepted verdicts; pick one and optionally add a multi-line note (end with a line containing only `.`) that is recorded as steering. Without `--approve`, run it and answer the gate when it reaches you. `modes` marks a person's gate `(user)`. |
 | `--headless` | run without a conversation: one task, one report, then exit, for scripts and CI. It prints one line on stderr each time the run's phase changes (see [What a headless run prints](#what-a-headless-run-prints)). When a headless run reaches a user gate, it prints the one command that answers it and continues the run: `refactory steer --run <dir> --verdict <gate>=proceed [--note "..."] --resume`. Without it the run is live — step progress prints as it happens during each turn, and a line you type between turns reaches the CEO. |
-| `--unverified-ok` | exit 0 when the run finished but its independent verifier did not pass the result (`verified: false`). By default such a run is "done, unverified": exit status 5, its ending says so with the first finding, `refactory status` shows the state `finished_unverified`, and the console's `run` answers `ok: true` with `unverified: true` and that one line (`unverified_note`), which the GUI and the CEO's tool show as finished but not verified. A script that only asks whether the run finished passes this flag. Note that pytest uses exit status 5 too (no tests collected): a script that runs both reads the status per command. The walker's mains (design, create, edit) never end unverified: only the generic verification gate of built packages and fix_pack (`wire_verification`) records `verified: false`. |
-| `--omit-steering` | omit the steering ledger from agent prompts (benchmark runs). Gate routing, correction audits and overwatch enforcement still apply. Default: steering included. |
-| `--network` | allow outbound network for the built tool's confined agents; equivalent to `REFACTORY_RUN_NETWORK=1`. Without it, confined agents run with the network cut. The package itself can declare `NETWORK = True` in its mode. |
-| `--timeout <seconds>` | bound the interactive graph process, including authoring; 0 supplies no separate wait limit. An explicit shared elapsed allocation can impose a shorter deadline. The walker's mains, which never wait at a gate, refuse it and name `--max-elapsed-s`. |
+| `--unverified-ok` | *advanced:* exit 0 when the run finished but its independent verifier did not pass the result (`verified: false`). By default such a run is "done, unverified": exit status 5, its ending says so with the first finding, `refactory status` shows the state `finished_unverified`, and the console's `run` answers `ok: true` with `unverified: true` and that one line (`unverified_note`), which the GUI and the CEO's tool show as finished but not verified. A script that only asks whether the run finished passes this flag. Note that pytest uses exit status 5 too (no tests collected): a script that runs both reads the status per command. The walker's mains (design, create, edit) never end unverified: only the generic verification gate of built packages and fix_pack (`wire_verification`) records `verified: false`. |
+| `--omit-steering` | *advanced:* omit the steering ledger from agent prompts (benchmark runs). Gate routing, correction audits and overwatch enforcement still apply. Default: steering included. |
+| `--network` | *advanced:* allow outbound network for the built tool's confined agents; equivalent to `REFACTORY_RUN_NETWORK=1`. Without it, confined agents run with the network cut. The package itself can declare `NETWORK = True` in its mode. |
+| `--timeout <seconds>` | *advanced:* bound the interactive graph process, including authoring; 0 supplies no separate wait limit. An explicit shared elapsed allocation can impose a shorter deadline. The walker's mains, which never wait at a gate, refuse it and name `--max-elapsed-s`. |
 
 The walker's mains (`python -m refactory_dsh.design | create | edit`, below) take these same
 run flags, and turn them into the same knobs, route and limits. A flag only for running a
@@ -82,11 +84,11 @@ takes its brief as its intent; it used to be dropped.
 `refactory run` (create, edit, design, or a named mode) and the walker's mains
 (`python -m refactory_dsh.create | edit | design`) exit the same way:
 
-Exit status: 0 the run finished (create or edit: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which.
+Exit status: 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which.
 
 | code | meaning |
 |------|---------|
-| 0 | finished: create or edit installed the package; design's pull request or branch is ready |
+| 0 | finished: create installed the package; design's pull request or branch is ready |
 | 4 | delivered a draft: a create or edit package kept aside, not installed, or a design's draft pull request |
 | 5 | done, unverified (`--unverified-ok` overrides to 0) |
 | any other | did not finish: a bad argument or setup error, a stop at a gate, a halt or a failure; a halted spine run passes on its worker's own exit code (often 1, the walker's mains use 2), so a script treats any other code as a failure and reads the run's last line |
@@ -147,11 +149,6 @@ request's reviews as usual; `--no-pr` is refused.
   or re-checked; every other line stays as it was. It opens no new pull request; if the
   branch cannot be pushed, it says so and keeps the work local, as any delivery does.
 
-Fast Create and Design use one strategist, coder and QA agent sequentially. Fast
-Design works where Design works, but has no approval gate, so it opens no pull
-request and takes none of `--no-pr`, `--refine`, `--review-comments`, `--finish` or `--items`: its work
-stays on the run's branch, which its report names. Fast
-Edit starts with the coder and retains source-contract checks. Canonical smoke precedes QA; repairable failures share the repair bound. `allow_regression=true` skips original execution and comparison, retaining revised-mode validation and provenance; false remains the default.
 The CLI passes `--check` through the same declared `check` knob exposed in the
 native form; use `--knob check_timeout_s=45` to bound that command separately.
 Required checks and repair limits still apply.
@@ -250,7 +247,7 @@ prompt is as it was).
 
 ## Use a mode
 
-`refactory run <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: depends on code being retired and may change) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `run` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `run` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
+`refactory run <package>/<mode>` runs a mode you already have on DSH with your terminal attached, so a gate reaches you. Run it from the project the package is installed in, or any folder inside it: refactory looks for `.factory/packages` in the working directory and each folder above it, as git looks for `.git`, and resolves the mode there, once you trust that project. A project's packages are code, so a project found this way runs nothing until it is trusted: `refactory trust [<folder>]` records it (in refactory's own folder, `~/.refactory/trusted-projects.json`, keyed by its real path, never in the project, and makes `<folder>/.factory/packages` for a new one), and refactory's own create records the project it installs a package into. An untrusted project gets one line saying how to trust it; its packages are not imported, not even by `refactory list`, and its `refactory.workers.json`, read while you stand in it, may not set `worker_backend`, `permission_mode`, `setting_sources`, `claude_executable`, the OpenShell settings (experimental: not yet measured in our release testing) or `provider_config`. A project's package never replaces a built-in one of the same name: that is refused by name. `REFACTORY_PROJECT` names the project instead, counts as trust and wins when it is set; with neither, the mode is looked up in this checkout. `refactory list` lists the same project's packages. Only `run` and `list` look for the project you stand in: the outer loop's default project, design's model route and the workers file a run reads stay this checkout or `REFACTORY_PROJECT`, as before. It is the same `run` verb that authors a mode; a positional that names one is what says to run it. Only a whole `<package>/<mode>` identifier (lower-case letters, digits and underscores, each side starting with a letter, around one slash) counts. Anything else is a brief for the default design mode, including a brief that mentions a path, such as `"add a version flag to refactory/refactory_dsh/cli.py"`.
 
 **A run is a live session.** Step transitions and the CEO's messages print as they happen during each turn, not only between turns; a gate a person owns is shown at the terminal with its prompt and accepted verdicts, and a line you type between turns reaches the CEO — which can amend a node's prompt and re-run it. `--headless` builds the older one-shot argv instead, for a script or CI, and then the run prints a line per phase change and its ending (below); when it stops at a user gate it prints the exact steer and resume commands.
 
@@ -300,27 +297,27 @@ The run command is the package README's own, from the project folder. A halted r
 
 | option | what it does | default |
 |---|---|---|
-| `--epochs <n>` | rounds of propose → validate → evaluate → select | 2 |
-| `--batch-size <n>` | candidates proposed per epoch | 4 |
-| `--optimizer <name>` | how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, `autoresearch`, or one a package contributes | `autoresearch` |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
-| `--evaluator walker\|dsh` | which runtime scores a candidate: fast in-process (with op retry and per-op timeout enabled), or the one that ships | `walker` |
-| `--preset <name>` | which edits are allowed: `broad`, `conservative`, `knob_only` | `broad` |
-| `--profile <name>` / `--profile-version <n>` | load an immutable saved configuration; explicit overrides remain visible in the snapshot | none / latest |
-| `--seed <n>` | seed the search RNG, and the seed every evaluation passes its Task (LiveMath shuffles each item's choices by item and seed, as SkillOpt does). The same seed shuffles the order of every data node's items within their part (which items are train or holdout, and `limit`, are unchanged), so items run and are recorded in a seeded order; model outputs can still vary | 0 |
-| `--max-evaluations <n>` | a hard ceiling on evaluated candidates | 64 |
-| `--max-items-in-flight <n>` | run-wide cap on items evaluated concurrently across all concurrent evaluations; when unset, uses the mode's data_parallelism | the mode's data_parallelism |
-| `--runs-root <dir>` | the run directory itself; read it back with `--run <this path>` | `.factory/loop` |
-| `--project <dir>` | the project root packages resolve against | the checkout |
-| `--intent "<words>"` | what the run is for; seeds the ledger the agents read | empty |
+| `--epochs <n>` | *advanced:* rounds of propose → validate → evaluate → select | 2 |
+| `--batch-size <n>` | *advanced:* candidates proposed per epoch | 4 |
+| `--optimizer <name>` | *advanced:* how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, `autoresearch`, or one a package contributes | `autoresearch` |
+| `--strategy <name>` | *advanced:* which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
+| `--evaluator walker\|dsh` | *advanced:* which runtime scores a candidate: fast in-process (with op retry and per-op timeout enabled), or the one that ships | `walker` |
+| `--preset <name>` | *advanced:* which edits are allowed: `broad`, `conservative`, `knob_only` | `broad` |
+| `--profile <name>` / `--profile-version <n>` | *advanced:* load an immutable saved configuration; explicit overrides remain visible in the snapshot | none / latest |
+| `--seed <n>` | *advanced:* seed the search RNG, and the seed every evaluation passes its Task (LiveMath shuffles each item's choices by item and seed, as SkillOpt does). The same seed shuffles the order of every data node's items within their part (which items are train or holdout, and `limit`, are unchanged), so items run and are recorded in a seeded order; model outputs can still vary | 0 |
+| `--max-evaluations <n>` | *advanced:* a hard ceiling on evaluated candidates | 64 |
+| `--max-items-in-flight <n>` | *advanced:* run-wide cap on items evaluated concurrently across all concurrent evaluations; when unset, uses the mode's data_parallelism | the mode's data_parallelism |
+| `--runs-root <dir>` | *advanced:* the run directory itself; read it back with `--run <this path>` | `.factory/loop` |
+| `--project <dir>` | *advanced:* the project root packages resolve against | the checkout |
+| `--intent "<words>"` | *advanced:* what the run is for; seeds the ledger the agents read | empty |
 | `--model <name>` | model for proposals and evaluated agent nodes; both evaluators carry the same routing context | the configured route |
 | `--provider <route>` | the provider route that model is on | your settings default |
-| `--effort <value>` | the workers' reasoning effort | the backend's default |
-| `--resume` | continue a compatible saved search and retain consumed resources. A search that stopped with exit status 75 had an evaluation interrupted by its own processes dying (the wire to the model kept failing, a worker was killed). That evaluation was tried again in the run after 2 and 5 minutes, then the run stopped with nothing of it recorded. Resume it to evaluate the candidate again. The third such stop of one evaluation records it as failed instead (see [the outer loop](outer-loop.md)) | off |
-| `--strategy-option KEY=VALUE` | strategy-specific option passed to the strategy's `configure()`; may be repeated. `--strategy skillopt` takes SkillOpt's settings (`max_epochs`, `early_stop_patience`, `seed`, …), `knob` (the text knob it optimizes, `skill` by default), `knobs` (several open text knobs, comma-separated, that SkillOpt sees as one document of sections; see `docs/outer-loop.md`), `analyst_prompts` (`task`, the default, gives the analysts the mode package's own SkillOpt analyst prompts; `generic` gives them SkillOpt's generic ones; see `docs/outer-loop.md`) and `eval_test`: after training it evaluates the initial, best and final skills on the parts manifest's test part, as SkillOpt does, when the manifest has one; `eval_test=false` skips that. The scores are in the report's `strategy_report` | none |
+| `--effort <value>` | *advanced:* the workers' reasoning effort | the backend's default |
+| `--resume` | *advanced:* continue a compatible saved search and retain consumed resources. A search that stopped with exit status 75 had an evaluation interrupted by its own processes dying (the wire to the model kept failing, a worker was killed). That evaluation was tried again in the run after 2 and 5 minutes, then the run stopped with nothing of it recorded. Resume it to evaluate the candidate again. The third such stop of one evaluation records it as failed instead (see [the outer loop](outer-loop.md)) | off |
+| `--strategy-option KEY=VALUE` | *advanced:* strategy-specific option passed to the strategy's `configure()`; may be repeated. `--strategy skillopt` takes SkillOpt's settings (`max_epochs`, `early_stop_patience`, `seed`, …), `knob` (the text knob it optimizes, `skill` by default), `knobs` (several open text knobs, comma-separated, that SkillOpt sees as one document of sections; see `docs/outer-loop.md`), `analyst_prompts` (`task`, the default, gives the analysts the mode package's own SkillOpt analyst prompts; `generic` gives them SkillOpt's generic ones; see `docs/outer-loop.md`) and `eval_test`: after training it evaluates the initial, best and final skills on the parts manifest's test part, as SkillOpt does, when the manifest has one; `eval_test=false` skips that. The scores are in the report's `strategy_report` | none |
 | `--knob NAME=VALUE` | a starting value for one of the mode's knobs; may be repeated, and adds to a profile's `knobs` | the mode's declared values |
-| `--seed-results <path>` | seed results exported from an earlier run (`python -m refactory_dsh.seed_cache export`); the seed's first evaluation of each part is read from the file instead of run, when the seed, item set and score context match; a differing context stops the run (see [optimization profiles](optimization-profiles.md)) | none |
-| `--verbose` | print every event, and each candidate's own run output, not only the meaningful ones | off |
+| `--seed-results <path>` | *advanced:* seed results exported from an earlier run (`python -m refactory_dsh.seed_cache export`); the seed's first evaluation of each part is read from the file instead of run, when the seed, item set and score context match; a differing context stops the run (see [optimization profiles](optimization-profiles.md)) | none |
+| `--verbose` | *advanced:* print every event, and each candidate's own run output, not only the meaningful ones | off |
 
 Those are the only flags. A flag for any other setting is refused with the profile key that sets it, for example `refactory optimize: error: --holdout is not a command-line flag; it is the profile setting 'holdout'. Save it in a profile and run with that: refactory profile-save --name NAME --spec '{"settings": {"holdout": 0}}', then --profile NAME`. A profile holds every setting (see [optimization profiles](optimization-profiles.md)); the command line's flags override it, `--knob` and `--strategy-option` adding to its `knobs` and `strategy_options`.
 
@@ -453,7 +450,7 @@ For samples and resume on authoring APIs, use the documented Python Create/Edit/
 
 ## Walker (direct Python execution)
 
-The walker runs the same graphs in-process:
+The walker's `python -m` entry points are internal ([stability promise](stability.md)): they may change in any release. Use the `refactory` commands above. The walker runs the same graphs in-process:
 
 ```
 python -m refactory_dsh.design --name <n> --brief <text> --check <cmd>
@@ -524,16 +521,16 @@ Sources: a `.jsonl` or `.csv` path, or `hf:<dataset>[:<config>]:<split>` (requir
 
 | option | what it does |
 |---|---|
-| `--id F` | field name for item IDs (default: inferred from `id`/`qid`/`uid`) |
-| `--inputs F,...` | comma-separated input fields (default: every field except id and answer) |
-| `--answer F` | gold-answer field (default: inferred from `answer`/`label`/`target`/`output`) |
-| `--kind K` | task kind: `classification`, `exact-answer`, `numeric`, `score-only` (default: inferred) |
-| `--scorer S` | scorer name or `module:fn` (default: per kind) |
-| `--val`, `--test`, `--seed` | split fractions and seed (defaults: 0.2, 0.2, 0) |
-| `--stratify F\|none` | stratify field, or `none` to disable |
-| `--limit N` | use only the first *N* rows |
-| `--out FILE` | output card path (default: `<source-stem>.toml`) |
-| `--force` | overwrite an existing output file |
+| `--id F` | *advanced:* field name for item IDs (default: inferred from `id`/`qid`/`uid`) |
+| `--inputs F,...` | *advanced:* comma-separated input fields (default: every field except id and answer) |
+| `--answer F` | *advanced:* gold-answer field (default: inferred from `answer`/`label`/`target`/`output`) |
+| `--kind K` | *advanced:* task kind: `classification`, `exact-answer`, `numeric`, `score-only` (default: inferred) |
+| `--scorer S` | *advanced:* scorer name or `module:fn` (default: per kind) |
+| `--val`, `--test`, `--seed` | *advanced:* split fractions and seed (defaults: 0.2, 0.2, 0) |
+| `--stratify F\|none` | *advanced:* stratify field, or `none` to disable |
+| `--limit N` | *advanced:* use only the first *N* rows |
+| `--out FILE` | *advanced:* output card path (default: `<source-stem>.toml`) |
+| `--force` | *advanced:* overwrite an existing output file |
 
 Every inferred choice is printed with its reason. Exit code 0 when `task check` passes, 1 otherwise. The card stays on disk either way.
 
@@ -555,11 +552,11 @@ whether a task is sound before anyone optimizes on it. Five checks:
 
 | option | what it does |
 |---|---|
-| `--json` | machine-readable JSON output |
-| `--items N` | limit checks to *N* items |
-| `--part P` | select one part from the split |
-| `--cases DIR` | a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
-| `--project DIR` | project root for card-based tasks |
+| `--json` | *advanced:* machine-readable JSON output |
+| `--items N` | *advanced:* limit checks to *N* items |
+| `--part P` | *advanced:* select one part from the split |
+| `--cases DIR` | *advanced:* a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
+| `--project DIR` | *advanced:* project root for card-based tasks |
 
 Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 

@@ -1835,6 +1835,24 @@ def test_an_edit_resets_trust_and_sets_confined_and_a_hand_import_is_not_confine
     assert run_confine.mark_run(tmp_path / "run", mode) is False
 
 
+
+def test_a_third_party_package_brought_in_with_add_runs_unconfined(project, tmp_path):
+    """`package add` of a package refactory didn't create (no ``.origin.json``) records
+    ``trust: imported`` and runs it with the person's access, like any code they
+    install (known gaps). Drafts and created packages keep the shield: their test is
+    elsewhere.
+
+    Mutation: make `is_built` true for ``trust: imported`` -> this fails."""
+    source = tmp_path / "third" / f"third_{uuid.uuid4().hex[:8]}"
+    source.mkdir(parents=True)
+    name = source.name
+    (source / "__init__.py").write_text(_BUILT_INIT.format(name=name))
+    (source / "mode.py").write_text(_BUILT_MODE.format(name=name))
+    registry.add(project, source)
+    assert registry.provenance(name, project)["trust"] == registry.IMPORTED
+    mode = registry.resolve(project, f"{name}/built")[1]
+    assert run_confine.mark_run(tmp_path / "run", mode) is False
+
 # ── the scan is wired into every run of the self-check ────────────────────────
 
 @pytest.mark.parametrize("stage, folder", [("smoke", "smoke"), ("empty-input", "smoke-empty-input"),

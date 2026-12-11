@@ -43,13 +43,6 @@ flowchart TD
   L -->|conflict or draft| X[Halt; the work is kept on the run's branch]
 ```
 
-Fast Create retains a strategist, a workspace coder and one focused QA worker. Fast
-Edit retains coder then focused QA. Their focused check is the package check, which
-precedes focused QA and shares `repair_attempts` with QA failures; the package is
-installed once QA passes. There is no added Overwatch worker or fan-out. Full Design
-retains separate health/code/adversarial reviews and Overwatch after its acceptance
-command; fast Design retains focused QA after that command.
-
 ## Runtime receipts and repair
 
 The package check (`package_check.check`) executes `smoke` once for each package
