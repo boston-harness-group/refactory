@@ -316,8 +316,6 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
 
     provider = route.get("provider", "")
     env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
-    if not env_name:
-        return None
     from refactory_dsh import dsh_profile
     homes = list(dict.fromkeys(
         str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
@@ -327,6 +325,10 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
             api_key_env = _profile_api_key_env(Path(home_str), provider)
             if api_key_env:
                 break
+    # A custom route (declared in `provider_config`) has no standard key var: its
+    # `apiKeyEnv` is the only name it authenticates with, so grant that one.
+    if not env_name and not api_key_env:
+        return None
     names = list(dict.fromkeys(filter(None, [api_key_env, env_name])))
     for name in names:
         value = (os.environ.get(name) or "").strip()
@@ -349,7 +351,7 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
     if cred.get("configured"):
         return None
     raise RuntimeError(
-        f"refactory: confined agent needs {env_name} for provider {provider!r}, "
+        f"refactory: confined agent needs {' or '.join(names)} for provider {provider!r}, "
         f"but it is not in the environment, in .env, "
         f"or in .credentials.yaml under any DSH home; set it in one of those"
     )
