@@ -36,7 +36,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import package_contract, registry, run_state, worktree
+from refactory_dsh import adversarial, package_contract, registry, run_state, worktree
 from refactory_dsh.nn import Verdict
 
 #: The run's scratch repository, inside the run directory.
@@ -284,6 +284,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
             try:
                 package.mkdir(parents=True)
                 _archive(Path(found.path), commit, package)
+                # The builder's disputes are the run's, never the package's.
+                shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
                 from refactory_dsh import package_env
                 env_path = package_env.ensure(package)
                 # What the package takes and gives, as `refactory mode card` prints it from
@@ -291,9 +293,12 @@ def install_package(ctx: Any) -> dict[str, Any]:
                 card, why = package_contract.card(
                     package, env_site=(str(package_env.site_packages(env_path))
                                        if env_path is not None else None))
+                # Each case that found a defect and changed on an accepted dispute, with
+                # the reasons: on the card and in the delivery.
+                disputed = adversarial.changed_section(Path(ctx.workdir))
                 if card:
-                    (package / CARD_FILE).write_text(card)
-                card_section = package_contract.delivery_section(card, why)
+                    (package / CARD_FILE).write_text(card + disputed)
+                card_section = package_contract.delivery_section(card, why) + disputed
                 origin = _origin(ctx, shared)
                 # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
                 # before included, checked in the sandbox; the record never stops an install, and
@@ -381,6 +386,7 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
     if found is not None:
         from refactory_dsh.package_check import _archive
         _archive(Path(found.path), commit, package)
+        shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
         from refactory_dsh import package_env
         package_env.ensure(package)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
@@ -438,6 +444,11 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
         section_lines.append("")
         for item in items:
             section_lines.append(f"- {item}")
+        section_lines.append("")
+    disputed = adversarial.changed_section(workdir) if workdir is not None else ""
+    if disputed:
+        section_lines.extend(disputed.strip("\n").replace(
+            adversarial.CHANGED_HEADING, "Adversarial cases changed on a dispute:").splitlines())
         section_lines.append("")
     section_lines.append(_KNOWN_ISSUES_END)
     section = "\n".join(section_lines) + "\n"
