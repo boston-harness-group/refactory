@@ -2672,6 +2672,13 @@ export function apply(ctx: Context, config: Config): void {
         details.push('--- Your corrections so far (applied when you approve) ---\n'
           + noted.map(item => `- ${item}`).join('\n'))
       }
+      // The questions the person asked here, each with its one answer: never a verdict,
+      // so the same question is put again with them shown (`reply.answered_at_gate`).
+      const answered = Array.isArray(prior?.answered) ? (prior.answered as unknown[]).map(String) : []
+      if (answered.length > 0) {
+        details.push('--- Your questions, answered (nothing was decided; the question is still yours) ---\n'
+          + answered.map(item => `- ${item}`).join('\n'))
+      }
       if (config.steerCommand !== '' && workdir !== undefined) {
         try {
           const steerResult = spawnSync(config.steerCommand, [...config.steerArgs, workdir], {
