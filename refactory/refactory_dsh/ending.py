@@ -355,7 +355,15 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         parts.append("the smoke ran (not scored)" if facts.get("smoke_ok", True)
                      else "the smoke failed")
     elif smoke is not None:
-        if smoke == 1.0 and facts.get("smoke_ok", True):
+        from refactory_dsh import platform_cases
+
+        found = platform_cases.open_findings(workdir)
+        if found:
+            # A platform case the mode failed on this commit (`platform_cases.findings`),
+            # upheld or set aside by the judge: never "all checks passed".
+            parts.append(platform_cases.open_line(workdir, found)
+                         + (f" (checks scored {smoke})" if smoke != 1.0 else ""))
+        elif smoke == 1.0 and facts.get("smoke_ok", True):
             parts.append("all checks passed")
         elif facts.get("smoke_ok", True):
             parts.append(f"checks scored {smoke}")
