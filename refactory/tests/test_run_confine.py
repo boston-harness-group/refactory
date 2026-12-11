@@ -2347,6 +2347,26 @@ def test_missing_api_key_raises(tmp_path, monkeypatch):
                 p.write_text(content)
 
 
+def test_custom_provider_route_gets_its_api_key_env(monkeypatch):
+    """A custom provider route (one ``provider_config`` declares, with no
+    standard key var) is granted the key its ``apiKeyEnv`` names.
+
+    Mutation: returning ``None`` for any route outside ``PROVIDER_KEY_BY_ROUTE``
+    → the confined agent runs with no key and dsh fails MISSING_CREDENTIAL.
+    """
+    monkeypatch.setenv("MY_GATEWAY_KEY", "gw-fake-0000")
+    assert run_confine._confined_api_key(
+        {"provider": "my_gateway"}, api_key_env="MY_GATEWAY_KEY"
+    ) == ("MY_GATEWAY_KEY", "gw-fake-0000")
+
+
+def test_custom_provider_route_without_api_key_env_needs_no_key(monkeypatch):
+    """A custom route that declares no ``apiKeyEnv`` is left to authenticate
+    on its own, as before."""
+    monkeypatch.setattr(run_confine, "_profile_api_key_env", lambda home, provider: None)
+    assert run_confine._confined_api_key({"provider": "my_gateway"}) is None
+
+
 # ── credential store isolation (review item 1) ──────────────────────────────
 
 

@@ -666,8 +666,12 @@ def _tool_path(workspace: Workspace, workdir: Path) -> Any:
     less than declared."""
     from refactory_dsh import seal
     from refactory_dsh.package_env import PackageEnvError
+    from refactory_dsh.run import install_workspace_packages
     from refactory_dsh.task import TaskError
 
+    # The pass's Task may live in a project package (`.factory/packages/`), importable
+    # only once that root is installed, as a node command installs it for its ops.
+    install_workspace_packages()
     try:
         found = seal.step_environment(workdir)
     except (TaskError, ImportError, PackageEnvError) as exc:
