@@ -1026,7 +1026,9 @@ def test_a_comparison_names_the_defaults_the_revision_changed(tmp_path, monkeypa
         if Path(workdir_).name == "smoke-source":
             return SandboxResult(ok=True, payload={"score": 0.875, "iterations": 2})
         ran = {**revised, **({"budget": int(knobs["budget"])} if knobs else {})}
-        return SandboxResult(ok=True, payload={"score": 1.08, "iterations": 2, "knobs": ran})
+        return SandboxResult(ok=True, payload={
+            "score": 1.08, "iterations": 2, "knobs": ran,
+            "declared_knobs": _declared("circle_packing/adaptive", budget=8)})
 
     workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive",
                          scores={})
@@ -1042,6 +1044,37 @@ def test_a_comparison_names_the_defaults_the_revision_changed(tmp_path, monkeypa
     monkeypatch.setenv(lowering.KNOBS_ENV, json.dumps({"sample_knobs": '["budget=8"]'}))
     produced = run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
     assert produced["revision_note"] == "compared with circle_packing/adaptive: 0.875 → 1.08"
+
+
+def test_a_value_the_run_held_is_not_a_changed_default(tmp_path, monkeypatch):
+    """The game24 edit: its smoke ran the frozen `data_parallelism` (declared 8) at the
+    3-item sample width, and the record said ``data_parallelism 8 → 3`` though neither
+    mode.py changed it. Only declared defaults are compared."""
+    from refactory_dsh import sandbox
+    from refactory_dsh.run import run_node
+    from refactory_dsh.sandbox import SandboxResult
+
+    source = registry.resolve(project_for_nodes(), "circle_packing/adaptive")[1]().state_dict()["knobs"]
+    held = {name: entry["value"] for name, entry in source.items()}
+    assert source["seed"]["spec"]["frozen"] is True and held["seed"] == 7
+    held["seed"] = 3     # what the run held, not what the code declares
+
+    def stub(identifier, workdir_, *, project=None, model=False, knobs=None, **kwargs):
+        if Path(workdir_).name == "smoke-source":
+            return SandboxResult(ok=True, payload={"score": 0.875, "iterations": 2})
+        return SandboxResult(ok=True, payload={
+            "score": 1.08, "iterations": 2, "knobs": held,
+            "declared_knobs": _declared("circle_packing/adaptive")})
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    workdir = _smoke_run(tmp_path, monkeypatch, revision="circle_packing/adaptive",
+                         scores={}, package_path=package)
+    monkeypatch.setattr(sandbox, "smoke", stub)
+    produced = run_node("refactory_dsh.create_ops:smoke", workdir=workdir, node_id="smoke")
+    assert produced["revision_note"] == "compared with circle_packing/adaptive: 0.875 → 1.08"
+    assert json.loads((workdir / "revision.json").read_text())["changed_defaults"] == []
+    assert json.loads((package / ".origin.json").read_text())["changed_defaults"] == []
 
 
 def _declared(identifier: str, **defaults) -> dict:
