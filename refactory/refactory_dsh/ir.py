@@ -185,6 +185,7 @@ class GateNode(Node):
     evaluator_command: str | None = None
     command_timeout_s: int | None = Field(default=None, gt=0, le=2_147_483)
     gate_prompt: str = ""
+    gate_ask: str = ""
     max_iterations: int | None = None
     """Cap for this gate's reloop edge. ``None`` leaves the cap to the runtime."""
     on_exhausted: Literal["continue", "fail_item"] | None = None

@@ -1148,22 +1148,24 @@ def test_status_line_agrees_with_section_7(review, expected_fragment):
 
 # ── footer checks ────────────────────────────────────────────────────────────
 
-def test_footer_no_delivery_md_suffix_and_no_stray_second_approval():
+def test_footer_no_delivery_md_suffix_and_no_stray_trailing_approval():
     import re
     from refactory_dsh.create import CreateMode
     from refactory_dsh.design import DesignMode
     for mode_cls in [CreateMode, DesignMode]:
         graph = mode_cls().build()
-        notes = graph.nodes["gate_strategy"].notes
+        node = graph.nodes["gate_strategy"]
+        notes = node.notes
         assert "delivery.md there says more" not in notes, f"{mode_cls.__name__} still has delivery.md suffix"
         assert not notes.rstrip().endswith("?"), f"{mode_cls.__name__} still has trailing question"
         paragraphs = re.split(r'\n[ \t]*\n', notes.strip())
-        ask = paragraphs[-1].strip()
-        detail = "\n\n".join(paragraphs[:-1]).strip()
-        assert detail.count("Your approval.") == 1, (
-            f"{mode_cls.__name__} detail has {detail.count('Your approval.')} "
-            "'Your approval.' (want 1)")
-        assert ask == "Your approval."
+        assert paragraphs[-1].strip() != "Your approval.", (
+            f"{mode_cls.__name__} notes still end with a stray 'Your approval.' paragraph")
+        assert notes.count("Your approval.") == 1, (
+            f"{mode_cls.__name__} notes should have exactly one 'Your approval.' (the header)")
+        assert node.gate_ask == "Your approval.", (
+            f"{mode_cls.__name__} gate_ask should be 'Your approval.'")
+        assert notes.startswith("{{design_card}}"), f"{mode_cls.__name__} notes must start with design_card"
 
 
 # ── title prompt carries "— design for your approval" in both modes ──────────
@@ -1520,3 +1522,169 @@ class TestSmallChangeDetection:
         from refactory_dsh.design_contract import prompt_contract
         text = prompt_contract()
         assert "No line numbers" in text
+
+
+# ── fix A: gate_ask field, no stray trailing approval ──────────────────────
+
+_C1_GATE_REVIEW_LINE = (
+    "| Approach review | passed | Success check (from the plan): writes_test -- "
+    "the written test fails on the code as it is today by an assertion about a value "
+    "the repository's code produced (reproducing the bug), and will pass once the "
+    "bug is fixed |"
+)
+
+_C1_GATE_FOOTER = (
+    "──────────────────────────────────────────────────────────────────────────\n"
+    "Your approval. Nothing is built until you answer.\n"
+    "\n"
+    "  Decisions waiting: 1 (section 5). Approving accepts the recommended answers.\n"
+    "  After you approve: it is built, reviewed, then installed in this project "
+    "(.factory/packages/dd2_c1_1211). No pull request is opened.\n"
+    "\n"
+    "  approve        build it as designed       "
+    "(add a note to answer a decision: approve 1b)\n"
+    "  change ...     say what to change; the design is revised and shown again (4 left)\n"
+    "  ask ...        ask anything about the design; asking decides nothing\n"
+    "  stop           end the run; nothing is built or installed\n"
+    "\n"
+    "Your approval."
+)
+
+
+def test_fixture_has_stray_trailing_approval():
+    """The real C1 gate output at f3ed8c7d4d ends with a stray 'Your approval.' line;
+    this test proves the problem exists in the fixture."""
+    assert _C1_GATE_FOOTER.strip().endswith("Your approval.")
+    paragraphs = _C1_GATE_FOOTER.strip().split("\n\n")
+    assert paragraphs[-1].strip() == "Your approval."
+
+
+def test_gate_ask_keeps_approval_out_of_notes():
+    """After fix A, the graph's notes must NOT end with a stray 'Your approval.'
+    paragraph; instead gate_ask carries it."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+    for mode_cls in [CreateMode, DesignMode]:
+        node = mode_cls().build().nodes["gate_strategy"]
+        assert node.gate_ask == "Your approval."
+        paragraphs = node.notes.strip().split("\n\n")
+        assert paragraphs[-1].strip() != "Your approval.", (
+            f"{mode_cls.__name__} notes still end with stray 'Your approval.'")
+
+
+def test_gate_ask_is_lowered_to_the_graph():
+    """The lowered graph carries gate_ask so the spine can use it."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh import lowering
+    state = CreateMode().state_dict()
+    workflow = lowering.to_workflow(state, name="test")
+    gate_node = workflow.nodes["gate_strategy"]
+    assert gate_node.gate_ask == "Your approval."
+
+
+# ── fix B: unattended-stop prints approval line ──────────────────────────────
+
+def test_spine_refusal_prints_approval_line(tmp_path):
+    """When the spine records 'refused' with 'is answered by a person',
+    ending.py prints the approval line, not 'Halted'."""
+    run_dir = tmp_path / "run"
+    (run_dir / ".refactory").mkdir(parents=True)
+    (run_dir / ".refactory" / "spine-status.json").write_text(json.dumps({
+        "status": "refused",
+        "error": "gate gate_strategy is answered by a person and could not be asked: "
+                 "no user-questions answerer accepted the request",
+        "nodes": ["gate_strategy"],
+        "running_nodes": [{"id": "gate_strategy", "kind": "gate"}],
+    }))
+    (run_dir / "facts.json").write_text("{}")
+    (run_dir / ".refactory" / "run-config.json").write_text(json.dumps(
+        {"mode": "default_pack/create"}))
+    from refactory_dsh.ending import ending
+    text = ending(run_dir)
+    assert "Waiting for your approval" in text
+    assert "design.md" in text
+    assert "gate_strategy=proceed" in text
+    assert "Halted" not in text
+
+
+def test_narration_catches_spine_refused_as_waiting(tmp_path):
+    """The narrator recognises the spine's 'refused + answered by a person' as a
+    user gate wait, and prints the approval line."""
+    from refactory_dsh import narration
+    run_dir = tmp_path / "run"
+    (run_dir / ".refactory").mkdir(parents=True)
+    narrator = narration.Narrator(run_dir)
+    rec = {"kind": "graph_state", "status": "refused",
+           "error": "gate gate_strategy is answered by a person and could not be asked",
+           "nodes": ["gate_strategy"],
+           "running_nodes": [{"id": "gate_strategy", "kind": "gate"}],
+           "at": "2026-01-01T00:12:00Z"}
+    lines = narrator.feed(rec)
+    assert len(lines) >= 1
+    assert "Waiting for your approval" in lines[0]
+    assert "gate_strategy=proceed" in lines[0]
+
+
+# ── fix C: approach review plain words ────────────────────────────────────────
+
+def test_fixture_has_raw_approach_text():
+    """The real C1 fixture has raw 'Success check (from the plan)' text."""
+    assert "Success check (from the plan)" in _C1_GATE_REVIEW_LINE
+    assert "writes_test" in _C1_GATE_REVIEW_LINE
+
+
+def test_approach_review_pass_uses_plain_phrase():
+    """After fix C, a passed approach review says a short plain phrase."""
+    from refactory_dsh.design_ops import _review_results_table
+    facts = {
+        "design_review_attempts_used": 1,
+        "design_review_blocking": "",
+        "design_review_findings": "(none: nothing blocks the build)",
+        "strategy_review_status": (
+            "Strategy review: PASS\n"
+            "Success check (from the plan): writes_test -- the written test fails"
+        ),
+    }
+    table = _review_results_table(facts)
+    assert "| Approach review | passed | the plan covers every request |" in table
+    assert "writes_test" not in table
+    assert "Success check" not in table
+
+
+# ── fix D: length check counts wrapped lines ─────────────────────────────────
+
+def test_length_check_counts_wrapped_lines():
+    """A line wider than 100 columns counts as multiple rendered lines."""
+    from refactory_dsh.design_ops import _rendered_line_count
+    lines = ["x" * 200, "short", "y" * 101]
+    assert _rendered_line_count(lines, 100) == 2 + 1 + 2  # 5 rendered lines
+
+
+def test_length_check_flags_wrapped_design():
+    """A design with wrapped table rows exceeds the budget when counted correctly."""
+    from refactory_dsh.design_ops import _length_width_problems
+    wide_row = "| " + "x" * 120 + " |"
+    body = "\n".join(f"Line {i}" for i in range(110))
+    d = ("# T — design for your approval\n\n"
+         "Status: ready · no decisions · (not yet reviewed)\n\n"
+         f"## 1. Summary\n\n{body}\n\n"
+         "## 4. Acceptance criteria\n\n"
+         f"| A | B |\n|--|--|\n{wide_row}\n{wide_row}\n{wide_row}\n\n"
+         "## Changes\n\n- mode.py — the mode\n- ops.py — ops\n")
+    problems = _length_width_problems(d)
+    assert any("rendered lines" in p for p in problems)
+
+
+def test_prompt_says_one_line_rows():
+    """The prompt tells the model each acceptance row must fit on one line."""
+    from refactory_dsh.design_contract import prompt_contract
+    text = prompt_contract()
+    assert "ONE line" in text
+    assert "100 columns" in text
+
+
+def test_prompt_says_compact_diagram():
+    """The prompt tells the model diagrams must be at most 15 lines."""
+    from refactory_dsh.design_contract import prompt_contract
+    text = prompt_contract()
+    assert "15 lines" in text

@@ -767,6 +767,7 @@ export class Spine {
       if (node.evaluator_command !== undefined) view.evaluator_command = node.evaluator_command
       if (node.command_timeout_s !== undefined) view.command_timeout_s = node.command_timeout_s
       view.gate_prompt = node.gate_prompt ?? ''
+      if (typeof node.gate_ask === 'string' && node.gate_ask !== '') view.gate_ask = node.gate_ask
       view.reads = node.reads ?? []
       view.verdicts = this.acceptedVerdicts(nid)
       if (typeof node.max_iterations === 'number') view.max_iterations = node.max_iterations

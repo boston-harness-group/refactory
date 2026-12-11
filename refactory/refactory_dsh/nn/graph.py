@@ -240,6 +240,7 @@ _NODE_FIELDS = frozenset(
         "max_iterations",
         "on_exhausted",
         "notes",
+        "gate_ask",
         "blocking",
         "score_effect",
         "targets",
@@ -463,6 +464,10 @@ class Node:
     on_exhausted: str = ""
     #: Free text for readers; no effect on the run.
     notes: str = ""
+    #: `gate` with gate_kind ``user``: the one-line question title shown on the card,
+    #: kept out of the displayed ``notes`` text. When empty, the spine splits the last
+    #: paragraph of ``notes`` as the ask (``splitGatePrompt``).
+    gate_ask: str = ""
     #: Carried to the lowered workflow as the node's blocking flag; leave it true unless you know otherwise.
     blocking: bool = True
     #: Whether inserting this node can change the score. ``affects`` is the
@@ -807,6 +812,7 @@ class Node:
             "max_iterations": self.max_iterations,
             **({"on_exhausted": self.on_exhausted} if self.on_exhausted else {}),
             "notes": self.notes,
+            **({"gate_ask": self.gate_ask} if self.gate_ask else {}),
             "blocking": self.blocking,
             "score_effect": self.score_effect,
             **({"targets": list(self.targets)} if self.targets else {}),
@@ -868,6 +874,7 @@ class Node:
             max_iterations=int(state.get("max_iterations", 1)),
             on_exhausted=str(state.get("on_exhausted") or ""),
             notes=str(state.get("notes", "")),
+            gate_ask=str(state.get("gate_ask", "")),
             blocking=bool(state.get("blocking", True)),
             score_effect=str(state.get("score_effect", "affects")),
             targets=tuple(state.get("targets") or ()),

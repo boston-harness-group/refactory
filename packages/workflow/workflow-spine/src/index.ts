@@ -2661,7 +2661,10 @@ export function apply(ctx: Context, config: Config): void {
       // text, so the question is the gate's ask -- the prompt's last paragraph -- with the
       // reloops left, and what comes before it (design mode's card) and the CEO's notes
       // are the detail (dm-163, dm-141).
-      const { ask, detail } = splitGatePrompt(withFacts(view.gate_prompt ?? '', workdir) || `Gate ${gate}`)
+      const filledPrompt = withFacts(view.gate_prompt ?? '', workdir) || `Gate ${gate}`
+      const { ask: splitAsk, detail: splitDetail } = splitGatePrompt(filledPrompt)
+      const ask = view.gate_ask ?? splitAsk
+      const detail = view.gate_ask !== undefined ? filledPrompt : splitDetail
       const left = reloopsLeft(spine, gate)
       const questionText = left === undefined ? ask : `${ask} ${left}`
       const details = detail === undefined ? [] : [detail]

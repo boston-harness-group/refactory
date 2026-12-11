@@ -393,6 +393,8 @@ def to_workflow(state: dict[str, Any], *, name: str = "", description: str = "")
             # between labels with no statement of what they are choosing about.
             if node.notes:
                 gate["gate_prompt"] = node.notes
+            if node.gate_ask:
+                gate["gate_ask"] = node.gate_ask
             if node.gate_kind == "fn":
                 gate["evaluator_command"] = f"{RUNNER} {node.evaluator}"
                 gate["command_timeout_s"] = command_timeout_s(node, state)

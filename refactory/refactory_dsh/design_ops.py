@@ -1768,6 +1768,12 @@ def _is_small_change(design_text: str) -> bool:
     ))
 
 
+def _rendered_line_count(lines: list[str], col_budget: int) -> int:
+    """Lines as a terminal would show them: each line wider than *col_budget* wraps."""
+    import math
+    return sum(max(1, math.ceil(len(line) / col_budget)) for line in lines)
+
+
 def _length_width_problems(design_text: str) -> list[str]:
     """Advisory findings for sections 1-7 that exceed the length or width budgets."""
     from refactory_dsh import design_contract
@@ -1781,9 +1787,10 @@ def _length_width_problems(design_text: str) -> list[str]:
         body_lines.append(line)
     problems: list[str] = []
     budget = _GATE_LINE_BUDGET_SMALL if _is_small_change(design_text) else _GATE_LINE_BUDGET
-    if len(body_lines) > budget:
+    rendered = _rendered_line_count(body_lines, _GATE_COL_BUDGET)
+    if rendered > budget:
         problems.append(
-            f"sections 1-7 have {len(body_lines)} lines "
+            f"sections 1-7 have {rendered} rendered lines "
             f"(budget: {budget})"
         )
     over_width = [line for line in body_lines if len(line) > _GATE_COL_BUDGET]
@@ -1896,8 +1903,7 @@ def _review_results_table(facts: dict) -> str:
         if line.startswith("Strategy review:"):
             sr_head = line
             if "PASS" in sr_head:
-                sr_detail = _strategy_gap_plain(facts)
-                rows.append(f"| Approach review | passed | {sr_detail} |")
+                rows.append("| Approach review | passed | the plan covers every request |")
             elif "FAIL" in sr_head:
                 sr_detail = _strategy_gap_plain(facts)
                 rows.append(f"| Approach review | gaps | {sr_detail} |")

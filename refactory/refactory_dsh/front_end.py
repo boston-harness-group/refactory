@@ -76,6 +76,7 @@ def wire_front_end(
     # ── approval gate ──
     gate_notes: str,
     gate_reads: tuple[str, ...],
+    gate_ask: str = "",
 ) -> None:
     """Add the shared front-end nodes and their internal edges to *graph*.
 
@@ -222,6 +223,7 @@ def wire_front_end(
         reads=gate_reads,
         max_iterations=4,
         notes=gate_notes,
+        gate_ask=gate_ask,
     ))
 
     # ── shared edges ──

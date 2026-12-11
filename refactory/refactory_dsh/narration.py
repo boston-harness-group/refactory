@@ -142,7 +142,8 @@ def _waiting_gate(record: dict[str, Any]) -> str | None:
     ``waiting_user``, or the walker's refusal at a gate with no answer."""
     status = str(record.get("status") or "")
     error = str(record.get("error") or "")
-    if status == "waiting_user" or (status == "refused" and "waiting for a person" in error):
+    if status == "waiting_user" or (status == "refused" and (
+            "waiting for a person" in error or "is answered by a person" in error)):
         nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
         return nodes[0] if nodes else "the gate"
     return None
