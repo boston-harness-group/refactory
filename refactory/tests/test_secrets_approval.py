@@ -38,6 +38,18 @@ SECRETS = ("{secret}",)
 NETWORK = True
 '''
 
+#: SECRETS without NETWORK: an unapproved package whose refusal is the SECRETS gate.
+#: With NETWORK = True, resolving the package refuses first (unapproved NETWORK raises
+#: PackageError in ``shielded_package.ask``), so the secrets tests declare no network.
+_INIT_SECRETS_NO_NETWORK = '''\
+from refactory_dsh import nn
+from .mode import Probe
+
+PACKAGE = nn.Package(name="{name}", description="probe",
+                     modes=(Probe,))
+SECRETS = ("{secret}",)
+'''
+
 _INIT_NETWORK_ONLY = '''\
 from refactory_dsh import nn
 from .mode import Probe
@@ -163,7 +175,8 @@ def test_is_approved_none_root():
 
 def test_unapproved_secret_refused(tmp_path, monkeypatch):
     """A model-written package with unapproved SECRETS is refused at grant_at_start."""
-    project = _make_package(tmp_path, "unapproved_pkg", approved=False)
+    project = _make_package(tmp_path, "unapproved_pkg", approved=False,
+                  init_template=_INIT_SECRETS_NO_NETWORK)
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
@@ -200,12 +213,13 @@ def test_approved_secrets_run(tmp_path, monkeypatch):
 
 def test_changed_secrets_voids_approval(tmp_path, monkeypatch):
     """Changing the declared SECRETS after approval voids the hash."""
-    project = _make_package(tmp_path, "changed_pkg", approved=True, secret="SLACK_TOKEN")
+    project = _make_package(tmp_path, "changed_pkg", approved=True, secret="SLACK_TOKEN",
+                  init_template=_INIT_SECRETS_NO_NETWORK)
     ws = registry.workspace_root(project)
     pkg = ws / "changed_pkg"
     # Rewrite __init__.py with a different secret name.
     (pkg / "__init__.py").write_text(
-        _INIT_SECRETS.format(name="changed_pkg", secret="NEW_KEY"))
+        _INIT_SECRETS_NO_NETWORK.format(name="changed_pkg", secret="NEW_KEY"))
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     monkeypatch.setenv("NEW_KEY", FAKE_SECRET)
@@ -219,7 +233,8 @@ def test_changed_secrets_voids_approval(tmp_path, monkeypatch):
 
 def test_module_trick_does_not_bypass(tmp_path, monkeypatch):
     """A mode class whose __module__ is rewritten still checks by package folder."""
-    project = _make_package(tmp_path, "trick_pkg", approved=False)
+    project = _make_package(tmp_path, "trick_pkg", approved=False,
+                  init_template=_INIT_SECRETS_NO_NETWORK)
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
@@ -249,7 +264,8 @@ def test_dummy_selfcheck_exempt(tmp_path, monkeypatch):
 
 def test_dummy_selfcheck_exempt_mutation(tmp_path, monkeypatch):
     """Mutation: without dummy mode, the same unapproved package is refused."""
-    project = _make_package(tmp_path, "dummy_pkg2", approved=False)
+    project = _make_package(tmp_path, "dummy_pkg2", approved=False,
+                  init_template=_INIT_SECRETS_NO_NETWORK)
     monkeypatch.setenv("REFACTORY_PROJECT", str(project))
     monkeypatch.chdir(project)
     monkeypatch.delenv(secrets.DUMMY_ENV, raising=False)

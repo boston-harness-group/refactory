@@ -300,6 +300,12 @@
         "imports": "refactory_dsh.base_check",
         "reason": "format_failure_detail uses parse_test_failures to extract failing test ids for the spine's status record; moves to product after the split"
       }
+    ],
+    "refactory_dsh.secrets": [
+      {
+        "imports": "refactory_dsh.package_contract",
+        "reason": "approved_access reads the run's design contract (package_contract.DRAFT) to compare the person's approved SECRETS and NETWORK; moves to a product bridge module after the split"
+      }
     ]
   },
   "references": [
@@ -342,7 +348,7 @@
       "source": "packages/workflow/workflow-spine/src/generated-ir-fields.ts",
       "target": "refactory_dsh.tools.gen_spine_types",
       "kind": "string-ref",
-      "reason": "auto-generated header names the generator tool — documentation only",
+      "reason": "auto-generated header names the generator tool \u2014 documentation only",
       "until": "the split"
     },
     {
