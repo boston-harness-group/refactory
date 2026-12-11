@@ -781,7 +781,7 @@ def _show_console_verb_help(verb: str) -> None:
 #: What `refactory run`'s exit status says: the one text docs/cli.md ("Exit codes") and
 #: the README repeat word for word (`test_draft_ending` holds them to it).
 RUN_EXIT_STATUS = (
-    "Exit status: 0 the run finished (create or edit: the package is installed; design: "
+    "Exit status: 0 the run finished (create: the package is installed; design: "
     "its pull request or branch is ready); 4 it delivered its best attempt as a draft (a "
     "create or edit package kept aside, not installed, or a design's draft pull request); "
     "5 done, unverified (--unverified-ok makes it 0); any other code means it did not "

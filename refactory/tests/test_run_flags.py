@@ -54,6 +54,7 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--omit-steering": (False, ["--omit-steering"]),
     "--unverified-ok": (False, ["--unverified-ok"]),
     "--network": (False, ["--network"]),
+    "--allow-secret": (False, ["--allow-secret", "SLACK_TOKEN"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
 REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both",
@@ -259,7 +260,8 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
     assert run_flags.RESUME_RETAINS in err
     given = err.split("(given: ", 1)[1].split(")", 1)[0].split(", ")
     kept = {"--max-elapsed-s", "--max-tokens", "--validation-reserve-s", "--validation-reserve-tokens",
-            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok", "--network"}
+            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok", "--network",
+            "--allow-secret"}
     assert set(given) == _shared_options() - {"--verdict"} - kept
 
 
