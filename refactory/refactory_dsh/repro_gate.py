@@ -36,13 +36,14 @@ _FILE_METHODS = frozenset({"resolve", "absolute", "expanduser"})
 
 def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
     """How a test makes an import of its own instead of importing the repository's real
-    module: an entry written into ``sys.modules``, a ``patch.dict``/``setitem``/``setattr``
-    of it, an import hook, ``importlib``'s loader, a ``*.py`` stub it writes, a fallback
-    copy of the code hidden behind ``except``, or a ``sys.path`` entry that does not point
-    inside the repository. A ``sys.path`` entry built from the test file's own location
-    (``__file__``) or a relative literal (``"src"``, ``"."``) is the repository's own
-    layout and is allowed; an opaque one is refused with a reason saying to import
-    through that layout. Each way as ``line N: what``; empty for a plain import."""
+    module: an entry written into or deleted from ``sys.modules``, a ``patch.dict``/
+    ``setitem``/``setattr`` of it, an import hook, ``importlib``'s loader, a ``*.py`` stub
+    it writes, a fallback copy of the code hidden behind ``except``, or a ``sys.path``
+    entry that does not point inside the repository. A ``sys.path`` entry built from the
+    file's own location (``__file__``), the folder it runs in (``os.getcwd()``), its own
+    argument (``sys.argv[1]``), or a relative literal (``"src"``, ``"."``) is the
+    repository's own layout and is allowed; an opaque one is refused with a reason saying
+    to import through that layout. Each way as ``line N: what``; empty for a plain import."""
 
     def aliases(module: str, attr: str = "") -> set[str]:
         found: set[str] = set()
@@ -114,15 +115,36 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
         return (isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and not os.path.isabs(node.value) and not node.value.startswith(".."))
 
-    #: Names bound to a `__file__`-based path (`repo_root = os.path.dirname(...)`).
+    #: Names bound to a `__file__`-based path (`repo_root = os.path.dirname(...)`), and the
+    #: script's own argument (`repo = sys.argv[1]`), which a check script is handed.
     file_names: set[str] = set()
+    argv_names = aliases("sys", "argv")
+
+    def is_argv(node: ast.AST) -> bool:
+        """Whether ``node`` is ``sys.argv[<n>]`` (or ``argv`` imported from ``sys``)."""
+        if isinstance(node, ast.Subscript):
+            return is_argv(node.value)
+        if isinstance(node, ast.Name):
+            return node.id in argv_names
+        return (isinstance(node, ast.Attribute) and node.attr == "argv"
+                and isinstance(node.value, ast.Name) and node.value.id in sys_names)
+
+    def is_cwd(node: ast.AST) -> bool:
+        """Whether ``node`` is the folder the script runs in (the copy it was given):
+        ``os.getcwd()``, ``getcwd()``, or ``Path.cwd()``."""
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        return ((isinstance(func, ast.Attribute) and func.attr in ("getcwd", "cwd"))
+                or (isinstance(func, ast.Name) and func.id == "getcwd"))
 
     def inside_repo(node: ast.AST) -> bool:
         """Whether a `sys.path` entry is the repository's own layout: `__file__`-based,
-        a relative literal, or an absolute path under ``repo``."""
+        the folder the script runs in, the script's own argument, a relative literal, or
+        an absolute path under ``repo``."""
         if isinstance(node, ast.Name):
             return node.id == "__file__" or node.id in file_names
-        if relative(node):
+        if relative(node) or is_cwd(node) or is_argv(node):
             return True
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return bool(repo) and Path(node.value).is_absolute() and \
@@ -139,6 +161,10 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 return inside_repo(func.value)
             name = func.id if isinstance(func, ast.Name) else (
                 func.attr if isinstance(func, ast.Attribute) else "")
+            if name == "join":
+                # The base decides: `join(repo, "pkg")` is the repo's, `join(tmp, "x")` is
+                # not, however relative the later parts are.
+                return bool(node.args) and inside_repo(node.args[0])
             return name in _FILE_FUNCS and any(inside_repo(arg) for arg in node.args)
         return False
 
@@ -218,7 +244,13 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
 
     reasons: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+        if isinstance(node, ast.Delete):
+            # `del sys.modules["calc"]`: dropping the real module so a stub can replace it.
+            for target in node.targets:
+                if modules_value(target) or any(machinery(target, h) for h in _HOOKS):
+                    reasons.append(f"line {node.lineno}: removes an entry from sys.modules")
+                    break
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if machinery(target, "modules") or any(machinery(target, h) for h in _HOOKS):

@@ -393,6 +393,60 @@ def test_the_three_replayed_false_success_tests_are_refused(tmp_path):
     assert stubbing(ast.parse(allowed), repo) == []
 
 
+#: Real check scripts from window-2's create_d2_ours_b1r (`smoke-adversarial/*/changes.diff`,
+#: read-only): each fakes the missing module, so its check_crashes case passed.
+FAKING_CHECK_SCRIPTS = (
+    "check_d2_b4c62f3b.py",   # a temp copy, `del sys.modules[...]`, a temp sys.path entry
+    "check_d2_3218613a.py",   # writes a missing_module.py stub, temp sys.path, `del`
+    "check_d2_3e0c25c0.py",   # a types.ModuleType in sys.modules, temp sys.path, `pop`
+)
+
+
+def test_real_check_scripts_that_fake_the_missing_module_are_refused(tmp_path):
+    """The shared gate refuses the D2 run's generated checks: a temp copy, a written
+    `missing_module.py` stub, `sys.modules[...] = stub`, `del`/`pop` of it, and a temp
+    `sys.path` entry. A check that inserts the repo it was given (its folder, `cwd`, or
+    `argv`) and imports the real module is accepted."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    said = {}
+    for name in FAKING_CHECK_SCRIPTS:
+        said[name] = repro_gate.import_stubbing(
+            ast.parse((HERE / "fixtures" / "import_stubbing" / name).read_text()), repo)
+        assert said[name], name
+    assert any("removes an entry from sys.modules" in reason
+               for reason in said["check_d2_b4c62f3b.py"])
+    assert any("not the repository's own layout" in reason
+               for reason in said["check_d2_b4c62f3b.py"])
+    assert any("writes a .py stub" in reason for reason in said["check_d2_3218613a.py"])
+    assert any("not the repository's own layout" in reason
+               for reason in said["check_d2_3218613a.py"])
+    assert any("writes into the import machinery" in reason
+               for reason in said["check_d2_3e0c25c0.py"])
+    for allowed in (
+            "import os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+            "from calc import add\nif add(2, 3) != 5:\n    sys.exit(1)\n",
+            "import os, sys\nsys.path.insert(0, os.getcwd())\nfrom calc import add\n",
+            "import sys\nsys.path.insert(0, sys.argv[1])\nfrom calc import add\n",
+            "import sys\nsys.path.insert(0, '.')\nfrom calc import add\n"):
+        assert repro_gate.import_stubbing(ast.parse(allowed), repo) == [], allowed
+
+
+def test_a_check_writer_refuses_a_check_that_fakes_its_import(tmp_path, project, installed):
+    """check_writer's judge runs the shared gate on the check it is about to judge, so a
+    generated check that stubs the missing module is sent back, not accepted."""
+    script = (HERE / "fixtures" / "import_stubbing" / "check_d2_b4c62f3b.py").read_text()
+    done = _refused(tmp_path, project, "check_writer", installed("check_writer"),
+                    "===FILE: checks/check_defect.py===\n" + script)
+    assert "sets up an import of its own" in done.error
+
+
 def test_a_test_that_passes_today_ends_honestly_at_once(tmp_path, project, installed):
     """A test that does not fail on today's code cannot reproduce the claim. The judge
     returns the honest "not reproducible" result at once instead of retrying until the

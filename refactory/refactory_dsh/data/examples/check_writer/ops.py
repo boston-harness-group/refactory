@@ -7,6 +7,7 @@ output by hand; `outcomes.run_script` tells a crash from a failure on purpose.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import shutil
@@ -14,7 +15,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from refactory_dsh import outcomes, repo_change, worktree
+from refactory_dsh import outcomes, repo_change, repro_gate, worktree
 from refactory_dsh.nn import Verdict
 from refactory_dsh.outcomes import run_script
 
@@ -93,6 +94,17 @@ def judge(ctx: Any) -> Any:
     changes = worktree.git(Path(found.path), "diff", "--name-status", "--no-renames", found.base, "HEAD").splitlines()
     if changes != [f"A\t{check}"]:
         return _again(ctx, f"only the new file {check} may change; this attempt changed {changes or 'nothing'}")
+    try:
+        tree = ast.parse((Path(found.path) / check).read_text())
+    except (OSError, SyntaxError):
+        tree = None  # the run below reports a script that is not Python
+    if tree is not None:
+        faked = repro_gate.import_stubbing(tree, Path(found.path))
+        if faked:
+            return _again(ctx, "the check sets up an import of its own instead of importing "
+                               f"the repository's real module ({'; '.join(faked)}); a stub or a "
+                               "temporary copy for a dependency the code's import cannot find "
+                               "detects nothing")
     defect = run_script([sys.executable, check], cwd=found.path, env=ENV)
     fixed_copy = Path(ctx.workdir) / "fixed-copy"
     shutil.rmtree(fixed_copy, ignore_errors=True)
