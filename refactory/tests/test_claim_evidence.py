@@ -134,6 +134,15 @@ def test_a_tool_that_keeps_no_before_run_goes_back(tmp_path, project, plates, mo
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == "smoke"
     assert "kept no before-run" in result.stdout
+    # The run on the sample passed; the headline names the check that did not, never
+    # "the mode failed when run on the brief's samples" above a claim finding. It is the
+    # send-back's own (in memory): the smoke's receipt is as the smoke wrote it.
+    headline = result.payload["headline"]
+    assert headline.startswith("the mode ran on the brief's samples, but its evidence for "
+                               "its claim was missing or wrong: ")
+    assert "kept no before-run" in headline and "failed when run" not in headline
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "pass" and "after_smoke" not in smoke
 
 
 def test_a_tool_that_changes_things_on_a_satisfied_claim_goes_back(tmp_path, project, plates,
