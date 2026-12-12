@@ -288,6 +288,10 @@ To use it:
 3. Run the mode: `refactory run <package>/<mode>`, with no `--task` (the mode
    already uses its Task). Its ending says the mean score over the scored items.
 4. Then improve it: `refactory optimize <package>/<mode>`.
+   A package create built is code a model wrote, so plain `refactory optimize`
+   refuses it: the outer loop loads the package's own code in its process, outside
+   the shield. Set `REFACTORY_WORKSPACE_SANDBOX=unconfined` to run it there, with
+   your account's full access and your keys.
 
 `refactory task check` checks a Task like this one's IDs; its scoring checks
 SKIP (it has no reference output), so a first run on a few items is what shows
