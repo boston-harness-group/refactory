@@ -2447,11 +2447,15 @@ _INPUTS_END = ". It must receive each one"
 
 def _requires_input_names(fact: Any) -> tuple[str, ...]:
     """The input names a ``requires_input`` fact lists (`_requires_input_fact`), whoever
-    listed them; none for the fact that names none, or for anything else."""
+    listed them; none for the fact that names none, or for anything else. Only a list of
+    names a knob could have (identifiers): a list with anything else in it, such as a
+    name with a quote or a backtick that would read as two, gives none."""
     text = str(fact or "")
     if not text.startswith(_INPUTS_LEAD) or _INPUTS_END not in text:
         return ()
-    return tuple(re.findall(r"`([^`]+)`", text[len(_INPUTS_LEAD):text.index(_INPUTS_END)]))
+    listed = re.fullmatch(r"(?: \(from [^()`]*\))?: (`[A-Za-z_]\w*`(?:, `[A-Za-z_]\w*`)*)",
+                          text[len(_INPUTS_LEAD):text.index(_INPUTS_END)], flags=re.ASCII)
+    return tuple(name.strip("`") for name in listed.group(1).split(", ")) if listed else ()
 
 
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
@@ -2469,7 +2473,9 @@ def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "
     source_note = f" (from {source})" if source else ""
     return (
         f"{_INPUTS_LEAD}{source_note}: "
-        + ", ".join(f"`{name}`" for name in inputs)
+        # A backtick inside a name is written as a quote, so one name never reads as two
+        # (`_requires_input_names`).
+        + ", ".join("`" + str(name).replace("`", "'") + "`" for name in inputs)
         + ". It must receive each one as a declared knob named after it, or by "
         "reading a file under that name from the run directory. A mode that "
         "hardcodes a fixture instead of accepting the input is refused by "
@@ -4800,21 +4806,43 @@ def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
             for name, knob in mode.declare().items()}
 
 
+def _looks_like_a_path(value: Any) -> bool:
+    """Whether a knob's default reads as a file or folder: absolute, or with a path
+    separator in it, or starting with ``~`` or ``.``."""
+    return isinstance(value, str) and bool(value) and (
+        os.path.isabs(value) or "/" in value or os.sep in value or value[0] in "~.")
+
+
+def _input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
+    """The knobs of the mode a revision came from (``source``, an instance) that name
+    inputs, for `_frozen_knob_verdicts`: those the run's ``requires_input`` fact lists
+    (`_requires_input_names`: the person's list or the plan's, never ``brief.json``,
+    which is a file in the run). When the source's own package declares ``INPUTS``, only
+    those of them it declares too: the package's word on what its inputs are stands, and
+    the revision's ``INPUTS`` is never read."""
+    from refactory_dsh import run_inputs
+
+    named = _requires_input_names(ctx.facts.get("requires_input"))
+    declared = run_inputs.declared(source)
+    return named if declared is None else tuple(name for name in named if name in declared)
+
+
 def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
                           inputs: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
     """The original's frozen knobs the revision changed, each as ``name (old → new)``:
     those that send the revision back, and those that are advice for the reviewers.
 
     Advice is one case only. A frozen knob that names an input of the brief (``inputs``,
-    `_requires_input_names` of the run's ``requires_input`` fact) often holds a path on
-    the author's machine as its default, and an edit that empties it changes nothing a
-    run is given: every run names its own input. It is advice when all three hold: the
-    knob is in ``inputs``; the revision's declared default is empty (``""`` or ``None``,
-    nothing else); and the mode as constructed holds that same empty value.
-    ``constructed`` missing, or not holding the knob, is not proof of that, so the change
-    stays binding. Whoever listed the input (the person or the plan), the other two
-    conditions hold the line: any other new value, a removal, a constructed difference,
-    and every frozen knob that is not an input send the revision back as before.
+    `_input_knobs`) often holds a path on the author's machine as its default, and an
+    edit that empties it changes nothing a run is given: every run names its own input.
+    It is advice when all hold: the knob is in ``inputs``; the original's default looks
+    like a path (`_looks_like_a_path`: a frozen command, model name or any other setting
+    emptied is a real change, whatever list names the knob); the revision's declared
+    default is empty (``""`` or ``None``, nothing else); and the mode as constructed
+    holds that same empty value. ``constructed`` missing, or not holding the knob, is not
+    proof of that, so the change stays binding. Any other new value, a removal, a
+    constructed difference, and every frozen knob that is not an input send the revision
+    back as before.
 
     ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
     original's, and the revision's as its smoke reported them. A frozen knob whose declared
@@ -4857,7 +4885,8 @@ def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
             changes[name] = f"{name} ({shown(was)} → removed from declare())"
         elif default(revised[name]) != was:
             now = default(revised[name])
-            emptied = (name in inputs and (now == "" or now is None)
+            emptied = (name in inputs and _looks_like_a_path(was)
+                       and (now == "" or now is None)
                        and isinstance(constructed, dict) and name in constructed
                        and json_form(constructed[name]) == now)
             (advised if emptied else changes)[name] = f"{name} ({shown(was)} → {shown(now)})"
@@ -5016,7 +5045,7 @@ def _revision(
     source_declared = declared_knobs(source)
     frozen_changed, frozen_emptied = _frozen_knob_verdicts(
         source_declared, revised_declared, revised_constructed,
-        inputs=_requires_input_names(ctx.facts.get("requires_input")))
+        inputs=_input_knobs(ctx, source))
     overridden = _knob_method_overrides(source, revised_methods)
     if (frozen_changed or overridden) and not allowed:
         said = []
