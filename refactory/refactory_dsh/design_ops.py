@@ -94,6 +94,96 @@ def noop(ctx: Any) -> dict[str, Any]:
 #: and the approval they were picked under (dm-226).
 CORRECTIONS_PICKED = "gate_corrections_picked"
 
+#: What the builder is handed and the reviewers then read from the run directory: the
+#: approved design, the brief whose asks the review is anchored on, and the plan.
+HANDED = ("design.md", "brief.json", "strategy.json")
+#: `HANDED`'s design.md once the person's corrections are being applied to it: it is as
+#: ``apply_corrections`` delivers it, which that step's own delivery receipt records.
+AS_CORRECTED = "apply_corrections"
+#: The brief's fields the run itself derives from the design's success check, and writes
+#: again while it builds and checks (`success_check.adopt`): they follow design.md.
+_DERIVED_BRIEF_FIELDS = ("output_kind", "success_condition", "success_check")
+
+
+def _handed_digest(workdir: Path, name: str) -> str | None:
+    """What ``name`` in the run directory says, as a digest; None when it is absent. The
+    brief is compared as data, without the fields the run derives from the design."""
+    import hashlib
+
+    try:
+        raw = (Path(workdir) / name).read_bytes()
+    except OSError:
+        return None
+    if name == "brief.json":
+        try:
+            brief = json.loads(raw)
+        except ValueError:
+            brief = None
+        if isinstance(brief, dict):
+            raw = json.dumps({key: value for key, value in brief.items()
+                              if key not in _DERIVED_BRIEF_FIELDS}, sort_keys=True).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _picked_record(facts: dict[str, Any]) -> dict[str, Any]:
+    raw = facts.get(CORRECTIONS_PICKED)
+    try:
+        picked = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    return picked if isinstance(picked, dict) else {}
+
+
+def _hand_off(ctx: Any, approval: str, keys: list[str], *, corrected: bool = False) -> str:
+    """`CORRECTIONS_PICKED` for this visit: the corrections sent on, and what `HANDED` said
+    when the builder was first handed them under this approval (in the run's facts, not
+    in a file beside the documents). Only the person's corrections change them after
+    that: ``corrected`` says design.md is about to be rewritten with them."""
+    before = _picked_record(ctx.facts)
+    handed = before.get("handed") if before.get("approval") == approval else None
+    if not isinstance(handed, dict):
+        handed = {name: _handed_digest(ctx.workdir, name) for name in HANDED}
+    if corrected:
+        handed = {**handed, "design.md": AS_CORRECTED}
+    return json.dumps({"approval": approval, "keys": keys, "handed": handed})
+
+
+def handed_changes(ctx: Any) -> list[str]:
+    """The documents of `HANDED` that no longer say what the builder was handed (`_hand_off`),
+    though no step of the run changed them; none before the first hand-off."""
+    handed = _picked_record(ctx.facts).get("handed")
+    if not isinstance(handed, dict):
+        return []
+    changed = []
+    for name in HANDED:
+        if name not in handed:
+            continue
+        expected = handed[name]
+        if expected == AS_CORRECTED:
+            from refactory_dsh.agent_delivery import receipts_in
+
+            delivered = (receipts_in(ctx.workdir).get(AS_CORRECTED) or {}).get("artifacts") or {}
+            expected = (delivered.get(name) or {}).get("sha256")
+            if expected is None:
+                continue  # no record of how the corrections left it: nothing to compare
+        if _handed_digest(ctx.workdir, name) != expected:
+            changed.append(name)
+    return changed
+
+
+def _handed_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each document the builder was handed that changed with no step of the run changing
+    it (`handed_changes`), as a core finding of the round (``H1``...): the judge accounts
+    for it as for any other (`_unaccounted`), so a review that read a design or a brief
+    other than the approved one never passes on a judge's silence."""
+    return [{"id": f"H{number}", "source": "run",
+             "text": (f"BLOCKING: {name}: this document changed after the builder was handed "
+                      "it, and no step of the run changed it. The reviews read it as it is "
+                      "now, which may not be what the person approved: judge the build "
+                      "against the brief as the person gave it and the corrections they "
+                      "approved, and say what differs")}
+            for number, name in enumerate(handed_changes(ctx), 1)]
+
 
 def _entry_key(entry: dict[str, Any], occurrence: int) -> str:
     """A correction's key: its words, and which time the person said them. Not its
@@ -255,12 +345,8 @@ def _field(entry: dict[str, Any], name: str) -> str:
 def _picked(facts: dict[str, Any], approval: str) -> set[str]:
     """The corrections `pick_gate_corrections` already put in ``gate_corrections`` for this
     approval of the design: none when it never ran or the design was approved again."""
-    raw = facts.get(CORRECTIONS_PICKED)
-    try:
-        picked = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return set()
-    if not isinstance(picked, dict) or picked.get("approval") != approval:
+    picked = _picked_record(facts)
+    if picked.get("approval") != approval:
         return set()
     return {str(key) for key in picked.get("keys") or []}
 
@@ -346,12 +432,13 @@ def pick_gate_corrections(ctx: Any) -> str:
     if not (Path(ctx.workdir) / LEDGER).exists():
         ctx.set_fact("gate_corrections", "")
         ctx.set_fact("design_corrections_applied", "0 corrections (no ledger)")
-        ctx.set_fact(CORRECTIONS_PICKED, json.dumps({"approval": approval, "keys": []}))
+        ctx.set_fact(CORRECTIONS_PICKED, _hand_off(ctx, approval, []))
         _update_requirements_and_corrections(ctx, "")
         return "skip"
     picked = _picked(ctx.facts, approval)
-    ctx.set_fact(CORRECTIONS_PICKED, json.dumps({"approval": approval,
-                                                 "keys": [key for key, _ in due]}))
+    ctx.set_fact(CORRECTIONS_PICKED, _hand_off(
+        ctx, approval, [key for key, _ in due],
+        corrected=not all(key in picked for key, _ in due)))
     if not due:
         ctx.set_fact("gate_corrections", "")
         ctx.set_fact("design_corrections_applied", "0 corrections")
@@ -4738,6 +4825,12 @@ def _send_back(ctx: Any, gate_file: str, fact: str, reason: str, *,
         return "proceed"
 
 
+#: What `design_materialise` warns when `handed_changes` finds any, after a builder's turn.
+HANDED_CHANGED = ("changed in the run directory while the builder worked, with no step of the "
+                  "run changing it: {names}. The reviews read what is there now, and the judge "
+                  "must account for each change (findings H1...) before the build can pass.")
+
+
 def design_materialise(ctx: Any) -> dict[str, Any]:
     """Design's materialise (`repo_change.materialise`), whose refusal bound delivers a draft.
 
@@ -4749,6 +4842,11 @@ def design_materialise(ctx: Any) -> dict[str, Any]:
     from refactory_dsh.run import BuildLoopStop
 
     noted = note_updated_tests(ctx)
+    changed = handed_changes(ctx)
+    if changed:
+        from refactory_dsh import target_guard
+
+        target_guard.warn(HANDED_CHANGED.format(names=", ".join(changed)))
     try:
         return {**repo_change.materialise(ctx), **noted}
     except BuildLoopStop as stop:
@@ -4993,7 +5091,7 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
 
 def _receipt_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's findings the platform's own receipts hold, whatever a review wrote."""
-    return _live_run_findings(ctx) + _platform_case_findings(ctx)
+    return _live_run_findings(ctx) + _platform_case_findings(ctx) + _handed_findings(ctx)
 
 
 def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
