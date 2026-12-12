@@ -37,6 +37,7 @@ from typing import Any
 
 from refactory_dsh import (build_loop, design_contract, package_contract, plan_step, registry,
                            repo_change, steering)
+from refactory_dsh.adversarial import DISPUTE_KEYS_TEXT
 from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
@@ -252,8 +253,8 @@ def _outcome_fields(cls: type) -> str:
 #: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
 #: the mode, or change the case only with a dispute note, which the reviewers rule on.
 DISPUTE_NOTE = (
-    "Change a case that found a defect only with `disputes/<id>.json`: case, why, mode "
-    "output vs its claim."
+    "Change a case that found a defect only with `disputes/<id>.json` with keys "
+    f"{DISPUTE_KEYS_TEXT}."
 )
 
 #: What an adversarial case must be (rc5's C2 aliased_import and D2 check_crashes: cases a

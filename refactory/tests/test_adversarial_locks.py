@@ -69,6 +69,30 @@ def test_a_locked_case_may_not_change_or_go_but_new_ones_may_come(tmp_path):
     assert adversarial.lock_problems(run, root) == []
 
 
+def test_the_dispute_note_text_names_exactly_the_keys_notes_reads(tmp_path):
+    """Two runs wrote `mode_output`/`case_claim` after prose said "the mode's output vs the
+    case's claim". Every builder-facing text now names the exact keys, derived from the one
+    constant `notes` reads. Mutation: hard-coding a different key in a text or in `notes`
+    fails this."""
+    assert adversarial.DISPUTE_KEYS == ("case", "why", "evidence")
+    assert adversarial.DISPUTE_KEYS_TEXT == '"case", "why", "evidence"'
+    said = f"with keys {adversarial.DISPUTE_KEYS_TEXT}"
+    for text in (adversarial.SEND_BACK_LEAD, adversarial.LOCKED,
+                 create_module.DISPUTE_NOTE, create_module.CREATE_EMIT_PROMPT):
+        assert said in text, text
+    root = tmp_path / "pkg"
+    (root / adversarial.DISPUTES).mkdir(parents=True)
+    note = {key: "x" for key in adversarial.DISPUTE_KEYS}
+    note["case"] = "n"
+    (root / adversarial.DISPUTES / "n.json").write_text(json.dumps(note))
+    assert adversarial.notes(root)["n"]["problem"] == ""
+    # The names the two runs invented are not the keys: the note does not explain anything.
+    (root / adversarial.DISPUTES / "n.json").write_text(json.dumps(
+        {"case": "n", "mode_output": "x", "case_claim": "y"}))
+    assert adversarial.notes(root)["n"]["problem"] == (
+        f"is not a JSON object with keys {adversarial.DISPUTE_KEYS_TEXT}")
+
+
 def test_a_change_with_a_dispute_note_goes_to_the_reviews_until_they_rule(tmp_path):
     run = tmp_path / "run"
     run.mkdir()

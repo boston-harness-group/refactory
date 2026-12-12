@@ -426,10 +426,16 @@ DISPUTES = "disputes"
 RULINGS = "adversarial-rulings.json"
 ACCEPTED, REJECTED = "accepted", "rejected"
 
+#: The exact keys a dispute note holds: `notes` reads these, and every place that tells
+#: the builder to write one names them (two runs wrote `mode_output`/`case_claim` after
+#: prose that said "the mode's output vs the case's claim").
+DISPUTE_KEYS = ("case", "why", "evidence")
+DISPUTE_KEYS_TEXT = ", ".join(f'"{key}"' for key in DISPUTE_KEYS)
+
 #: What the builder is told first when a case found a defect (`Finding`); ``<id>`` is the
 #: case's ``name``.
 SEND_BACK_LEAD = (f"fix the mode, or change the case only with a dispute note in "
-                  f"{DISPUTES}/<id>.json (evidence: the mode's output vs the case's claim)")
+                  f"{DISPUTES}/<id>.json with keys {DISPUTE_KEYS_TEXT}")
 #: What the structure check says of a case that found a defect, changed or removed with no
 #: dispute note (`lock_problems`).
 LOCKED = f"this case found a defect; {SEND_BACK_LEAD}"
@@ -508,12 +514,13 @@ def notes(root: Path) -> dict[str, dict[str, str]]:
         return found
     for path in sorted(folder.glob("*.json")):
         entry = _read_json(path)
-        name = str(entry.get("case") or path.stem)
-        why, evidence = str(entry.get("why") or "").strip(), str(entry.get("evidence") or "").strip()
+        name = str(entry.get(DISPUTE_KEYS[0]) or path.stem)
+        why = str(entry.get(DISPUTE_KEYS[1]) or "").strip()
+        evidence = str(entry.get(DISPUTE_KEYS[2]) or "").strip()
         found[name] = {"case": name, "why": why, "evidence": evidence,
                        "file": f"{DISPUTES}/{path.name}",
                        "problem": "" if why and evidence else
-                       'is not a JSON object with "case", "why" and "evidence"'}
+                       f"is not a JSON object with keys {DISPUTE_KEYS_TEXT}"}
     return found
 
 

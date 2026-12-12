@@ -399,7 +399,18 @@ FAKING_CHECK_SCRIPTS = (
     "check_d2_b4c62f3b.py",   # a temp copy, `del sys.modules[...]`, a temp sys.path entry
     "check_d2_3218613a.py",   # writes a missing_module.py stub, temp sys.path, `del`
     "check_d2_3e0c25c0.py",   # a types.ModuleType in sys.modules, temp sys.path, `pop`
+    "check_d2_8ab01373.py",   # reads a repo .py's text and `exec(compile(source, ...))`
+    "check_d2_ae7d30d2.py",   # `exec(compile(<literal/source-derived text>))`
+    "check_d2_39e05210.py",   # `sys.modules.setdefault("missing_module", ...)`
 )
+#: A stub path held in a variable before it is written (the variable-tracking case).
+STUB_PATH_VARIABLE = (
+    "import os, sys, tempfile\n"
+    "tmp = tempfile.mkdtemp()\n"
+    "stub = os.path.join(tmp, \"missing_module.py\")\n"
+    "with open(stub, \"w\") as f:\n    f.write(\"\")\n"
+    "sys.path.insert(0, tmp)\n"
+    "from calc import add\n")
 
 
 def test_real_check_scripts_that_fake_the_missing_module_are_refused(tmp_path):
@@ -428,6 +439,13 @@ def test_real_check_scripts_that_fake_the_missing_module_are_refused(tmp_path):
                for reason in said["check_d2_3218613a.py"])
     assert any("writes into the import machinery" in reason
                for reason in said["check_d2_3e0c25c0.py"])
+    assert any("exec of source text" in reason for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of source text" in reason
+               for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of source text" in reason for reason in said["check_d2_ae7d30d2.py"])
+    assert any("changes sys.modules" in reason for reason in said["check_d2_39e05210.py"])
+    stub = repro_gate.import_stubbing(ast.parse(STUB_PATH_VARIABLE), repo)
+    assert any("writes a .py stub" in reason for reason in stub), stub
     for allowed in (
             "import os, sys\n"
             "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"

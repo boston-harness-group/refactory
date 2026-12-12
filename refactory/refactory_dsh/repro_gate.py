@@ -37,7 +37,8 @@ _FILE_METHODS = frozenset({"resolve", "absolute", "expanduser"})
 def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
     """How a test makes an import of its own instead of importing the repository's real
     module: an entry written into or deleted from ``sys.modules``, a ``patch.dict``/
-    ``setitem``/``setattr`` of it, an import hook, ``importlib``'s loader, a ``*.py`` stub
+    ``setitem``/``setattr`` of it, an import hook, ``importlib``'s loader, an ``exec`` or
+    ``compile`` of source text it read from a repository ``.py`` file, a ``*.py`` stub
     it writes, a fallback copy of the code hidden behind ``except``, or a ``sys.path``
     entry that does not point inside the repository. A ``sys.path`` entry built from the
     file's own location (``__file__``), the folder it runs in (``os.getcwd()``), its own
@@ -217,6 +218,39 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 py_names |= {t.id for t in targets if isinstance(t, ast.Name)}
         grew = len(py_names) > before
 
+    #: Calls that read a file's text (`with open(...) as f: f.read()`, `Path.read_text()`).
+    _READERS = ("read", "read_text", "read_bytes", "readlines")
+
+    def reads_text(node: ast.AST) -> bool:
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _READERS)
+
+    #: Names holding source text the script read itself, followed through string work
+    #: (`lines = source.splitlines()`, `"\n".join(func_lines)`), so an `exec`/`compile`
+    #: of it is refused: importing the repository's module is what makes the check real.
+    source_names: set[str] = set()
+
+    def names_used(node: ast.AST) -> set[str]:
+        return {value.id for value in ast.walk(node)
+                if isinstance(value, ast.Name) and value.id in source_names}
+
+    grew = True
+    while grew:
+        before = len(source_names)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
+                    and (reads_text(node.value) or names_used(node.value)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                source_names |= {t.id for t in targets if isinstance(t, ast.Name)}
+            elif isinstance(node, ast.For) and names_used(node.iter):
+                # `for line in lines:` where lines came from the file's text.
+                source_names |= {n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)}
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in ("append", "extend", "insert") \
+                    and names_used(node) and isinstance(node.func.value, ast.Name):
+                source_names.add(node.func.value.id)
+        grew = len(source_names) > before
+
     def mode_of(call: ast.Call, index: int) -> str:
         """The open mode: the positional ``index`` or the ``mode=`` keyword."""
         mode = str(call.args[index].value) if len(call.args) > index and \
@@ -305,6 +339,14 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                     reasons.append(problems[0])
             elif name in _LOADERS and (is_importlib(base) or name in from_importlib):
                 reasons.append(f"line {node.lineno}: {ast.unparse(func)}")
+            elif isinstance(func, ast.Name) and func.id in ("exec", "compile") \
+                    and node.args and (names_used(node.args[0]) or isinstance(
+                        node.args[0], (ast.Constant, ast.JoinedStr))):
+                # `exec(source)`/`compile(source, ...)` of text the check read from a
+                # repository `.py` file: it runs its own copy of the code, not the module.
+                reasons.append(
+                    f"line {node.lineno}: {func.id} of source text the check read itself; "
+                    "import the repository's real module instead")
             elif writes_py(node, name):
                 reasons.append(f"line {node.lineno}: writes a .py stub")
 
