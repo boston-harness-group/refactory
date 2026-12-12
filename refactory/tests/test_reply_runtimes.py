@@ -311,7 +311,11 @@ def test_on_the_spine_a_send_back_while_building_redoes_the_design_and_builds_it
     [classify] = [call for call in calls if call["node"] == "classify_reloop"]
     assert "PROBE count with a queue" in classify["prompt"]
     assert [call["node"] for call in calls].count("design") == 2
-    assert [call["node"] for call in calls].count("emit") == 2
+    # One build stopped by the send-back and one of the redone design; any more is a
+    # build sent back for a fix, shown here with what it was asked to fix.
+    builds = [call["prompt"] for call in calls if call["node"] == "emit"]
+    assert len(builds) == 2, ([call["node"] for call in calls],
+                              [prompt.partition("## What to fix")[2][:1500] for prompt in builds[2:]])
     assert json.loads((world.run / "create.json").read_text())["installed"] is True
     ledger = (world.run / "intent-ledger.md").read_text()
     assert "verdict: reloop" in ledger and "consumed: used" in ledger.split("verdict: reloop", 1)[1][:200]
