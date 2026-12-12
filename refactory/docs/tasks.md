@@ -274,7 +274,10 @@ class FixTheProject(Task):
 ```
 
 Partial credit comes from counting the checks that pass, so an attempt that
-fixes three of four failing tests scores 0.75.
+fixes three of four failing tests scores 0.75. Restoring `tests/` is not the
+whole guard: a real scorer should also check that the build files (the
+`Makefile`, `pom.xml`, `build.gradle`, check scripts and the like) were not
+changed, and score 0 when they were.
 
 To use it:
 

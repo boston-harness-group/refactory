@@ -781,7 +781,11 @@ def run_checks(
     Items are carried as ``(dataset_index, item_dict)`` tuples so that every
     check passes the true dataset index to ``command_begin``.
     """
+    import sys
+
     t0 = time.monotonic()
+    modules_before = set(sys.modules)
+    path_before = list(sys.path)
     added = _project_packages(task_ref, project)
     try:
         return _run_checks(task_ref, task=task, items_limit=items_limit, part=part,
@@ -791,6 +795,12 @@ def run_checks(
             from refactory_dsh import registry
 
             registry.uninstall_workspace(added)
+            # The project's modules this check imported go too, so a later import in this
+            # process finds the package again where it is, not this check's copy.
+            for name in [name for name in sys.modules
+                         if name.startswith("refactory_packages.") and name not in modules_before]:
+                sys.modules.pop(name, None)
+        sys.path[:] = path_before
 
 
 def _project_packages(task_ref: str, project: Path | None) -> Path | None:
@@ -810,6 +820,12 @@ def _project_packages(task_ref: str, project: Path | None) -> Path | None:
     from refactory_dsh.paths import trusted_project
 
     shielded_package.install_guard()
+    if project is not None:
+        from refactory_dsh import trust
+
+        if not trust.is_trusted(Path(project)):
+            raise TaskError(f"the project {project} is not trusted, so its package code does "
+                            f"not run here; `refactory trust {project}` trusts it")
     found = project if project is not None else trusted_project()
     added = None
     if found is not None:

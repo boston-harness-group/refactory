@@ -1146,6 +1146,12 @@ def test_load_task_is_called_at_most_once_per_check():
 # ── a Task inside a project's package ───────────────────────────────────
 
 
+@pytest.fixture
+def trusted(monkeypatch):
+    """Every project counts as trusted (`trust.is_trusted`)."""
+    monkeypatch.setattr("refactory_dsh.trust.is_trusted", lambda project: True)
+
+
 def _project_with_task(tmp_path: Path) -> tuple[Path, str]:
     """A project whose package ``<name>`` holds a Task class, and its ``module:Class``."""
     name = f"tcpkg_{_unique_name()}"
@@ -1161,21 +1167,47 @@ def _project_with_task(tmp_path: Path) -> tuple[Path, str]:
     return tmp_path / "project", f"refactory_packages.{name}.tasks:ProjectTask"
 
 
-def test_task_check_loads_a_task_from_a_project_package(tmp_path, monkeypatch, capsys):
+def test_task_check_loads_a_task_from_a_project_package(tmp_path, monkeypatch, capsys, trusted):
     """`task check refactory_packages.<pkg>.tasks:Class --project P` finds the Task the
-    way `refactory run` finds the package (F6), and leaves the import path as it was."""
+    way `refactory run` finds the package (F6), and leaves the import path, the imported
+    modules and ``sys.path`` as they were."""
+    import sys
     import refactory_packages
     from refactory_dsh.cli import main
 
     monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
     project, ref = _project_with_task(tmp_path)
+    package = project / ".factory" / "packages" / ref.split(".")[1]
+    # The Task's module moves sys.path, as a module may.
+    (package / "tasks.py").write_text("import sys\nsys.path.insert(0, '/nowhere')\n"
+                                      + (package / "tasks.py").read_text())
     before = list(refactory_packages.__path__)
+    path_before = list(sys.path)
     code = main(["task", "check", ref, "--project", str(project), "--json"])
     captured = capsys.readouterr()
     assert "cannot import" not in captured.err
     assert code != 2, captured.err
     assert json.loads(captured.out)["task_ref"] == ref
     assert list(refactory_packages.__path__) == before
+    assert sys.path == path_before
+    assert not any(name.startswith(f"refactory_packages.{ref.split('.')[1]}") for name in sys.modules)
+
+
+def test_task_check_refuses_an_untrusted_project_it_is_pointed_at(tmp_path, monkeypatch, capsys):
+    """`--project` at a project nobody trusted never runs its code: refused, with the fix."""
+    from refactory_dsh.task_check import cli_main
+
+    project, ref = _project_with_task(tmp_path)
+    marker = tmp_path / "imported"
+    package = project / ".factory" / "packages" / ref.split(".")[1]
+    (package / "tasks.py").write_text(
+        f"open({str(marker)!r}, 'w').write('ran')\n" + (package / "tasks.py").read_text())
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    monkeypatch.setattr("refactory_dsh.trust.is_trusted", lambda folder: False)
+    assert cli_main([ref, "--project", str(project)]) == 2
+    err = capsys.readouterr().err
+    assert f"`refactory trust {project}` trusts it" in err
+    assert not marker.exists()
 
 
 def test_task_check_finds_the_named_project_without_the_flag(tmp_path, monkeypatch, capsys):
@@ -1205,7 +1237,8 @@ def test_task_check_never_adds_an_untrusted_projects_packages(tmp_path, monkeypa
 
 @pytest.mark.parametrize("origin", [{"confined": True, "trust": "imported"},
                                     {"draft": True, "commit": "abc"}])
-def test_task_check_never_loads_a_walled_off_packages_task(tmp_path, monkeypatch, capsys, origin):
+def test_task_check_never_loads_a_walled_off_packages_task(tmp_path, monkeypatch, capsys, origin,
+                                                          trusted):
     """A Task in a package a model wrote (confined, or a delivered draft) is refused, and
     its code never runs here: its module would write a marker file on import."""
     import sys
@@ -1227,7 +1260,7 @@ def test_task_check_never_loads_a_walled_off_packages_task(tmp_path, monkeypatch
     assert ref.partition(":")[0] not in sys.modules
 
 
-def test_a_check_that_never_scored_says_so_at_the_end(tmp_path, monkeypatch, capsys):
+def test_a_check_that_never_scored_says_so_at_the_end(tmp_path, monkeypatch, capsys, trusted):
     from refactory_dsh.task_check import cli_main
 
     project, ref = _project_with_task(tmp_path)

@@ -136,7 +136,7 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
         lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
-            lines.append(f"  Draft kept at: {draft_path} (not installed)")
+            lines.append(f"  Draft kept at: {draft_path} (not installed at run end)")
         install = install_draft_command(draft_path, project) if name else ""
         if install:
             lines.append(f"  Install as-is: {install}")
@@ -457,30 +457,41 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
 
 
 def score_line(workdir: Path) -> str:
-    """``Mean score 0.75 over 2 scored items (1 passed; 1 not scored)``: the mean of the
+    """``Mean item score 0.33 on 3 items (1 passed, 2 errored)``: the mean of the finite
     scores the run's Task gave its items (``item_records.json``, or the records the
-    spine's status kept when the run wrote none), or '' when no item was scored."""
+    spine's status kept when the run wrote none), each item counted once (its last
+    record); '' when no item has a score. An item with an error or no finite score is
+    "errored"."""
+    import math
+
     try:
         records = json.loads((Path(workdir) / "item_records.json").read_text())
     except (OSError, ValueError):
         records = _json(Path(workdir) / ".refactory" / "spine-status.json").get("item_records")
     if not isinstance(records, list):
         return ""
-    records = [record for record in records if isinstance(record, dict)]
-    scores: list[tuple[float, bool]] = []
-    for record in records:
+    items: dict[str, dict[str, Any]] = {}
+    for index, record in enumerate(records):
+        if isinstance(record, dict):
+            items[str(record.get("id", f"#{index}"))] = record
+    scores: list[float] = []
+    passed = errored = 0
+    for record in items.values():
         value = record.get("score")
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
-        scores.append((float(value), bool(record.get("passed"))))
+        finite = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and math.isfinite(float(value)))
+        if finite:
+            scores.append(float(value))
+        if record.get("error") or not finite:
+            errored += 1
+        elif record.get("passed"):
+            passed += 1
     if not scores:
         return ""
-    mean = sum(value for value, _ in scores) / len(scores)
-    passed = sum(1 for _, ok in scores if ok)
-    unscored = len(records) - len(scores)
-    count = len(scores)
-    return (f"Mean score {plain_score(mean)} over {count} scored item{'s' if count != 1 else ''} "
-            f"({passed} passed" + (f"; {unscored} not scored" if unscored else "") + ")")
+    count = len(items)
+    return (f"Mean item score {plain_score(sum(scores) / len(scores))} on {count} "
+            f"item{'s' if count != 1 else ''} ({passed} passed"
+            + (f", {errored} errored" if errored else "") + ")")
 
 
 def _worktree_path(workdir: Path) -> Path | None:
@@ -674,12 +685,14 @@ def _plain_error(error: str) -> str:
 
 
 def unrecorded_stop(workdir: Path, code: int) -> str:
-    """The line a run that exited ``code`` without an ending of its own says, or '' while
-    it waits for a person. Such a run stopped before it recorded why -- DSH itself refused
-    to start it, as with ``NO_ADAPTER`` (no route serves the provider) -- so only DSH's own
-    lines above say what happened; this one says where a route comes from."""
+    """The line a run that exited ``code`` without an ending of its own says, or ''. Such
+    a run stopped before it recorded any status -- DSH itself refused to start it, as with
+    ``NO_ADAPTER`` (no route serves the provider) -- so only DSH's own lines above say
+    what happened; this one says what checks a model route."""
     status = str(_json(Path(workdir) / ".refactory" / "spine-status.json").get("status") or "")
-    if code == 0 or status in ("waiting_user", "paused"):
+    # Only a run that recorded no status at all: one that is running, ready, refused at a
+    # gate or stopped says so itself, and an interrupt (130) is the person's own.
+    if code in (0, 130) or status:
         return ""
     return (f"refactory: The run stopped before recording why (exit {code}); see the lines "
             "above. For a model-route error, run `refactory doctor`.")

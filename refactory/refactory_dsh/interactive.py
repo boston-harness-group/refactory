@@ -601,6 +601,10 @@ def run(
         # Without this the CEO ran the runtime's default provider while every node
         # dispatch honored the project's selection.
         if not resume:
+            # A new run in a reused folder must not end with an earlier run's item scores:
+            # the spine writes the records only when a run is done (`ending.score_line`).
+            from refactory_dsh.items import RECORDS_FILE
+            (workdir / RECORDS_FILE).unlink(missing_ok=True)
             name, graphs = prepare(
                 identifier, workdir=workdir, intent=intent, project=project, knobs=knobs, model_context=model_context, resource_limits=resource_limits, headless=headless,
                 omit_steering=omit_steering, claude_code_checked=True,

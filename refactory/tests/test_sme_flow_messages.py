@@ -109,14 +109,16 @@ def test_a_finished_scored_run_says_its_score(tmp_path):
         {"id": "e", "score": 1.0, "passed": True}])
     said = ending.ending(run).splitlines()
     assert said[0] == "refactory: Done. pkg/fix finished."
-    assert said[1] == "  Mean score 0.9 over 5 scored items (4 passed)"
+    assert said[1] == "  Mean item score 0.9 on 5 items (4 passed)"
 
 
-def test_the_score_line_counts_items_not_scored(tmp_path):
+def test_the_score_line_counts_each_item_once_and_its_errors(tmp_path):
     run = _finished_run(tmp_path, [
-        {"id": "a", "score": 1.0, "passed": True}, {"id": "b", "score": 0.5, "passed": False},
-        {"id": "c", "passed": False, "error": "crashed"}])
-    assert ending.score_line(run) == "Mean score 0.75 over 2 scored items (1 passed; 1 not scored)"
+        {"id": "a", "score": 0.0, "passed": False},          # superseded by its rerun
+        {"id": "a", "score": 1.0, "passed": True},
+        {"id": "b", "score": 0.0, "passed": False, "error": "crashed"},
+        {"id": "c", "score": float("nan"), "passed": False}])
+    assert ending.score_line(run) == "Mean item score 0.5 on 3 items (1 passed, 2 errored)"
 
 
 def test_an_unscored_run_says_no_score(tmp_path):
@@ -141,6 +143,22 @@ def test_a_waiting_run_gets_no_route_line(tmp_path, capsys):
     run = tmp_path / "run"
     _write(run / ".refactory" / "spine-status.json", {"status": "waiting_user"})
     interactive.say_end(run, 1)
+    assert "stopped before recording" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", ["running", "ready", "refused"])
+def test_a_run_with_any_status_gets_no_route_line(tmp_path, capsys, status):
+    run = tmp_path / "run"
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": status, "error": "gate g is answered by a person"})
+    interactive.say_end(run, 1)
+    assert "stopped before recording" not in capsys.readouterr().err
+
+
+def test_an_interrupted_run_gets_no_route_line(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    interactive.say_end(run, 130)
     assert "stopped before recording" not in capsys.readouterr().err
 
 
@@ -190,10 +208,10 @@ def test_the_ceo_report_of_a_draft_starts_with_the_runs_own_ending(tmp_path, cap
     ending.say(run)  # said again (a resume, a supervisor): stamped once
     text = report.read_text()
     assert text.count("<!-- run-outcome -->") == 1
-    assert f"> Draft kept at: {draft} (not installed)" in text
+    assert f"> Draft kept at: {draft} (not installed at run end)" in text
     assert "> Draft — check attempts exhausted after 3 check failure(s)." in text
     assert text.index("not installed") < text.index("The package was installed as a draft")
-    assert "(not installed)" in capsys.readouterr().err
+    assert "(not installed at run end)" in capsys.readouterr().err
 
 
 def test_a_finished_runs_report_is_left_as_written(tmp_path):
@@ -202,3 +220,26 @@ def test_a_finished_runs_report_is_left_as_written(tmp_path):
     _write(report, "All done.\n")
     ending.say(run)
     assert report.read_text() == "All done.\n"
+
+
+def test_a_new_run_in_a_reused_folder_forgets_the_old_item_scores(tmp_path, monkeypatch):
+    """The spine writes item_records.json only when a run is done, so a new run in a reused
+    folder that ends early must not show the earlier run's score."""
+
+    class Stop(Exception):
+        pass
+
+    def _prepare(*args, **kwargs):
+        assert not (workdir / "item_records.json").exists()
+        raise Stop()
+
+    from refactory_dsh import dsh_profile
+
+    monkeypatch.setattr(interactive, "require_build", lambda *a, **k: None)
+    monkeypatch.setattr(dsh_profile, "require", lambda *a, **k: None)
+    monkeypatch.setattr(interactive, "prepare", _prepare)
+    workdir = tmp_path / "run"
+    _write(workdir / "item_records.json", [{"id": "a", "score": 1.0, "passed": True}])
+    root = Path(interactive.__file__).resolve().parents[2]
+    with pytest.raises(Stop):
+        interactive.run("counting_pack/fixed_step", workdir=workdir, project=root, headless=True)
