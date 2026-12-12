@@ -285,11 +285,11 @@ declares (`--knob <name>=<value>`). A new package's README must show at least on
 The builder's prompt (create and edit) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
 review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
-directly and refuses to report done when it does not hold, with no proxy such as
-"pytest passed"; it tells a crash or error from a real failure and never counts one as
-success or detection; what it produces (tests, checks, patches) works in the person's
-own repository and CI, with normal imports and pytest's `tmp_path`, never a hard-coded
-sibling path; it never writes into its inputs, working on a copy or a scratch repository
+directly, on the real output, and refuses to report done when it does not hold, with no
+proxy such as a passing run or exit 0; it tells a crash or error from a real failure and
+never counts one as success or detection; what it produces works in the person's own
+project and CI, in the target's own language, layout, test runner and conventions, never
+a hard-coded sibling path; it never writes into its inputs, working on a copy or a scratch repository
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
@@ -304,7 +304,9 @@ its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
 `reference.md` with the reason and "adapt this pattern; don't search other checkouts":
 one example whole (code, README, adversarial cases and fixtures), and, when the brief
 also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
-safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
+safe parts every example shares (`examples.SKELETON`), not a pattern of another kind: a
+shape for any task and target language (prepare, do the work, the tool's own check on
+the real output, an honest ending), with the test runner read from the target. The
 builder's prompt has one line pointing at the file.
 
 | output kind | example | its verdict |

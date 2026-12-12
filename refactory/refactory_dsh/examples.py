@@ -101,46 +101,54 @@ KINDS = {example.kind: example for example in EXAMPLES}
 SKELETON = """\
 # No worked example fits this brief
 
-None of the worked examples (a code fix, a test writer, a check writer, a line report) is
-of this brief's kind, so none is shown: build the mode from the brief, on the parts every
-one of them shares.
+None of the worked examples is of this brief's kind, so none is shown: build the mode
+from the brief, in the shape they all share, whatever the task or the target's language.
 
+## 1. Prepare
 - Work on the run's own copy of the input, never the person's folder:
-  `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`, and hand
-  results back with `repo_change.report(ctx, "result.json", {...})`
-  (`result/changes.patch`, `result/files/`).
+  `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`.
 - Refuse a missing or empty input with a `ValueError` that names it.
+- Take the language, layout and test runner from the target itself (its build or project
+  file, its CI, its README); assume none.
 - Check the claim (the bug, the defect, what the brief says is there) and keep that check:
   `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=..., output=<what it saw>))`
   (or `outcomes.claim_from_tests(run_tests(...))`): before any model call when the
   reproduction is given (a reproducer, a fix patch), on its first version when the agent
   writes it. When `before.holds` is false, end the run with
   `outcomes.not_reproducible(ctx.workdir, before)`: no change, score 0.
-- Decide every verdict with `refactory_dsh.outcomes` (`run_tests(..., judge=[...])`,
-  `run_script`), never an exit code: a crash is never a success.
+
+## 2. Do the work
+- In the copy, with the target's own tools. A gate sends the work back with the last
+  run's output until its visits (`ctx.attempt`, from 1) reach an `attempts` knob, then
+  raises.
+
+## 3. The tool's own check, on the real output
+- Check the brief's success condition on what the work produced, with the target's
+  runner; the check must be able to fail on a wrong result.
+- Tell a failed check from one that did not run (it could not load, build or start),
+  never by an exit code both give: `refactory_dsh.outcomes` for a Python target
+  (`run_tests(..., judge=[...])`, `run_script`), the runner's own report for another.
 - Check the change with the diff (`git diff --name-status <base> HEAD` in the copy): only
   the files the mode may change, declared as `Mode.output_scope`, and never a file that
-  checks the result (tests, `conftest.py`, pytest's configuration).
-- A gate sends the work back with the last run's output until its visits (`ctx.attempt`,
-  from 1) reach an `attempts` knob, then raises.
+  decides the verdict (the tests, their shared setup, the runner's configuration).
+
+## 4. An honest ending
+- Hand results back with `repo_change.report(ctx, "result.json", {...})`
+  (`result/changes.patch`, `result/files/`).
 - `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
-  reproducible"); `adversarial_samples.json` holds two cases that tempt a false success,
-  one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
-  cases: the Task's scorer decides success, the harness has no scoring logic of its own,
-  and no case can tempt a false success. For a Task-bound harness, use the standard
-  `score()` — the mean of `run.facts["item_scores"]` scores — unless the brief asks
-  for a custom scoring function:
+  reproducible"); `adversarial_samples.json` holds one or two cases that tempt a false
+  success for this brief.
+- Bound to a Task (`task_ref`): no adversarial cases (the Task's scorer decides success),
+  and the standard `score()`, the mean of `run.facts["item_scores"]`, unless the brief
+  explicitly asks for a custom one:
       def score(self, run):
           scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
           return sum(scores) / len(scores) if scores else 0.0
-  Do not write a custom `score()` for a Task-bound harness unless the brief explicitly
-  asks for one; `item_scores` entries are dicts with a `"score"` key, not bare floats.
-- When the mode has a Task-bound `data` node, declare `produces=("item_scores",)` on
-  it so the spine writes per-item scores to facts.json. Also declare a
-  `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,
-  description="concurrent items")`) and set `parallelism_knob="data_parallelism"` on
-  the node, so items run concurrently.
-  Use default 1 when items share one mutable target; write the reason in the description.
+  `item_scores` entries are dicts with a `"score"` key, not bare floats. Declare
+  `produces=("item_scores",)` on the Task-bound `data` node so the spine writes them to
+  facts.json, and a `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,
+  description="concurrent items")`, `parallelism_knob="data_parallelism"` on the node):
+  default 1, with the reason in the description, when items share one mutable target.
 """
 
 
@@ -203,7 +211,7 @@ def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
         if not words:
             break
     return Selection(None, None, "No example is of this brief's kind (the plan declares none, "
-                                 "and its words name none of the four)")
+                                 "and its words name none of the examples)")
 
 
 def source(example: Example, only: str = "") -> str:
@@ -237,9 +245,11 @@ def write_reference(ctx: Any, brief: str, words: str = "", *, kind: str = "") ->
     parts = ["# Worked example\n\n"
              f"{picked.reason}: {ADAPT}. Keep its safe parts (the run's own copy of the "
              "input, the claim checked before any model call with the honest 'not "
-             "reproducible' when it does not hold, verdicts from `refactory_dsh.outcomes`, "
-             "the diff checked against what may change, results under `result/`, "
-             "adversarial cases with a crash) and change what the brief asks for.\n",
+             "reproducible' when it does not hold, verdicts that tell a failed check from "
+             "one that did not run, the diff checked against what may change, results "
+             "under `result/`, adversarial cases that tempt a false success) and change "
+             "what the brief asks for: the example's language, test runner and file names "
+             "are its own target's, so take yours from the brief's target.\n",
              f"\n## {example.name}/{example.mode} ({example.kind}): {example.shows}\n\n"
              f"{source(example)}\n"]
     if picked.extra is not None:

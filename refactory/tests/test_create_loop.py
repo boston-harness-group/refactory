@@ -568,7 +568,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     nodes = mode_class().build().nodes
     emit = nodes["emit"].prompt_template
     assert BUILT_TOOL_RULES in emit
-    for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
+    for rule in ("(a) It checks the brief's success condition itself", "(b) **A crash is never a success.**",
                  "(c) What it produces", "(d) It never writes into its inputs",
                  "adversarial_samples.json", "refactory run {{name}}/<mode> --knob"):
         assert rule in emit, rule
