@@ -1118,3 +1118,19 @@ def test_self_check_fixup_mutation_no_resume(tmp_path, monkeypatch):
     mutated_facts = {**fixup_facts, "resume_session_of": ""}
     not_resumed = workers.resumable(client, run, "emit", mutated_facts)
     assert not_resumed is client, "mutation: should NOT resume"
+
+
+def test_creates_rules_name_no_brief_shape_and_say_each_safety_rule_once():
+    """Create's builder rules hold for any task and any target language: they name no
+    kind of brief and no one test runner's files, and the no-/tmp rule and the crash rule
+    are each said once in them (the checklist's short lines aside)."""
+    from refactory_dsh.create import BUILT_TOOL_REVIEW, BUILT_TOOL_RULES, CREATE_EMIT_PROMPT
+
+    for text in (BUILT_TOOL_RULES, BUILT_TOOL_REVIEW):
+        for shape in ("migration", "check writer", "patcher", "conftest", "tmp_path",
+                      "pytest passed"):
+            assert shape not in text, shape
+    assert "the target's own language, layout, test runner" in BUILT_TOOL_RULES
+    assert "/tmp" not in BUILT_TOOL_RULES
+    assert CREATE_EMIT_PROMPT.count("/tmp") == BUILDER_CHECKLIST.count("/tmp") == 1
+    assert BUILT_TOOL_RULES.lower().count("crash is never a success") == 1

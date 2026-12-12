@@ -293,6 +293,14 @@ a hard-coded sibling path; it never writes into its inputs, working on a copy or
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
+A package run's reviewers judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with
+evidence from what the design's `## Tests` and `## Success check` name. A NOT MET is a
+`BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking: it is listed as a
+failed probe under `## Probes`, so it is a finding with an id that the judge must account
+for. They then answer four questions for any tool in any language: can its check fail, is
+an error reported as an error, do its claims match the run folder, and are its adversarial
+cases impossible to pass by cheating.
+
 ### Worked examples
 
 A new package that names no reference (`--extends`) is shown a worked example of its

@@ -944,3 +944,18 @@ def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_pa
     # A JDK that JAVA_HOME names is used, whatever `java` is on PATH.
     monkeypatch.setenv("JAVA_HOME", str(machine("jdk", "java", "javac").parent))
     assert ops.toolchain_problem() == ""
+
+
+def test_the_skeleton_is_a_shape_for_any_target_and_forces_no_test_runner():
+    """With no example of the brief's kind the builder gets the general shape, and takes
+    the language and the test runner from the target."""
+    skeleton = examples.SKELETON
+    headings = [line for line in skeleton.splitlines() if line.startswith("## ")]
+    assert headings == ["## 1. Prepare", "## 2. Do the work",
+                        "## 3. The tool's own check, on the real output",
+                        "## 4. An honest ending"]
+    assert "test runner from the target itself" in skeleton
+    for forced in ("conftest", "pytest's configuration", "one of them a crash", "holds two cases"):
+        assert forced not in skeleton, forced
+    assert "for a Python target" in skeleton and "the runner's own report for another" in skeleton
+    assert "four" not in examples.select("nothing that names a kind").reason

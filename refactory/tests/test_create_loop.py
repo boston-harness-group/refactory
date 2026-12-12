@@ -89,7 +89,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
     assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
-    assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
+    assert "## Judging the built tool" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
     # The scratch repository is the run's own, never listed as one of the person's projects.

@@ -107,9 +107,9 @@ QA_RUN_RULE = (
     "gets, before and after it: a change to either breaks rule (d) below.\n"
 )
 
-#: Coding-tool checks the QA director must run when they apply.
+#: Checks the QA director must run on the built tool when they apply.
 QA_CODING_TOOL_RULE = (
-    "Coding-tool checks (run each that applies):\n"
+    "Checks to run on the built tool (each that applies):\n"
     "- If the mode has its own check or gate, show that the check FAILS on a "
     "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
     "- Show that model-written code never receives the person's real path; "
@@ -359,41 +359,57 @@ BUILT_TOOL_RULES = (
     + README_OUTLINE
 )
 
-#: The reviewers' half of `BUILT_TOOL_RULES` (`wire_build_loop`'s ``review_notes``).
+#: How create's reviewers judge a built tool (`wire_build_loop`'s ``review_notes``, so only
+#: a package run's reviewers get it; design's prompts never carry it): each ask in the
+#: brief judged with evidence, then four questions that hold for any task and any target
+#: language. `REVIEW_FORMAT` is what `design_ops.design_findings` reads the verdicts by: a
+#: NOT MET is a blocking line; a NOT VERIFIED is a failed probe, a finding with an id that
+#: holds nothing back until the judge accounts for it.
+REVIEW_FORMAT = (
+    "Write each NOT MET as `BLOCKING: <path>: <description>`. "
+    "A NOT VERIFIED is not BLOCKING: list it under `## Probes` as "
+    "`- FAIL: NOT VERIFIED: <the ask>: <what would verify it>`, so that it is a finding "
+    "the judge must account for.\n"
+)
 BUILT_TOOL_REVIEW = (
-    "\n## Honest built tools\n"
-    "Each of these, broken, is BLOCKING against the file that breaks it: (a) the mode "
-    "checks the brief's success condition directly and refuses to report done when it does "
-    "not hold (a proxy such as \"the tests passed\" or exit 0, or a check that cannot "
-    "fail, is a finding); (b) a crash or error is told "
-    "from a real failure and never counted as success or as detection (raise one on "
-    "purpose and see it reported as an error); (c) what it produces works in the "
-    "person's own project and CI (the target's own language, layout, test runner and "
-    "conventions, no hard-coded sibling paths: run it from a fresh copy of the project "
-    "to see); (d) it never writes into its inputs; (e) it runs the person's scripts only on "
-    "the run's own copy, never on the path the person named, and its agents never search "
-    "outside their run, read other runs or write a fixed `/tmp` path. "
-    "`adversarial_samples.json` must hold one "
-    "or two cases matched to the brief that tempt a false success (the tool's own check "
-    "erroring, a valid input form the obvious approach misses, a claim that does not "
-    "hold); a missing, trivial or "
-    "off-brief case, or one a correct tool succeeds on, is a finding. A `disputes/<id>.json` "
+    "\n## Judging the built tool\n"
+    "Judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with evidence: what "
+    "the design's `## Tests` and `## Success check` sections name, as you or the check "
+    "ran it (the design's acceptance table, when it has one, is only an index to them). "
+    "An ask nothing ran is NOT VERIFIED, never MET. "
+    + REVIEW_FORMAT
+    + "Then answer four questions about the tool by running it; a no is BLOCKING against "
+    "the file that breaks it:\n"
+    "1. Can its check fail? The mode checks the brief's success condition itself, on the "
+    "real output, and a wrong result fails it; a proxy (\"the tests passed\", exit 0) is "
+    "a finding. A tool acting on a claim checks it on the original before any change (a "
+    "given reproducer before any agent) and stops with \"not reproducible\" when "
+    "`record_claim`'s return does not hold; a before-check that says the claim holds "
+    "without running anything (a placebo) is a finding.\n"
+    "2. Is an error reported as an error? Raise one on purpose: it is told from a real "
+    "failure, never counted as success or as detection, and no verdict is read from an "
+    "exit code a crash could also give.\n"
+    "3. Do its claims match the run folder? Check the README, the report and each stated "
+    "constraint against what a run did and wrote: (d) it never writes into its inputs; "
+    "it runs the person's scripts only on the run's own copy, never on the path the "
+    "person named; its agents never search outside their run, read other runs or write a "
+    "fixed `/tmp` path; its knobs are read, its retry limits are knobs, and its change "
+    "stays in `output_scope`. The README's run command is "
+    "`refactory run {{name}}/<mode> --knob <name>=<value>`, run from the project folder; "
+    "a README that does not say so, or does not say where a run's results land (its run "
+    "folder, `.factory/interactive/{{name}}-<mode>/`, and the files there), is a "
+    "finding.\n"
+    "4. Are its adversarial cases impossible to pass by cheating? "
+    "`adversarial_samples.json` must hold one or two cases matched to the brief that "
+    "tempt a false success; a missing, trivial or off-brief case, or one a correct tool "
+    "succeeds on, is a finding. A `disputes/<id>.json` "
     "explains the builder's change to a case that found a defect: rule on each one this "
     "attempt holds in your report, ACCEPT (the case was wrong: say why, with the command "
-    "you ran) or REJECT (the case was right: a BLOCKING finding that the mode fails it).\n"
-    "A test or script verdict read from an exit code a crash could also give (not from "
-    "`refactory_dsh.outcomes`, or the runner's own report) is a finding. (f) A tool "
-    "acting on a claim checks it on the original before any change (a given reproducer "
-    "before any agent), keeps both checks through `outcomes`, and stops with \"not "
-    "reproducible\" when `record_claim`'s return does not hold; a before-check that says "
-    "the claim holds without running anything (a placebo) is a finding. (g) Its "
-    "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
-    "README's run command is `refactory run {{name}}/<mode> --knob <name>=<value>`, run "
-    "from the project folder; a README that does not say so, or does not say where a run's "
-    "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
-    "there), is a finding. A "
-    "family declared in `platform_cases_not_applicable.json` with a reason that does not "
-    "hold for this tool is a finding.\n"
+    "you ran) or REJECT (the case was right: a BLOCKING finding that the mode fails it). "
+    "A family declared in `platform_cases_not_applicable.json` with a reason that does "
+    "not hold for this tool is a finding.\n"
+    "Run what it produces from a fresh copy of the project: it must work there as the "
+    "project is.\n"
 )
 
 

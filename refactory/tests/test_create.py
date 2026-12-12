@@ -3713,8 +3713,9 @@ def test_qa_director_prompt_carries_coding_tool_checks():
     graph = CreateMode().build()
     prompt = graph.nodes["qa_director"].prompt_template
     assert "check FAILS on a deliberately wrong answer" in prompt
-    # The crash rule is said once, by the built-tool review rules (C33's (b)).
-    assert "never counted as success or as detection (raise one on purpose" in prompt
+    # The crash rule is said once, by the built-tool review's second question.
+    assert "Is an error reported as an error? Raise one on purpose" in prompt
+    assert prompt.count("never counted as success or as detection") == 1
     assert "model-written code never receives the person's real path" in prompt
 
 
