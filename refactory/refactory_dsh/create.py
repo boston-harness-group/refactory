@@ -297,10 +297,8 @@ BUILT_TOOL_RULES = (
     "- (f) Read every knob; a retry limit is a knob, compared with `ctx.attempt` (from 1). "
     "A mode that changes files declares `output_scope` (globs).\n\n"
     "## Test and script verdicts\n"
-    "Never decide a verdict on an exit code a crash could also give: use "
-    "`refactory_dsh.outcomes` where it reads the runner's report (pytest's; a JUnit XML "
-    "report, with `read_report`); otherwise read the runner's own report. A missing "
-    "report is a did-not-run.\n"
+    "For a Python target, decide it with `refactory_dsh.outcomes`, never its exit code: "
+    "a crash exits 1 too.\n"
     "```python\n"
     "from refactory_dsh.outcomes import run_tests, run_script\n"
     "t = run_tests([\"tests\"], cwd=repo, python=py, judge=[\"tests/test_new.py::test_new\"])"
@@ -309,6 +307,9 @@ BUILT_TOOL_RULES = (
     "```\n"
     "`run_tests` takes pytest args only — it prepends `python -m pytest`; "
     "never pass the full command. `py` is the target's Python. Only judged tests count.\n"
+    "Another runner: `refactory_dsh.outcomes` where it reads the runner's report (a JUnit "
+    "XML report, with `read_report`); otherwise read the runner's own report, never an "
+    "exit code a crash could also give. A missing report is a did-not-run.\n"
     "TestOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
         fromlist=["TestOutcome"]).TestOutcome) + ".\n"
     "ScriptOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
@@ -360,7 +361,8 @@ BUILT_TOOL_RULES = (
 #: for ``qa_director`` only: it runs the tool; the code reviewer reads the code). The
 #: format is what `design_ops.design_findings` reads: a NOT MET is a blocking line; a
 #: NOT VERIFIED is a failed probe, a finding with an id that is not a blocking line, so
-#: the judge must account for it.
+#: the judge must account for it. A verdict written any other way is still a finding
+#: (`design_ops.verdict_findings`).
 REVIEW_FORMAT = (
     "Write each NOT MET as `BLOCKING: <path>: <description>`. "
     "A NOT VERIFIED is not BLOCKING: list it under `## Probes` as "
@@ -399,7 +401,8 @@ BUILT_TOOL_REVIEW = (
     "`refactory run {{name}}/<mode> --knob <name>=<value>`, run from the project folder, "
     "and says where a run's results land (its run folder, "
     "`.factory/interactive/{{name}}-<mode>/`, and the files there). Run what it "
-    "produces from a fresh copy of the project: it works there.\n"
+    "produces from a fresh copy of the project: it works there, with no hard-coded "
+    "sibling or run path.\n"
     "4. Are its adversarial cases impossible to pass by cheating? "
     "`adversarial_samples.json` holds one or two cases matched to the brief that tempt "
     "a false success, one of them the tool's own check not running (a crash, a build "

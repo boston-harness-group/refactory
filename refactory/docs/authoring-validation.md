@@ -297,7 +297,9 @@ A package run's QA director, which runs the tool, judges each ask in the brief a
 MET or NOT VERIFIED, with evidence from what the design's `## Tests` and `## Success check`
 name. A NOT MET is a `BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking:
 it is listed as a failed probe under `## Probes`, so it is a finding with an id that the
-judge must account for. Both reviewers answer four questions for any tool in any language:
+judge must account for. A verdict written any other way (a bullet, a table row, another
+section) is still read as a finding of a package run (`design_ops.verdict_findings`). Both
+reviewers answer four questions for any tool in any language:
 can its check fail, is an error reported as an error, do its claims match the run folder,
 and are its adversarial cases impossible to pass by cheating.
 

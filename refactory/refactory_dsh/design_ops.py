@@ -4966,13 +4966,46 @@ def _probe_findings(text: str) -> list[str]:
     return fails
 
 
+_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b", _re.IGNORECASE)
+
+
+def verdict_findings(text: str) -> list[str]:
+    """Every line of a package review that gives an ask's verdict as NOT MET or NOT
+    VERIFIED, however it is written (a bullet, a table row, bold, any section), outside
+    quotations: fenced blocks, block quotes and code spans. A line naming both verdicts is
+    a legend, and one with nothing but the verdict (a heading, ``NOT MET: none``) names no
+    ask."""
+    found: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        opened = _re.match(r"^(`{3,}|~{3,})", stripped)
+        if opened:
+            fence = "" if fence and opened[1][0] == fence else (fence or opened[1][0])
+            continue
+        if fence or stripped.startswith(">"):
+            continue
+        plain = _re.sub(r"`[^`]*`", "", stripped)
+        if len({match[1].upper() for match in _VERDICT.finditer(plain)}) != 1:
+            continue
+        rest = _re.sub(r"[\W_]+", " ", _VERDICT.sub("", plain)).strip().lower()
+        if rest in ("", "none", "0", "no asks", "nothing"):
+            continue
+        cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ")
+        found.append(cleaned.replace("*", ""))
+    return found
+
+
 def design_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's core findings, each with a stable id: every BLOCKING line not marked
     non-core in the code review (``R1``, ``R2``...) and the QA director's report (``Q1``...),
     plus every failed probe from either reviewer's ``## Probes`` section,
     in the order they wrote them (`create_ops.blocking_findings`, `split_core`), then QA's
     failed live runs (`_live_run_findings`) and the platform's cases' findings
-    (`_platform_case_findings`)."""
+    (`_platform_case_findings`). In a package run a review's NOT MET and NOT VERIFIED
+    verdicts are findings too, wherever and however it wrote them (`verdict_findings`):
+    a NOT MET the review did not mark blocking, and a NOT VERIFIED outside its probes,
+    still reach the judge, which must account for each."""
     from refactory_dsh.create_ops import blocking_findings, split_core
 
     found: list[dict[str, str]] = []
@@ -4986,6 +5019,11 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
             if probe_fail not in core_set:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
+        if _package(ctx):
+            for verdict in verdict_findings(text):
+                # Already a finding: a blocking line or a failed probe holding it.
+                if not any(verdict in item or item.splitlines()[0] in verdict for item in core):
+                    core.append(verdict)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
     return found + _receipt_findings(ctx) + _dispute_findings(ctx)

@@ -54,7 +54,7 @@ def _review(prompt: str, *, not_met: list[tuple[str, str]], not_verified: list[t
 def test_a_qa_report_in_the_stated_format_gives_one_finding_per_unmet_and_unverified_ask(
         mode_class, tmp_path):
     nodes = mode_class().build().nodes
-    ctx = nn.RunContext(tmp_path)
+    ctx = nn.RunContext(tmp_path, facts={"acceptance": "package"})
     ctx.write_text("reviews/code-review.md", "# Code review\n\nThe code matches the design.\n")
     ctx.write_text("reviews/qa.md", _review(
         nodes["qa_director"].prompt_template, met=["writes a report"],
@@ -112,3 +112,91 @@ def test_design_modes_reviewers_and_the_judge_never_get_the_package_sections():
     judge = CreateMode().build().nodes["overwatch"].prompt_template
     assert build_loop.ACCOUNT_RULE in judge and build_loop.DISMISS_RULE in judge
     assert HEADING not in judge and "## A verdict on each ask" not in judge
+
+
+# ── a verdict written any other way is still a finding (package runs) ───────────────────
+
+#: Ways reviewers wrote a NOT MET without the stated blocking line. Written here as a
+#: reviewer would, not from the prompt's format.
+NOT_MET_VARIANTS = {
+    "no marker": "NOT MET: ops.py: rows counted\n\n## Probes\n- PASS: x\n",
+    "bullet": "- NOT MET: rows counted (ops.py)\n",
+    "marker after the verdict": "- rows counted: NOT MET (BLOCKING): ops.py drops the last row\n",
+    "bold, a dash": "- **NOT MET** — BLOCKING: ops.py: rows\n",
+    "table row": "| ask | verdict |\n|---|---|\n| rows counted | NOT MET (BLOCKING) |\n",
+    "lower case": "The ask that rows are counted is not met: ops.py drops the last row.\n",
+    "a heading with the ask": "### NOT MET: rows counted (ops.py)\n",
+}
+#: Ways reviewers wrote a NOT VERIFIED that the probe list did not read.
+NOT_VERIFIED_VARIANTS = {
+    "outside the probes": "## Asks\n- NOT VERIFIED: offline: run w/o net\n\n## Probes\n- PASS: x\n",
+    "in the probes, no FAIL": "## Probes\n- NOT VERIFIED: offline: run w/o net\n",
+    "a dash after FAIL": "## Probes\n- FAIL - NOT VERIFIED: offline\n",
+    "star bullet": "## Probes\n* FAIL: NOT VERIFIED: offline\n",
+    "bold FAIL": "## Probes\n- **FAIL**: NOT VERIFIED: offline\n",
+    "numbered": "## Probes\n1. FAIL: NOT VERIFIED: offline\n",
+    "another heading": "## Probes run\n- FAIL: NOT VERIFIED: offline\n",
+    "a second probes section": "## Probes\n- PASS: a\n\n## Verdicts\nMET: a\n\n## Probes\n- FAIL: NOT VERIFIED: offline\n",
+    "under a sub-heading": "## Probes\n### Asks\n- FAIL: NOT VERIFIED: offline\n",
+    "called blocking by mistake": "## Probes\n- FAIL: NOT VERIFIED: offline — BLOCKING until run\n",
+    "table row": "| ask | verdict |\n|---|---|\n| works offline | NOT VERIFIED |\n",
+}
+#: Lines that name a verdict and give none.
+NO_VERDICT = {
+    "a fenced example": "The format:\n```\n- FAIL: NOT VERIFIED: <the ask>\nNOT MET: x\n```\n",
+    "a block quote": "> NOT MET: rows counted\n",
+    "a code span": "I looked for `NOT MET` lines and `NOT VERIFIED` ones.\n",
+    "a legend": "Each ask is MET, NOT MET or NOT VERIFIED.\n| ask | MET | NOT MET | NOT VERIFIED |\n",
+    "none": "NOT MET: none\nNOT VERIFIED: 0\n## NOT MET\n**NOT VERIFIED**\n",
+    "met": "MET: rows counted\nmethod not metered\n",
+}
+
+
+def _found(tmp_path, text: str, *, acceptance: str = "package", report: str = "reviews/qa.md"):
+    ctx = nn.RunContext(tmp_path, facts={"acceptance": acceptance})
+    ctx.write_text(report, "# Review\n\n" + text)
+    return design_ops.design_findings(ctx)
+
+
+@pytest.mark.parametrize("text", NOT_MET_VARIANTS.values(), ids=NOT_MET_VARIANTS.keys())
+@pytest.mark.parametrize("report", ["reviews/qa.md", "reviews/code-review.md"])
+def test_a_not_met_however_written_is_a_finding_of_a_package_run(text, report, tmp_path):
+    [finding] = _found(tmp_path, text, report=report)
+    assert finding["id"] in ("Q1", "R1") and "not met" in finding["text"].lower()
+    assert "rows" in finding["text"] and "*" not in finding["text"]
+
+
+@pytest.mark.parametrize("text", NOT_VERIFIED_VARIANTS.values(), ids=NOT_VERIFIED_VARIANTS.keys())
+def test_a_not_verified_however_written_has_an_id_and_is_no_blocking_line(text, tmp_path):
+    [finding] = _found(tmp_path, text)
+    assert finding["id"] == "Q1" and "NOT VERIFIED" in finding["text"]
+    assert "offline" in finding["text"]
+    # The judge must account for it (it has an id); the review did not block on it.
+    assert blocking_findings("# Review\n\n" + text) == []
+
+
+@pytest.mark.parametrize("text", NO_VERDICT.values(), ids=NO_VERDICT.keys())
+def test_a_quotation_a_legend_or_an_empty_verdict_is_no_finding(text, tmp_path):
+    assert _found(tmp_path, text) == []
+    assert design_ops.verdict_findings(text) == []
+
+
+def test_a_verdict_already_a_finding_is_listed_once(tmp_path):
+    text = ("BLOCKING: ops.py: NOT MET: rows counted\n  the last row is NOT MET by the loop\n\n"
+            "## Probes\n- FAIL: NOT VERIFIED: offline: a run with the network off\n")
+    assert [item["id"] for item in _found(tmp_path, text)] == ["Q1", "Q2"]
+
+
+@pytest.mark.parametrize("text", [*NOT_MET_VARIANTS.values(), *NOT_VERIFIED_VARIANTS.values()])
+def test_design_modes_findings_are_read_as_before(text, tmp_path):
+    """Verdict lines are a package run's: a design run's reviews are read by their
+    blocking lines and failed probes only."""
+    from refactory_dsh.create_ops import split_core
+
+    review = "# Review\n\n" + text
+    expected = split_core(blocking_findings(review))[0]
+    expected += [probe for probe in design_ops._probe_findings(review) if probe not in expected]
+    for facts in ({"acceptance": "tests"}, {}):
+        ctx = nn.RunContext(tmp_path, facts=facts)
+        ctx.write_text("reviews/qa.md", review)
+        assert [item["text"] for item in design_ops.design_findings(ctx)] == expected

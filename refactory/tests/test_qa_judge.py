@@ -1255,7 +1255,8 @@ def test_a_repository_change_is_not_told_how_to_check_drawings_or_units(tmp_path
 
     graph = DesignMode().build()
     checks = {"design": "For visual output", "synthesize_strategy": "For exchange formats",
-              "code_reviewer": "Trace input values through parsing"}
+              "code_reviewer": "Trace input values through parsing",
+              "qa_director": "Include inputs the request does not support or that conflict"}
     for kind, shown in (("artifact", True), ("repository_change", False)):
         ctx = RunContext(tmp_path, facts={"deliverable_kind": kind})
         for node, words in checks.items():
