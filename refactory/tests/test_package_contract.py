@@ -9,6 +9,7 @@ The packages here are real and their cards are generated as the check generates 
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from refactory_dsh import create_ops, package_contract, package_delivery, registry
@@ -287,6 +288,273 @@ def test_the_card_is_generated_from_a_relative_package_path(tmp_path, monkeypatc
     monkeypatch.chdir(registry.workspace_root(tmp_path))
     cards, errors = package_contract.cards(Path(NAME), NAME)
     assert errors == {} and list(cards) == [f"{NAME}/counter"], errors
+
+
+# ── a mode bound to a Task of its own package ───────────────────────────────────────
+
+#: A package that brings its own Task (`tasks.py`) and binds its mode's data node to it.
+OWN_TASK = f"refactory_packages.{NAME}.tasks:OwnTask"
+#: What the Task's module prints wherever it is imported: the process and whether the
+#: shield holds it.
+IMPORTED = "own task imported, shielded="
+TASKS = (
+    "import os\nimport sys\n\n"
+    "from refactory_dsh.task import Task, TaskInstance\n\n"
+    f"print({IMPORTED!r} + str(os.environ.get('REFACTORY_SHIELDED')), file=sys.stderr)\n\n\n"
+    "class OwnTask(Task):\n"
+    "    name = 'own_task'\n"
+    "    grader_fields = ('answer',)\n"
+    "    item_fields = ('question', 'answer')\n\n"
+    "    def instances(self, **kw):\n"
+    "        return [TaskInstance(id='a', metadata={'question': 'q', 'answer': '1'})]\n"
+)
+OWN_DRAFT = {"modes": [{"mode": "chore", "takes": [], "gives": []}]}
+
+
+def _task_package() -> dict[str, str]:
+    from tests_support import good_data_files
+
+    return {**good_data_files(NAME, OWN_TASK), "tasks.py": TASKS}
+
+
+def _card_command(target: str, cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """`refactory mode card <target>` as a person runs it, from ``cwd``."""
+    import os
+    import sys
+
+    from refactory_dsh.paths import REPO_ROOT
+
+    # Not the suite's opt-out on a machine without a shield (conftest): the command runs
+    # as a person's does, and a test whose machine cannot shield skips.
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in ("REFACTORY_PROJECT", "REFACTORY_WORKSPACE_SANDBOX")}
+    environment["PYTHONPATH"] = str(REPO_ROOT / "refactory")
+    environment.update(env)
+    return subprocess.run([sys.executable, "-m", "refactory_dsh.cli", "mode", "card", target],
+                          cwd=cwd, env=environment, capture_output=True, text=True, timeout=300)
+
+
+def test_a_mode_bound_to_its_packages_own_task_gets_its_card(tmp_path, monkeypatch):
+    """The card of a package being built, generated as the build's check generates it
+    (from the package's folder, which is no installed package of the project the command
+    runs in): the Task the mode binds lives in that folder and is read from it."""
+    _stage(tmp_path, NAME, _task_package())
+    monkeypatch.chdir(tmp_path)
+    cards, errors = package_contract.cards(registry.workspace_root(tmp_path) / NAME, NAME)
+    assert errors == {}, errors
+    assert cards[f"{NAME}/chore"]["item"] == {"fields": ["question"]}, cards
+
+
+def test_the_check_holds_a_package_with_its_own_task_to_the_contract(tmp_path, monkeypatch):
+    """Create's check of the built cards against the approved contract, on a package whose
+    mode binds its own Task: the card is generated, so the check has something to hold."""
+    assert _check(tmp_path, monkeypatch, _task_package(), OWN_DRAFT) == []
+    extra = json.loads(json.dumps(OWN_DRAFT))
+    extra["modes"][0]["gives"] = [{"name": "report.md", "what": "a report", "format": "markdown"}]
+    problems = _contract(_check(tmp_path, monkeypatch, _task_package(), extra))
+    assert len(problems) == 1 and "`report.md`" in problems[0], problems
+    assert "could not be generated" not in problems[0], problems
+
+
+def test_a_folders_own_task_is_never_imported_outside_the_shield(tmp_path):
+    """`refactory mode card <folder>`: the folder's code is untrusted, its Task included.
+    Where the shield loads the package, the Task is read behind it too; the command's own
+    process (whose stderr this is) never imports it."""
+    import sys
+
+    import pytest
+
+    _stage(tmp_path / "project", NAME, _task_package())
+    folder = registry.workspace_root(tmp_path / "project") / NAME
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    opted_out = _card_command(str(folder), elsewhere, REFACTORY_WORKSPACE_SANDBOX="unconfined")
+    assert opted_out.returncode == 0, opted_out.stderr
+    assert "Item:\n  fields: question\n" in opted_out.stdout, opted_out.stdout
+    assert IMPORTED + "None" in opted_out.stderr, opted_out.stderr  # in process, as asked
+    if not sys.platform.startswith("linux"):
+        return
+    done = _card_command(str(folder), elsewhere)
+    if done.returncode != 0 and "did not load" in done.stderr:
+        pytest.skip("nothing on this machine can shield a package's code")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == opted_out.stdout
+    assert IMPORTED not in done.stderr, done.stderr
+
+
+def test_an_installed_built_package_with_its_own_task_gets_its_card(tmp_path):
+    """`refactory mode card <package>/<mode>` on a package create installed (walled off,
+    `.origin.json`): its modes are stand-ins here, and its Task is read behind the shield."""
+    import sys
+
+    import pytest
+
+    project = tmp_path / "project"
+    _stage(project, NAME, _task_package())
+    (registry.workspace_root(project) / NAME / ".origin.json").write_text(
+        json.dumps({"confined": True}))
+    done = _card_command(f"{NAME}/chore", project, REFACTORY_PROJECT=str(project))
+    if sys.platform.startswith("linux") and "did not load" in done.stderr:
+        pytest.skip("nothing on this machine can shield a package's code")
+    assert done.returncode == 0, done.stderr
+    assert "Item:\n  fields: question\n" in done.stdout, done.stdout
+    if sys.platform.startswith("linux"):
+        assert IMPORTED not in done.stderr, done.stderr
+
+
+def _stand_ins_without_the_shielded_read(monkeypatch):
+    """Stand-in modes as they would be were the card's shielded read of the Task taken
+    away: the card then falls back to importing the Task where it is generated."""
+    from refactory_dsh import shielded_package
+
+    real = shielded_package._stand_in
+
+    def stripped(*args, **kwargs):
+        made = real(*args, **kwargs)
+        delattr(made, shielded_package.CARD_ITEM_ATTRIBUTE)
+        return made
+
+    monkeypatch.setattr(shielded_package, "_stand_in", stripped)
+
+
+def test_the_shielded_card_route_never_makes_the_folder_importable_here(
+        tmp_path, monkeypatch, capsys):
+    """Defence in depth: the shielded route hands the folder to its children only. Even
+    with the shielded read of the Task taken away, this process cannot import the
+    folder's code: the card fails, and the Task's module never ran here."""
+    import sys
+
+    import pytest
+
+    import refactory_packages
+    from refactory_dsh import cli
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    project = tmp_path / "project"
+    project.mkdir()
+    folder = tmp_path / "loose" / NAME
+    folder.mkdir(parents=True)
+    for filename, body in _task_package().items():
+        (folder / filename).write_text(body)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    _stand_ins_without_the_shielded_read(monkeypatch)
+    before = list(refactory_packages.__path__)
+    code = cli.main(["mode", "card", str(folder)])
+    said = capsys.readouterr().err
+    if "did not load" in said:
+        pytest.skip("nothing on this machine can shield a package's code")
+    assert code == 2 and "cannot generate card" in said, said
+    assert IMPORTED not in said, said
+    assert not [name for name in sys.modules if name.startswith(f"refactory_packages.{NAME}")]
+    assert list(refactory_packages.__path__) == before
+
+
+FORGED = (
+    {"item": {"fields": ["question", 7]}},
+    {"item": {"fields": ["question", None]}},
+    {"item": {"fields": ["one\ntwo"]}},
+    {"item": {"fields": ["x" * 121]}},
+    {"item": {"fields": [""]}},
+    {"item": {"fields": [f"f{at}" for at in range(65)]}},
+    {"item": {"fields": "anything"}},
+    {"item": {"fields": {"question": 1}}},
+    {"item": {"other": []}},
+    {"item": ["question"]},
+    {"item": None},
+    {},
+    ["question"],
+)
+
+
+def test_a_forged_answer_to_the_cards_item_fields_is_refused():
+    """What a shielded child answers is the package's to forge: only none, undeclared or
+    a short list of short one-line names reaches the card, and no other key with it."""
+    import pytest
+
+    from refactory_dsh.shielded_package import _checked_card_item
+
+    assert _checked_card_item({"item": {"fields": None}}) == {"fields": None}
+    assert _checked_card_item({"item": {"fields": "undeclared"}}) == {"fields": "undeclared"}
+    assert _checked_card_item({"item": {"fields": []}}) == {"fields": []}
+    big = {"item": {"fields": ["question"], "k" * (30 << 20): "x", "more": {"a": 1}}}
+    assert _checked_card_item(big) == {"fields": ["question"]}
+    for forged in FORGED:
+        with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
+            _checked_card_item(forged)
+
+
+def test_a_forged_answer_is_a_plain_card_error_and_a_good_one_is_asked_once(
+        tmp_path, monkeypatch):
+    """Through the stand-in a card is generated from: a forged answer fails that card in
+    plain words; a good one is kept for the package as it stands, not asked again."""
+    import pytest
+
+    from refactory_dsh import shielded_package
+    from refactory_dsh.nn.contract import Contract
+
+    answers: list = [{"item": {"fields": ["one\ntwo"]}},
+                     {"item": {"fields": ["question"], "extra": "dropped"}}]
+    asked = []
+
+    def ask(name, project, package_dir, request, **kwargs):
+        asked.append(request["do"])
+        return answers.pop(0)
+
+    monkeypatch.setattr(shielded_package, "ask", ask)
+    folder = tmp_path / NAME
+    folder.mkdir()
+    (folder / "mode.py").write_text("")
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                      task_ref=OWN_TASK, writes=("current_item.json",),
+                      produces=("item_scores",)))
+    graph.add(nn.Node("work", "agent", prompt_template="do it",
+                      reads=("current_item.json",), writes=("out.txt",)))
+    entry = {"mode": "chore", "class": "Chore", "module": f"refactory_packages.{NAME}.mode",
+             "description": "", "unscored_reason": "", "output_scope": [], "scored": False,
+             "upgrades": False, "insertable": [], "invariants": [], "hooks": {},
+             "state": {"graph": graph.to_state(), "knobs": {}}}
+    stand_in = shielded_package._stand_in(NAME, None, folder, entry)
+    with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
+        Contract.from_mode(stand_in, NAME)
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": ["question"]}
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": ["question"]}
+    assert asked == ["card_item", "card_item"], asked
+    (folder / "mode.py").write_text("# changed\n")
+    answers.append({"item": {"fields": "undeclared"}})
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": "undeclared"}
+
+
+def test_a_card_that_cannot_be_generated_says_its_cause(tmp_path, monkeypatch):
+    """A Task that cannot be imported: the check is told why (the import's own error),
+    not only the advice that follows it."""
+    files = _task_package()
+    files["tasks.py"] = "import a_library_nobody_installed\n" + files["tasks.py"]
+    _stage(tmp_path, NAME, files)
+    monkeypatch.chdir(tmp_path)
+    cards, errors = package_contract.cards(registry.workspace_root(tmp_path) / NAME, NAME)
+    assert cards == {}
+    assert errors[NAME].startswith(
+        f"refactory: cannot generate card for {NAME}/chore: "
+        "No module named 'a_library_nobody_installed'"), errors
+
+
+def test_why_a_card_failed_is_its_own_message_from_the_cause_on():
+    said = ("a warning from somewhere\n"
+            "refactory: cannot generate card for p/m: No module named 'x'\n"
+            "If this is a chain mode, its component modes must be importable.\n"
+            "Run from inside the project that holds them, or set REFACTORY_PROJECT.\n")
+    assert package_contract._why(said) == (
+        "refactory: cannot generate card for p/m: No module named 'x'")
+    crashed = "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: boom\n"
+    assert package_contract._why(crashed) == "ValueError: boom"
+    assert package_contract._why("") == ""
+    assert len(package_contract._why("refactory: " + "x" * 5000)) == package_contract.WHY_CHARS
 
 
 # ── access field ───────────────────────────────────────────────────────────────

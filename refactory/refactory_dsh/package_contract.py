@@ -332,9 +332,22 @@ def card(package_dir: Path | str, *, as_json: bool = False,
         result = sandbox.run_sandboxed("\n".join(lines), workdir=Path(scratch),
                                        timeout_s=CARD_TIMEOUT_S)
     if not result.ok or not result.stdout.strip():
-        tail = (result.stderr or "").strip().splitlines()[-1:] or [result.problem()]
-        return "", tail[0]
+        return "", _why((result.stderr or "").strip()) or result.problem()
     return result.stdout.strip() + "\n", ""
+
+
+#: The most of a failed card's own words that is passed on: they may be the package's.
+WHY_CHARS = 300
+
+
+def _why(stderr: str) -> str:
+    """Why `refactory mode card` failed, from what it printed: the first line of its own
+    message (the cause; the advice after it is left out), or the last line of anything
+    else (a traceback ends with its error)."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    said = next((line for line in lines if line.startswith("refactory:")),
+                lines[-1] if lines else "")
+    return said[:WHY_CHARS]
 
 
 def cards(package_dir: Path | str, package: str, *,
