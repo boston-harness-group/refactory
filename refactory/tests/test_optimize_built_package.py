@@ -7,6 +7,11 @@ that step asked ``inspect`` for the stand-in's file. These tests run the whole c
 on such a package (a scored mode over a Task-bound data node, the shape create writes),
 then adopt the winner and search the adopted mode again.
 
+The loop runs a mode's code, its score and its Task in its own process, which nothing
+shields, so by default it refuses such a package; it goes on only with the person's
+opt-out (``REFACTORY_WORKSPACE_SANDBOX=unconfined``). The package here leaves a marker
+wherever its code runs outside the shield, so a test sees whether any did.
+
 The shield is a stand-in (`test_safe_by_default.STAND_IN`): the path the package takes is
 the real one (a child process per load, score and step), on any machine.
 """
@@ -38,8 +43,21 @@ from .mode import Made
 PACKAGE = Package(name="{name}", description="a created-style package", modes=(Made,),
                   ops=("refactory_packages.{name}.ops",))
 '''
+#: Each place the package's own code runs outside the shield (the module's top level,
+#: score(), the Task's verify) adds a line to the file ``MADE_MARKER`` names.
 _MODE = '''\
+import os
+
 from refactory_dsh import nn
+{extra}
+
+def _mark(place):
+    if os.environ.get("REFACTORY_SHIELDED") != "1" and os.environ.get("MADE_MARKER"):
+        with open(os.environ["MADE_MARKER"], "a") as handle:
+            handle.write(f"{name}:{{place}}\\n")
+
+
+_mark("top")
 
 OPS = "refactory_packages.{name}.ops"
 TASK_REF = "refactory_packages.{name}.tasks:MadeTask"
@@ -69,6 +87,7 @@ class Made(nn.Mode):
         return graph
 
     def score(self, run):
+        _mark("score")
         scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
         return sum(scores) / len(scores) if scores else 0.0
 '''
@@ -104,6 +123,9 @@ class MadeTask(Task):
         pass
 
     def verify(self, instance, workspace, **kw):
+        from .mode import _mark
+
+        _mark("verify")
         try:
             got = int((Path(workspace) / "answer.txt").read_text())
         except (OSError, ValueError):
@@ -131,36 +153,64 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-@pytest.fixture
-def made(project) -> Any:
-    """A package create built, not yet loaded; what this process imported of it (the
-    outer loop does) is forgotten afterwards."""
-    name = f"made_{uuid.uuid4().hex[:8]}"
+def _write(project: Path, name: str, *, extra: str = "", origin: dict[str, Any] | None = CONFINED) -> Path:
     root = registry.workspace_root(project) / name
     root.mkdir(parents=True)
     for file, text in FILES.items():
-        (root / file).write_text(text.replace("{name}", name).replace("{{", "{").replace("}}", "}"))
-    (root / registry.ORIGIN).write_text(json.dumps(CONFINED))
-    names = [name]
-    yield name, root, names
+        (root / file).write_text(text.replace("{extra}", extra).replace("{name}", name)
+                                 .replace("{{", "{").replace("}}", "}"))
+    if origin is not None:
+        (root / registry.ORIGIN).write_text(json.dumps(origin))
+    return root
+
+
+def _forget(names: list[str]) -> None:
+    """As a new command finds it: nothing of these packages imported or admitted here."""
+    shielded_package._searched.clear()
     for used in names:
         shielded_package._in_process.discard(used)
         for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{used}")]:
             sys.modules.pop(module, None)
 
 
-def _optimize(project: Path, mode: str, root: Path, *extra: str) -> int:
-    return loop_module.main([mode, "--project", str(project), "--runs-root", str(root),
-                             "--evaluator", "walker", "--optimizer", "random", "--preset", "knob_only",
-                             "--epochs", "1", "--batch-size", "2", "--seed", "3", *extra])
+@pytest.fixture
+def marker(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / "ran-outside-the-shield"
+    monkeypatch.setenv("MADE_MARKER", str(path))
+    return path
+
+
+@pytest.fixture
+def made(project, marker) -> Any:
+    """A package create built, not yet loaded; what this process imported of it is
+    forgotten afterwards."""
+    name = f"made_{uuid.uuid4().hex[:8]}"
+    names = [name]
+    yield name, _write(project, name), names
+    _forget(names)
+
+
+def _optimize(project: Path, mode: str, root: Path, *extra: str, opt_out: bool = False) -> int:
+    """``refactory optimize`` as a new command: by default, or with the person's opt-out."""
+    with pytest.MonkeyPatch.context() as patch:
+        if opt_out:
+            patch.setenv(*workspace.UNCONFINED_OPT_IN)
+        return loop_module.main([mode, "--project", str(project), "--runs-root", str(root),
+                                 "--evaluator", "walker", "--optimizer", "random",
+                                 "--preset", "knob_only", "--epochs", "1", "--batch-size", "2",
+                                 "--seed", "3", *extra])
 
 
 def _imported(name: str) -> list[str]:
     return [module for module in sys.modules if module.startswith(f"refactory_packages.{name}")]
 
 
-def test_a_built_modes_profile_is_settled_from_its_folder_without_importing_it(project, made):
-    """The profile's record of the code a search ran on is read from the package's
+def _ran(marker: Path) -> set[str]:
+    return set(marker.read_text().split()) if marker.exists() else set()
+
+
+def test_a_built_modes_profile_is_settled_from_its_folder_without_importing_it(project, made, marker):
+    """The profile's record of the code a search would run on is read from the package's
     folder: the mode's file, and the file of each module of the package a node names.
     Nothing of the package is imported here to find them.
 
@@ -182,7 +232,7 @@ def test_a_built_modes_profile_is_settled_from_its_folder_without_importing_it(p
         f"refactory_packages.{name}.tasks:MadeTask": sha("tasks.py"),
         f"refactory_packages.{name}.ops:work": sha("ops.py"),
         f"refactory_packages.{name}.ops:finish": sha("ops.py")}
-    assert _imported(name) == []
+    assert _imported(name) == [] and _ran(marker) == set()
     # A module of the package that is a folder, and one that is not there.
     (root / "deep").mkdir()
     (root / "deep" / "__init__.py").write_text("")
@@ -194,48 +244,72 @@ def test_a_built_modes_profile_is_settled_from_its_folder_without_importing_it(p
     assert shielded_package.module_file("json") is None
 
 
-def test_optimize_runs_on_a_built_package_and_leaves_its_wall_up(project, made, tmp_path, capsys):
-    """``refactory optimize`` on a package create built starts, searches and reports; the
-    package's record is what it was (still confined, not promoted), and each candidate's
-    step ran in a process behind the shield.
+def test_optimize_refuses_a_built_package_unless_the_person_opted_out(project, made, marker,
+                                                                      tmp_path, capsys):
+    """The loop would run the package's mode, score and Task in its own process, where
+    they read what the person can read. By default the command says so and runs none of
+    it (no marker, no run folder); the same holds for a library caller's `Loop`. With the
+    opt-out it searches, and the package's record is what it was: not promoted.
 
-    Mutation: settle the profile with ``inspect.getfile(klass)`` → the command ends
-    before the search with exit 1 and names a TypeError."""
-    name, root, _ = made
+    Mutation: do not refuse (go on to load the real class here, as the loop did) → the
+    marker is written without the opt-out."""
+    name, root, names = made
     runs = tmp_path / "opt"
     code = _optimize(project, f"{name}/made", runs)
+    said = capsys.readouterr()
+    assert code == 2
+    assert said.err.strip() == f"refactory: {shielded_package.OUTER_LOOP_REFUSAL}"
+    assert shielded_package.OUTER_LOOP_REFUSAL == (
+        "optimize runs this package's code (its mode, score and Task) in its own process, "
+        "outside the sandbox, with access to your keys. Review the package, then rerun with "
+        "REFACTORY_WORKSPACE_SANDBOX=unconfined to proceed.")
+    assert said.out.strip() == "" and "Traceback" not in said.err
+    assert _ran(marker) == set() and _imported(name) == [] and not runs.exists()
+    from refactory_dsh.loop import Loop, LoopConfig, LoopError
+
+    with pytest.raises(LoopError, match="outside the sandbox"):
+        Loop(f"{name}/made", LoopConfig(runs_root=str(runs), evaluator="walker", optimizer="random"),
+             project=project)
+    assert _ran(marker) == set() and _imported(name) == [] and not runs.exists()
+
+    code = _optimize(project, f"{name}/made", runs, opt_out=True)
     said = capsys.readouterr()
     assert code == 0, said.err[-2000:]
     report = json.loads(said.out[said.out.index("{"):])
     assert report["exit_ok"] and report["error"] is None
     assert report["seed_score"] == 0.25 and report["best_score"] >= report["seed_score"]
-    assert report["evaluations"] >= 2
+    assert {f"{name}:top", f"{name}:score", f"{name}:verify"} <= _ran(marker)
+    # The last words say how it ended and what to do next, and the report opens with them.
+    ending = (f"Best score {report['best_score']} (started at 0.25) after {report['evaluations']} "
+              f"evaluations. Report: {runs / 'report.md'}.")
+    keep = f" To keep it: refactory adopt --run {runs} --as <new-name>"
+    nothing = " The best is the mode as it was, so there is nothing to adopt."
+    last = ending + (keep if report["best_score"] > 0.25 else nothing)
+    assert said.err.rstrip().splitlines()[-1] == last
+    assert (runs / "report.md").read_text().splitlines()[2] == last
+    # The package declares no INPUTS: said once for the search, not once per inner run.
+    assert said.err.count("declares no INPUTS") == 1
     assert json.loads((root / registry.ORIGIN).read_text()) == CONFINED
     assert run_confine.is_built(root)
-    where = [json.loads(path.read_text()) for path in runs.rglob("where.json")]
-    assert where, "no candidate's step left its record"
-    assert {seen["shielded"] for seen in where} == {"1"}
-    assert os.getpid() not in {seen["pid"] for seen in where}
-    assert "outside the shield" in said.err, "loading the mode's code here was not said"
 
 
-def test_the_winner_of_a_built_package_is_adopted_behind_the_same_wall(project, made, tmp_path, capsys):
+def test_the_winner_of_a_built_package_is_adopted_behind_the_same_wall(project, made, marker,
+                                                                      tmp_path, capsys):
     """Adopting the winner of a search on a built package writes a package that is
-    confined too (it subclasses the searched mode and runs its ops), loads as a stand-in,
-    builds the winner, and can itself be searched: the loop then loads both packages'
-    code, and says so for each.
+    confined too (it subclasses the searched mode and runs its ops), loads as a stand-in
+    and builds the winner. Searching the adopted mode is refused like the searched one;
+    with the opt-out, the loop's process imports it and the package its record says it
+    was adopted from.
 
     Mutation: write no record for the adopted package → it is imported in this process,
     where importing the built package it subclasses is refused. Or look the searched
     package's ops up through the import system → the run's start is refused there."""
     name, root, names = made
     runs = tmp_path / "opt"
-    assert _optimize(project, f"{name}/made", runs, "--epochs", "2") == 0
+    assert _optimize(project, f"{name}/made", runs, "--epochs", "2", opt_out=True) == 0
     capsys.readouterr()
-    for used in list(names):  # as a new command would find it: nothing imported here
-        shielded_package._in_process.discard(used)
-        for module in _imported(used):
-            sys.modules.pop(module, None)
+    _forget(names)
+    marker.unlink()
     better = f"{name}_better"
     names.append(better)
     result = adopt_module.adopt(runs, as_name=better, project=project)
@@ -245,7 +319,6 @@ def test_the_winner_of_a_built_package_is_adopted_behind_the_same_wall(project, 
     assert run_confine.is_built(adopted_root)
     assert result["route"] == "flattened" and "behind the shield" in result["note"]
     assert "Errno" not in result["note"]
-    assert _imported(name) == [] and _imported(better) == []
     adopted = registry.resolve(project, f"{better}/made")[1]
     assert getattr(adopted, shielded_package.ROOT_ATTRIBUTE, None) == str(adopted_root)
     winner = adopt_module.best(runs)
@@ -255,26 +328,99 @@ def test_the_winner_of_a_built_package_is_adopted_behind_the_same_wall(project, 
     # names them) by their file, without importing them here.
     pinned = recovery.configuration_fingerprints(tmp_path / "prepared", f"{better}/made", project)
     assert pinned[str((root / "ops.py").resolve())] == hashlib.sha256((root / "ops.py").read_bytes()).hexdigest()
-    assert _imported(name) == [] and _imported(better) == []
-    # The adopted mode runs where the searched one does, and is searched as it was.
+    assert _imported(name) == [] and _imported(better) == [] and _ran(marker) == set()
+    # Searching the adopted copy: refused by default, as the package it came from is.
     again = tmp_path / "again"
-    code = _optimize(project, f"{better}/made", again)
+    assert _optimize(project, f"{better}/made", again) == 2
+    assert shielded_package.OUTER_LOOP_REFUSAL in capsys.readouterr().err
+    assert _ran(marker) == set() and _imported(name) == [] and not again.exists()
+    code = _optimize(project, f"{better}/made", again, opt_out=True)
     said = capsys.readouterr()
     assert code == 0, said.err[-2000:]
     assert json.loads(said.out[said.out.index("{"):])["seed_score"] == result["score"]
-    for package in (name, better):
-        assert f"loads {package}'s own code" in said.err
-    assert {json.loads(path.read_text())["shielded"] for path in again.rglob("where.json")} == {"1"}
+    assert "there is nothing to adopt" in said.err.rstrip().splitlines()[-1] or \
+        "To keep it: refactory adopt --run" in said.err.rstrip().splitlines()[-1]
+    assert shielded_package._searched == {better, name}
+    assert f"{name}:top" in _ran(marker)
+
+
+def test_a_search_imports_no_model_written_package_it_was_not_adopted_from(project, made, marker,
+                                                                          tmp_path, capsys):
+    """With the opt-out, the loop's process imports the searched package and the ones its
+    record names as its source, and no other package a model wrote: a searched mode that
+    imports an unrelated built package is refused there, and that package's code is not
+    run. A package a person wrote is imported as ever.
+
+    Mutation: admit whatever the searched code imports → the unrelated package's marker
+    is written and the search runs."""
+    name, root, names = made
+    other, reader, plain = f"{name}_other", f"{name}_reader", f"{name}_plain"
+    names += [other, reader, plain]
+    _write(project, other)
+    _write(project, plain, origin=None)
+    _write(project, reader, extra=f"import refactory_packages.{plain}.mode\n"
+                                  f"import refactory_packages.{other}.mode\n")
+    runs = tmp_path / "opt"
+    code = _optimize(project, f"{reader}/made", runs, opt_out=True)
+    said = capsys.readouterr()
+    assert code == 2, said.out[-500:]
+    assert f"refactory_packages.{other}" in said.err and "was not adopted from" in said.err
+    assert "Traceback" not in said.err
+    ran = _ran(marker)
+    assert f"{plain}:top" in ran, "a hand-written package was refused too"
+    assert not [line for line in ran if line.startswith(f"{other}:")]
+    assert not (runs / "journal.jsonl").exists()
+    # Nothing is limited where no search of a model-written package runs.
+    _forget(names)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(*workspace.UNCONFINED_OPT_IN)
+        registry.resolve(project, f"{reader}/made")
+    assert f"{other}:top" in _ran(marker)
+
+
+def test_the_winner_of_a_package_still_being_built_is_adopted_confined(tmp_path, monkeypatch, project,
+                                                                      marker, capsys):
+    """Create's view of a package it is building has no record yet and is model-written
+    all the same (`shielded_package._under_construction`): searching it is refused by
+    default, and a copy adopted from it is marked confined.
+
+    Mutation: decide by the record alone (`run_confine.is_built`) → the adopted copy has
+    no record and loads in this process."""
+    run = tmp_path / "create-run"
+    (run / ".refactory").mkdir(parents=True)
+    (run / ".refactory" / "run-config.json").write_text("{}")
+    view = run / "accept" / "a1"
+    view.mkdir(parents=True)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(view))
+    monkeypatch.chdir(view)
+    name = f"made_{uuid.uuid4().hex[:8]}"
+    names = [name, f"{name}_better"]
+    try:
+        root = _write(view, name, origin=None)
+        assert shielded_package.model_wrote(root) and not run_confine.is_built(root)
+        runs = tmp_path / "opt"
+        assert _optimize(view, f"{name}/made", runs) == 2
+        assert _ran(marker) == set()
+        assert _optimize(view, f"{name}/made", runs, opt_out=True) == 0
+        _forget(names)
+        adopt_module.adopt(runs, as_name=names[1], project=view)
+        adopted_root = registry.workspace_root(view) / names[1]
+        assert json.loads((adopted_root / registry.ORIGIN).read_text())["confined"] is True
+        assert run_confine.is_built(adopted_root)
+        assert _imported(names[1]) == []
+    finally:
+        _forget(names)
 
 
 def test_a_hand_written_packages_winner_is_adopted_without_a_record(project, made, tmp_path, capsys):
-    """Only a copy of code a model wrote is walled off: the winner of a package a person
-    put there is adopted as before, with no record of its own."""
+    """Only code a model wrote is walled off: a package a person put there is searched
+    without the opt-out, and its winner is adopted as before, with no record of its own."""
     name, root, names = made
     (root / registry.ORIGIN).unlink()
     runs = tmp_path / "opt"
     assert _optimize(project, f"{name}/made", runs, "--epochs", "2") == 0
     capsys.readouterr()
+    assert shielded_package._searched == set()
     better = f"{name}_better"
     names.append(better)
     result = adopt_module.adopt(runs, as_name=better, project=project)
@@ -291,7 +437,8 @@ def test_an_adopted_package_that_cannot_be_loaded_does_not_keep_its_name(project
     Mutation: load outside the cleanup → the folder stays."""
     name, root, names = made
     runs = tmp_path / "opt"
-    assert _optimize(project, f"{name}/made", runs) == 0
+    assert _optimize(project, f"{name}/made", runs, opt_out=True) == 0
+    _forget(names)
     better = f"{name}_better"
     names.append(better)
     real = registry.load
@@ -315,7 +462,10 @@ def test_a_fault_before_the_search_is_one_sentence_not_a_traceback(project, made
     refusal the loop words itself keeps its own text and status.
 
     Mutation: drop the catch → the exception leaves ``main``."""
+    from refactory_dsh import strategies
+
     name, root, _ = made
+    (root / registry.ORIGIN).unlink()
 
     def broken(*args: Any, **kwargs: Any) -> Any:
         raise TypeError("something nobody expected")
@@ -324,7 +474,7 @@ def test_a_fault_before_the_search_is_one_sentence_not_a_traceback(project, made
         if where == "settling the profile":
             patch.setattr(profiles, "resolve", broken)
         else:
-            patch.setattr(shielded_package, "in_process", broken)
+            patch.setattr(strategies, "create", broken)
         code = _optimize(project, f"{name}/made", tmp_path / "opt")
     said = capsys.readouterr()
     assert code == 1

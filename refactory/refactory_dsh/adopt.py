@@ -818,12 +818,12 @@ def adopt(
         raise
 
     try:
-        from refactory_dsh import run_confine
+        from refactory_dsh import shielded_package
 
-        if run_confine.is_built(registry.where(package, project)):
+        if shielded_package.model_wrote(registry.where(package, project)):
             # The adopted mode subclasses the searched one and runs its ops: a copy of code
-            # a model wrote stays behind the shield that code runs behind (as `registry.add`
-            # keeps it for a copy).
+            # a model wrote (built, or still being built) stays behind the shield that code
+            # runs behind (as `registry.add` keeps it for a copy).
             registry._write_origin(destination, origin=f"adopted from {mode}", trust="generated",
                                    source_name=package, confined=True)
         registry.install_workspace(project)

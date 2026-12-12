@@ -82,7 +82,7 @@ from refactory_dsh.loop.evaluate import _EvaluateMixin, _new_wiring_warnings, _o
 from refactory_dsh.loop.forward import _ForwardMixin
 from refactory_dsh.loop.incidents import _IncidentsMixin
 from refactory_dsh.loop.parts import _PartsMixin
-from refactory_dsh.loop.report import REPORT_ANALYST_FINDINGS, _DISPATCH_RECORDS, _ReportMixin, _analysts_report, _analysts_section, _changes_cell, _codes, _considered_lines, _edit_record, _headline, _holdout_line, _holdout_sentence, _incident_lines, _integrity_section, _markdown_text, _md_table, _portfolio_section, _selection_section, _strategy_report_section, _trim, _uncapped_lines, _yield, node_count, uncapped_sealed_steps
+from refactory_dsh.loop.report import REPORT_ANALYST_FINDINGS, _DISPATCH_RECORDS, _ReportMixin, _analysts_report, _analysts_section, _changes_cell, _codes, _considered_lines, _edit_record, _headline, _holdout_line, _holdout_sentence, _next_step, _incident_lines, _integrity_section, _markdown_text, _md_table, _portfolio_section, _selection_section, _strategy_report_section, _trim, _uncapped_lines, _yield, node_count, uncapped_sealed_steps
 from refactory_dsh.loop.resume import _ResumeMixin
 from refactory_dsh.loop.selection import _SelectionMixin
 
@@ -184,6 +184,14 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
             **{key: settings[key] for key in _WC_FIELDS if key in settings})
 
     try:
+        # Said before anything is settled or asked (`Loop` refuses it too, for a library
+        # caller): a package a model wrote is not loaded in this process by default.
+        from refactory_dsh import shielded_package
+        shielded_package.for_outer_loop(registry.where(args.mode.split("/", 1)[0], project))
+    except shielded_package.OuterLoopRefused as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 2
+    try:
         snapshot = settle()
         model = client(snapshot)
         # A search whose graph or optimizer calls a model settles its route before the
@@ -242,6 +250,8 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     # One line a person reads without opening the run directory. On stderr, because
     # everything this command prints on stdout is the one JSON object a caller parses.
     print(_holdout_line(audit), file=sys.stderr)
+    if report["exit_ok"]:
+        print(_next_step(report, loop.root), file=sys.stderr)
     print(
         json.dumps(
             {
@@ -415,18 +425,19 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         # the search goes, and a library caller prints nothing at all.
         self._printer = events.Printer(verbose=self.config.verbose) if self.config.print_events else None
 
+        # The loop edits the mode's source and runs each candidate's code in this process,
+        # so a stand-in for a built package's mode will not do: a package a model wrote is
+        # searched only when the person opted out of the shield (`shielded_package`).
+        from refactory_dsh import shielded_package
+
         try:
+            shielded_package.for_outer_loop(registry.where(mode_id.split("/", 1)[0], self.project))
             package, self.mode_class = registry.resolve(self.project, mode_id)
-        except PackageError as exc:
+        except (PackageError, shielded_package.OuterLoopRefused) as exc:
             # A mode that cannot be resolved is a loop that cannot be set up, so
             # it is reported as one rather than as a registry error.
             raise LoopError(str(exc)) from exc
         self.package = package
-        # The loop edits the mode's source and runs each candidate's code in this process,
-        # so a stand-in for a built package's mode will not do (`shielded_package`).
-        from refactory_dsh import shielded_package
-
-        self.mode_class = shielded_package.in_process(self.mode_class)
         self.mode = self.mode_class()
         from refactory_dsh.nn.chain import chain_stages, refuse_chain
         stages = chain_stages(self.mode.graph())
