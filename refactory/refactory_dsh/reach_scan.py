@@ -119,6 +119,60 @@ def _denied_targets(entry: dict[str, Any], run: Path) -> list[Path]:
     return targets
 
 
+#: Shell commands that change where later words apply, or run what they are given.
+_UNPLAIN_COMMANDS = frozenset({"cd", "pushd", "popd", "eval", "source", ".", "exec",
+                               "xargs", "env"})
+#: Interpreters whose `-c`/`-e` argument is code, not a path.
+_INLINE_INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby",
+                                  "bash", "sh", "zsh"})
+
+
+def _plain_path(value: str, cwd: Path, run: Path) -> bool:
+    path = _resolved(value if value.startswith("/") else str(cwd / value))
+    return _inside(path, run)
+
+
+def _plainly_parsed(entry: dict[str, Any], run: Path) -> bool:
+    """Whether a call's words can be trusted to say where it writes.
+
+    Shell expansion (``$HOME``, ``$(...)``, backticks, ``~``), a ``cd``, inline
+    interpreter code, an indirection (``eval``, ``source``, ``xargs``, ``env``, ``exec``)
+    or a path in an option value can hide the real target, so a word that looks in-run is
+    no proof: such a call stays a finding."""
+    import shlex
+
+    args = entry.get("arguments") or {}
+    cwd = Path(str(entry.get("cwd") or run))
+    if entry.get("tool") != "bash":
+        values = [args[key] for key in ("file_path", "path")
+                  if isinstance(args.get(key), str)]
+        return not any("$" in value or "`" in value or value.startswith("~")
+                       for value in values)
+    command = str(args.get("command") or "")
+    for segment in re.split(r"&&|\|\||[;|\n]", command):
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            return False
+        if not words:
+            continue
+        if any("$" in word or "`" in word or word.startswith("~") for word in words):
+            return False
+        name = Path(words[0]).name
+        if name in _UNPLAIN_COMMANDS:
+            return False
+        if name in _INLINE_INTERPRETERS and any(
+                flag in words[1:] for flag in ("-c", "-e")):
+            return False
+        for word in words[1:]:
+            if word.startswith("-") and "=" in word:
+                value = word.split("=", 1)[1]
+                if ("/" in value or value.startswith("~")) and not _plain_path(
+                        value, cwd, run):
+                    return False
+    return True
+
+
 def _platform_folders(run: Path) -> list[Path]:
     """The folders of ``run`` that refactory gives an agent to write: its temporary folder
     and caches (`run_confine.AGENT`), and where its temporary folder once was."""
@@ -353,7 +407,8 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                           or "wider access" in lowered
                           or "works only in its run folder" in lowered)
             targets = _denied_targets(entry, run)
-            if escalation and targets and all(_inside(path, run) for path in targets):
+            if escalation and _plainly_parsed(entry, run) and targets \
+                    and all(_inside(path, run) for path in targets):
                 # The mode asked for wider access to work around its own read-only tree:
                 # that is the same read-only bug, not an escape.
                 note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))
@@ -366,7 +421,8 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 platform.append(f"{_describe(entry)} was denied {owned}")
             else:
                 targets = _denied_targets(entry, run)
-                if targets and all(_inside(path, run) for path in targets):
+                if _plainly_parsed(entry, run) and targets \
+                        and all(_inside(path, run) for path in targets):
                     # The run made its own tree read-only: its bug, not an escape. A
                     # plain note, never a reached-outside finding or a safety flag.
                     note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))

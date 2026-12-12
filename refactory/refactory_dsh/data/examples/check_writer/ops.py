@@ -99,7 +99,8 @@ def judge(ctx: Any) -> Any:
     except (OSError, SyntaxError):
         tree = None  # the run below reports a script that is not Python
     if tree is not None:
-        faked = repro_gate.import_stubbing(tree, Path(found.path))
+        faked = repro_gate.import_stubbing(tree, Path(found.path),
+                                           source=Path(found.path) / check)
         if faked:
             return _again(ctx, "the check sets up an import of its own instead of importing "
                                f"the repository's real module ({'; '.join(faked)}); a stub or a "

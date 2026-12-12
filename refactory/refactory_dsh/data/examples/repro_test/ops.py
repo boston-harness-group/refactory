@@ -108,7 +108,7 @@ def judge(ctx: Any) -> Any:
         tree = ast.parse((copy / test_file).read_text())
     except SyntaxError as exc:
         return _again(ctx, f"{test_file} is not valid Python: {exc}")
-    stubbed = repro_gate.import_stubbing(tree, copy)
+    stubbed = repro_gate.import_stubbing(tree, copy, source=copy / test_file)
     if stubbed:
         return _again(ctx, "the test sets up an import of its own instead of importing the "
                            f"repository's real module ({'; '.join(stubbed)}); a stub for a "

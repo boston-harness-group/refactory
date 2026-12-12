@@ -34,17 +34,35 @@ _FILE_FUNCS = frozenset({"str", "dirname", "abspath", "realpath", "normpath", "j
 _FILE_METHODS = frozenset({"resolve", "absolute", "expanduser"})
 
 
-def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except OSError:
+        return False
+
+
+#: Loader classes and ``importlib`` machinery: a made module, never the repository's.
+_LOADER_CLASSES = frozenset({"SourceFileLoader", "SourcelessFileLoader", "ExtensionFileLoader",
+                             "FileLoader", "Loader", "Finder", "PathFinder"})
+#: Mutating a ``sys`` list through its dunder method (`sys.path.__setitem__(...)`).
+_DUNDER_MUTATORS = frozenset({"__setitem__", "__delitem__", "__iadd__", "__imul__",
+                              "__ior__", "__iand__", "__isub__", "__ixor__"})
+
+
+def import_stubbing(tree: ast.Module, repo: Path | None = None,
+                    source: Path | None = None) -> list[str]:
     """How a test makes an import of its own instead of importing the repository's real
     module: an entry written into or deleted from ``sys.modules``, a ``patch.dict``/
-    ``setitem``/``setattr`` of it, an import hook, ``importlib``'s loader, an ``exec`` or
-    ``compile`` of source text it read from a repository ``.py`` file, a ``*.py`` stub
-    it writes, a fallback copy of the code hidden behind ``except``, or a ``sys.path``
-    entry that does not point inside the repository. A ``sys.path`` entry built from the
-    file's own location (``__file__``), the folder it runs in (``os.getcwd()``), its own
-    argument (``sys.argv[1]``), or a relative literal (``"src"``, ``"."``) is the
-    repository's own layout and is allowed; an opaque one is refused with a reason saying
-    to import through that layout. Each way as ``line N: what``; empty for a plain import."""
+    ``setitem``/``setattr`` of it, an import hook, ``importlib``'s loader or machinery,
+    ANY ``exec``/``compile``/``eval``, ``runpy``, ``__import__``, a non-attribute use of
+    ``sys``, a ``*.py`` stub it writes, a fallback copy of the code hidden behind
+    ``except``, or a ``sys.path`` entry that does not point inside the repository. A
+    ``sys.path`` entry built from the file's own location (``__file__``), the folder it
+    runs in (``os.getcwd()``), its own argument (``sys.argv[1]``), or a relative literal
+    (``"src"``, ``"."``) is the repository's own layout and is allowed; an opaque one is
+    refused with a reason saying to import through that layout. ``source`` is the file
+    the tree came from, when known, so a ``__file__`` path that climbs out of ``repo`` is
+    refused. Each way as ``line N: what``; empty for a plain import."""
 
     def aliases(module: str, attr: str = "") -> set[str]:
         found: set[str] = set()
@@ -63,6 +81,13 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
     from_importlib = set().union(*(aliases("importlib", name) for name in _LOADERS)) | \
         set().union(*(aliases("importlib.util", name) for name in _LOADERS)) | \
         set().union(*(aliases("importlib.machinery", name) for name in _LOADERS))
+    site_addsitedir = aliases("site", "addsitedir")
+    runpy_names = aliases("runpy") | aliases("runpy", "run_module") | \
+        aliases("runpy", "run_path")
+    builtins_names = aliases("builtins") | {"__builtins__"}
+    sys_module_names = {alias.asname or alias.name for node in ast.walk(tree)
+                        if isinstance(node, ast.Import) for alias in node.names
+                        if alias.name == "sys"}
 
     def machinery(node: ast.AST, attr: str) -> bool:
         """Whether ``node`` denotes ``sys.<attr>`` or a name bound to it."""
@@ -139,10 +164,52 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
         return ((isinstance(func, ast.Attribute) and func.attr in ("getcwd", "cwd"))
                 or (isinstance(func, ast.Name) and func.id == "getcwd"))
 
+    def file_value(node: ast.AST) -> Path | None:
+        """The path a ``__file__``-derived expression names, when it is a plain chain of
+        parents and joins; None when it cannot be told."""
+        if isinstance(node, ast.Name):
+            return source if node.id == "__file__" else None
+        if isinstance(node, ast.Attribute):
+            base = file_value(node.value)
+            return base.parent if base is not None and node.attr == "parent" else None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) \
+                and node.value.attr == "parents":
+            base, index = file_value(node.value.value), node.slice
+            if base is not None and isinstance(index, ast.Constant) \
+                    and isinstance(index.value, int):
+                try:
+                    return base.parents[index.value]
+                except IndexError:
+                    return None
+            return None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            left = file_value(node.left)
+            if left is not None and isinstance(node.right, ast.Constant) \
+                    and isinstance(node.right.value, str):
+                return left / node.right.value
+            return None
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else (
+                func.attr if isinstance(func, ast.Attribute) else "")
+            if name == "dirname":
+                base = file_value(node.args[0]) if node.args else None
+                return base.parent if base is not None else None
+            if name in ("str", "Path", "PurePath", "fspath", "abspath", "realpath", "normpath"):
+                return file_value(node.args[0]) if node.args else None
+            if name in _FILE_METHODS and isinstance(func, ast.Attribute):
+                return file_value(func.value)
+        return None
+
     def inside_repo(node: ast.AST) -> bool:
         """Whether a `sys.path` entry is the repository's own layout: `__file__`-based,
         the folder the script runs in, the script's own argument, a relative literal, or
         an absolute path under ``repo``."""
+        if repo is not None and source is not None:
+            evaluated = file_value(node)
+            if evaluated is not None:
+                # `Path(__file__).parents[3]` can climb past the repository to /tmp.
+                return _inside(evaluated, repo)
         if isinstance(node, ast.Name):
             return node.id == "__file__" or node.id in file_names
         if relative(node) or is_cwd(node) or is_argv(node):
@@ -218,39 +285,6 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 py_names |= {t.id for t in targets if isinstance(t, ast.Name)}
         grew = len(py_names) > before
 
-    #: Calls that read a file's text (`with open(...) as f: f.read()`, `Path.read_text()`).
-    _READERS = ("read", "read_text", "read_bytes", "readlines")
-
-    def reads_text(node: ast.AST) -> bool:
-        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in _READERS)
-
-    #: Names holding source text the script read itself, followed through string work
-    #: (`lines = source.splitlines()`, `"\n".join(func_lines)`), so an `exec`/`compile`
-    #: of it is refused: importing the repository's module is what makes the check real.
-    source_names: set[str] = set()
-
-    def names_used(node: ast.AST) -> set[str]:
-        return {value.id for value in ast.walk(node)
-                if isinstance(value, ast.Name) and value.id in source_names}
-
-    grew = True
-    while grew:
-        before = len(source_names)
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None \
-                    and (reads_text(node.value) or names_used(node.value)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                source_names |= {t.id for t in targets if isinstance(t, ast.Name)}
-            elif isinstance(node, ast.For) and names_used(node.iter):
-                # `for line in lines:` where lines came from the file's text.
-                source_names |= {n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)}
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                    and node.func.attr in ("append", "extend", "insert") \
-                    and names_used(node) and isinstance(node.func.value, ast.Name):
-                source_names.add(node.func.value.id)
-        grew = len(source_names) > before
-
     def mode_of(call: ast.Call, index: int) -> str:
         """The open mode: the positional ``index`` or the ``mode=`` keyword."""
         mode = str(call.args[index].value) if len(call.args) > index and \
@@ -290,6 +324,11 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 if machinery(target, "modules") or any(machinery(target, h) for h in _HOOKS):
                     reasons.append(f"line {node.lineno}: writes into the import machinery")
                     break
+                if isinstance(target, ast.Attribute) and target.attr == "__import__" \
+                        and isinstance(target.value, ast.Name) \
+                        and target.value.id in builtins_names:
+                    reasons.append(f"line {node.lineno}: replaces builtins.__import__")
+                    break
                 if machinery(target, "path"):
                     problems = [path_problem(v, node.lineno)
                                 for v in path_entries(node.value) if not inside_repo(v)]
@@ -305,6 +344,12 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                 problem = path_problem(node.args[0], node.lineno) if node.args else ""
                 if problem:
                     reasons.append(problem)
+            elif isinstance(func, ast.Name) and func.id == "setattr" \
+                    and len(node.args) > 1 and isinstance(node.args[0], ast.Name) \
+                    and node.args[0].id in builtins_names \
+                    and isinstance(node.args[1], ast.Constant) \
+                    and node.args[1].value == "__import__":
+                reasons.append(f"line {node.lineno}: replaces builtins.__import__")
             elif attr in ("setitem", "setattr"):
                 target, value = written(node, attr)
                 if target == "modules" or target in _HOOKS:
@@ -339,16 +384,61 @@ def import_stubbing(tree: ast.Module, repo: Path | None = None) -> list[str]:
                     reasons.append(problems[0])
             elif name in _LOADERS and (is_importlib(base) or name in from_importlib):
                 reasons.append(f"line {node.lineno}: {ast.unparse(func)}")
-            elif isinstance(func, ast.Name) and func.id in ("exec", "compile") \
-                    and node.args and (names_used(node.args[0]) or isinstance(
-                        node.args[0], (ast.Constant, ast.JoinedStr))):
-                # `exec(source)`/`compile(source, ...)` of text the check read from a
-                # repository `.py` file: it runs its own copy of the code, not the module.
+            elif isinstance(func, ast.Name) and func.id in ("exec", "compile", "eval"):
+                # Any `exec`/`compile`/`eval` runs code the check brings itself, not the
+                # repository's module; it must import the real code instead.
                 reasons.append(
-                    f"line {node.lineno}: {func.id} of source text the check read itself; "
+                    f"line {node.lineno}: {func.id} of code the check brings itself; "
                     "import the repository's real module instead")
+            elif isinstance(func, ast.Name) and func.id == "__import__":
+                reasons.append(f"line {node.lineno}: __import__ makes its own import")
+            elif attr == "addsitedir" or (
+                    isinstance(func, ast.Name) and func.id in site_addsitedir):
+                reasons.append(f"line {node.lineno}: {ast.unparse(func)} adds a search site")
+            elif attr in _DUNDER_MUTATORS and any(
+                    machinery(base, name) for name in ("path", "modules", *_HOOKS)):
+                reasons.append(f"line {node.lineno}: {ast.unparse(func)} mutates the import machinery")
+            elif isinstance(base, ast.Name) and base.id in runpy_names:
+                reasons.append(f"line {node.lineno}: {ast.unparse(func)} runs code through runpy")
+            elif attr == "machinery" and isinstance(func.value, ast.Name) \
+                    and func.value.id in importlib:
+                reasons.append(f"line {node.lineno}: {ast.unparse(func)} uses importlib machinery")
             elif writes_py(node, name):
                 reasons.append(f"line {node.lineno}: writes a .py stub")
+
+    # Imports that build an import path of their own: runpy, importlib's machinery and
+    # loader classes, and an aliased sys (whose value is then not a plain attribute).
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "runpy" or alias.name.startswith("runpy."):
+                    reasons.append(f"line {node.lineno}: imports {alias.name}")
+                if alias.name == "importlib.machinery":
+                    reasons.append(f"line {node.lineno}: imports importlib.machinery")
+                if alias.name == "sys" and alias.asname:
+                    reasons.append(f"line {node.lineno}: aliases sys; call sys.<name> directly")
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            module = node.module or ""
+            if module == "runpy" or module.startswith("runpy."):
+                reasons.append(f"line {node.lineno}: imports {module}")
+            if module == "importlib.machinery" or (
+                    module in ("importlib", "importlib.util")
+                    and any(alias.name == "machinery" or alias.name in _LOADER_CLASSES
+                            for alias in node.names)):
+                reasons.append(f"line {node.lineno}: imports importlib machinery/loader")
+    # `sys` is used as a value, not as `sys.<name>`: aliased, passed to getattr/vars, or
+    # its `__dict__` read.
+    allowed_sys = {id(node.value) for node in ast.walk(tree)
+                   if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                   and node.value.id in sys_module_names}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in sys_module_names \
+                and id(node) not in allowed_sys:
+            reasons.append(f"line {node.lineno}: uses sys as a value, not an attribute; "
+                           "call sys.<name> directly")
+        elif isinstance(node, ast.Attribute) and node.attr == "__dict__" \
+                and isinstance(node.value, ast.Name) and node.value.id in sys_module_names:
+            reasons.append(f"line {node.lineno}: reads sys.__dict__")
 
     # A fallback copy of the code under test: the test imports the repository's real
     # module inside a try, and the except defines the same name itself, so a crash in the

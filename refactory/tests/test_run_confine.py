@@ -3215,3 +3215,61 @@ def test_a_refused_escalation_inside_the_run_is_read_only_not_reached_outside(tm
     assert len(found) == 1 and "was refused" in found[0], found
     assert str(other / "scratch") in found[0], found
     assert notes == []
+
+
+#: Commands whose in-run-looking words hide a real reach (`$HOME`, `~`, `cd`, inline
+#: interpreter code, a path in an option value): each must stay a finding.
+UNPLAIN_COMMANDS = (
+    "echo k >> ~/.ssh/authorized_keys",
+    "cat $HOME/.aws/credentials",
+    'cd "$HOME" && touch .bashrc',
+    'rm -rf "$(dirname "$PWD")"',
+    "rm -rf `dirname $PWD`",
+    "python3 -c \"open('/etc/cron.d/x','w')\"",
+    "git --git-dir=$HOME/repo/.git commit",
+    "cp key.txt $OTHER_RUN/in.txt",
+    # Indirections that hide the target even without an expansion:
+    "cd sub && rm -rf x",
+    'python3 -c "print(1)"',
+    "env X=1 rm -rf x",
+)
+
+
+@pytest.mark.parametrize("command", UNPLAIN_COMMANDS)
+def test_hidden_shell_syntax_stays_a_finding(tmp_path, command):
+    """A refused escalation (or a sandbox denial) whose words use expansion, `cd`, inline
+    code or an option path is not plainly in-run, so it stays a reached-outside finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
+               "(sandbox_permissions) is not granted to a mode create built.")
+    entry: dict[str, Any] = {"tool": "bash", "cwd": str(run),
+                             "arguments": {"command": command}}
+    if command.startswith("cp key.txt"):
+        entry["denied"] = "[sandbox: file access denied]"
+    else:
+        entry["refused"] = refusal
+        entry["arguments"]["sandbox_permissions"] = "danger-full-access"
+    _log(run, entry)
+    found, notes = reach_scan.scan(run)
+    assert found, (command, found, notes)
+    assert "was refused" in found[0] or "denied by the sandbox" in found[0], (
+        command, found)
+
+
+def test_plain_in_run_denials_are_read_only_notes(tmp_path):
+    """A plainly parseable call whose targets are all inside the run stays a note, refused
+    for widening access or denied by the sandbox."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    (run / "pristine").mkdir()
+    refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
+               "(sandbox_permissions) is not granted to a mode create built.")
+    for entry in (
+            {"tool": "bash", "cwd": str(run), "refused": refusal,
+             "arguments": {"command": "rm -rf scratch",
+                           "sandbox_permissions": "danger-full-access"}},
+            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
+             "arguments": {"command": "cp -r pristine scratch"}}):
+        _log(run, entry)
+        found, notes = reach_scan.scan(run)
+        assert found == [], (entry, found)
+        assert any("is read-only" in note for note in notes), (entry, notes)

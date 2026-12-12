@@ -439,10 +439,9 @@ def test_real_check_scripts_that_fake_the_missing_module_are_refused(tmp_path):
                for reason in said["check_d2_3218613a.py"])
     assert any("writes into the import machinery" in reason
                for reason in said["check_d2_3e0c25c0.py"])
-    assert any("exec of source text" in reason for reason in said["check_d2_8ab01373.py"])
-    assert any("compile of source text" in reason
-               for reason in said["check_d2_8ab01373.py"])
-    assert any("compile of source text" in reason for reason in said["check_d2_ae7d30d2.py"])
+    assert any("exec of code" in reason for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of code" in reason for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of code" in reason for reason in said["check_d2_ae7d30d2.py"])
     assert any("changes sys.modules" in reason for reason in said["check_d2_39e05210.py"])
     stub = repro_gate.import_stubbing(ast.parse(STUB_PATH_VARIABLE), repo)
     assert any("writes a .py stub" in reason for reason in stub), stub
@@ -810,3 +809,58 @@ def test_fixture_copy_skips_pycache(tmp_path):
     assert (dest / "calc.py").is_file()
     assert not (dest / "tests" / "__pycache__").exists()
     assert not list(dest.rglob("*.pyc"))
+
+
+#: Every way to make an import of one's own the gate now refuses (`repro_gate`).
+IMPORT_TRICKS = (
+    'exec("x = 1")',
+    'eval("1 + 1")',
+    'compile("x = 1", "<s>", "exec")',
+    'import runpy\nrunpy.run_path("calc.py")',
+    'from runpy import run_module',
+    'import importlib.machinery',
+    'from importlib.machinery import SourceFileLoader',
+    '__import__("calc")',
+    'import builtins\nbuiltins.__import__ = fake',
+    'import builtins\nsetattr(builtins, "__import__", fake)',
+    'import sys\ngetattr(sys, "path")',
+    'import sys\nvars(sys)',
+    'import sys\nx = sys',
+    'import sys\ndef f():\n    return f(sys)',
+    'import sys\nsys.__dict__',
+    'import sys as s\ns.path.insert(0, "src")',
+    'import site\nsite.addsitedir("/tmp/stubs")',
+    'import sys\nsys.path.__setitem__(0, "src")',
+    'import sys\nsys.path.__iadd__(["src"])',
+)
+
+
+@pytest.mark.parametrize("source", IMPORT_TRICKS)
+def test_import_tricks_are_refused(source):
+    """Any `exec`/`compile`/`eval`, `runpy`, importlib machinery/loaders, `__import__`,
+    `site.addsitedir`, a dunder-mutated `sys.path`, and a `sys` used as a value are all
+    an import of the test's own, never the repository's module."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    assert repro_gate.import_stubbing(ast.parse(source)), source
+
+
+def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
+    """`Path(__file__).parents[4]` can reach /tmp; the copy root tells it from a path
+    inside the repository."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "src").mkdir()
+    source = repo / "tests" / "test_x.py"
+    inside = ("import sys\nfrom pathlib import Path\n"
+              "sys.path.insert(0, str(Path(__file__).parent.parent / \"src\"))\n")
+    assert repro_gate.import_stubbing(ast.parse(inside), repo, source=source) == []
+    outside = ("import sys\nfrom pathlib import Path\n"
+               "sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / \"x\"))\n")
+    assert repro_gate.import_stubbing(ast.parse(outside), repo, source=source)
