@@ -395,6 +395,44 @@ def test_a_sealed_step_of_a_project_package_s_task_runs_its_items(
             assert recorded is None, recorded
 
 
+@pytest.mark.parametrize("base", ["FileTask", "ToolEnvTask"])
+@pytest.mark.parametrize("runtime", ["spine"])
+def test_a_sealed_step_of_a_created_package_s_task_runs_its_items(
+        tmp_path, monkeypatch, runtime, base):
+    """[spine, its agent dispatched through `worker_node`] The same for a Task in a package
+    a model wrote (its record says ``confined``): the Task's code is read behind the shield
+    (`run_confine.task_package`), never imported in the process that drives the run, and
+    both items still run. Not the walker called in this process: such a Task runs only
+    behind the shield, so that run is refused (`test_task_shield.py`)."""
+    from refactory_dsh import registry, run_confine
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    name = f"sealed_made_{base.lower()}_{runtime}"
+    project = tmp_path / "project"
+    package = registry.workspace_root(project) / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "tasks.py").write_text(_PROJECT_TASKS.format(base=base, name=name))
+    (package / ".origin.json").write_text(json.dumps({"confined": True}))
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    registry.install_workspace(project)
+    try:
+        ref = f"refactory_packages.{name}.tasks:ProjectTask"
+        assert run_confine.task_package(ref) is not None
+        mode_cls = type("MadeSealedLook", (ifo.SealedLook,),
+                        {"name": f"{name}_look", "task_ref": ref})
+        records, ok = _run_sealed(mode_cls, runtime, tmp_path)
+        loaded = [m for m in sys.modules if m.startswith(f"refactory_packages.{name}.")]
+    finally:
+        registry.uninstall_workspace(project)
+        for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{name}")]:
+            del sys.modules[module]
+    assert not loaded, loaded
+    assert ok, records
+    assert sorted((r["id"], r["score"]) for r in records) == [("a", 1.0), ("b", 1.0)], records
+
+
 # ── what the seal binds for an interpreter ────────────────────────────────
 
 
