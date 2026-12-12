@@ -316,8 +316,9 @@ builder's prompt has one line pointing at the file.
 | `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
 
 **Java targets.** A confined run points a JVM's temporary folder, home and Maven and
-Gradle caches into the run through `JAVA_TOOL_OPTIONS` (after your own options, which are
-kept). Known limit: every JVM then prints one line on stderr, `Picked up
+Gradle caches into the run through `JAVA_TOOL_OPTIONS`, after your own options. Yours are
+kept unless the value contains `password`, `secret` or `token` (a trust store with its
+password, say): then the whole value is dropped for the run, with a one-line warning. Known limit: every JVM then prints one line on stderr, `Picked up
 JAVA_TOOL_OPTIONS: ...`, before anything else; a tool that reads a Java program's stderr
 must expect it. Your `~/.m2/settings.xml` is read as a copy without its `<servers>` and
 proxy passwords, so a build that needs those credentials cannot fetch from a private

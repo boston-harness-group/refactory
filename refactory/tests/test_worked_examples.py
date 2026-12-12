@@ -897,26 +897,48 @@ def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("brief, kind, name", [
-    # A Maven target gets the example that is for one: by its words, and by a declared kind.
+    # A Maven test writer gets the example that is for one: by its words, and by a declared kind.
     ("Write a JUnit regression test for each bug report in a Maven project", "", "java_repro_test"),
     ("JUnit tests for the bug reports of our Maven services", "writes_test", "java_repro_test"),
-    # No example of another target's is shown for it: a Python fixer is not a Maven one.
+    # Any other brief that names a JVM target gets no example, never a Python one.
     ("Fix a failing JUnit test in a Maven project", "", None),
     ("Fix a failing JUnit test in a Maven project", "changes_code", None),
-    # The example builds with Maven only: a Gradle brief is not steered to it.
-    ("For our Gradle services,\nadd a failing JUnit test that reproduces the reported bug", "", "repro_test"),
+    ("Write a JUnit regression test for each bug report in a Gradle project", "", None),
+    ("JUnit tests for the bug reports of our Gradle services", "writes_test", None),
+    ("Add regression tests to a Java project", "", None),
+    ("Report every TODO left in a Java project", "writes_report", None),
     # Briefs that name no such target are picked as before.
     ("Add regression tests for the date parser", "", "repro_test"),
     ("Fix the parser and summarize the errors", "writes_test", "repro_test"),
     ("Write tests for the javascript parser", "", "repro_test"),
     ("Fix the crash in the parser and write a regression test for it", "changes_code", "fix_repro"),
 ])
-def test_a_brief_for_a_maven_target_is_shown_the_example_for_one_or_none(brief, kind, name):
+def test_a_brief_for_a_jvm_target_is_shown_the_example_for_it_or_none(brief, kind, name):
     """Mutation: pick a declared kind's example without looking at the brief's target →
-    the Maven brief of kind writes_test gets the Python test writer."""
+    the Maven brief of kind writes_test gets the Python test writer. Mutation: let a JVM
+    brief no example is for fall back to the others → the Gradle briefs get Python ones."""
     picked = examples.select(brief, kind=kind)
     assert (picked.example.name if picked.example else None) == name, picked
     assert picked.extra is None or not picked.extra.target
+
+
+def test_a_maven_run_of_the_example_may_be_silent_for_ten_minutes(tmp_path, monkeypatch):
+    """A compiler or a test can say nothing for minutes: the example's Maven runs are
+    stopped after 600 s of silence, not a command's usual 180 s, and print as they go.
+
+    Mutation: drop ``inactivity_s`` from `maven_test` → the usual limit applies."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    seen = {}
+
+    def ran(cmd, cwd, env=None, *, inactivity_s=None):
+        seen.update(cmd=list(cmd), inactivity_s=inactivity_s)
+        return outcomes.ScriptOutcome(returncode=1, stdout="", stderr="", crashed=False)
+
+    monkeypatch.setattr(ops, "run_script", ran)
+    _ran, verdict, said = ops.maven_test(tmp_path, "ReproTest")
+    assert seen["inactivity_s"] == 600 and "--quiet" not in seen["cmd"] and "-q" not in seen["cmd"]
+    assert verdict == outcomes.CRASHED and "Maven wrote no test report for ReproTest" in said
 
 
 def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_path, project, installed,

@@ -183,12 +183,19 @@ def _score(example: Example, text: str) -> int:
     return sum(weight for pattern, weight in example.signals if re.search(pattern, text, re.MULTILINE))
 
 
+#: Words that say a brief's target is built for the JVM, whatever builds it.
+_JVM = r"\b(?:java|junit|maven|mvn|gradle|pom\.xml)\b"
+
+
 def _candidates(text: str) -> tuple[Example, ...]:
     """The examples a brief may be shown: when its words name a target some examples are
-    for (`Example.target`), those only, never one whose target is another; else the rest."""
+    for (`Example.target`), those only; when they name a JVM target none is for (`_JVM`),
+    none, never a Python one; else the examples for no target in particular."""
     named = tuple(example for example in EXAMPLES
                   if example.target and re.search(example.target, text, re.IGNORECASE))
-    return named or tuple(example for example in EXAMPLES if not example.target)
+    if named or re.search(_JVM, text, re.IGNORECASE):
+        return named
+    return tuple(example for example in EXAMPLES if not example.target)
 
 
 def select(brief: str, words: str = "", *, kind: str = "") -> Selection:

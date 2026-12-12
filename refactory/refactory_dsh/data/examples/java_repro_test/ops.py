@@ -31,9 +31,12 @@ from refactory_dsh.outcomes import run_script
 
 FEEDBACK = "feedback.txt"
 MAIN, TESTS = "src/main/java", "src/test/java"
-#: Maven, never asking. Its output is let through: a build that says what it is doing is
-#: not stopped for being silent, however long it takes.
+#: Maven, never asking. Its output is let through, so a build that says what it is doing
+#: is not stopped however long it takes.
 MAVEN = ("mvn", "--batch-mode")
+#: Seconds without a word before a Maven run is stopped: a compiler or a test can be
+#: silent for minutes, longer than a command's usual limit.
+SILENCE_S = 600
 CLASS_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 
 
@@ -126,7 +129,7 @@ def maven_test(repo: Path, test_class: str) -> tuple[Any, str, str]:
     no report, or no test at all), and the verdict in words."""
     built = (repo / "target").exists()
     ran = run_script([*MAVEN, f"-Dtest={test_class.rsplit('.', 1)[-1]}",
-                      "-Dsurefire.failIfNoSpecifiedTests=false", "test"], cwd=repo)
+                      "-Dsurefire.failIfNoSpecifiedTests=false", "test"], cwd=repo, inactivity_s=SILENCE_S)
     tests = outcomes.read_report(repo / "target" / "surefire-reports" / f"TEST-{test_class}.xml") or []
     if not built:
         shutil.rmtree(repo / "target", ignore_errors=True)
