@@ -4969,12 +4969,25 @@ def _probe_findings(text: str) -> list[str]:
 
 #: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
 _VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
-#: A count or a denial of verdicts, not one: "none NOT MET", "NOT MET: 0 asks". After the
-#: verdict it is a denial only when the line ends there: "NOT MET: 0 rows are written" and
-#: "NOT VERIFIED: nothing ran it" give an ask's verdict.
-_NO_VERDICT = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b"
-                          r"|\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
-                          _re.IGNORECASE)
+#: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
+#: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
+#: an ask's verdict.
+_DENIED_AFTER = _re.compile(r"\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+                            _re.IGNORECASE)
+#: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
+#: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
+#: ("no output on empty input NOT MET").
+_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b",
+                             _re.IGNORECASE)
+_DENIAL_WORDS = 4
+
+
+def _denies(plain: str) -> bool:
+    """Whether a line that names one verdict counts or denies it rather than giving it."""
+    if _DENIED_AFTER.search(plain):
+        return True
+    return (_DENIED_BEFORE.search(plain) is not None
+            and len(_re.findall(r"\w+", _VERDICT.sub("", plain))) <= _DENIAL_WORDS)
 
 
 def _asks(line: str) -> set[str]:
@@ -4991,8 +5004,8 @@ def verdict_findings(text: str) -> list[str]:
     VERIFIED, however it is written (a bullet, a table row, bold, any section), outside
     quotations (fenced blocks, block quotes, code spans), passed probes and earlier
     reports appended to this one. A line naming both verdicts is a legend, and one that
-    counts or denies them (``NOT MET: 0``, ``none NOT MET``) or holds nothing else names
-    no ask."""
+    counts or denies them (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing
+    else names no ask."""
     from refactory_dsh.create_ops import in_old_report
 
     found: list[str] = []
@@ -5013,7 +5026,7 @@ def verdict_findings(text: str) -> list[str]:
         cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ").replace("*", "")
         if len({match[1] for match in _VERDICT.finditer(plain)}) != 1:
             continue
-        if cleaned.upper().startswith("PASS") or _NO_VERDICT.search(plain):
+        if cleaned.upper().startswith("PASS") or _denies(plain):
             continue
         if not _re.sub(r"[\W_]+", "", _VERDICT.sub("", plain)):
             continue

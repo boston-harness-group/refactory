@@ -156,7 +156,7 @@ NO_VERDICT = {
     "lower-case prose": "The second ask was not met in my first run but passes after rerun.\n"
                         "The ask that rows are counted is not met: ops.py drops the last row.\n",
     "nothing was": "Nothing was NOT MET.\n",
-    "none": "All asks MET; none NOT MET.\nNo ask is NOT VERIFIED\n",
+    "none": "All asks MET; none NOT MET.\nNo ask is NOT VERIFIED\nNo NOT VERIFIED asks\n",
     "a count of asks": "NOT MET: 0 asks\n",
     "a summary line": "MET 4, NOT MET 0, NOT VERIFIED 0\n",
     "a summary list": "- MET: 4\n- NOT MET: 0\n- NOT VERIFIED: 0\n",
@@ -195,6 +195,9 @@ def test_a_not_verified_however_written_has_an_id_and_is_no_blocking_line(text, 
 VERDICTS_THAT_START_LIKE_A_DENIAL = {
     "nothing ran it": "- NOT VERIFIED: nothing ran the --dry-run ask\n",
     "0 rows": "- NOT MET: 0 rows are written when the input has three\n",
+    "an ask that begins with no": "- no output on empty input: NOT MET\n",
+    "an ask that begins with no, a table row": "| ask | verdict |\n|---|---|\n| no output on empty input | NOT MET |\n",
+    "an ask that begins with no, no separator": "- no output on empty input NOT MET\n",
     "table row": "| ask | verdict | why |\n|---|---|---|\n| --dry-run changes nothing on disk | NOT VERIFIED | nothing ran it |\n",
 }
 
@@ -203,7 +206,8 @@ VERDICTS_THAT_START_LIKE_A_DENIAL = {
                          ids=VERDICTS_THAT_START_LIKE_A_DENIAL.keys())
 def test_a_verdict_whose_words_begin_like_a_denial_is_still_a_finding(text, tmp_path):
     """Mutation: let "nothing"/"none"/"0" right after the verdict deny it wherever the line
-    goes on → all three are dropped."""
+    goes on → the first three are dropped. Mutation: let "no"/"nothing" before the verdict
+    deny it in a line of any length → "no output on empty input NOT MET" is dropped."""
     [line] = design_ops.verdict_findings(text)
     [finding] = _found(tmp_path, text)
     assert finding["id"] == "Q1" and ("NOT VERIFIED" in line or "NOT MET" in line)
