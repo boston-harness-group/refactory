@@ -178,7 +178,7 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     return invocation
 
 
-def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
+def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) -> dict[str, Any] | None:
     """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
     import json
     import os
@@ -194,17 +194,18 @@ def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
     if inv_cwd:
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{inv_cwd}:{existing}" if existing else inv_cwd
-    # A check that is a command may start a JVM (a Maven build): it keeps its caches and
-    # temporary files in this folder and reads no settings of the person's, as the run's
-    # own did (`run_confine._jvm_environment`), and has no address-space cap, which a JVM
-    # cannot start under (`sandbox.smoke`). A pytest check keeps both caps.
+    # A check may start a JVM (a Maven build): it keeps its caches and temporary files in
+    # this folder and reads no settings of the person's, as the run's own did
+    # (`run_confine._jvm_environment`). As in the smoke, the check of a package that
+    # declares tools of its own (``tools``) has no address-space cap, which a JVM cannot
+    # start under (`sandbox.smoke`); any other keeps both caps.
     from refactory_dsh import run_confine
 
     (workdir / "tmp").mkdir(exist_ok=True)
     result = sandbox.run_sandboxed(
         code, workdir=workdir, env=env, timeout_s=300,
         forwarded=run_confine._jvm_environment(workdir / "tmp", workdir / "cache"),
-        address_space=invocation.get("kind") != "script")
+        address_space=not tools)
     try:
         return json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -446,7 +447,9 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     if smoke_workdir is not None:
         invocation = _redirect_to_immutable(invocation, smoke_workdir, knob)
     scratch = ctx.workdir / "claim-rerun"
-    again = _rerun(invocation, scratch / "before")
+    # The package as the check built it (`package_check.view_root`), with its declaration.
+    tools = any((ctx.workdir / "accept").glob(f"*/.factory/packages/{ctx.facts.get('name')}/tools.py"))
+    again = _rerun(invocation, scratch / "before", tools=tools)
     if again is None:
         return "", [f"the before-run's check of the claim in `{knob}` could not be run again "
                     "(its folder is gone): confirm it ran"]
@@ -459,7 +462,7 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
         after = outcomes.read_claim(path.parent.parent, outcomes.AFTER)
         if after is None or not after.deterministic or not after.invocation:
             continue
-        again = _rerun(after.invocation, scratch / "after")
+        again = _rerun(after.invocation, scratch / "after", tools=tools)
         if again is None:
             advice.append("the after-run's check could not be run again (its folder is "
                           "gone): confirm the result was checked")

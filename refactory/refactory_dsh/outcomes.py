@@ -826,6 +826,19 @@ def _in_worktrees(cwd: str | os.PathLike[str]) -> bool:
         return False
 
 
+def _not_snapshot(folder: str, names: list[str]) -> set[str]:
+    """What a claim-time snapshot leaves out of ``folder``: bytecode, git's own folder,
+    and a build's output where the folder is a build's (Maven's ``target`` beside a
+    ``pom.xml``; Gradle's ``build`` and ``.gradle`` beside a ``build.gradle*``). A folder
+    that only has such a name (a Python package called ``build``) is kept."""
+    out = {"__pycache__", ".git"}
+    if "pom.xml" in names:
+        out.add("target")
+    if any(name.startswith("build.gradle") for name in names):
+        out |= {"build", ".gradle"}
+    return out & set(names)
+
+
 def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
     when ``input-copies/`` was not created."""
@@ -838,8 +851,7 @@ def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     if baseline.exists():
         return
     try:
-        shutil.copytree(cwd, str(baseline),  # not build output: Maven's, Gradle's
-                        ignore=shutil.ignore_patterns("__pycache__", ".git", "target", "build", ".gradle"))
+        shutil.copytree(cwd, str(baseline), ignore=_not_snapshot)
     except OSError:
         pass
 

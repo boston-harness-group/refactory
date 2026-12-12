@@ -3309,27 +3309,59 @@ def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, m
             assert step[name] == env[name], (kind, name)
 
 
-def test_the_persons_own_jvm_options_are_kept_before_the_runs(tmp_path, monkeypatch, persons_home, capsys):
-    """Theirs stay (a proxy, a trust store) and ours come after, so ours win; a process the
-    run starts, which already has ours, gets them once. Options that look like they carry
-    a credential are left out, and the run says so in one line.
+def test_the_persons_proxy_trust_store_and_jvm_flags_are_kept_before_the_runs(tmp_path, monkeypatch,
+                                                                              persons_home, capsys):
+    """Of the person's own JAVA_TOOL_OPTIONS a run's JVMs keep where their proxy and trust
+    store are and the JVM's own flags, before ours, so ours win; a process the run starts,
+    which already has ours, gets them once and is told nothing.
 
     Mutation: return only ours from `_jvm_environment` → the person's proxy is gone."""
     confinement = _confined(tmp_path)
-    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dhttps.proxyHost=proxy.example -Djava.io.tmpdir=/elsewhere")
+    theirs = ["-Dhttps.proxyHost=proxy.example", "-Dhttps.proxyPort=8443", "-Dhttp.proxyHost=proxy.example",
+              "-Dhttp.proxyPort=8080", "-Dhttp.nonProxyHosts=localhost|*.corp", "-Djava.net.useSystemProxies=true",
+              "-Djavax.net.ssl.trustStore=/etc/pki/my store.jks", "-Xss2m", "-XX:+UseSerialGC",
+              "-Djava.io.tmpdir=/elsewhere"]
+    import shlex
+
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", shlex.join(theirs))
     env = confinement.environment()
     options = _jvm_options(env)
-    assert options[:2] == ["-Dhttps.proxyHost=proxy.example", "-Djava.io.tmpdir=/elsewhere"]
-    assert options[2] == f"-Djava.io.tmpdir={confinement.tmp()}", "ours is the later one: it wins"
+    assert options[:len(theirs)] == theirs
+    assert options[len(theirs)] == f"-Djava.io.tmpdir={confinement.tmp()}", "ours is the later one: it wins"
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", env["JAVA_TOOL_OPTIONS"])
     assert confinement.environment()["JAVA_TOOL_OPTIONS"] == env["JAVA_TOOL_OPTIONS"]
     assert capsys.readouterr().err == ""
-    for value in ("-Dhttps.proxyPassword=hunter2", "-Dregistry.TOKEN=abc", "-Dmy.secret=1"):
-        monkeypatch.setenv("JAVA_TOOL_OPTIONS", value)
-        options = _jvm_options(confinement.environment())
-        assert value not in options and options[0] == f"-Djava.io.tmpdir={confinement.tmp()}"
-        said = capsys.readouterr().err
-        assert said.count("\n") == 1 and "JAVA_TOOL_OPTIONS" in said and "hunter2" not in said, said
+
+
+#: Options that carry a credential under names no pattern would know (dummy values).
+_NOT_KEPT = ["-Djavax.net.ssl.trustStorePassword=DUMMY1", "-Djavax.net.ssl.keyStorePass=DUMMY2",
+             "-Dsonar.login=DUMMY3", "-Ddd.api-key=DUMMY4", "-Dartifactory.apikey=DUMMY5", "-Dgpr.key=ghp_DUMMY6",
+             "-Dnexus.passwd=DUMMY7", "-Dhttp.proxyUser=u -Dhttp.proxyPass=DUMMY8",
+             "-Dnewrelic.config.license_key=DUMMY9", "-Drepo.url=https://user:DUMMY10@repo.example/x",
+             "-Dauth.header=Bearer_DUMMY11", "-Dcredentials=u:DUMMY12", "-javaagent:/opt/agent.jar=key=DUMMY13",
+             "-Dfoo='unbalanced DUMMY14"]
+
+
+@pytest.mark.parametrize("theirs", _NOT_KEPT)
+def test_any_other_option_of_the_persons_is_dropped_and_named_without_its_value(tmp_path, monkeypatch,
+                                                                                persons_home, capsys, theirs):
+    """An allowlist, not a search for the word "password": a credential goes by any name.
+    What is dropped is said once, in one line, by name only.
+
+    Mutation: keep every option that does not contain password/secret/token → most of
+    these reach the run's commands."""
+    confinement = _confined(tmp_path)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", f"-Dhttp.proxyHost=proxy.example {theirs}")
+    env = confinement.environment()
+    assert "DUMMY" not in env["JAVA_TOOL_OPTIONS"], env["JAVA_TOOL_OPTIONS"]
+    assert _jvm_options(env)[-3].startswith("-Djava.io.tmpdir="), "ours are whole"
+    if "unbalanced" not in theirs:
+        assert _jvm_options(env)[0] == "-Dhttp.proxyHost=proxy.example"
+    confinement.environment()
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "JAVA_TOOL_OPTIONS" in said and "DUMMY" not in said, said
+    if "unbalanced" not in theirs:
+        assert theirs.split("=")[0].split(":")[0] in said, said
 
 
 def test_a_jvm_is_told_its_folders_in_a_run_whose_path_has_a_space(tmp_path, persons_home):
@@ -3372,36 +3404,49 @@ _SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
     <server><id>internal</id><username>deploy</username><password>s3cret-server</password></server>
   </servers>
   <mirrors>
-    <mirror><id>internal</id><mirrorOf>*</mirrorOf><url>https://repo.example/maven</url></mirror>
+    <mirror><id>internal</id><mirrorOf>*</mirrorOf><url>https://muser:s3cret-mirror@repo.example/maven</url>
+      <name>s3cret-in-a-field-nobody-listed</name></mirror>
   </mirrors>
   <proxies>
     <proxy><id>p</id><active>true</active><protocol>https</protocol><host>proxy.example</host>
-      <port>8080</port><username>proxyuser</username><password>s3cret-proxy</password></proxy>
+      <port>8080</port><username>proxyuser</username><password>s3cret-proxy</password>
+      <nonProxyHosts>localhost|*.corp</nonProxyHosts></proxy>
   </proxies>
+  <profiles>
+    <profile><id>corp</id>
+      <properties><artifactory.password>s3cret-property</artifactory.password>
+        <gpg.passphrase>s3cret-gpg</gpg.passphrase></properties>
+      <repositories><repository><id>r</id><url>https://ruser:s3cret-repo@repo.example/r</url></repository>
+      </repositories></profile>
+  </profiles>
+  <activeProfiles><activeProfile>corp</activeProfile></activeProfiles>
 </settings>
 """
 _POM = ("<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId>"
         "<version>1</version><packaging>pom</packaging></project>\n")
 
 
-def test_maven_reads_a_copy_of_the_persons_settings_without_their_credentials(tmp_path, persons_home):
+def test_maven_reads_new_settings_with_only_the_persons_mirrors_and_proxies(tmp_path, persons_home):
     """Maven reads ``settings.xml`` under the JVM's home, which is the account's whatever
     HOME says; that file is covered, and Maven stops on a settings file it cannot read
-    ("Non-readable settings"). The run's JVM has a home of its own, holding a copy with no
-    server and no proxy credentials; mirrors and proxy hosts stay.
+    ("Non-readable settings"). The run's JVM has a home of its own, holding settings
+    written new: the person's mirrors and proxy hosts and nothing else, because a
+    credential can sit in a server, a profile's property or a URL under any name.
 
-    Mutation: drop ``user.home`` from `_jvm_environment` → Maven reads the person's file."""
+    Mutation: drop ``user.home`` from `_jvm_environment` → Maven reads the person's file.
+    Mutation: copy the person's file without its servers → the profile's and the URLs'
+    secrets are in the run."""
     (persons_home / ".m2").mkdir()
     (persons_home / ".m2" / "settings.xml").write_text(_SETTINGS)
     confinement = _confined(tmp_path)
     env = confinement.environment()
     copy = confinement.run / run_confine.AGENT / "cache" / "jvm-home" / ".m2" / "settings.xml"
+    assert copy.read_text() == (
+        "<settings><mirrors><mirror><id>internal</id><mirrorOf>*</mirrorOf>"
+        "<url>https://repo.example/maven</url></mirror></mirrors>"
+        "<proxies><proxy><id>p</id><active>true</active><protocol>https</protocol><host>proxy.example</host>"
+        "<port>8080</port><nonProxyHosts>localhost|*.corp</nonProxyHosts></proxy></proxies></settings>\n")
     text = copy.read_text()
-    for gone in ("s3cret", "deploy", "proxyuser", "<servers", "<password", "<username"):
-        assert gone not in text, gone
-    for kept in ("https://repo.example/maven", "<host>proxy.example</host>", "<port>8080</port>",
-                 'xmlns="http://maven.apache.org/SETTINGS/1.0.0"'):
-        assert kept in text, kept
     # Written once: a process the run starts sees the covered original, and keeps the copy.
     (persons_home / ".m2" / "settings.xml").write_text("")
     assert confinement.environment() == env and copy.read_text() == text
@@ -3414,7 +3459,7 @@ def test_maven_reads_a_copy_of_the_persons_settings_without_their_credentials(tm
                           text=True, timeout=300, env=_with(env))
     assert done.returncode == 0, done.stdout[-3000:]
     assert f"Reading user settings from {copy}" in done.stdout, done.stdout[-3000:]
-    assert "Using mirror internal (https://repo.example/maven)" in done.stdout or "repo.example" in done.stdout
+    assert "repo.example" in done.stdout and "s3cret" not in done.stdout + done.stderr
     # Not XML at all: empty settings, not a refusal to start.
     other = tmp_path / "other"
     run_confine.mark(other, package="pkg", by=run_confine.ORIGIN)

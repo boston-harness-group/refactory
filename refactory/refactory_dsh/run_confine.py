@@ -187,9 +187,13 @@ class Confinement:
 
 
 def _jvm_option(name: str, value: Path) -> str:
-    """``-Dname=value`` as ``JAVA_TOOL_OPTIONS`` takes it: quoted when the path has
-    whitespace (the JVM splits the variable on it and honours quotes)."""
-    option = f"-D{name}={value}"
+    """``-Dname=value`` as ``JAVA_TOOL_OPTIONS`` takes it (`_jvm_quoted`)."""
+    return _jvm_quoted(f"-D{name}={value}")
+
+
+def _jvm_quoted(option: str) -> str:
+    """One option as ``JAVA_TOOL_OPTIONS`` takes it: quoted when it has whitespace (the
+    JVM splits the variable on it and honours quotes)."""
     if not any(character.isspace() for character in option):
         return option
     quote = "'" if '"' in option else '"'
@@ -206,13 +210,13 @@ def _jvm_environment(tmp: Path, cache: Path) -> dict[str, str]:
       because a JVM takes its home from the account whatever ``HOME`` says, and Maven
       would read the person's ``~/.m2/settings.xml`` there, which is covered
       (`CREDENTIALS`) and stops Maven when it cannot be read: the run's JVM home holds a
-      copy without its credentials instead (`_maven_settings`); ``maven.repo.local``,
+      settings file with only their mirrors and proxies instead (`_maven_settings`); ``maven.repo.local``,
       Maven's local repository, in the run; and ``maven.repo.local.tail`` (Maven 3.9),
       the person's own repository when there is one, read after it and never written,
       so a build whose dependencies they already have needs no network. System
       properties rather than ``MAVEN_OPTS``, which the ``mvn`` script splits on spaces
-      without honouring quotes. Ours come after the person's own options
-      (`_persons_jvm_options`), so theirs stay and ours win.
+      without honouring quotes. Ours come after what is kept of the person's own
+      options (`_persons_jvm_options`: their proxy, trust store and JVM flags), so ours win.
     - ``MAVEN_USER_HOME`` is where the Maven wrapper (``mvnw``) unpacks its distribution.
     - ``GRADLE_USER_HOME`` is Gradle's whole home (caches, wrapper distributions,
       daemons), so the person's ``~/.gradle`` is not read at all.
@@ -240,50 +244,77 @@ def _after(theirs: str, ours: str) -> str:
     return theirs if ours in theirs else " ".join(part for part in (theirs.strip(), ours) if part)
 
 
+#: What a confined run's JVMs keep of the person's own ``JAVA_TOOL_OPTIONS``: where their
+#: network's proxy and trust store are (never a password), the JVM's own ``-X``/``-XX``
+#: flags, and the folders a run that started this one already set (`_jvm_environment`).
+#: Any other option may carry a credential under any name, so none is passed.
+_JVM_KEPT = __import__("re").compile(
+    r"-D(?:https?\.proxyHost|https?\.proxyPort|http\.nonProxyHosts|javax\.net\.ssl\.trustStore"
+    r"|java\.net\.useSystemProxies|java\.io\.tmpdir|user\.home|maven\.repo\.local(?:\.tail)?)(?:=|$)"
+    r"|-X")
+
+
 @functools.lru_cache(maxsize=8)
 def _persons_jvm_options(value: str) -> str:
-    """The person's own ``JAVA_TOOL_OPTIONS``, kept for a confined run's JVMs, or '' when
-    it looks like it carries a credential (said once, in one line)."""
+    """The options of the person's own ``JAVA_TOOL_OPTIONS`` a confined run's JVMs keep
+    (`_JVM_KEPT`). The others are left out, and named once in one line: their names,
+    never their values. A value that cannot be split into options is left out whole."""
     import re
+    import shlex
 
-    if re.search(r"password|secret|token", value, re.IGNORECASE):
-        print("refactory: run warning: your JAVA_TOOL_OPTIONS looks like it holds a password, "
-              "secret or token, so this run's commands do not get it", file=sys.stderr)
-        return ""
-    return value
+    try:
+        options = shlex.split(value)
+    except ValueError:
+        options, dropped = [], ["all of it (its quotes do not match)"]
+    else:
+        dropped = sorted({re.split(r"[=:]", option, maxsplit=1)[0] for option in options
+                          if not _JVM_KEPT.match(option)})
+    if dropped:
+        print("refactory: run warning: this run's commands do not get these of your "
+              f"JAVA_TOOL_OPTIONS: {', '.join(dropped)} (only proxy, trust store and -X options "
+              "are kept)", file=sys.stderr)
+    return " ".join(_jvm_quoted(option) for option in options if _JVM_KEPT.match(option))
 
 
 def _maven_settings(source: Path, copy: Path) -> Path | None:
-    """A copy of the person's Maven settings (``source``) without their credentials, in
-    the run's JVM home (``copy``), or None when they have none: every ``<servers>`` entry,
-    and each proxy's ``<username>`` and ``<password>``, are left out; mirrors, proxy hosts
-    and profiles stay, so the build still reaches the repositories the person uses.
-    Written once per run. A file that is not XML becomes empty settings."""
+    """What a confined run's Maven needs of the person's settings (``source``), written
+    new into the run's JVM home (``copy``); None when they have none. Only where their
+    repositories are reached: each mirror's id, URL (without any ``user:password@``) and
+    what it mirrors, and each proxy's host, port, protocol, exceptions and whether it is
+    on. Nothing else is copied: servers, profiles and their properties can hold a
+    credential under any name. Written once per run; a file that is not XML gives empty
+    settings."""
+    import re
     import xml.etree.ElementTree as ET
 
     if copy.is_file():
         return copy
     if not source.is_file():
         return None
+    settings = ET.Element("settings")
     try:
-        tree = ET.parse(source)
-        root = tree.getroot()
-        namespace = root.tag[1:].partition("}")[0] if root.tag.startswith("{") else ""
-        if namespace:
-            ET.register_namespace("", namespace)
-        for parent in list(root.iter()):
-            for child in list(parent):
-                name = child.tag.rpartition("}")[2]
-                if name == "servers" or (name in ("username", "password")
-                                         and parent.tag.rpartition("}")[2] == "proxy"):
-                    parent.remove(child)
-        text = ET.tostring(root, encoding="unicode")
+        root = ET.parse(source).getroot()
     except ET.ParseError:
-        text = "<settings/>"
+        root = ET.Element("settings")
     except OSError:
         return None
+
+    def named(element: ET.Element, name: str) -> list[ET.Element]:
+        return [child for child in element if child.tag.rpartition("}")[2] == name]
+
+    for group, entry, fields in (("mirrors", "mirror", ("id", "mirrorOf", "url")),
+                                 ("proxies", "proxy", ("id", "active", "protocol", "host", "port",
+                                                       "nonProxyHosts"))):
+        kept = ET.SubElement(settings, group)
+        for found in (item for parent in named(root, group) for item in named(parent, entry)):
+            written = ET.SubElement(kept, entry)
+            for field in fields:
+                for value in named(found, field)[:1]:
+                    text = (value.text or "").strip()
+                    ET.SubElement(written, field).text = (
+                        re.sub(r"(?<=://)[^/@]*@", "", text) if field == "url" else text)
     copy.parent.mkdir(parents=True, exist_ok=True)
-    copy.write_text(text + "\n")
+    copy.write_text(ET.tostring(settings, encoding="unicode") + "\n")
     return copy
 
 

@@ -633,15 +633,26 @@ def test_a_java_program_s_exit_is_read_as_any_command_s(tmp_path):
     assert (outcome.crashed, outcome.failed_on_purpose) == (False, True)
 
 
-def test_the_claim_s_snapshot_leaves_build_output_out(tmp_path, monkeypatch):
+def test_the_claim_s_snapshot_leaves_out_a_build_s_output_and_keeps_code_named_like_it(tmp_path, monkeypatch):
+    """``target`` beside a pom.xml, and ``build`` and ``.gradle`` beside a build.gradle,
+    are a build's output; a Python package called ``build`` or ``target`` is code.
+
+    Mutation: leave those names out wherever they are → ``src/build/x.py`` is lost."""
     monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "moved-home"))
     tree = tmp_path / "moved-home" / "worktrees" / "target-1" / "run-1"
-    for folder in ("src", "target/classes", "build/libs", ".gradle/8.0"):
-        (tree / folder).mkdir(parents=True)
-        (tree / folder / "file.txt").write_text("x\n")
+    files = ["src/build/x.py", "pkg/target/__init__.py", "build/lib.py", ".gradle/notes.txt", "tests/test_a.py",
+             "maven/pom.xml", "maven/src/A.java", "maven/target/classes/A.class",
+             "gradle/build.gradle.kts", "gradle/src/B.java", "gradle/build/libs/b.jar", "gradle/.gradle/8.0/x.bin",
+             "__pycache__/a.pyc"]
+    for name in files:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("x\n")
     outcomes.record_claim(tmp_path / "run", outcomes.BEFORE, outcomes.ClaimRun(
         holds=True, deterministic=True, invocation={"kind": "script", "cmd": ["build"], "cwd": str(tree)}))
-    assert sorted(entry.name for entry in (tmp_path / "run" / "claim-baseline").iterdir()) == ["src"]
+    kept = tmp_path / "run" / "claim-baseline"
+    assert sorted(path.relative_to(kept).as_posix() for path in kept.rglob("*") if path.is_file()) == sorted([
+        "src/build/x.py", "pkg/target/__init__.py", "build/lib.py", ".gradle/notes.txt", "tests/test_a.py",
+        "maven/pom.xml", "maven/src/A.java", "gradle/build.gradle.kts", "gradle/src/B.java"])
 
 
 def test_a_worktree_under_a_moved_refactory_home_is_kept_at_claim_time(tmp_path, monkeypatch):

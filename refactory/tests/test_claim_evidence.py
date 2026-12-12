@@ -685,8 +685,8 @@ def test_run_sandboxed_prepends_pythonpath(tmp_path):
 def test_a_check_run_again_keeps_a_jvm_s_files_in_its_own_folder(tmp_path):
     """The kept check is run again outside the run's shield. A check that starts a JVM (a
     Maven build) then read the person's ``~/.m2/settings.xml`` and wrote their repository.
-    It gets the folders a confined run's JVM gets, in the re-run's own folder, and no
-    address-space cap, under which a JVM cannot start.
+    It gets the folders a confined run's JVM gets, in the re-run's own folder. As in the
+    smoke, only the check of a package that declares tools has no address-space cap.
 
     Mutation: drop ``forwarded`` from `claim_check._rerun` → no JAVA_TOOL_OPTIONS names it."""
     import sys
@@ -695,12 +695,14 @@ def test_a_check_run_again_keeps_a_jvm_s_files_in_its_own_folder(tmp_path):
 
     probe = ("import os, resource, sys; print(os.environ.get('JAVA_TOOL_OPTIONS')); "
              "print('AS', resource.getrlimit(resource.RLIMIT_AS)[0]); sys.exit(1)")
+    invocation = {"kind": "script", "cmd": [sys.executable, "-c", probe], "cwd": str(tmp_path)}
     where = tmp_path / "claim-rerun" / "before"
-    again = claim_check._rerun({"kind": "script", "cmd": [sys.executable, "-c", probe],
-                                "cwd": str(tmp_path)}, where)
+    again = claim_check._rerun(invocation, where, tools=True)
     assert again["holds"] and not again["crashed"], again
     for option in (f"-Djava.io.tmpdir={where / 'tmp'}", f"-Duser.home={where / 'cache' / 'jvm-home'}",
                    f"-Dmaven.repo.local={where / 'cache' / 'm2' / 'repository'}", "-Xmx"):
         assert option in again["output"], (option, again["output"])
     if sys.platform == "linux":
         assert "AS -1" in again["output"], again["output"]
+        capped = claim_check._rerun(invocation, tmp_path / "claim-rerun" / "python")
+        assert f"AS {sandbox.DEFAULT_MEMORY_MB * 1024 * 1024}" in capped["output"], capped["output"]
