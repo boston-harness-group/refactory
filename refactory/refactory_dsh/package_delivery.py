@@ -441,7 +441,9 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
         from refactory_dsh import package_env
         package_env.ensure(package)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
-                      workdir=Path(ctx.workdir))
+                      workdir=Path(ctx.workdir),
+                      check_failure=str(draft.get("check_failure") or "")
+                      if draft.get("check_failing") else "")
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
     if found is not None:
@@ -470,16 +472,20 @@ _KNOWN_ISSUES_END = "<!-- /known-issues -->"
 
 
 def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
-                      *, workdir: Path | None = None) -> None:
+                      *, workdir: Path | None = None, check_failure: str = "") -> None:
     """Add a "Known Issues" section to the package's README.
 
-    One plain line per failing check, with how to reproduce it, plus what passed
-    (e.g. "runs on samples A, B").  Unresolved review findings are listed after the
-    check results.
+    What the failing check said last (``check_failure``: its cause, not only that the
+    attempts ran out), then one plain line per failing stage, with how to reproduce it,
+    plus what passed (e.g. "runs on samples A, B").  Unresolved review findings are
+    listed after the check results.
     """
     readme = package / "README.md"
     section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", "",
                      f"This package was delivered as a draft: {reason}.", ""]
+    if check_failure.strip():
+        section_lines.append(f"The check failed: {check_failure.strip()}")
+        section_lines.append("")
     if workdir is not None:
         passed, failed = _check_summary(workdir)
         if passed:

@@ -136,7 +136,7 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
         lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
-            lines.append(f"  Draft kept at: {draft_path}")
+            lines.append(f"  Draft kept at: {draft_path} (not installed at run end)")
         install = install_draft_command(draft_path, project) if name else ""
         if install:
             lines.append(f"  Install as-is: {install}")
@@ -451,7 +451,47 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
             lines.append(f"  Unresolved: {'; '.join(unresolved[:5])}"
                          + (f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""))
         return [*lines, *[f"  {line}" for line in results(workdir, facts)]]
-    return [f"refactory: Done. {mode} finished.", *[f"  {line}" for line in results(workdir, facts)]]
+    scored = score_line(workdir)
+    return [f"refactory: Done. {mode} finished.", *([f"  {scored}"] if scored else []),
+            *[f"  {line}" for line in results(workdir, facts)]]
+
+
+def score_line(workdir: Path) -> str:
+    """``Mean item score 0.33 on 3 items (1 passed, 2 errored)``: the mean of the finite
+    scores the run's Task gave its items (``item_records.json``, or the records the
+    spine's status kept when the run wrote none), each item counted once (its last
+    record); '' when no item has a score. An item with an error or no finite score is
+    "errored"."""
+    import math
+
+    try:
+        records = json.loads((Path(workdir) / "item_records.json").read_text())
+    except (OSError, ValueError):
+        records = _json(Path(workdir) / ".refactory" / "spine-status.json").get("item_records")
+    if not isinstance(records, list):
+        return ""
+    items: dict[str, dict[str, Any]] = {}
+    for index, record in enumerate(records):
+        if isinstance(record, dict):
+            items[str(record.get("id", f"#{index}"))] = record
+    scores: list[float] = []
+    passed = errored = 0
+    for record in items.values():
+        value = record.get("score")
+        finite = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and math.isfinite(float(value)))
+        if finite:
+            scores.append(float(value))
+        if record.get("error") or not finite:
+            errored += 1
+        elif record.get("passed"):
+            passed += 1
+    if not scores:
+        return ""
+    count = len(items)
+    return (f"Mean item score {plain_score(sum(scores) / len(scores))} on {count} "
+            f"item{'s' if count != 1 else ''} ({passed} passed"
+            + (f", {errored} errored" if errored else "") + ")")
 
 
 def _worktree_path(workdir: Path) -> Path | None:
@@ -614,7 +654,8 @@ def _route_error(error: str) -> str | None:
     if adapter:
         return (f"no provider {adapter.group(1)!r} is defined. Declare it under provider_config in "
                 "the refactory.workers.json the run reads (see Models), or choose a defined one "
-                "with `refactory model set`, then continue the run")
+                "with `refactory model set`; `refactory doctor` checks the route; then continue "
+                "the run")
     missing = re.search(r"MISSING_CREDENTIAL: .*?(?:store|export) ([A-Z][A-Z0-9_]*)", error)
     if missing:
         from refactory_dsh.dsh_profile import model_home
@@ -643,6 +684,20 @@ def _plain_error(error: str) -> str:
     return error
 
 
+def unrecorded_stop(workdir: Path, code: int) -> str:
+    """The line a run that exited ``code`` without an ending of its own says, or ''. Such
+    a run stopped before it recorded any status -- DSH itself refused to start it, as with
+    ``NO_ADAPTER`` (no route serves the provider) -- so only DSH's own lines above say
+    what happened; this one says what checks a model route."""
+    status = str(_json(Path(workdir) / ".refactory" / "spine-status.json").get("status") or "")
+    # Only a run that recorded no status at all: one that is running, ready, refused at a
+    # gate or stopped says so itself, and an interrupt (130) is the person's own.
+    if code in (0, 130) or status:
+        return ""
+    return (f"refactory: The run stopped before recording why (exit {code}); see the lines "
+            "above. For a model-route error, run `refactory doctor`.")
+
+
 def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:
     """The one command that continues a stopped run: its own resume command
     (``run-config.json``), acknowledging a failure when the run failed."""
@@ -663,6 +718,32 @@ def say_draft(workdir: Path, *, stream: Any = None) -> bool:
     return bool(line)
 
 
+#: The markers around the outcome `stamp_report` puts first in the CEO's report.
+_OUTCOME_START = "<!-- run-outcome -->"
+_OUTCOME_END = "<!-- /run-outcome -->"
+
+
+def stamp_report(workdir: Path, said: str) -> None:
+    """Put the run's own ending first in the CEO's report (`FINAL_REPORT`) when the run
+    delivered a draft, so the report cannot say other than the ending does: a model's
+    summary may read a kept-aside draft as installed. ``said`` is the ending (`ending`);
+    a report stamped before is re-stamped, never stamped twice."""
+    report = Path(workdir) / FINAL_REPORT
+    if not said or not report.is_file() or not delivered_draft(workdir):
+        return
+    text = report.read_text()
+    if _OUTCOME_START in text and _OUTCOME_END in text:
+        text = text[text.index(_OUTCOME_END) + len(_OUTCOME_END):].lstrip("\n")
+    quoted = [f"> {line.strip()}" for line in said.splitlines()
+              if line.strip() and str(report) not in line]
+    if not quoted:
+        return
+    quoted[0] = quoted[0].replace("> refactory: ", "> ", 1)
+    block = "\n".join([_OUTCOME_START, "**How the run ended** (the run's own record; it "
+                        "decides where this report differs):", "", *quoted, _OUTCOME_END])
+    report.write_text(f"{block}\n\n{text}")
+
+
 def say(workdir: Path, *, stream: Any = None) -> bool:
     """Print the run's ending on ``stream`` (stderr: a walker main's stdout is its JSON),
     never failing the run that ended: an ending that cannot be read names the folder.
@@ -674,6 +755,11 @@ def say(workdir: Path, *, stream: Any = None) -> bool:
         said = ending(workdir)
     except Exception as exc:  # noqa: BLE001 -- the ending is a report, not the run
         said = f"refactory: could not write the run's ending ({type(exc).__name__}: {exc}); see {workdir}"
+    else:
+        try:
+            stamp_report(workdir, said)
+        except OSError:
+            pass  # the report stays as the CEO wrote it; the ending is still said
     if said:
         print(said, file=out, flush=True)
     return bool(said)

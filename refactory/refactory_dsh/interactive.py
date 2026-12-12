@@ -601,6 +601,10 @@ def run(
         # Without this the CEO ran the runtime's default provider while every node
         # dispatch honored the project's selection.
         if not resume:
+            # A new run in a reused folder must not end with an earlier run's item scores:
+            # the spine writes the records only when a run is done (`ending.score_line`).
+            from refactory_dsh.items import RECORDS_FILE
+            (workdir / RECORDS_FILE).unlink(missing_ok=True)
             name, graphs = prepare(
                 identifier, workdir=workdir, intent=intent, project=project, knobs=knobs, model_context=model_context, resource_limits=resource_limits, headless=headless,
                 omit_steering=omit_steering, claude_code_checked=True,
@@ -792,7 +796,10 @@ def say_end(workdir: Path, code: int) -> None:
     steps printed, and last what it made (`_say_result`).
     """
     from refactory_dsh import ending
-    ending.say(workdir, stream=sys.stdout)
+    if not ending.say(workdir, stream=sys.stdout) and code != 0:
+        unsaid = ending.unrecorded_stop(workdir, code)
+        if unsaid:
+            print(unsaid, file=sys.stderr, flush=True)
     # Whatever the exit code: a warning matters most on a run that went wrong. Said
     # before the summary, so the run's last line is what it made.
     warned = run_warnings(workdir)

@@ -1,0 +1,245 @@
+"""What a person who makes a mode over their own examples is told along the way: create a
+mode with a Task, run it, read its score; and when something stops, a message that says
+what to do next.
+
+- `refactory run <package>/<mode> --task REF` on a mode that already binds its Task says
+  so, instead of "no knob 'task_ref'".
+- A finished run of a scored mode says its score.
+- A run DSH refused before it recorded anything points at the route's source.
+- A draft's README names why the check failed, and the CEO's report starts with the
+  run's own ending, so the two never disagree on "installed".
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from refactory_dsh import ending, interactive
+
+
+def _write(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(value if isinstance(value, str) else json.dumps(value))
+
+
+# ── run <package>/<mode> --task ─────────────────────────────────────────────────────────
+
+
+def _mode_binding(task_ref: str, knobs: tuple[str, ...] = ("attempts",)):
+    graph = SimpleNamespace(nodes={
+        "items": SimpleNamespace(kind="data", task_ref=task_ref),
+        "solve": SimpleNamespace(kind="agent", task_ref=""),
+    })
+
+    class _Mode:
+        def knob_names(self):
+            return sorted(knobs)
+
+        def graph(self):
+            return graph
+
+    return _Mode
+
+
+@pytest.fixture
+def forwarded(monkeypatch):
+    from refactory_dsh import cli
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append(argv) or 0)
+    return seen
+
+
+def _bind(monkeypatch, mode_cls):
+    from refactory_dsh import registry
+
+    monkeypatch.setattr(registry, "resolve", lambda project, identifier: (object(), mode_cls))
+
+
+def test_run_with_another_task_says_the_mode_already_uses_its_task(monkeypatch, capsys, forwarded):
+    from refactory_dsh.cli import main
+
+    _bind(monkeypatch, _mode_binding("pkg.tasks:Theirs"))
+    code = main(["run", "pkg/fix", "--task", "pkg.tasks:Mine", "--headless"])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "--task is for create; pkg/fix already uses its Task pkg.tasks:Theirs" in err
+    assert "no knob" not in err
+    assert forwarded == []
+
+
+def test_run_with_the_mode_own_task_is_refused_too(monkeypatch, capsys, forwarded):
+    """Even naming the Task the mode already uses: --task is create's flag."""
+    from refactory_dsh.cli import main
+
+    _bind(monkeypatch, _mode_binding("pkg.tasks:Theirs"))
+    assert main(["run", "pkg/fix", "--task", "pkg.tasks:Theirs", "--headless"]) == 2
+    assert "already uses its Task pkg.tasks:Theirs" in capsys.readouterr().err
+    assert forwarded == []
+
+
+def test_a_mode_that_declares_the_knob_still_gets_it(monkeypatch, forwarded):
+    from refactory_dsh.cli import main
+
+    _bind(monkeypatch, _mode_binding("", knobs=("task_ref",)))
+    assert main(["run", "pkg/fix", "--task", "pkg.tasks:Mine", "--headless"]) == 0
+    assert "task_ref=pkg.tasks:Mine" in forwarded[0]
+
+
+# ── the score at the end ────────────────────────────────────────────────────────────────
+
+
+def _finished_run(tmp_path: Path, records=None) -> Path:
+    run = tmp_path / "run"
+    _write(run / ".refactory" / "spine-status.json", {"status": "done"})
+    _write(run / ".refactory" / "run-config.json", {"mode": "pkg/fix"})
+    _write(run / "facts.json", {"x": 1})
+    if records is not None:
+        _write(run / "item_records.json", records)
+    return run
+
+
+def test_a_finished_scored_run_says_its_score(tmp_path):
+    run = _finished_run(tmp_path, [
+        {"id": "a", "score": 1.0, "passed": True}, {"id": "b", "score": 0.5, "passed": False},
+        {"id": "c", "score": 1.0, "passed": True}, {"id": "d", "score": 1.0, "passed": True},
+        {"id": "e", "score": 1.0, "passed": True}])
+    said = ending.ending(run).splitlines()
+    assert said[0] == "refactory: Done. pkg/fix finished."
+    assert said[1] == "  Mean item score 0.9 on 5 items (4 passed)"
+
+
+def test_the_score_line_counts_each_item_once_and_its_errors(tmp_path):
+    run = _finished_run(tmp_path, [
+        {"id": "a", "score": 0.0, "passed": False},          # superseded by its rerun
+        {"id": "a", "score": 1.0, "passed": True},
+        {"id": "b", "score": 0.0, "passed": False, "error": "crashed"},
+        {"id": "c", "score": float("nan"), "passed": False}])
+    assert ending.score_line(run) == "Mean item score 0.5 on 3 items (1 passed, 2 errored)"
+
+
+def test_an_unscored_run_says_no_score(tmp_path):
+    said = ending.ending(_finished_run(tmp_path)).splitlines()
+    assert not any("Mean score" in line for line in said), said
+
+
+# ── a run DSH refused before it started ─────────────────────────────────────────────────
+
+
+def test_a_run_that_stopped_unrecorded_points_at_the_route(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    interactive.say_end(run, 1)
+    err = capsys.readouterr().err
+    assert ("The run stopped before recording why (exit 1); see the lines above. For a "
+            "model-route error, run `refactory doctor`.") in err
+    assert "docs/" not in err
+
+
+def test_a_waiting_run_gets_no_route_line(tmp_path, capsys):
+    run = tmp_path / "run"
+    _write(run / ".refactory" / "spine-status.json", {"status": "waiting_user"})
+    interactive.say_end(run, 1)
+    assert "stopped before recording" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", ["running", "ready", "refused"])
+def test_a_run_with_any_status_gets_no_route_line(tmp_path, capsys, status):
+    run = tmp_path / "run"
+    _write(run / ".refactory" / "spine-status.json",
+           {"status": status, "error": "gate g is answered by a person"})
+    interactive.say_end(run, 1)
+    assert "stopped before recording" not in capsys.readouterr().err
+
+
+def test_an_interrupted_run_gets_no_route_line(tmp_path, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    interactive.say_end(run, 130)
+    assert "stopped before recording" not in capsys.readouterr().err
+
+
+def test_no_adapter_in_a_recorded_stop_names_doctor():
+    said = ending._plain_error('dsh: NO_ADAPTER: no adapter registered for provider "anthropic"')
+    assert "refactory.workers.json" in said and "refactory doctor" in said
+
+
+# ── a draft's README and the CEO's report ───────────────────────────────────────────────
+
+
+def test_a_drafts_known_issues_name_the_failing_checks_cause(tmp_path):
+    from refactory_dsh.package_delivery import _add_known_issues
+
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "README.md").write_text("# pkg\n")
+    _add_known_issues(package, "check attempts exhausted after 3 check failure(s)", [],
+                      check_failure="its contract card could not be generated: No module "
+                                    "named 'refactory_packages.pkg'")
+    text = (package / "README.md").read_text()
+    assert "check attempts exhausted after 3 check failure(s)" in text
+    assert "The check failed: its contract card could not be generated: No module" in text
+
+
+def _draft_run(tmp_path: Path) -> tuple[Path, Path]:
+    project = tmp_path / "project"
+    run = tmp_path / "run"
+    draft = run / "delivered" / "pkg"
+    _write(draft / "README.md", "# draft\n")
+    _write(run / "facts.json", {"name": "pkg", "install_result": "delivered-draft",
+                                "draft_path": str(draft)})
+    _write(run / "create.json", {"package": "pkg", "install_result": "delivered-draft",
+                                 "draft_path": str(draft), "draft": True,
+                                 "draft_reason": "check attempts exhausted after 3 check failure(s)"})
+    _write(run / ".refactory" / "spine-status.json", {"status": "done"})
+    _write(run / ".refactory" / "run-config.json", {"mode": "default_pack/create",
+                                                    "project": str(project)})
+    return run, draft
+
+
+def test_the_ceo_report_of_a_draft_starts_with_the_runs_own_ending(tmp_path, capsys):
+    run, draft = _draft_run(tmp_path)
+    report = run / ending.FINAL_REPORT
+    _write(report, "The package was installed as a draft. The workflow is complete.\n")
+    ending.say(run)
+    ending.say(run)  # said again (a resume, a supervisor): stamped once
+    text = report.read_text()
+    assert text.count("<!-- run-outcome -->") == 1
+    assert f"> Draft kept at: {draft} (not installed at run end)" in text
+    assert "> Draft — check attempts exhausted after 3 check failure(s)." in text
+    assert text.index("not installed") < text.index("The package was installed as a draft")
+    assert "(not installed at run end)" in capsys.readouterr().err
+
+
+def test_a_finished_runs_report_is_left_as_written(tmp_path):
+    run = _finished_run(tmp_path)
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    ending.say(run)
+    assert report.read_text() == "All done.\n"
+
+
+def test_a_new_run_in_a_reused_folder_forgets_the_old_item_scores(tmp_path, monkeypatch):
+    """The spine writes item_records.json only when a run is done, so a new run in a reused
+    folder that ends early must not show the earlier run's score."""
+
+    class Stop(Exception):
+        pass
+
+    def _prepare(*args, **kwargs):
+        assert not (workdir / "item_records.json").exists()
+        raise Stop()
+
+    from refactory_dsh import dsh_profile
+
+    monkeypatch.setattr(interactive, "require_build", lambda *a, **k: None)
+    monkeypatch.setattr(dsh_profile, "require", lambda *a, **k: None)
+    monkeypatch.setattr(interactive, "prepare", _prepare)
+    workdir = tmp_path / "run"
+    _write(workdir / "item_records.json", [{"id": "a", "score": 1.0, "passed": True}])
+    root = Path(interactive.__file__).resolve().parents[2]
+    with pytest.raises(Stop):
+        interactive.run("counting_pack/fixed_step", workdir=workdir, project=root, headless=True)
