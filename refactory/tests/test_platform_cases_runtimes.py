@@ -277,8 +277,14 @@ def test_a_wrong_case_changed_with_a_note_goes_to_the_judge_and_stands_on_each_r
                (world.run / "self-check-record.jsonl").read_text().splitlines()]
     assert [(r["outcome"], r.get("stage")) for r in records] == [
         ("fixup_inline", "adversarial"), ("pass", "pass")]
+    # The judge reads the round's findings from the QA synthesis, one of its declared
+    # inputs (`build_loop._OVERWATCH_FULL_HEAD`); the dispute is listed there by its id.
     judge = next(call for call in world.calls() if call["node"] == "overwatch")
-    assert f"- D1 (builder): BLOCKING: {adversarial.DISPUTES}/{C2_CASE['name']}.json" in judge["prompt"]
+    qa_synthesis = (world.run / "reviews" / "qa-synthesized.md").resolve()
+    assert json.dumps(str(qa_synthesis)) in judge["prompt"]
+    synthesis = qa_synthesis.read_text()
+    findings = synthesis.split("## Findings to account for", 1)[1]
+    assert f"- D1 (builder): BLOCKING: {adversarial.DISPUTES}/{C2_CASE['name']}.json" in findings
     assert adversarial.rulings(world.run)[C2_CASE["name"]]["ruling"] == adversarial.ACCEPTED
     assert json.loads((world.run / "create.json").read_text())["installed"] is True
     delivered = (world.run / "delivery.md").read_text()

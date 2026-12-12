@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from refactory_dsh import finish, open_items
+from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
 from refactory_dsh.paths import REPO_ROOT
 from tests_support import (DESIGN_DOC_ANSWER, PITFALLS_ANSWER, REVIEW_ANSWERS,
                            git, git_repo, graph_profile,
@@ -203,7 +204,9 @@ def worlds(tmp_path_factory: pytest.TempPathFactory, _real_gh_shim: tuple[Path, 
     for runtime, world in made.items():
         try:
             done = (_walker if runtime == "walker" else _spine)(world)
-            assert done.returncode in (0, 2), done.stderr[-5000:]
+            # The run delivers a draft pull request, which exits 4 on both runtimes
+            # (docs/cli.md#exit-codes).
+            assert done.returncode == EXIT_DELIVERED_DRAFT, done.stderr[-5000:]
         except BaseException as error:  # noqa: BLE001
             log = world.base / "commands.log"
             failures.append(f"{runtime}: {error}\n{log.read_text()[-6000:] if log.exists() else ''}")
