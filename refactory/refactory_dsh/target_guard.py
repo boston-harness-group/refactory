@@ -340,6 +340,22 @@ def warn(message: str) -> None:
     print(f"{WARNING}{message}", file=sys.stderr)
 
 
+#: What has been said once already (`warn_once`), for this process and the ones it starts.
+TOLD_ENV = "REFACTORY_WARNINGS_TOLD"
+
+
+def warn_once(key: str, message: str) -> None:
+    """`warn`, once for ``key`` in a run and the runs it starts (a search's candidates,
+    a run's node commands): the environment carries what has been said."""
+    import os
+
+    told = [name for name in os.environ.get(TOLD_ENV, "").split("\n") if name]
+    if key in told:
+        return
+    os.environ[TOLD_ENV] = "\n".join([*told, key])  # one key a line: a key may hold a colon
+    warn(message)
+
+
 def warn_if_moved(workdir: Path) -> str | None:
     """Warn when the target moved, so the step that noticed reports it.
 

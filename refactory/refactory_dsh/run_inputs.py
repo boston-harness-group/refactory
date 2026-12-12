@@ -273,9 +273,13 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
         return values
     names = declared(mode)
     if names is None:
-        target_guard.warn(f"{confined.package or 'this mode'} declares no {NAME}, so its inputs are "
-                          "not copied into the run: it may change the person's own files. Rebuild it "
-                          "with create, or edit it to declare them")
+        # Said once for a package, not once for each inner run of a search.
+        who = confined.package or "this mode"
+        target_guard.warn_once(
+            f"no-inputs:{who}",
+            f"{who} declares no {NAME}, so its inputs are "
+            "not copied into the run: it may change the person's own files. Rebuild it "
+            "with create, or edit it to declare them")
         return values
     project = Path(project or project_for_nodes()).expanduser().resolve()
     in_place = {name.strip() for name in os.environ.get(IN_PLACE, "").split(",") if name.strip()}

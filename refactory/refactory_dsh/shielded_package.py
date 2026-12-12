@@ -126,6 +126,111 @@ def in_process(mode_class: type) -> type:
     return getattr(module, mode_class.__qualname__)
 
 
+#: What a person is told when the outer loop is asked to search a package a model wrote.
+OUTER_LOOP_REFUSAL = (
+    "optimize runs this package's code (its mode, score and Task) in its own process, "
+    "outside the sandbox, with access to your keys. Review the package, then rerun with "
+    "REFACTORY_WORKSPACE_SANDBOX=unconfined to proceed.")
+
+
+class OuterLoopRefused(RuntimeError):
+    """The outer loop may not load this package's code in its process (`for_outer_loop`)."""
+
+
+#: Under the person's opt-out, the model-written packages the outer loop's process may
+#: import: each searched package and the packages it was adopted from (`for_outer_loop`).
+#: Empty until a search of a model-written package starts; then `_Guard` refuses any other.
+_searched: set[str] = set()
+
+
+def model_wrote(package_dir: Path | None) -> bool:
+    """Whether the package in ``package_dir`` is code a model wrote: a built one
+    (`run_confine.is_built`) or one create is still building (`_under_construction`),
+    on any platform and whatever the person opted out of."""
+    from refactory_dsh import run_confine
+
+    if package_dir is None:
+        return False
+    return run_confine.is_built(Path(package_dir)) or _under_construction(Path(package_dir))
+
+
+def for_outer_loop(package_dir: Path | None) -> None:
+    """Before the outer loop loads the package in ``package_dir``: the loop edits a mode's
+    source and runs each candidate's mode, score and Task in its own process, so it cannot
+    work from a stand-in, and nothing shields that process from the package.
+
+    A package a model wrote is therefore refused (`OuterLoopRefused`) unless the person
+    opted out (``workspace.UNCONFINED_OPT_IN``). With the opt-out, the loop's process may
+    import that package and the ones its record says it was adopted from (an adopted mode
+    subclasses the mode it came from), and no other model-written package. Nothing for
+    any other package, on another platform, or in a process the shield already holds."""
+    from refactory_dsh import run_confine
+
+    if package_dir is None or not model_wrote(package_dir):
+        return
+    if wanted(package_dir):
+        raise OuterLoopRefused(OUTER_LOOP_REFUSAL)
+    if run_confine._linux() and run_confine._opted_out():
+        _searched.update(_lineage(Path(package_dir)))
+
+
+def _lineage(package_dir: Path) -> list[str]:
+    """The package's name and the names its record, and theirs, give as the package it
+    was adopted or copied from (``source_package``), as far as those lie beside it."""
+    names = [package_dir.name]
+    here = package_dir
+    while len(names) < 16:
+        try:
+            recorded = json.loads((here / ".origin.json").read_text())
+        except (OSError, ValueError):
+            break
+        source = recorded.get("source_package") if isinstance(recorded, dict) else None
+        if not isinstance(source, str) or not source.isidentifier() or source in names:
+            break
+        names.append(source)
+        here = package_dir.parent / source
+    return names
+
+
+def source_file(mode_class: type) -> Path:
+    """The file a mode class was written in. A stand-in was never imported here, so
+    ``inspect.getfile`` has nothing to say about it: its file is found in its package's
+    folder, by its module's name, without importing anything."""
+    import inspect
+
+    root = getattr(mode_class, ROOT_ATTRIBUTE, None)
+    if not root:
+        return Path(inspect.getfile(mode_class))
+    found = _module_file(Path(root), str(mode_class.__module__))
+    if found is None:
+        raise FileNotFoundError(f"{mode_class.__module__} has no source file in {root}")
+    return found
+
+
+def module_file(module: str) -> Path | None:
+    """The source file of ``module`` when it belongs to a package that loads behind the
+    shield here (`wanted`), read from the package's folder; None for any other module
+    (the caller imports those as before) or when the folder holds no such file."""
+    parts = module.split(".")
+    if len(parts) < 2 or parts[0] != "refactory_packages":
+        return None
+    for root in getattr(sys.modules.get("refactory_packages"), "__path__", ()):
+        folder = Path(root) / parts[1]
+        if (folder / "__init__.py").exists():
+            return _module_file(folder, module) if wanted(folder) else None
+    return None
+
+
+def _module_file(package_dir: Path, module: str) -> Path | None:
+    """``refactory_packages.<pkg>[.<sub>...]`` as a file under ``package_dir``."""
+    inner = Path(package_dir).joinpath(*module.split(".")[2:])
+    for candidate in (inner.with_suffix(".py"), inner / "__init__.py") if module.count(".") > 1 \
+            else (inner / "__init__.py",):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def resolves(target: str, package_dir: Path) -> str | None:
     """Why a step's ``module:function`` in a package that loads behind the shield does not
     resolve, asked there; None when it does (`nn.validate`'s V8, which must not import the
@@ -189,17 +294,18 @@ def _checked_card_item(answer: Any) -> dict[str, Any]:
 class _Refusing:
     """The loader of a module that loads only behind the shield: found, never run."""
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, why: str = "") -> None:
         self.name = name
+        self.why = why
 
     def create_module(self, spec: Any) -> None:
         return None
 
     def exec_module(self, module: Any) -> None:
-        raise ImportError(
+        raise ImportError(self.why or (
             f"{self.name} is code a model wrote, which runs only behind the shield "
             "(refactory_dsh.shielded_package): this process may ask its package for a mode "
-            "through the registry, and may not import it", name=self.name)
+            "through the registry, and may not import it"), name=self.name)
 
 
 class _Guard:
@@ -220,11 +326,23 @@ class _Guard:
             folder = Path(root) / parts[1]
             if not (folder / "__init__.py").exists():
                 continue
+            why = ""
             if not wanted(folder):
-                return None
+                from refactory_dsh import run_confine
+
+                # The person opted out, and a search of a model-written package runs in
+                # this process (`for_outer_loop`): it imports that package and the ones
+                # it was adopted from, and no other model-written package.
+                if not (_searched and parts[1] not in _searched and run_confine._linux()
+                        and os.environ.get(run_confine.SHIELDED_ENV) != "1"
+                        and model_wrote(folder)):
+                    return None
+                why = (f"{fullname} is code a model wrote that the package being searched was "
+                       f"not adopted from ({', '.join(sorted(_searched))}): the outer loop's "
+                       "process does not import it")
             spec = importlib.machinery.PathFinder.find_spec(fullname, path)
             if spec is not None:
-                spec.loader = _Refusing(fullname)
+                spec.loader = _Refusing(fullname, why)
             return spec
         return None
 

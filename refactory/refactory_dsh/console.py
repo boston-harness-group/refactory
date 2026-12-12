@@ -2247,6 +2247,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.verb == "adopt":
             from refactory_dsh.adopt import adopt as adopt_winner
 
+            if not getattr(args, "project", None):
+                # The project `refactory list`, `run` and `optimize` use: a trusted
+                # project you stand in, so the package a run there searched is found.
+                from refactory_dsh.paths import person_project
+
+                project = person_project()
             run_root = _root_for(args, project)
             audit = holdout(run_root) or {}
             payload = adopt_winner(
@@ -2254,6 +2260,11 @@ def main(argv: list[str] | None = None) -> int:
                 allow_overfit=args.allow_overfit, flatten=args.flatten,
             )
             payload["holdout"] = audit or None
+            # One line a person reads; stdout stays the one JSON object a caller parses.
+            started = (_read_json(run_root / "report.json") or {}).get("seed_score")
+            print(f"Adopted as {payload['package']}: score {payload['score']}"
+                  + (f" vs {started}" if started is not None else "")
+                  + f". Run it: refactory run {payload['mode']}", file=sys.stderr)
         elif args.verb == "stop":
             payload = stop(_root_for(args, project))
         elif args.verb == "registry":

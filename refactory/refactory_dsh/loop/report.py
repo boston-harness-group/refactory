@@ -174,6 +174,18 @@ def _incident_lines(incidents: Sequence[dict[str, Any]]) -> list[str]:
             *(f"- {e.get('candidate')} {e.get('part')}: {', '.join(map(str, e['not_scored']))} "
               f"(rerun {e.get('reran', 0)} time(s))" for e in left)]
 
+def _next_step(payload: dict[str, Any], root: Path | str) -> str:
+    """How a search ended and what to do next, in one line a person reads without opening
+    anything: for `refactory optimize`'s last words and the top of ``report.md``. The
+    command to keep the winner is given only when the search changed the mode."""
+    root = Path(root).expanduser().resolve()  # the command works from any folder
+    line = (f"Best score {payload.get('best_score')} (started at {payload.get('seed_score')}) "
+            f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
+    if (payload.get("best") or {}).get("edits"):
+        return f"{line} To keep it: refactory adopt --run {root} --as <new-name>"
+    return f"{line} The best is the mode as it was, so there is nothing to adopt."
+
+
 def _holdout_line(audit: dict[str, Any]) -> str:
     """One line saying what the held-out audit found, for `refactory optimize`."""
     if not audit:
@@ -1090,6 +1102,8 @@ class _ReportMixin:
     def _render_report(self, payload: dict[str, Any]) -> str:
         lines = [
             f"# Outer loop — {payload['mode']}",
+            "",
+            _next_step(payload, self.root),
             "",
             f"Optimizer `{payload['optimizer']}`, {payload['epochs_completed']} epoch(s) "
             f"of {payload['epochs']}, batch {payload['batch_size']}, "
