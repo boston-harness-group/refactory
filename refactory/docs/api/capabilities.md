@@ -5897,7 +5897,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -6010,7 +6010,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
-  "reviewed_schema": "6f5c781105955c626f669bdd777a1506fe5f98e1981a9c4f0a7cf1ba0fb19b0b"
+  "reviewed_schema": "03130bae17dbffaeebf1c695517f3f954b8cbacd8d16db7d525e17aee2a3dcce"
 }
 ```
 
@@ -6460,7 +6460,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -6573,7 +6573,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "ab118ee5b6de025633796b32fd66bcc02df3fdf25c3ef6973f71581f12a3b890"
+  "reviewed_schema": "24feb5d7d9345c55b4692e2047b6290937caf909e7eb4dc9195c8ba6f62f1e7d"
 }
 ```
 
@@ -7090,7 +7090,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -7203,7 +7203,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
-  "reviewed_schema": "3f3a3402a5153707ae8dd12c20fe9642c58958c0748b9915439da87ea85ad976"
+  "reviewed_schema": "112923aaf0f46e8cabf2298ebbb96ebb47ab229244e0dfb6ddd567ae018690b3"
 }
 ```
 
@@ -8661,7 +8661,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -8774,7 +8774,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "3c896911b5d0681f043cc3b87bdc137a619b44e9d5eb388e8cdfc9aa3e64d5d5"
+  "reviewed_schema": "bfd61d5e749e311c24573c52d74eda36e91447772313f999ecd573c8a17c45e3"
 }
 ```
 

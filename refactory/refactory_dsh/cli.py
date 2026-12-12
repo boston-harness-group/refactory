@@ -820,6 +820,13 @@ RUN_EXIT_STATUS = (
 )
 
 
+#: `--task` on `run` and on `create|edit|design`: one text, so the two helps cannot drift.
+_TASK_HELP = ("create only: the class of work, as a Task the produced harness binds a data "
+              "node to (module:Class, a registered name, or a task card .toml); the harness "
+              "then runs its subgraph once per item the Task lists. The Task is bound when "
+              "the mode is created; to use another Task, edit the mode or create it again")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The command line, with one verb per question a person has."""
     parser = argparse.ArgumentParser(
@@ -849,9 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
     run_parser.add_argument(
         "--task", default="", metavar="TASK_REF", dest="task_ref",
-        help="create only: the class of work, as a Task the produced harness binds a data "
-             "node to (module:Class, a registered name, or a task card .toml); the harness "
-             "then runs its subgraph once per item the Task lists",
+        help=_TASK_HELP,
     )
     run_parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",
@@ -874,9 +879,7 @@ def build_parser() -> argparse.ArgumentParser:
         _p.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
         _p.add_argument(
             "--task", default="", metavar="TASK_REF", dest="task_ref",
-            help="create only: the class of work, as a Task the produced harness binds a data "
-                 "node to (module:Class, or a registered name); the harness then runs its "
-                 "subgraph once per item the Task lists",
+            help=_TASK_HELP,
         )
         _p.add_argument(
             "--single", action="store_true", default=False, dest="single_shot",

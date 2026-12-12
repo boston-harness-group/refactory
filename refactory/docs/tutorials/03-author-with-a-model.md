@@ -18,11 +18,17 @@ uv run refactory run \
   --mode create --name readme_pack --single
 ```
 
-`--single` deliberately chooses a single-run harness. For a class of work, use `--task module:TaskClass` instead. The importable [Task](../datasets.md) lists inputs, prepares each item and verifies the result; Create binds the generated mode to it. The final `create.json` records the actual binding.
+`--single` deliberately chooses a single-run harness. For a class of work, use `--task module:TaskClass` (or a task card `.toml`) instead. The importable [Task](../datasets.md) lists inputs, prepares each item and verifies the result; Create binds the generated mode to it. The final `create.json` records the actual binding.
 
 The current graph surveys existing packages, researches the problem, develops a strategy, asks you to approve it, emits files, validates them structurally, stages/registers the package, executes canonical smoke, then runs parallel reviews and an audit. Repair loops are bounded by the declared controls. Canonical smoke belongs to the runtime and returns repairable failures to the coder before sign-off. Reviews consume its receipts and use targeted checks for uncovered requirements.
 
 A sample run does not establish quality on every future input. A failed inner execution is a failure, not a measured zero. Unavailable credentials/tools leave a blocked, unmeasured validation with an unblock reason; they do not trigger repeated coding or final success. Inspect `smoke.json`, `authoring-evidence.json`, `intent-audit.json` and the final report. See [the validation and audit contract](../authoring-validation.md).
+
+The Task is bound when the mode is created. `refactory run` and `refactory optimize` use that Task and take no `--task`; to use a different Task, edit the mode or create it again.
+
+To build on a workflow you already have, name its folder in the brief, for example "use the workflow in `~/my-flow` as a reference"; create's agents read it while they research and design. This is not create's own *reference package*: that is a refactory package create picks to copy the pattern of, written to `reference.md` in the run folder.
+
+A plain code step (an `op`, or a gate decided by code) may run for at most one hour. If the harness runs a long build or test suite, ask in the brief for it to run in an agent step, which accepts `timeout_s`. To optimize such a mode, see [long-running candidates](../outer-loop.md#long-running-candidates).
 
 When the mode needs a named input, declare it in the brief and through `--knob requires_input=<name>` on CEO. The Python Create entry point also supports `--input` and repeatable `--sample NAME=VALUE`; samples exercise supplied inputs rather than only defaults. Read that entry point's help for its own flags.
 
@@ -69,6 +75,8 @@ Once its reviews pass, the run delivers its branch as a pull request. For a new 
 Leave user gates interactive when you want to review the plan. `--approve gate_strategy=proceed` supplies deliberate upfront authorization for unattended work. Approval history and scope matter; [the interactive tutorial](06-run-it-with-a-person.md) explains them.
 
 Create/Edit's `smoke_timeout_s` knob bounds each full smoke pass (default 3600 seconds); it is separate from an agent completion deadline and does not bound total authoring time. API flags and graph knobs are documented by their respective help/catalogue surfaces.
+
+While create runs, leave the project folder alone: a file added or changed there during a build makes the builder start that build again, and the change is removed.
 
 Use the exact work directory returned by the launch. Research, design, review, progress and final report files belong to that run. Do not confuse authoring evidence with an optimizer's `analysis/generation-*.md` records.
 

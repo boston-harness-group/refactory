@@ -96,6 +96,12 @@ scorer = "exact_match"
 
 Load with `tasks.load_card("path/to/task.toml")`.
 
+A card, and `task from` below, fit tasks scored by matching an answer. For a task
+that builds or runs something and then verifies it, the easiest start is a small
+`Dataset` in Python: copy the pattern of the shipped
+`refactory/refactory_packages/java_build_pack/tasks.py` (one item folder per case, a
+`setup` that copies it into the run, a `verify` that runs the check).
+
 ## Readers
 
 - `tasks.read_jsonl(path)` — JSONL → `list[dict]`, auto-assigns `id`

@@ -79,6 +79,14 @@ candidates are kept. The `selection` setting (`loop/config.py:475`) controls how
 
 Without val items, the run selects on train scores and says so.
 
+## Long-running candidates
+
+A plain code step (an `op`, or a gate decided by code) may run for at most one hour.
+Put a long build or test run in an agent step, which accepts `timeout_s`. When
+candidates are scored on the spine (`--evaluator dsh`), each candidate's run is capped
+by the profile setting `dsh_timeout_s` (default 900 seconds); raise it in a
+[profile](optimization-profiles.md) for modes whose runs take longer.
+
 ## Speed settings
 
 Three settings control how fast items are evaluated (`loop/config.py:356-363`,
