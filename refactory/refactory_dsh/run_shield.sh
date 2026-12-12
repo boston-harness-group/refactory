@@ -14,9 +14,11 @@
 #   package that declares NETWORK gets outbound access through pasta, which never maps
 #   the host's loopback or gateway. Where the host's resolver listens on its loopback
 #   (systemd-resolved's 127.0.0.53, a local dnsmasq), which that network cannot reach,
-#   pasta forwards the name queries sent to one link-local address to it, and the
-#   command's resolv.conf names that address (`resolv`): names resolve, nothing else
-#   of the loopback is reachable;
+#   pasta forwards what is sent to one link-local address on the DNS ports (53, and 853
+#   for DNS over TLS; TCP and UDP) to that resolver, and the command's resolv.conf names
+#   that address (`resolv`): names resolve, nothing else of the loopback is reachable.
+#   pasta starts the command as root of a user namespace of its own; it is put back to
+#   the caller's uid with no capability, so it cannot take a cover off again;
 # - the run's own .refactory (its record, the fence's log): read only;
 # - the host's processes: a PID namespace of its own and a fresh /proc;
 # - the environment: every variable that could carry a credential or name a socket.
@@ -44,15 +46,19 @@ set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
 # The address a command with its own network sends name queries to when the host's
-# resolver is on the host's loopback (pasta's --dns-forward; the one podman uses).
+# resolver is on the host's loopback (pasta's --dns-forward, which forwards ports 53 and
+# 853 there, TCP and UDP; the address podman uses).
 DNS_FORWARD=169.254.1.1
-# Whether the host's resolv.conf names a resolver on the loopback (IPv4).
+# A line of resolv.conf naming a resolver on the loopback (IPv4), whatever follows the
+# address: the one pattern both for deciding to forward and for rewriting the file.
+LOOPBACK_RESOLVER='^[[:space:]]*nameserver[[:space:]]+(127\.[0-9.]+)([[:space:]#;].*)?$'
+# The first such resolver's address, or nothing.
 loopback_resolver() {
-    grep -Eq '^[[:space:]]*nameserver[[:space:]]+127\.' /etc/resolv.conf 2>/dev/null
+    sed -nE "s/$LOOPBACK_RESOLVER/\\1/p" /etc/resolv.conf 2>/dev/null | head -n 1
 }
 # The host's resolv.conf with each loopback resolver replaced by $1.
 resolv() {
-    sed -E "s/^[[:space:]]*nameserver[[:space:]]+127\.[0-9.]+[[:space:]]*$/nameserver $1/" /etc/resolv.conf
+    sed -E "s/$LOOPBACK_RESOLVER/nameserver $1/" /etc/resolv.conf
 }
 
 if [ "${1:-}" = refactory-shield-resolv ]; then
@@ -189,7 +195,7 @@ if [ "${1:-}" = refactory-shield-inner ]; then
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
-    if [ "$network" = outbound ] && loopback_resolver; then
+    if [ "$network" = outbound ] && [ -n "$(loopback_resolver)" ]; then
         # Written in the command's own /tmp, mounted over the host's, and its name there
         # removed: the command reads it and cannot change it.
         there="$(readlink -f -- /etc/resolv.conf)"; own="/tmp/.refactory-resolv.$$"
@@ -223,8 +229,12 @@ outbound=(); forwarded=""
 if [ "$network" = outbound ]; then
     command -v pasta >/dev/null 2>&1 || fail "no pasta for the network this package declares"
     outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none)
-    if loopback_resolver; then
+    resolver="$(loopback_resolver)"
+    if [ -n "$resolver" ]; then
         outbound+=(--dns-forward "$DNS_FORWARD"); forwarded=1
+        # Where to forward to, said outright where this pasta takes it: it reads the
+        # host's resolv.conf itself, and not every line this script understands.
+        pasta --help 2>&1 | grep -q -- '--dns-host' && outbound+=(--dns-host "$resolver")
     fi
     outbound+=(--)
 elif [ "$network" != none ] && [ "$network" != asis ]; then
@@ -256,6 +266,11 @@ case "$kind" in
             done
         done
         [ "$network" = none ] && extra+=(--unshare-net)
+        # pasta starts what it runs as root of a new user namespace, with every
+        # capability there: bubblewrap would keep them, and the command could unmount
+        # the covers below. A user namespace of the command's own, as the caller's uid,
+        # and no capability.
+        [ "$network" = outbound ] && extra+=(--unshare-user --uid "$uid" --gid "$gid" --cap-drop ALL)
         IFS=: read -r -a covered <<< "$cover"
         # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
         # one (Ubuntu's /var/run -> /run) leads nowhere: each path is resolved here first.

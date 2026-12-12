@@ -937,6 +937,9 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         f"ls -A {home}/.claude 2>&1 || true",
         'echo db=${DATABASE_URL:-unset} redis=${REDIS_URL:-unset} mongo=${MONGODB_URI:-unset} safe=${SAFE_URL:-unset}',
         "grep -E '^[[:space:]]*nameserver' /etc/resolv.conf; echo x >> /etc/resolv.conf",
+        # Taking a cover off again: the command has no capability to unmount with.
+        f"grep CapEff /proc/self/status; id -u; umount {home}/.ssh 2>&1; umount {home}/.netrc 2>&1; "
+        f"umount /etc/resolv.conf 2>&1; cat {home}/.ssh/id_ed25519 {home}/.netrc 2>&1",
     ]
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
@@ -990,6 +993,9 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         else:
             assert [line.split()[1] for line in resolvers.splitlines()] == hosts, results[18]
         assert results[18]["status"] != 0, "the command cannot rewrite its resolv.conf"
+        uncovered = results[19]["stdout"]
+        assert int(uncovered.split()[1], 16) == 0 and uncovered.split()[2] == str(os.getuid()), results[19]
+        assert "PRIVATE KEY" not in uncovered and "password" not in uncovered, results[19]
     finally:
         shared.unlink(missing_ok=True)
         for server in servers:
