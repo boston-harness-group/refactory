@@ -385,7 +385,34 @@
    "now": "send_back",
    "after": {
     "frozen_input_emptied": "no_send_back"
-   }
+   },
+   "source": {
+    "input_dir": {
+     "default": "/samples/input",
+     "frozen": true
+    },
+    "threshold": {
+     "default": 0.05,
+     "frozen": true
+    }
+   },
+   "revised": {
+    "input_dir": {
+     "default": "",
+     "frozen": true
+    },
+    "threshold": {
+     "default": 0.05,
+     "frozen": true
+    }
+   },
+   "constructed": {
+    "input_dir": "",
+    "threshold": 0.05
+   },
+   "inputs": [
+    "input_dir"
+   ]
   },
   {
    "id": "two_findings_in_one_check",

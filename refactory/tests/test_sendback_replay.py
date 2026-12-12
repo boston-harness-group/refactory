@@ -31,8 +31,8 @@ from typing import Any
 import pytest
 
 import test_platform_cases as repo_tools
-from refactory_dsh import (adversarial, claim_check, package_check, platform_cases,
-                           qa_cases, run_confine, sandbox)
+from refactory_dsh import (adversarial, claim_check, create_ops, package_check,
+                           platform_cases, qa_cases, run_confine, sandbox)
 from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
 from test_empty_input_check import REFUSES, _install, plate_files
 from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
@@ -49,8 +49,9 @@ LANDED = {
     # not only the first stage's.
     "all_findings": False,
     # An edit that empties the default of a frozen knob naming the person's input is
-    # advice, not a send-back.
-    "frozen_input_emptied": False,
+    # advice, not a send-back. Read from the code, so the suite holds on either side of
+    # the change that brings `create_ops._frozen_knob_verdicts`.
+    "frozen_input_emptied": hasattr(create_ops, "_frozen_knob_verdicts"),
 }
 
 SEND_BACK, NO_SEND_BACK = "send_back", "no_send_back"
@@ -267,7 +268,11 @@ def _replay(case: dict[str, Any], path: str, tmp_path: Path, project: Path, plat
     if extra.get("claim"):
         ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": extra["claim"]})
     if extra.get("revision_of"):
+        # An edit's run: the mode it revises, and the brief's inputs as the run's fact
+        # (`create_ops._requires_input_fact`), which the frozen-knob comparison reads.
         ctx.facts["revision_of"] = extra["revision_of"]
+        ctx.facts["requires_input"] = create_ops._requires_input_fact(
+            list(ctx.read_json("brief.json")["requires_input"]))
     if case.get("inject"):
         _inject(case, ctx, tmp_path, cases_root, monkeypatch)
     if path == "self_check":
@@ -345,6 +350,33 @@ def test_a_past_send_back_gets_its_verdict(case, path, tmp_path, project, plates
         if stage:
             # The stage that found it in the past run is the stage that finds it here.
             assert result.payload["stage"] == stage, result.payload["stage"]
+
+
+def _frozen_changes(source, revised, constructed, inputs) -> list[str]:
+    """The frozen knobs whose change sends a revision back, by whichever of the two
+    helpers this checkout has."""
+    verdicts = getattr(create_ops, "_frozen_knob_verdicts", None)
+    if verdicts is not None:
+        return list(verdicts(source, revised, constructed, inputs=tuple(inputs))[0])
+    return list(create_ops._frozen_knob_changes(source, revised, constructed))
+
+
+def test_an_emptied_frozen_input_default_is_judged_by_the_knob_comparison():
+    """The comparison the edit's smoke makes, on the case's own declarations: an emptied
+    default of a frozen input knob goes back until ``frozen_input_emptied`` lands, and
+    then no longer; the same change to a frozen knob that is no input, or to any other
+    value, goes back on either side."""
+    [case] = [case for case in CASES if case.get("constructed")]
+    source, revised = case["source"], case["revised"]
+    constructed, inputs = case["constructed"], case["inputs"]
+    sends_back = bool(_frozen_changes(source, revised, constructed, inputs))
+    assert (SEND_BACK if sends_back else NO_SEND_BACK) == _expected(case)
+    # Narrowing keeps what was caught: not an input, or not emptied.
+    assert _frozen_changes(source, revised, constructed, ())
+    moved = {**revised, "input_dir": {"default": "/elsewhere", "frozen": True}}
+    assert _frozen_changes(source, moved, {**constructed, "input_dir": "/elsewhere"}, inputs)
+    other = {**revised, "threshold": {"default": 0.5, "frozen": True}}
+    assert _frozen_changes(source, other, {**constructed, "threshold": 0.5}, inputs)
 
 
 def test_a_check_with_two_findings_tells_the_builder(tmp_path, project, plates, monkeypatch):
