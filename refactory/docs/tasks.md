@@ -198,8 +198,13 @@ checks).
 `refactory task check <task-ref>` runs six cheap (no model calls) checks before
 optimization. See [CLI — Task check](cli.md#task-check) for the full option
 table. The checks cover reference-output scoring, scorer determinism, answer
-leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means
-no check FAILed; `--json` gives machine-readable output.
+leaks, ID uniqueness and split integrity, label balance, and whether a
+score-only scorer can be called. Exit code 0 means no check FAILed; `--json`
+gives machine-readable output.
+
+A Task that lives in a package of your project is checked by its
+`module:Class`, from the project (or with `--project DIR`):
+`refactory task check refactory_packages.<package>.tasks:MyTask`.
 
 ### Reference output hook
 
@@ -212,6 +217,67 @@ for file-based tasks. The default returns `item[self.answer]` as a string.
 `--cases DIR` expects the task_fixtures layout: `<item_id>/<case_name>/<files>`.
 Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
 V2 recorded cases use). The first match wins.
+
+## Example: a Task for a build-and-check mode
+
+A mode that changes a project and is judged by the project's own build or tests
+needs no answer field: its Task lists example folders, copies one into each
+item's workspace, and scores what the mode left there by running the project's
+own commands. A sketch, for examples laid out as
+`examples/<item>/project/` (the code) plus `examples/<item>/checks.txt` (one
+check command per line, e.g. `make test` or `mvn -q test -Dtest=ParserTest`):
+
+```python
+import shutil
+import subprocess
+from pathlib import Path
+
+from refactory_dsh.task import Task, TaskInstance, VerifyResult
+
+EXAMPLES = Path(__file__).parent / "examples"
+
+
+class FixTheProject(Task):
+    name = "fix_the_project"
+
+    def instances(self, *, part=None, seed=None):
+        return [TaskInstance(id=folder.name, path=str(folder))
+                for folder in sorted(EXAMPLES.iterdir()) if folder.is_dir()]
+
+    def setup(self, instance, workspace, *, part=None, seed=None):
+        shutil.copytree(Path(instance.path) / "project", workspace / "project",
+                        dirs_exist_ok=True)
+
+    def verify(self, instance, workspace, *, part=None, seed=None):
+        example = Path(instance.path)
+        project = workspace / "project"
+        # Score against the example's own tests, not ones the mode may have edited.
+        if (example / "project" / "tests").is_dir():
+            shutil.copytree(example / "project" / "tests", project / "tests",
+                            dirs_exist_ok=True)
+        checks = [line.strip() for line in (example / "checks.txt").read_text().splitlines()
+                  if line.strip()]
+        passed = 0
+        for command in checks:
+            try:
+                done = subprocess.run(command, shell=True, cwd=project, capture_output=True,
+                                      text=True, timeout=600)
+                passed += done.returncode == 0
+            except subprocess.TimeoutExpired:
+                pass
+        score = passed / len(checks) if checks else 0.0
+        return VerifyResult(passed=bool(checks) and passed == len(checks), score=score,
+                            details=f"{passed} of {len(checks)} checks pass")
+```
+
+Partial credit comes from counting the checks that pass, so an attempt that
+fixes three of four failing tests scores 0.75. Bind it when you create the
+mode (`refactory create "..." --task fix_tasks:FixTheProject`, with `fix_tasks.py`
+on the Python path), then `refactory run <package>/<mode>`
+uses it with no `--task`, and its ending says the mean score over the items.
+`refactory task check` checks its IDs; the scoring checks SKIP for a Task like
+this (it has no reference output), so a first run on a few items is what shows
+the scorer working on real results.
 
 ## Discovery tasks (`discovery_math`)
 

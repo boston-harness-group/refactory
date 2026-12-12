@@ -765,6 +765,54 @@ def run_checks(
     check passes the true dataset index to ``command_begin``.
     """
     t0 = time.monotonic()
+    added = _project_packages(task_ref, project)
+    try:
+        return _run_checks(task_ref, task=task, items_limit=items_limit, part=part,
+                           cases_dir=cases_dir, project=project, t0=t0)
+    finally:
+        if added is not None:
+            _forget_project_packages(added)
+
+
+def _project_packages(task_ref: str, project: Path | None) -> str | None:
+    """Make the project's packages importable for a ``module:Class`` reference, as
+    `refactory run` does (`registry.install_workspace`), so a Task that lives in a package
+    of the project (``refactory_packages.<name>.tasks:MyTask``) loads here too. The
+    project is ``project`` when given, else the trusted one the person stands in
+    (`paths.trusted_project`); an untrusted project's packages are never added. Returns
+    the path entry this added, so it can be taken out again, or ``None``."""
+    if ":" not in task_ref or task_ref.endswith(".toml"):
+        return None
+    from refactory_dsh import registry
+    from refactory_dsh.paths import trusted_project
+
+    found = project if project is not None else trusted_project()
+    if found is None:
+        return None
+    import refactory_packages
+
+    before = list(refactory_packages.__path__)
+    root = registry.install_workspace(Path(found))
+    if root is None:
+        return None
+    entry = str(root.resolve())
+    return entry if entry not in before else None
+
+
+def _forget_project_packages(entry: str) -> None:
+    import importlib
+    import refactory_packages
+
+    try:
+        refactory_packages.__path__.remove(entry)
+    except ValueError:
+        pass
+    importlib.invalidate_caches()
+
+
+def _run_checks(task_ref: str, *, task: Task | None, items_limit: int | None,
+                part: str | None, cases_dir: Path | None, project: Path | None,
+                t0: float) -> CheckReport:
     if task_ref.endswith(".toml"):
         card_path = Path(task_ref)
         if not card_path.is_absolute():

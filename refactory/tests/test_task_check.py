@@ -1141,3 +1141,62 @@ def test_load_task_is_called_at_most_once_per_check():
     assert spy.call_count <= 1, (
         f"load_task called {spy.call_count} times for {len(rows)} items; expected ≤ 1"
     )
+
+
+# ── a Task inside a project's package ───────────────────────────────────
+
+
+def _project_with_task(tmp_path: Path) -> tuple[Path, str]:
+    """A project whose package ``<name>`` holds a Task class, and its ``module:Class``."""
+    name = f"tcpkg_{_unique_name()}"
+    package = tmp_path / "project" / ".factory" / "packages" / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "tasks.py").write_text(
+        "from refactory_dsh.task import Task, TaskInstance\n"
+        "class ProjectTask(Task):\n"
+        "    def instances(self, *, part=None, seed=None):\n"
+        "        return [TaskInstance(id='a'), TaskInstance(id='b')]\n"
+    )
+    return tmp_path / "project", f"refactory_packages.{name}.tasks:ProjectTask"
+
+
+def test_task_check_loads_a_task_from_a_project_package(tmp_path, monkeypatch, capsys):
+    """`task check refactory_packages.<pkg>.tasks:Class --project P` finds the Task the
+    way `refactory run` finds the package (F6), and leaves the import path as it was."""
+    import refactory_packages
+    from refactory_dsh.cli import main
+
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    project, ref = _project_with_task(tmp_path)
+    before = list(refactory_packages.__path__)
+    code = main(["task", "check", ref, "--project", str(project), "--json"])
+    captured = capsys.readouterr()
+    assert "cannot import" not in captured.err
+    assert code != 2, captured.err
+    assert json.loads(captured.out)["task_ref"] == ref
+    assert list(refactory_packages.__path__) == before
+
+
+def test_task_check_finds_the_named_project_without_the_flag(tmp_path, monkeypatch, capsys):
+    """With no --project, the project REFACTORY_PROJECT names (what `refactory run` reads)."""
+    from refactory_dsh.task_check import cli_main
+
+    project, ref = _project_with_task(tmp_path)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    code = cli_main([ref, "--json"])
+    captured = capsys.readouterr()
+    assert code != 2, captured.err
+
+
+def test_task_check_never_adds_an_untrusted_projects_packages(tmp_path, monkeypatch, capsys):
+    """Standing in a project nobody trusted, with no --project, its package is not imported."""
+    from refactory_dsh.task_check import cli_main
+
+    project, ref = _project_with_task(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    monkeypatch.setattr("refactory_dsh.paths.trusted_project", lambda: None)
+    monkeypatch.chdir(project)
+    code = cli_main([ref, "--json"])
+    assert code == 2
+    assert "cannot import" in capsys.readouterr().err

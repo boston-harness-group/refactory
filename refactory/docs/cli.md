@@ -538,7 +538,7 @@ Every inferred choice is printed with its reason. Exit code 0 when `task check` 
 ## Task check
 
 `refactory task check <task-ref>` runs cheap (no model calls) checks that tell
-whether a task is sound before anyone optimizes on it. Five checks:
+whether a task is sound before anyone optimizes on it. Six checks:
 
 1. **Reference-output scoring** — the gold answer scores full marks; empty and
    garbage outputs score zero; a scorer that passes the bare form but fails
@@ -550,6 +550,11 @@ whether a task is sound before anyone optimizes on it. Five checks:
 4. **IDs and split** — unique IDs, no ID in two parts, part sizes reported.
 5. **Label balance** — distribution of correct labels; WARN when any label
    holds more than 1.5× its fair share.
+6. **Scorer callable** — a score-only task's scorer (no answer field) can be
+   called on an item without raising.
+
+A check with nothing to work on says SKIP: a Task with no reference output
+(no `reference_output` hook and no `--cases`) skips the checks that need one.
 
 | option | what it does |
 |---|---|
@@ -557,7 +562,7 @@ whether a task is sound before anyone optimizes on it. Five checks:
 | `--items N` | *advanced:* limit checks to *N* items |
 | `--part P` | *advanced:* select one part from the split |
 | `--cases DIR` | *advanced:* a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
-| `--project DIR` | *advanced:* project root for card-based tasks |
+| `--project DIR` | *advanced:* project root: card paths are relative to it, and a `module:Class` Task in one of its packages (`refactory_packages.<package>.tasks:MyTask`) is found there, as `refactory run` finds the package. Default: the trusted project you stand in, or `REFACTORY_PROJECT` |
 
 Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 

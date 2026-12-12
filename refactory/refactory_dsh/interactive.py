@@ -792,7 +792,10 @@ def say_end(workdir: Path, code: int) -> None:
     steps printed, and last what it made (`_say_result`).
     """
     from refactory_dsh import ending
-    ending.say(workdir, stream=sys.stdout)
+    if not ending.say(workdir, stream=sys.stdout) and code != 0:
+        unsaid = ending.unrecorded_stop(workdir, code)
+        if unsaid:
+            print(unsaid, file=sys.stderr, flush=True)
     # Whatever the exit code: a warning matters most on a run that went wrong. Said
     # before the summary, so the run's last line is what it made.
     warned = run_warnings(workdir)
