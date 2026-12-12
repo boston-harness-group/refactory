@@ -1774,6 +1774,73 @@ def _prepare_options(argv: list[str]) -> tuple[int, str | None]:
     return requested, fallback
 
 
+def _task_shield(node: Node, workdir: Path) -> tuple[tuple[str, ...], dict[str, str]] | None:
+    """The shield this data node's item commands run behind (`run_confine.code_runner`,
+    the one the package's steps get), or None when they run as they are: its Task, or a
+    component Task it scores with, is code of a package a model wrote
+    (`run_confine.task_package`), so ``instances``, ``setup`` and ``verify`` are package
+    code like that package's steps. Any other Task runs here, as before. Raises
+    `run_confine.ConfinementRefused` when nothing on this machine can shield it."""
+    from refactory_dsh import run_confine
+
+    references = [(node.task_ref, workdir)] if node.task_ref else []
+    references += [(str(ref), None)
+                   for ref in ((node.provenance or {}).get("component_task_refs") or {}).values()]
+    for ref, base in references:
+        package = run_confine.task_package(ref, base)
+        if package is not None:
+            source = getattr(node, "source_path", None)
+            reads = run_confine.named_paths({"source_path": source}) if source else ()
+            return run_confine.code_runner(workdir, reads=reads, target=ref, package=package)
+    return None
+
+
+def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], workdir: Path,
+                  node_id: str, argv: list[str]) -> int:
+    """Run this item command again behind the shield and answer with its exit code: its
+    input and output are this process's, a signal that ends this process ends it, and its
+    environment is the one a shielded step gets (`run.main`): the credential variables
+    dropped, what the run granted kept."""
+    import signal
+    import subprocess
+
+    from refactory_dsh import run_confine
+    from refactory_dsh.sandbox import drop_credentials
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    runner, extra = shielded
+    granted = os.environ.get(GRANTED_ENV, "")
+    kept = {name: os.environ[name] for name in granted.split(":") if os.environ.get(name)}
+    # The shield starts it in the run's folder: the folder this command works in is said,
+    # not found again from there.
+    env = {**drop_credentials(dict(os.environ)), **kept, **extra, WORKDIR_ENV: str(workdir)}
+    if granted:
+        env[GRANTED_ENV] = granted
+    found = run_confine.find(workdir)
+    run_folder = found.run if found is not None else Path(workdir).resolve()
+    before = run_confine.records_before(run_folder)
+    proc = subprocess.Popen([*runner, sys.executable, "-m", "refactory_dsh.items", *argv], env=env)
+
+    def passed_on(signum: int, frame: Any) -> None:
+        proc.send_signal(signum)
+
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, passed_on)
+    except ValueError:  # not the main thread (a caller of `main` in its own process)
+        pass
+    code = proc.wait()
+    changed = run_confine.records_restored(run_folder, before)
+    if changed:
+        print(f"RuntimeError: {run_confine.tampered(node_id, changed)}", file=sys.stderr)
+        return 1
+    if code == 97:  # `run_shield.sh` could not shield it, and said why above
+        print("ConfinementRefused: the shield could not start this data node's Task "
+              "(the refactory-shield line above says why)", file=sys.stderr)
+        return 1
+    return code if code >= 0 else 128 - code
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     usage = (
@@ -1790,6 +1857,11 @@ def main(argv: list[str] | None = None) -> int:
         from refactory_dsh.run import install_workspace_packages
 
         install_workspace_packages()
+        # A package a model wrote is never imported in this process (a Task reference is
+        # one more road to it): its Task runs behind the shield, below, or not at all.
+        from refactory_dsh import shielded_package
+
+        shielded_package.install_guard()
         if verb == "reset":
             produced = command_reset(workdir, json.load(sys.stdin))
             print(json.dumps(produced, default=str))
@@ -1797,6 +1869,9 @@ def main(argv: list[str] | None = None) -> int:
         node_id, index, failed_reason, failed_kind = _options(argv[1:])
         concurrent = "--concurrent" in argv[1:]
         node = data_node(workdir, node_id)
+        shielded = _task_shield(node, workdir)
+        if shielded is not None:
+            return _run_shielded(shielded, workdir, node_id, argv)
         if verb == "list":
             produced: dict[str, Any] = command_list(node, workdir)
         elif verb == "prepare":

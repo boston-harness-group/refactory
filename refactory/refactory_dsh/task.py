@@ -276,6 +276,12 @@ def load_task(ref: str, project: Path | None = None) -> Task:
         return load_card(card_path)
     if ":" in ref:
         module_name, _, attribute = ref.partition(":")
+        # A Task of a package a model wrote is that package's code: it is imported only
+        # behind the shield (a data node's item commands run there, `items.main`), never
+        # in a process that holds the person's keys, whichever runtime asks.
+        from refactory_dsh import shielded_package
+
+        shielded_package.install_guard()
         try:
             module = importlib.import_module(module_name)
         except ImportError as exc:

@@ -1327,13 +1327,15 @@ def _worktree_of(run: Path) -> tuple[list[Path], list[Path]]:
 
 def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
                 writes: tuple[Path | str, ...] = (),
-                target: str = "") -> tuple[tuple[str, ...], dict[str, str]] | None:
+                target: str = "",
+                package: Path | None = None) -> tuple[tuple[str, ...], dict[str, str]] | None:
     """How a process of package code starts in the run ``workdir`` is (or lies in): the
     shield's command prefix (`code_shield`) and the environment to add; or None when it
     starts as it always did: the run is not a confined one, this is not Linux, the process
     is already behind the shield (`SHIELDED_ENV`), or the person opted out
     (``workspace.UNCONFINED_OPT_IN``). ``target`` (a step's ``module:function``) also
-    shields a step of a model-written package in a run nobody marked. Raises
+    shields a step of a model-written package in a run nobody marked; ``package`` is that
+    package's folder where the caller already knows it (a Task's, `task_package`). Raises
     `ConfinementRefused` when nothing here can shield it: package code never runs
     unconfined by default. Besides the run it may write the run's worktree and what
     `also_write` named.
@@ -1346,7 +1348,7 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
         # never marked too (a graph executed directly, a node command started by itself).
         from refactory_dsh import package_env, shielded_package
 
-        root = package_env.package_dir_for(target)
+        root = package or package_env.package_dir_for(target)
         if shielded_package.wanted(root):
             confinement = Confinement(run=Path(workdir).resolve(), package=Path(root).name,
                                       by=ORIGIN, network=approved_network(root))
@@ -1407,6 +1409,39 @@ def is_package_code(target: str) -> bool:
 
     module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
     return module.split(".")[0] == ROOT_PACKAGE
+
+
+def task_package(ref: str, workdir: Path | str | None = None) -> Path | None:
+    """The folder of the model-written package (`shielded_package.wanted`) a Task
+    reference's code is in, or None: the package of its module (``module:Class``), or the
+    one a task card lies in (a card runs the scorer file beside it). Such a Task's hooks
+    are package code like the package's steps: a data node's item commands run them
+    behind the shield (`items.main`). None for any other Task (refactory's, a shipped
+    package's, the person's own package's or module's), and wherever nothing loads behind the
+    shield (`shielded_package.wanted`: not Linux, already shielded, opted out). Nothing
+    is imported to find out."""
+    from refactory_dsh import package_env, shielded_package
+
+    ref = (ref or "").strip()
+    if not ref:
+        return None
+    if ref.endswith(".toml"):
+        # As `task.load_task` finds the card: relative to the run, else to where it runs.
+        card = Path(ref)
+        if not card.is_absolute():
+            card = (Path(workdir) if workdir is not None else Path.cwd()) / card
+        try:
+            card = card.resolve()
+        except (OSError, RuntimeError):
+            return None
+        for folder in card.parents:
+            if (folder / "__init__.py").exists() and shielded_package.wanted(folder):
+                return folder
+        return None
+    if ":" not in ref:
+        return None
+    root = package_env.package_dir_for(ref)
+    return Path(root) if shielded_package.wanted(root) else None
 
 
 def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path | None,
