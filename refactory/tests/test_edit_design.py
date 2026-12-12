@@ -1472,9 +1472,9 @@ def test_edit_guidance_mentions_frozen_knobs_and_minimal_diffs():
 
 
 def test_frozen_knob_changes_reports_old_and_new_values():
-    """_frozen_knob_changes must return descriptive strings with the old → new values
+    """_frozen_knob_verdicts must return descriptive strings with the old → new values
     so the builder knows exactly what it changed and what to restore."""
-    from refactory_dsh.create_ops import _frozen_knob_changes
+    from refactory_dsh.create_ops import _frozen_knob_verdicts
 
     source = {"seed": {"default": 7, "frozen": True},
               "budget": {"default": 3, "frozen": False},
@@ -1482,7 +1482,8 @@ def test_frozen_knob_changes_reports_old_and_new_values():
     revised = {"seed": {"default": 42, "frozen": True},
                "budget": {"default": 10, "frozen": False},
                "data_parallelism": {"default": 4, "frozen": True}}
-    result = _frozen_knob_changes(source, revised)
+    result, advised = _frozen_knob_verdicts(source, revised)
+    assert advised == []
     assert len(result) == 2
     assert any("seed" in r and "7" in r and "42" in r for r in result)
     assert any("data_parallelism" in r and "8" in r and "4" in r for r in result)

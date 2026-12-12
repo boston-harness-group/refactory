@@ -26,11 +26,16 @@ knobs (comma-separated), and `repo_change`'s ``branch_in_target`` does so for ``
 Each choice is recorded. An input bigger than `LARGE_FILES` or `LARGE_BYTES` is still
 copied, and a run warning says how long it took and how to skip it. A package without
 ``INPUTS`` (one built before it) is run as before, with a warning.
+
+An input's value may be the input itself (text given inline) and not a path to it. A value
+that names nothing that exists is left as it is, and so is text no path lookup can take
+(`_named`); a path the run cannot look at still stops the run.
 """
 
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import shutil
@@ -50,6 +55,8 @@ NAME = "INPUTS"
 #: Above these an input's copy is reported with its cost.
 LARGE_FILES = 5000
 LARGE_BYTES = 200 * 1024 * 1024
+#: The longest a file name may be, in bytes, on the file systems a run meets.
+NAME_MAX = 255
 #: The knob `repo_change` snapshots or clones itself.
 TARGET = "target"
 
@@ -210,6 +217,48 @@ def _copy(source: Path, dest: Path, workdir: Path) -> Path:
     return dest / source.name
 
 
+def _named(value: str, project: Path) -> Path | None:
+    """The existing file or folder an input's value names, or None: nothing is there, or
+    the value is text and no path at all (an input may be given inline).
+
+    The rule leans one way: a real path read as text would leave the knob on the person's
+    own file, uncopied, so only what cannot be a path is text. Nothing is there
+    (``ENOENT``, ``ENOTDIR``); or the lookup cannot take the value and the value shows why:
+    ``ENAMETOOLONG`` on a value with a part longer than a file name may be or with a line
+    break, or a null byte in a value that names nothing with it taken out. Every other
+    failure to look at the path (``EACCES``, a symlink loop, an I/O error) is a path the
+    run cannot read, and raises. The path is looked at with ``os.stat``, never
+    ``Path.exists``, which answers False for some of those on newer Pythons."""
+    try:
+        given = Path(value).expanduser()
+    except RuntimeError:
+        # No home folder for the ``~name`` it starts with: the name is taken as written,
+        # so a folder really called that is still found.
+        given = Path(value)
+    try:
+        source = (given if given.is_absolute() else project / given).resolve()
+        os.stat(source)
+        return source
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except ValueError:
+        without = value.replace("\0", "")
+        if without == value or (without.strip() and _named(without, project) is not None):
+            raise
+        return None
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG and _longer_than_a_path(value):
+            return None
+        raise
+
+
+def _longer_than_a_path(value: str) -> bool:
+    """Whether ``value`` shows it is text and not a path that is merely too long: it has
+    a line break, or one part between slashes longer than any file name (255 bytes)."""
+    return "\n" in value or any(len(part.encode("utf-8", "surrogateescape")) > NAME_MAX
+                                for part in value.split("/"))
+
+
 def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             project: Path | None = None) -> dict[str, Any]:
     """``values`` (the run's knob values) with each declared input pointed at the run's own
@@ -241,9 +290,8 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             continue
         if not isinstance(value, str) or not value.strip():
             continue
-        given = Path(value).expanduser()
-        source = (given if given.is_absolute() else project / given).resolve()
-        if not source.exists():
+        source = _named(value, project)
+        if source is None:
             continue
         if name in in_place or (name == TARGET and _truthy(values.get("branch_in_target"))):
             record[name] = {"copy": str(source), "how": "in place",

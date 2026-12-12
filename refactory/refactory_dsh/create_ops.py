@@ -2440,6 +2440,24 @@ def package_requirements(ctx: Any) -> dict[str, Any]:
     }
 
 
+#: How the ``requires_input`` fact begins when it names inputs, and where its list ends.
+_INPUTS_LEAD = "The brief says this mode takes these as input"
+_INPUTS_END = ". It must receive each one"
+
+
+def _requires_input_names(fact: Any) -> tuple[str, ...]:
+    """The input names a ``requires_input`` fact lists (`_requires_input_fact`), whoever
+    listed them; none for the fact that names none, or for anything else. Only a list of
+    names a knob could have (identifiers): a list with anything else in it, such as a
+    name with a quote or a backtick that would read as two, gives none."""
+    text = str(fact or "")
+    if not text.startswith(_INPUTS_LEAD) or _INPUTS_END not in text:
+        return ()
+    listed = re.fullmatch(r"(?: \(from [^()`]*\))?: (`[A-Za-z_]\w*`(?:, `[A-Za-z_]\w*`)*)",
+                          text[len(_INPUTS_LEAD):text.index(_INPUTS_END)], flags=re.ASCII)
+    return tuple(name.strip("`") for name in listed.group(1).split(", ")) if listed else ()
+
+
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
                          samples: dict[str, str] | None = None) -> str:
     """The ``requires_input`` fact text for a list of input names."""
@@ -2454,8 +2472,10 @@ def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "
         )
     source_note = f" (from {source})" if source else ""
     return (
-        f"The brief says this mode takes these as input{source_note}: "
-        + ", ".join(f"`{name}`" for name in inputs)
+        f"{_INPUTS_LEAD}{source_note}: "
+        # A backtick inside a name is written as a quote, so one name never reads as two
+        # (`_requires_input_names`).
+        + ", ".join("`" + str(name).replace("`", "'") + "`" for name in inputs)
         + ". It must receive each one as a declared knob named after it, or by "
         "reading a file under that name from the run directory. A mode that "
         "hardcodes a fixture instead of accepting the input is refused by "
@@ -4779,18 +4799,54 @@ def _changed_defaults(source_declared: Any, revised_declared: Any,
 def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
     """A mode's knobs as its code declares them (`nn.Mode.declare`): each name's
     ``default`` and whether it is ``frozen``. The shape the sandboxed smoke reports for the
-    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_changes` compare
+    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_verdicts` compare
     alike. ``mode`` is an instance, as `nn.Mode` itself calls ``declare`` (an author may
     write it as a plain method)."""
     return {name: {"default": knob.default, "frozen": bool(knob.frozen)}
             for name, knob in mode.declare().items()}
 
 
-def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> list[str]:
-    """The original's frozen knobs the revision changed, each as ``name (old → new)``.
+def _looks_like_a_path(value: Any) -> bool:
+    """Whether a knob's default can only be a file or folder: absolute, or starting with
+    ``~``, ``./`` or ``../``, with no whitespace and no ``://`` in it. Narrow on purpose:
+    a command, a model name or an address may hold a slash (``pytest -q tests/``,
+    ``org/model``), and a bare relative path reads like one of those, so it is not taken
+    for a path."""
+    return (isinstance(value, str)
+            and (os.path.isabs(value) or value.startswith(("~", "./", "../")))
+            and not any(character.isspace() for character in value) and "://" not in value)
 
-    A frozen knob controls speed or infrastructure, never the mode's quality; a search
-    must not move it, and an edit must not change its default unless the person asked.
+
+def _input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
+    """The knobs of the mode a revision came from (``source``, an instance) that name
+    inputs, for `_frozen_knob_verdicts`: those the run's ``requires_input`` fact lists
+    (`_requires_input_names`: the person's list or the plan's, never ``brief.json``,
+    which is a file in the run). When the source's own package declares ``INPUTS``, only
+    those of them it declares too: the package's word on what its inputs are stands, and
+    the revision's ``INPUTS`` is never read."""
+    from refactory_dsh import run_inputs
+
+    named = _requires_input_names(ctx.facts.get("requires_input"))
+    declared = run_inputs.declared(source)
+    return named if declared is None else tuple(name for name in named if name in declared)
+
+
+def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
+                          inputs: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``:
+    those that send the revision back, and those that are advice for the reviewers.
+
+    Advice is one case only. A frozen knob that names an input of the brief (``inputs``,
+    `_input_knobs`) often holds a path on the author's machine as its default, and an
+    edit that empties it changes nothing a run is given: every run names its own input.
+    It is advice when all hold: the knob is in ``inputs``; the original's default looks
+    like a path (`_looks_like_a_path`: a frozen command, model name or any other setting
+    emptied is a real change, whatever list names the knob); the revision's declared
+    default is empty (``""`` or ``None``, nothing else); and the mode as constructed
+    holds that same empty value. ``constructed`` missing, or not holding the knob, is not
+    proof of that, so the change stays binding. Any other new value, a removal, a
+    constructed difference, and every frozen knob that is not an input send the revision
+    back as before.
 
     ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
     original's, and the revision's as its smoke reported them. A frozen knob whose declared
@@ -4809,7 +4865,7 @@ def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> 
     unfrozen one, is not caught here; the reviews judge the diff for that.
     """
     if not isinstance(source, dict) or not isinstance(revised, dict):
-        return []
+        return [], []
 
     def json_form(value: Any) -> Any:
         # Compared as JSON, the form the revision's report came back in.
@@ -4819,22 +4875,31 @@ def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> 
         return json_form((entry or {}).get("default"))
 
     def shown(value: Any) -> str:
+        if value == "":
+            return "empty"
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
     frozen = {name for name, entry in source.items()
               if isinstance(entry, dict) and entry.get("frozen")}
     changes: dict[str, str] = {}
+    advised: dict[str, str] = {}
     for name in sorted(frozen):
         was = default(source[name])
         if not isinstance(revised.get(name), dict):
             changes[name] = f"{name} ({shown(was)} → removed from declare())"
         elif default(revised[name]) != was:
-            changes[name] = f"{name} ({shown(was)} → {shown(default(revised[name]))})"
+            now = default(revised[name])
+            emptied = (name in inputs and _looks_like_a_path(was)
+                       and (now == "" or now is None)
+                       and isinstance(constructed, dict) and name in constructed
+                       and json_form(constructed[name]) == now)
+            (advised if emptied else changes)[name] = f"{name} ({shown(was)} → {shown(now)})"
         elif (isinstance(constructed, dict) and name in constructed
               and json_form(constructed[name]) != was):
             changes[name] = (f"{name} ({shown(was)} → {shown(json_form(constructed[name]))}, "
                              "the value the mode holds as constructed)")
-    return [changes[name] for name in sorted(changes)]
+    return ([changes[name] for name in sorted(changes)],
+            [advised[name] for name in sorted(advised)])
 
 
 def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
@@ -4982,8 +5047,9 @@ def _revision(
         before = float(scored.payload.get("score") or 0.0)
 
     source_declared = declared_knobs(source)
-    frozen_changed = _frozen_knob_changes(source_declared, revised_declared,
-                                          revised_constructed)
+    frozen_changed, frozen_emptied = _frozen_knob_verdicts(
+        source_declared, revised_declared, revised_constructed,
+        inputs=_input_knobs(ctx, source))
     overridden = _knob_method_overrides(source, revised_methods)
     if (frozen_changed or overridden) and not allowed:
         said = []
@@ -5002,6 +5068,13 @@ def _revision(
                 "override can hide a frozen knob's real value from this check; declare "
                 "knobs in declare() and read them with ctx.knob() instead")
         raise ValueError(". Also, ".join(said))
+    if frozen_emptied:
+        from refactory_dsh import hygiene
+
+        hygiene.advise(ctx, [
+            f"the revision emptied the default path of input knob(s) "
+            f"{', '.join(frozen_emptied)}. Runs must now name this input, and no code may "
+            "fall back to a fixed path. Restore it only if the brief relies on the default."])
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
