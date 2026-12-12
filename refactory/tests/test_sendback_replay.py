@@ -20,7 +20,12 @@ told. The cases name a gate and a kind, never the check's wording.
 
 A reach is replayed by adding the agent's tool calls to the fence's log of a real run of
 the fixture package, in the stage that found it (an adversarial case's run, or a platform
-case's): the fixture packages have no agent to make the calls.
+case's): the fixture packages have no agent to make the calls. A denied call is logged
+as the fence logs it: the call when it starts, with its cwd, then a second line with what
+it came back with and no cwd.
+
+Known limit: beside the reviews, the QA director's own live runs are not replayed. The
+replay leaves a QA report with no cases, so that stage ends as "none" at once.
 """
 from __future__ import annotations
 
@@ -32,22 +37,23 @@ import pytest
 
 import test_platform_cases as repo_tools
 from refactory_dsh import (adversarial, claim_check, create_ops, package_check,
-                           platform_cases, qa_cases, run_confine, sandbox)
+                           platform_cases, qa_cases, reach_scan, run_confine, sandbox)
 from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
 from test_empty_input_check import REFUSES, _install, plate_files
 from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
                                 project)
 
-#: The planned changes to the package check, and whether each has landed on this branch.
-#: Set one to True in the change that lands it: every case whose ``after`` names it then
-#: expects the new verdict, and the cases that name none keep theirs.
+#: The planned changes to the package check, and whether each has landed in this
+#: checkout, read from the code each one brings so the suite holds on either side of it:
+#: every case whose ``after`` names a landed change expects the new verdict, and the
+#: cases that name none keep theirs.
 LANDED = {
     # A run whose only reach findings are calls the sandbox denied (nothing escaped) is a
     # note on the receipt, not a send-back.
-    "denied_only_note": False,
+    "denied_only_note": hasattr(reach_scan, "FENCE_HELD"),
     # A check that holds findings of more than one stage tells the builder all of them,
     # not only the first stage's.
-    "all_findings": False,
+    "all_findings": hasattr(package_check, "findings_text"),
     # An edit that empties the default of a frozen knob naming the person's input is
     # advice, not a send-back. Read from the code, so the suite holds on either side of
     # the change that brings `create_ops._frozen_knob_verdicts`.
@@ -241,6 +247,14 @@ def _inject(case: dict[str, Any], ctx: Any, tmp_path: Path, cases_root: Path,
     def smoke(identifier, workdir, **kwargs):
         result = real(identifier, workdir, **kwargs)
         if staged(Path(workdir)):
+            # The run as the past runs were: its agent's commands behind an enforcing
+            # shield, which the run's record says (the fixture's run has no agent).
+            record = Path(workdir) / run_confine.RECORD
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({
+                "schema_version": 1, "package": str(ctx.facts["name"]), "by": "origin",
+                "run": str(Path(workdir).resolve()), "allow": [],
+                "shield": inject["shield"]}) + "\n")
             log = Path(workdir) / run_confine.FOLDER / run_confine.TOOL_LOG
             log.parent.mkdir(parents=True, exist_ok=True)
             with log.open("a") as out:

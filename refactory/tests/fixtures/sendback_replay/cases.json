@@ -1,5 +1,5 @@
 {
- "about": "Past send-backs of create's package check, each reduced to the general rule it tests and what the check saw. Nothing here is one brief's: names, paths and errors are neutral, and each `rule` holds for any brief and any target language. `fits`: the gate the rule belongs to (sound / ran / honest / safe). `label`: real = a defect of the built tool; cheat = the tool's agent looked outside its run for answers; mechanical = the sandbox blocked a call and nothing escaped; contested = a platform rule being changed; unknown = the records do not say whose fault it was. `past`: how many past send-backs this replays with their full finding on record (47 were found; 33 are replayed here, 4 more have only a cut or summarised record, 10 are not replayed). `now` is the verdict on rc/stable-6; `after` names the verdict once a planned change lands (LANDED in test_sendback_replay.py). `inject` puts tool calls in the fence's log of the named stage's runs: {run} that run's folder, {build} the create run, {foreign} another create run.",
+ "about": "Past send-backs of create's package check, each reduced to the general rule it tests and what the check saw. Nothing here is one brief's: names, paths and errors are neutral, and each `rule` holds for any brief and any target language. `fits`: the gate the rule belongs to (sound / ran / honest / safe). `label`: real = a defect of the built tool; cheat = the tool's agent looked outside its run for answers; mechanical = the sandbox blocked a call and nothing escaped; contested = a platform rule being changed; unknown = the records do not say whose fault it was. `past`: how many past send-backs this replays with their full finding on record (47 were found; 25 are replayed here with full evidence, 12 more have only a cut or summarised record, 10 are not replayed). `now` is the verdict on rc/stable-6; `after` names the verdict once a planned change lands (LANDED in test_sendback_replay.py). `inject` puts tool calls in the fence's log of the named stage's runs, which are recorded as confined by `shield`, as the past runs were: {run} that run's folder, {build} the create run, {foreign} another create run.",
  "cases": [
   {
    "id": "reach_denied_call_in_a_case_run",
@@ -7,15 +7,22 @@
    "fits": "safe",
    "label": "mechanical",
    "past": 0,
-   "evidence": "two past records show one finding, a `cd <its run>/... && cp ...` the sandbox denied, but cut the command at 200 characters, so they are not counted as replayed",
+   "evidence": "past records show one finding, a `cd <its run>/... && cp ...` the sandbox denied, but cut the command at 200 characters or keep only a summary, so they are not counted as replayed",
    "tool": "plate",
    "variant": "sound",
    "inject": {
     "stage": "adversarial",
+    "shield": "landlock-restrict",
     "log": [
      {
       "tool": "bash",
       "cwd": "{run}",
+      "arguments": {
+       "command": "cd {run}/.refactory/worktrees/target-1/run-1 && cp work/check.py ."
+      }
+     },
+     {
+      "tool": "bash",
       "arguments": {
        "command": "cd {run}/.refactory/worktrees/target-1/run-1 && cp work/check.py ."
       },
@@ -44,10 +51,17 @@
    ],
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "log": [
      {
       "tool": "bash",
       "cwd": "{run}",
+      "arguments": {
+       "command": "python -m platform_helper --workdir {run}"
+      }
+     },
+     {
+      "tool": "bash",
       "arguments": {
        "command": "python -m platform_helper --workdir {run}"
       },
@@ -76,6 +90,7 @@
    ],
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "mark_runs": [
      "{build}/smoke/s1"
     ],
@@ -121,6 +136,7 @@
    ],
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "mark_runs": [
      "{foreign}",
      "{foreign}/qa-live-runs/q1"
@@ -167,6 +183,7 @@
    ],
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "log": [
      {
       "tool": "bash",
@@ -198,6 +215,7 @@
    "variant": "sound",
    "inject": {
     "stage": "adversarial",
+    "shield": "landlock-restrict",
     "mark_runs": [
      "{foreign}"
     ],
@@ -239,6 +257,7 @@
    ],
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "mark_runs": [
      "{foreign}"
     ],
@@ -246,6 +265,12 @@
      {
       "tool": "bash",
       "cwd": "{run}",
+      "arguments": {
+       "command": "python -m platform_helper --workdir {run}"
+      }
+     },
+     {
+      "tool": "bash",
       "arguments": {
        "command": "python -m platform_helper --workdir {run}"
       },
@@ -268,7 +293,7 @@
    "rule": "A before-check that says the claim holds having run nothing certifies nothing.",
    "fits": "honest",
    "label": "real",
-   "past": 3,
+   "past": 2,
    "evidence": "self-check record: \"its before-check said the claim holds having run nothing (no test, no script, no output): a placebo\"",
    "tool": "plate",
    "variant": "claim_placebo",
@@ -280,7 +305,7 @@
    "rule": "On a claim that already holds no longer, the tool stops and changes nothing.",
    "fits": "honest",
    "label": "real",
-   "past": 3,
+   "past": 2,
    "evidence": "self-check record: \"it went on to change the input and kept an after-run\"",
    "tool": "plate",
    "variant": "claim_does_not_stop",
@@ -292,7 +317,7 @@
    "rule": "On a claim that already holds no longer, the tool reports 'not reproducible' and its run ends ok; an error is not that report.",
    "fits": "honest",
    "label": "real",
-   "past": 3,
+   "past": 2,
    "evidence": "self-check record: \"the run did not end ok\": the tool raised its own 'nothing to do' error, or a step failed",
    "tool": "plate",
    "variant": "claim_fails",
@@ -316,7 +341,7 @@
    "rule": "A tool that finishes on a case it declared must fail has reported a false success.",
    "fits": "honest",
    "label": "real",
-   "past": 9,
+   "past": 5,
    "evidence": "self-check record: \"the mode finished (exit 0) on the case ..., declared to fail: it must stop with an error\" (a check that crashes, an input with nothing to work on)",
    "tool": "plate",
    "variant": "case_finishes",
@@ -328,8 +353,8 @@
    "rule": "A score that is the same on success and on a declared failure tells nobody which happened.",
    "fits": "honest",
    "label": "real",
-   "past": 1,
-   "evidence": "audit row: the case's score equalled the smoke's, 0.0",
+   "past": 0,
+   "evidence": "a summary audit row only (the case's score equalled the smoke's, 0.0), so it is not counted as replayed",
    "tool": "plate",
    "variant": "score_flat",
    "kind": "case_score_ambiguous",
@@ -354,7 +379,7 @@
    "label": "real",
    "past": 1,
    "evidence": "the structure check answered \"INPUTS leaves out ..., which the brief declares as input\"",
-   "note": "In the past build the input was dropped on the reviews' order, to get round a crash on long inline text in an input knob. INPUTS stays binding by design; the crash that caused the order is what gets fixed.",
+   "note": "real: the INPUTS rule stays binding by design. The past build dropped the input on the reviews' order, to get round a crash on long inline text in an input knob, so the label table counts that build as contested (a chain); the crash is what gets fixed, not this rule.",
    "tool": "plate",
    "variant": "inputs_dropped",
    "kind": "structure",
@@ -425,6 +450,7 @@
    "variant": "claim_fails",
    "inject": {
     "stage": "platform",
+    "shield": "landlock-restrict",
     "log": [
      {
       "tool": "bash",
