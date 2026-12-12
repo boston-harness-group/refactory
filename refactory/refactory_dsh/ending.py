@@ -140,11 +140,15 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         install = install_draft_command(draft_path, project) if name else ""
         if install:
             lines.append(f"  Install as-is: {install}")
-        safety = facts.get("has_safety_findings") or created.get("has_safety_findings")
+        from refactory_dsh.package_delivery import safety_categories
+
+        safety = safety_categories(workdir)
         if safety:
-            lines.append("  WARNING: this draft has safety findings (the mode ran on the "
-                         "person's folder, an agent reached outside its run, or credential "
-                         "access). Install only after reviewing the known issues.")
+            # Only the categories actually found: a reach-only draft does not warn about
+            # a run on the person's folder or credential access.
+            lines.append("  WARNING: this draft has safety findings ("
+                         + ", ".join(safety) + "). Install only after reviewing the known "
+                         "issues.")
         lines.append("  Known issues are listed in the draft's README.md.")
         lines.append("  Choose: install as-is, give guidance (re-run with feedback), or discard.")
         return lines

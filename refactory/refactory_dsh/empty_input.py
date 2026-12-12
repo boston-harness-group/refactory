@@ -405,12 +405,42 @@ def produced_results(workdir: Path, writes: list[str] | tuple[str, ...]) -> list
     return sorted(found)
 
 
+#: Folders in/under the run that the platform made, not the mode's own code.
+_PLATFORM_RELATIVE = (".refactory", EMPTY_ROOT, "input-copies", "target-snapshot")
+
+
+def platform_traceback(error: str, *roots: Path | None) -> str:
+    """The traceback frame inside the run's own platform folders (``.refactory/``,
+    ``.empty-input/``, ``input-copies/``, ``target-snapshot/``), or ''.
+
+    Such a crash is our setup's (a copy that could not be made writable, a read-only
+    tree), not the mode's code stopping on empty input."""
+    folders = []
+    for root in roots:
+        if root is None:
+            continue
+        root = Path(root)
+        folders += [root / name for name in _PLATFORM_RELATIVE]
+    for raw in re.findall(r'File "([^"]+)"', error):
+        try:
+            path = Path(raw).resolve()
+        except OSError:
+            path = Path(raw)
+        if any(path == folder.resolve() or folder.resolve() in path.parents
+               for folder in folders):
+            return raw
+    return ""
+
+
 def verdict(*, ok: bool, timed_out: bool, error: str,
-            produced: list[str] | tuple[str, ...] = ()) -> tuple[str, str]:
+            produced: list[str] | tuple[str, ...] = (),
+            workdir: Path | None = None,
+            run_root: Path | None = None) -> tuple[str, str]:
     """``(status, reason)`` for one empty-input run; see the module docstring.
 
-    ``produced`` only names, in the reason, the declared files the run wrote.
-    """
+    ``produced`` only names, in the reason, the declared files the run wrote. ``workdir``
+    and ``run_root`` are where a crash's traceback is checked: one inside the run's own
+    platform folders is ``platform_error``, never "the mode stopped on empty input"."""
     from refactory_dsh.authoring_evidence import failure_kind
 
     if timed_out:
@@ -419,6 +449,11 @@ def verdict(*, ok: bool, timed_out: bool, error: str,
         kind = failure_kind(error)
         if kind != "code_failure":
             return "inconclusive", f"the empty-input run could not run ({kind}): {error}"
+        platform = platform_traceback(error, workdir, run_root)
+        if platform:
+            return "platform_error", (
+                "the empty-input run failed inside the run's own platform folder "
+                f"({platform}), not the mode's code, so it did not judge the mode: {error}")
         return "pass", f"the mode stopped on empty input: {error or '(no message)'}"
     wrote = f" and wrote {', '.join(produced)}" if produced else ""
     return "finding", (
@@ -531,7 +566,8 @@ def run(
     error = result.problem() if not result.ok else str(result.payload.get("error") or "")
     produced = produced_results(workdir, described.get("writes") or ())
     status, reason = verdict(ok=ok, timed_out=result.timed_out, error=error,
-                             produced=produced)
+                             produced=produced, workdir=workdir,
+                             run_root=run_root or workdir)
     return {**receipt, "status": status, "reason": reason, "exit_ok": ok,
             "timed_out": result.timed_out, "returncode": result.returncode,
             "elapsed_s": result.elapsed_s, "run_backstop_s": remaining, "error": error,

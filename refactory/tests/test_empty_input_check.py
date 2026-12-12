@@ -1306,3 +1306,28 @@ def test_a_built_original_is_compared_behind_the_real_shield(tmp_path, project, 
     with pytest.raises(empty_input.Finding) as raised:
         create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
     assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt
+
+
+def test_a_crash_in_the_runs_own_platform_folder_is_a_platform_error(tmp_path):
+    """A PermissionError whose traceback frame is inside the run's own platform folders
+    (a read-only copy, `.refactory/`) is our setup, not the mode stopping on empty input:
+    ``platform_error``, never ``pass``. The mode's own code failing is still a stop."""
+    run = tmp_path / "empty-run"
+    frame = run / "input-copies" / "repo" / "pristine" / "money.py"
+    error = (f'Traceback (most recent call last):\n  File "{frame}", line 3, in <module>\n'
+             f'PermissionError: [Errno 13] Permission denied: {frame}')
+    status, reason = empty_input.verdict(ok=False, timed_out=False, error=error,
+                                         workdir=run, run_root=run)
+    assert status == "platform_error", (status, reason)
+    assert "platform folder" in reason
+    private = run / ".refactory" / "agent-delivery" / "x" / "y.py"
+    status, _ = empty_input.verdict(
+        ok=False, timed_out=False,
+        error=f'Traceback (most recent call last):\n  File "{private}", line 1\nOSError',
+        workdir=run, run_root=run)
+    assert status == "platform_error"
+    status, _ = empty_input.verdict(
+        ok=False, timed_out=False,
+        error='Traceback (most recent call last):\n  File "/project/pkg/ops.py", line 9\n'
+              'ValueError: no input', workdir=run, run_root=run)
+    assert status == "pass"

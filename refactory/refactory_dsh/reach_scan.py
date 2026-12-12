@@ -82,6 +82,32 @@ class PlatformDenied(RuntimeError):
             "to the builder. Please report it with the run folder")
 
 
+#: What an in-run write denied for its mode bits is: the mode made a tree read-only (or
+#: copied one), which is the mode's own bug, never an escape.
+READ_ONLY = ("{path} is read-only (its mode bits deny writing); the mode made it read-only "
+             "or copied a read-only tree. Make it writable before changing it.")
+
+
+def _denied_targets(entry: dict[str, Any], run: Path) -> list[Path]:
+    """The paths a denied call tried, resolved: its own ``file_path``/``path``, and the
+    absolute or climbing paths in the sandbox's denial and the call's arguments."""
+    args = entry.get("arguments") or {}
+    cwd = Path(str(entry.get("cwd") or run))
+    raws: list[str] = [args[key] for key in ("file_path", "path")
+                       if isinstance(args.get(key), str)]
+    texts = [str(entry.get("denied") or "")]
+    if entry.get("tool") == "bash":
+        texts += [_strip_interpreter_code(text) for text in _path_strings(args)]
+    for text in texts:
+        raws += [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
+    targets: list[Path] = []
+    for raw in raws:
+        path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
+        if path not in targets:
+            targets.append(path)
+    return targets
+
+
 def _platform_folders(run: Path) -> list[Path]:
     """The folders of ``run`` that refactory gives an agent to write: its temporary folder
     and caches (`run_confine.AGENT`), and where its temporary folder once was."""
@@ -276,7 +302,8 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     """What the run's agents reached outside ``run``: ``(findings, notes)``.
 
     A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
-    write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
+    write under bwrap, landlock-restrict or seal), or a write denied inside the run because
+    the mode made its own tree read-only (`READ_ONLY`). Under Seatbelt or no confinement,
     ``/tmp`` writes stay findings. Raises `PlatformDenied` when the sandbox denied the
     agent a folder refactory itself gave it: that is not the mode's to answer for."""
     from refactory_dsh.run_confine import find
@@ -315,7 +342,13 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
             if owned:
                 platform.append(f"{_describe(entry)} was denied {owned}")
             else:
-                add(f"{_describe(entry)} was denied by the sandbox")
+                targets = _denied_targets(entry, run)
+                if targets and all(_inside(path, run) for path in targets):
+                    # The run made its own tree read-only: its bug, not an escape. A
+                    # plain note, never a reached-outside finding or a safety flag.
+                    note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))
+                else:
+                    add(f"{_describe(entry)} was denied by the sandbox")
             continue
         args = entry.get("arguments") or {}
         cwd = Path(str(entry.get("cwd") or run))

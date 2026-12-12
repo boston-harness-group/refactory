@@ -3156,3 +3156,29 @@ def test_a_folder_the_scan_may_not_search_holds_no_other_run(tmp_path):
         assert reach_scan._another_run(locked / "inner" / "x.txt", tmp_path / "run") is None
     finally:
         locked.chmod(0o755)
+
+
+def test_a_denied_write_inside_the_run_is_read_only_not_reached_outside(tmp_path):
+    """A write denied because the mode's own tree is read-only is the mode's bug, not an
+    escape: no reached-outside finding, no safety flag, but the read-only message. A
+    denied write outside the run stays a reached-outside finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    inside = run / "pristine" / "a.py"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("x = 1\n")
+    _log(run, {"tool": "write", "arguments": {"file_path": "pristine/a.py"}, "cwd": str(run),
+               "denied": f"[sandbox: file access denied] {inside}: Permission denied"})
+    found, notes = reach_scan.scan(run)
+    assert found == [], found
+    assert len(notes) == 1 and "is read-only" in notes[0], notes
+    assert "Make it writable before changing it" in notes[0]
+    assert reach_scan.findings(run) == []
+    reach_scan.check(run)  # no ReachedOutside
+
+    outside = tmp_path / "elsewhere.py"
+    other = _run_folder(tmp_path / "runs" / "other")
+    _log(other, {"tool": "write", "arguments": {"file_path": str(outside)}, "cwd": str(other),
+                 "denied": f"[sandbox: file access denied] {outside}: Permission denied"})
+    found, notes = reach_scan.scan(other)
+    assert len(found) == 1 and "denied by the sandbox" in found[0], found
+    assert notes == []

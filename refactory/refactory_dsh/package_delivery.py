@@ -536,7 +536,7 @@ def _check_summary(workdir: Path) -> tuple[list[str], list[str]]:
         failed.append(f"smoke failed: {smoke.get('error') or smoke.get('status')}"
                       f" — see smoke.json in the run directory")
     empty = _read_receipt(workdir / "empty-input.json")
-    if empty.get("ok"):
+    if empty.get("status") == "pass":
         passed.append("empty-input check passed")
     elif empty.get("status"):
         failed.append(f"empty-input check failed: {empty.get('error') or empty.get('status')}")
@@ -566,26 +566,40 @@ def _read_receipt(path: Path) -> dict[str, Any]:
         return {}
 
 
-def has_safety_findings(workdir: Path) -> bool:
-    """Whether the package check found safety problems in the run's check records.
+#: The safety categories a draft's banner can name, in the order it names them.
+SAFETY_CATEGORIES = ("the mode ran on the person's folder",
+                     "an agent reached outside its run", "credential access")
+
+
+def safety_categories(workdir: Path) -> list[str]:
+    """The safety problems the package check actually found in the run's check records.
 
     Safety problems are what the check reports about the built tool's behaviour:
     a run on the person's own folder (input_guard / input_probe), an agent reaching
     outside its run (reach_scan / run fence), or credential access.  Overwatch findings
-    are ordinary open problems unless they are one of these kinds.
+    are ordinary open problems unless they are one of these kinds. The ending names only
+    the categories found (`SAFETY_CATEGORIES`).
     """
+    found: set[str] = set()
     probe = _read_receipt(workdir / "probe.json")
     if probe.get("status") not in (None, "", "not_applicable", "pass", "not run"):
-        return True
+        found.add(SAFETY_CATEGORIES[0])
     from refactory_dsh.input_guard import DAMAGE_FILE
     damage = _read_receipt(workdir / DAMAGE_FILE)
     if damage.get("history"):
-        return True
+        found.add(SAFETY_CATEGORIES[0])
     check = _read_receipt(workdir / "check-record.json")
-    validation = str(check.get("validation") or "")
-    if "reached outside" in validation.lower() or "run fence" in validation.lower():
-        return True
-    return False
+    validation = str(check.get("validation") or "").lower()
+    if "reached outside" in validation or "run fence" in validation:
+        found.add(SAFETY_CATEGORIES[1])
+    if "credential" in validation:
+        found.add(SAFETY_CATEGORIES[2])
+    return [category for category in SAFETY_CATEGORIES if category in found]
+
+
+def has_safety_findings(workdir: Path) -> bool:
+    """Whether the package check found any safety problem (`safety_categories`)."""
+    return bool(safety_categories(workdir))
 
 
 def gate_install(ctx: Any) -> Any:

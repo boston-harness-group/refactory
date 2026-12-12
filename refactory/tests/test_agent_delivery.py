@@ -781,3 +781,21 @@ def test_only_the_initial_idea_quoted_as_the_brief_block_gets_the_pointer(tmp_pa
     assert quoted.count(steering.INITIAL_IDEA_SHOWN) == 1
     assert steering.quotes_brief("Brief: add\n  tests\n", "add tests")
     assert not steering.quotes_brief("Brief: add tests for the parser\n", "add tests")
+
+
+def test_a_read_only_output_is_made_writable_before_it_is_moved_aside(tmp_path):
+    """A mode that made its output read-only (or copied a read-only tree) must not crash
+    the runner when the output is moved aside: the tree is made owner-writable first."""
+    import os
+    import stat
+
+    record = agent_delivery.begin(tmp_path, 'step', 'Write outdir.', ['outdir'])
+    (tmp_path / 'outdir').mkdir()
+    (tmp_path / 'outdir' / 'f.py').write_text('x = 1\n')
+    os.chmod(tmp_path / 'outdir' / 'f.py', 0o444)
+    os.chmod(tmp_path / 'outdir', 0o555)
+    archive = agent_delivery._set_aside(tmp_path, record, ['outdir'])
+    assert archive is not None
+    moved = tmp_path / archive / 'outdir' / 'f.py'
+    assert moved.is_file()
+    assert moved.stat().st_mode & stat.S_IWUSR, oct(moved.stat().st_mode)

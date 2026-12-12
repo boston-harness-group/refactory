@@ -433,3 +433,21 @@ def test_the_exit_status_is_one_text_in_the_help_the_cli_docs_and_the_readme():
                     if action[0] == "run")[1]
     assert run_help.epilog == RUN_EXIT_STATUS
     assert "any other code means it did not finish" in RUN_EXIT_STATUS
+
+
+def test_the_draft_banner_names_only_the_safety_categories_found(tmp_path, capsys):
+    """A reach-only draft warns of the reach alone; a draft with no safety finding has no
+    banner at all. Mutation: the fixed sentence names categories never found."""
+    _project, run, _draft = _package_run(tmp_path)
+    _write(run / "check-record.json",
+           {"validation": "the mode's agent reached outside its run folder"})
+    said = _last_words(run, capsys)
+    warning = [line for line in said if "WARNING" in line]
+    assert len(warning) == 1, said
+    assert "an agent reached outside its run" in warning[0], warning
+    assert "person's folder" not in warning[0], warning
+    assert "credential" not in warning[0], warning
+
+    _project2, run2, _draft2 = _package_run(tmp_path / "none")
+    said2 = _last_words(run2, capsys)
+    assert not any("WARNING" in line for line in said2), said2

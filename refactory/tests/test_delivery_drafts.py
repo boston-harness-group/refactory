@@ -1005,3 +1005,20 @@ def test_a_pull_request_already_open_is_checked_again_when_asked_again(new_run):
     (new_run.github / "stale-view").write_text("0" * 40 + "\n")
     with pytest.raises(delivery.Unverified):
         delivery.deliver_design(nn.RunContext(run, facts=result.facts, enforce_writes=False))
+
+
+def test_the_check_summary_lists_an_empty_input_pass(tmp_path):
+    """The draft README's summary reads the empty-input receipt's `status`, the key it
+    actually has (`ok` is absent, so every pass used to be dropped)."""
+    import json
+
+    from refactory_dsh import package_delivery
+
+    (tmp_path / "empty-input.json").write_text(json.dumps({"status": "pass", "exit_ok": True}))
+    passed, failed = package_delivery._check_summary(tmp_path)
+    assert "empty-input check passed" in passed, (passed, failed)
+    assert not any("empty-input" in line for line in failed), failed
+    (tmp_path / "empty-input.json").write_text(json.dumps({"status": "finding", "exit_ok": True}))
+    passed, failed = package_delivery._check_summary(tmp_path)
+    assert not any("empty-input" in line for line in passed), passed
+    assert any("empty-input check failed" in line for line in failed), failed

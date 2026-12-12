@@ -510,6 +510,34 @@ def _fingerprint(workdir: Path, name: str) -> dict[str, Any] | None:
             'inode': stat.st_ino}
 
 
+def _make_writable(path: Path) -> None:
+    """Best effort: give the owner write permission on ``path`` and everything in it.
+
+    A mode that made its output read-only (or copied a read-only tree) must not crash the
+    runner when the output is moved aside. Symlinks are never followed."""
+    import stat
+
+    def writable(target: Path) -> None:
+        try:
+            if target.is_symlink():
+                return
+            mode = os.lstat(target).st_mode
+            os.chmod(target, stat.S_IMODE(mode) | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    try:
+        if path.is_dir() and not path.is_symlink():
+            for dirpath, dirnames, filenames in os.walk(path):
+                writable(Path(dirpath))
+                for name in [*dirnames, *filenames]:
+                    writable(Path(dirpath) / name)
+        else:
+            writable(path)
+    except OSError:
+        pass
+
+
 def _set_aside(workdir: Path, record: dict[str, Any], names: list[str],
                subfolder: str = 'refused') -> str | None:
     """Move an attempt's outputs out of the run, kept beside its receipt.
@@ -533,7 +561,9 @@ def _set_aside(workdir: Path, record: dict[str, Any], names: list[str],
             continue
         destination = archive / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        _path(workdir, name).rename(destination)
+        source = _path(workdir, name)
+        _make_writable(source)
+        source.rename(destination)
         moved.append(relative)
     return str(archive.relative_to(workdir))
 
