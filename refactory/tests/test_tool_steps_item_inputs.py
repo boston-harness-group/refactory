@@ -341,6 +341,60 @@ def test_a_tool_environment_that_cannot_be_had_fails_the_step(tmp_path, runtime)
     assert "pinned interpreter is missing" in errors, errors
 
 
+#: A project package (``.factory/packages/<name>``) whose Task the sealed step's pass is
+#: bound to: importable as ``refactory_packages.<name>`` only where the project's packages
+#: are installed (`registry.install_workspace`).
+_PROJECT_TASKS = """\
+import item_files_ops as ifo
+
+
+class ProjectTask(ifo.{base}):
+    name = "{name}_task"
+"""
+
+
+@pytest.mark.parametrize("base", ["FileTask", "ToolEnvTask"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_sealed_step_of_a_project_package_s_task_runs_its_items(
+        tmp_path, monkeypatch, runtime, base):
+    """[walker; spine, its agent dispatched through `worker_node`] A sealed step in the pass
+    of a Task that lives in a project's own package: the worker process finds the package
+    (`run.install_workspace_packages`, as every node command does) to read the Task's tool
+    environment, so both items run, with the Task's interpreter where it declares one."""
+    from refactory_dsh import registry
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    name = f"sealed_proj_{base.lower()}_{runtime}"
+    project = tmp_path / "project"
+    package = registry.workspace_root(project) / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "tasks.py").write_text(_PROJECT_TASKS.format(base=base, name=name))
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    registry.install_workspace(project)
+    try:
+        ref = f"refactory_packages.{name}.tasks:ProjectTask"
+        mode_cls = type("ProjectSealedLook", (ifo.SealedLook,),
+                        {"name": f"{name}_look", "task_ref": ref})
+        records, ok = _run_sealed(mode_cls, runtime, tmp_path)
+    finally:
+        registry.uninstall_workspace(project)
+        for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{name}")]:
+            del sys.modules[module]
+    assert ok, records
+    assert sorted((r["id"], r["score"]) for r in records) == [("a", 1.0), ("b", 1.0)], records
+    dispatches = sorted(tmp_path.glob(f"{runtime}/passes/*/*/.refactory/workspaces/look/"
+                                      "dispatch.json"))
+    assert len(dispatches) == 2
+    for dispatch in dispatches:
+        recorded = json.loads(dispatch.read_text()).get("tool_environment")
+        if base == "ToolEnvTask":
+            assert recorded["task"] == ref, recorded
+        else:
+            assert recorded is None, recorded
+
+
 # ── what the seal binds for an interpreter ────────────────────────────────
 
 

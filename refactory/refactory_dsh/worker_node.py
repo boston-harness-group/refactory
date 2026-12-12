@@ -313,6 +313,11 @@ def main() -> int:
         # so a run that is stopped ends it even when the runtime that started it, which
         # would end it by its own disposal, had to be killed (`dsh_runtime._stop_run`).
         from refactory_dsh import activity
+        # The project's own packages are found here as in every node command
+        # (`run.install_workspace_packages`): a sealed step reads its pass's Task (its tool
+        # environment) by reference, and that Task may be one of them. Nothing is imported.
+        from refactory_dsh.run import install_workspace_packages
+        install_workspace_packages()
         record = activity.record_process()
         try:
             receipt = execute(spec, Path.cwd())
