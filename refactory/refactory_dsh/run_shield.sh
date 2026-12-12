@@ -12,7 +12,11 @@
 # - the host's network: the command gets a network namespace of its own, so nothing on
 #   the host's loopback (an sshd, a model proxy) and no abstract socket is reachable. A
 #   package that declares NETWORK gets outbound access through pasta, which never maps
-#   the host's loopback or gateway;
+#   the host's loopback or gateway. Where the host's resolver listens on its loopback
+#   (systemd-resolved's 127.0.0.53, a local dnsmasq), which that network cannot reach,
+#   pasta forwards the name queries sent to one link-local address to it, and the
+#   command's resolv.conf names that address (`resolv`): names resolve, nothing else
+#   of the loopback is reachable;
 # - the run's own .refactory (its record, the fence's log): read only;
 # - the host's processes: a PID namespace of its own and a fresh /proc;
 # - the environment: every variable that could carry a credential or name a socket.
@@ -38,6 +42,27 @@
 # it back over the new /tmp. The command never sees those two variables.
 set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
+
+# The address a command with its own network sends name queries to when the host's
+# resolver is on the host's loopback (pasta's --dns-forward; the one podman uses).
+DNS_FORWARD=169.254.1.1
+# Whether the host's resolv.conf names a resolver on the loopback (IPv4).
+loopback_resolver() {
+    grep -Eq '^[[:space:]]*nameserver[[:space:]]+127\.' /etc/resolv.conf 2>/dev/null
+}
+# The host's resolv.conf with each loopback resolver replaced by $1.
+resolv() {
+    sed -E "s/^[[:space:]]*nameserver[[:space:]]+127\.[0-9.]+[[:space:]]*$/nameserver $1/" /etc/resolv.conf
+}
+
+if [ "${1:-}" = refactory-shield-resolv ]; then
+    # Inside pasta's network, in front of bubblewrap: the command's resolv.conf, handed
+    # to bubblewrap as file 9 (pasta closes every file it is started with).
+    shift
+    exec 9<<< "$(resolv "$DNS_FORWARD")" || fail "cannot write the command's resolv.conf"
+    exec "$@"
+    fail "cannot start bubblewrap"
+fi
 
 # The variables a command must not see: credentials, and the sockets and helpers that
 # would reach a program outside the run.
@@ -164,6 +189,14 @@ if [ "${1:-}" = refactory-shield-inner ]; then
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
+    if [ "$network" = outbound ] && loopback_resolver; then
+        # Written in the command's own /tmp, mounted over the host's, and its name there
+        # removed: the command reads it and cannot change it.
+        there="$(readlink -f -- /etc/resolv.conf)"; own="/tmp/.refactory-resolv.$$"
+        { resolv "$DNS_FORWARD" > "$own" && chmod 644 "$own" && mount -n --bind "$own" "$there" \
+            && mount -n -o remount,bind,ro "$there" && rm -f "$own"; } \
+            || fail "cannot give the command a resolv.conf for its own network"
+    fi
     for name in $(dropped "$granted"); do unset "$name"; done
     cd "$workdir" || fail "cannot enter $workdir"
     also=()
@@ -186,10 +219,14 @@ done
 [ -n "$root" ] || fail "no folder to write in the profile"
 # Outbound access for a package that declares NETWORK: its own network namespace through
 # pasta, with no mapping of the host's loopback or gateway, and no port forwarded.
-outbound=()
+outbound=(); forwarded=""
 if [ "$network" = outbound ]; then
     command -v pasta >/dev/null 2>&1 || fail "no pasta for the network this package declares"
-    outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none --)
+    outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none)
+    if loopback_resolver; then
+        outbound+=(--dns-forward "$DNS_FORWARD"); forwarded=1
+    fi
+    outbound+=(--)
 elif [ "$network" != none ] && [ "$network" != asis ]; then
     fail "unknown network $network"
 fi
@@ -244,6 +281,10 @@ case "$kind" in
         # bubblewrap itself starts without them too: it stays as process 1 of the command's
         # PID namespace, and /proc/1/environ there shows what it was started with.
         for name in "${!_dropped[@]}"; do unset "$name"; done
+        if [ -n "$forwarded" ]; then
+            exec "${outbound[@]}" /bin/bash "$0" refactory-shield-resolv bwrap "${profile[@]}" "${extra[@]}" \
+                --ro-bind-data 9 "$(readlink -f -- /etc/resolv.conf)" -- "$@"
+        fi
         exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)
