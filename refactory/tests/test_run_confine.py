@@ -3232,6 +3232,18 @@ UNPLAIN_COMMANDS = (
     "cd sub && rm -rf x",
     'python3 -c "print(1)"',
     "env X=1 rm -rf x",
+    # Interpreters by any flag spelling, and scripts:
+    'python3 -Bc "import os; os.chdir(os.path.expanduser(chr(126))); open(\'.bashrc\',\'a\')"',
+    "perl -pe 1 x",
+    "perl -i -pe 1 x",
+    'node --eval "require(\'fs\').writeFileSync(\'x\',1)"',
+    'python3 -Sc "print(1)"',
+    "bash ./script.sh",
+    "sh run.sh",
+    "python3 tool.py",
+    "X=y rm -rf scratch",
+    "( rm -rf scratch )",
+    "rm -rf scratch > /tmp/x",
 )
 
 
@@ -3268,7 +3280,11 @@ def test_plain_in_run_denials_are_read_only_notes(tmp_path):
              "arguments": {"command": "rm -rf scratch",
                            "sandbox_permissions": "danger-full-access"}},
             {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
-             "arguments": {"command": "cp -r pristine scratch"}}):
+             "arguments": {"command": "cp -r pristine scratch"}},
+            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
+             "arguments": {"command": "chmod -R u+w scratch"}},
+            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
+             "arguments": {"command": "mkdir -p scratch && cp -r pristine/. scratch/"}}):
         _log(run, entry)
         found, notes = reach_scan.scan(run)
         assert found == [], (entry, found)

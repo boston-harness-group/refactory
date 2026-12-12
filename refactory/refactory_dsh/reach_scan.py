@@ -122,9 +122,12 @@ def _denied_targets(entry: dict[str, Any], run: Path) -> list[Path]:
 #: Shell commands that change where later words apply, or run what they are given.
 _UNPLAIN_COMMANDS = frozenset({"cd", "pushd", "popd", "eval", "source", ".", "exec",
                                "xargs", "env"})
-#: Interpreters whose `-c`/`-e` argument is code, not a path.
-_INLINE_INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby",
-                                  "bash", "sh", "zsh"})
+#: The only commands whose words say plainly where they write. Everything else (an
+#: interpreter, a script, git, make, sed/awk/perl, find -exec, xargs, env, ...) may
+#: write anywhere, so it keeps the call a finding.
+_PLAIN_COMMANDS = frozenset({"rm", "rmdir", "cp", "mv", "mkdir", "touch", "chmod", "chown",
+                             "cat", "echo", "printf", "ls", "head", "tail", "tee", "true",
+                             "test", "["})
 
 
 def _plain_path(value: str, cwd: Path, run: Path) -> bool:
@@ -150,6 +153,9 @@ def _plainly_parsed(entry: dict[str, Any], run: Path) -> bool:
                        for value in values)
     command = str(args.get("command") or "")
     for segment in re.split(r"&&|\|\||[;|\n]", command):
+        segment = segment.strip()
+        if not segment or segment[0] in "({":
+            return False  # a subshell or group
         try:
             words = shlex.split(segment)
         except ValueError:
@@ -158,17 +164,24 @@ def _plainly_parsed(entry: dict[str, Any], run: Path) -> bool:
             continue
         if any("$" in word or "`" in word or word.startswith("~") for word in words):
             return False
+        if re.match(r"^[A-Za-z_]\w*=", words[0]):
+            return False  # `X=y cmd`: an environment assignment before the command
         name = Path(words[0]).name
-        if name in _UNPLAIN_COMMANDS:
+        # Allowlist: only a plain file utility, never an interpreter, script, git, make,
+        # sed/awk/perl, find -exec, xargs or env.
+        if name not in _PLAIN_COMMANDS or name in _UNPLAIN_COMMANDS:
             return False
-        if name in _INLINE_INTERPRETERS and any(
-                flag in words[1:] for flag in ("-c", "-e")):
-            return False
-        for word in words[1:]:
+        for index, word in enumerate(words):
             if word.startswith("-") and "=" in word:
                 value = word.split("=", 1)[1]
                 if ("/" in value or value.startswith("~")) and not _plain_path(
                         value, cwd, run):
+                    return False
+            if word in (">", ">>", "1>", "2>", "&>") and index + 1 < len(words):
+                if not _plain_path(words[index + 1], cwd, run):
+                    return False
+            elif re.match(r"^(?:\d|&)?>>?(?=\S)", word):
+                if not _plain_path(re.sub(r"^(?:\d|&)?>>?", "", word), cwd, run):
                     return False
     return True
 
