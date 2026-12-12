@@ -318,8 +318,9 @@ builder's prompt has one line pointing at the file.
 **Java targets.** A confined run points a JVM's temporary folder, home and Maven and
 Gradle caches into the run through `JAVA_TOOL_OPTIONS`, after your own options. Of yours
 only these are kept: `-Dhttp.proxyHost`/`-Dhttps.proxyHost`, `-Dhttp.proxyPort`/
-`-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts`, `-Djavax.net.ssl.trustStore` (the path, never
-its password), `-Djava.net.useSystemProxies`, and `-X`/`-XX` flags; every other option is
+`-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts`, `-Djavax.net.ssl.trustStore` and `trustStoreType` (the path and
+type, never its password), `-Djava.net.useSystemProxies`, `-Djava.net.preferIPv4Stack`,
+`-Dhttps.protocols`, and `-X`/`-XX` flags; every other option is
 dropped for the run, with a one-line warning that names it. Known limit: every JVM then
 prints one line on stderr, `Picked up JAVA_TOOL_OPTIONS: ...`, before anything else; a
 tool that reads a Java program's stderr must expect it. Of your `~/.m2/settings.xml` the

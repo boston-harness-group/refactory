@@ -3319,7 +3319,8 @@ def test_the_persons_proxy_trust_store_and_jvm_flags_are_kept_before_the_runs(tm
     confinement = _confined(tmp_path)
     theirs = ["-Dhttps.proxyHost=proxy.example", "-Dhttps.proxyPort=8443", "-Dhttp.proxyHost=proxy.example",
               "-Dhttp.proxyPort=8080", "-Dhttp.nonProxyHosts=localhost|*.corp", "-Djava.net.useSystemProxies=true",
-              "-Djavax.net.ssl.trustStore=/etc/pki/my store.jks", "-Xss2m", "-XX:+UseSerialGC",
+              "-Djavax.net.ssl.trustStore=/etc/pki/my store.jks", "-Djavax.net.ssl.trustStoreType=PKCS12",
+              "-Djava.net.preferIPv4Stack=true", "-Dhttps.protocols=TLSv1.2,TLSv1.3", "-Xss2m", "-XX:+UseSerialGC",
               "-Djava.io.tmpdir=/elsewhere"]
     import shlex
 
@@ -3467,6 +3468,20 @@ def test_maven_reads_new_settings_with_only_the_persons_mirrors_and_proxies(tmp_
     done = subprocess.run(["mvn", "-o", "-B", "validate"], cwd=tmp_path / "project", capture_output=True,
                           text=True, timeout=300, env=_with(run_confine.find(other).environment()))
     assert done.returncode == 0, done.stdout[-3000:]
+
+
+@pytest.mark.parametrize("url", [
+    "https://muser:s3cret@repo.example/maven", "https://muser:s3/cret@repo.example/maven",
+    "https://muser:s3@cret@repo.example/maven", "https://s3cret-token@repo.example/maven",
+])
+def test_a_mirror_s_url_loses_its_credentials_whatever_they_hold(tmp_path, url):
+    """A password may hold ``/`` or ``@`` unescaped: everything up to the last ``@`` goes.
+
+    Mutation: stop at the first ``/`` or ``@`` → part of the password stays in the URL."""
+    (tmp_path / "settings.xml").write_text(
+        f"<settings><mirrors><mirror><id>m</id><url>{url}</url></mirror></mirrors></settings>")
+    written = run_confine._maven_settings(tmp_path / "settings.xml", tmp_path / "run" / "settings.xml")
+    assert "<url>https://repo.example/maven</url>" in written.read_text() and "s3" not in written.read_text()
 
 
 def test_the_persons_maven_repository_is_read_after_the_runs_and_never_written(tmp_path, persons_home):

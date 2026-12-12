@@ -250,7 +250,8 @@ def _after(theirs: str, ours: str) -> str:
 #: Any other option may carry a credential under any name, so none is passed.
 _JVM_KEPT = __import__("re").compile(
     r"-D(?:https?\.proxyHost|https?\.proxyPort|http\.nonProxyHosts|javax\.net\.ssl\.trustStore"
-    r"|java\.net\.useSystemProxies|java\.io\.tmpdir|user\.home|maven\.repo\.local(?:\.tail)?)(?:=|$)"
+    r"|javax\.net\.ssl\.trustStoreType|java\.net\.useSystemProxies|java\.net\.preferIPv4Stack"
+    r"|https\.protocols|java\.io\.tmpdir|user\.home|maven\.repo\.local(?:\.tail)?)(?:=|$)"
     r"|-X")
 
 
@@ -280,7 +281,8 @@ def _maven_settings(source: Path, copy: Path) -> Path | None:
     """What a confined run's Maven needs of the person's settings (``source``), written
     new into the run's JVM home (``copy``); None when they have none. Only where their
     repositories are reached: each mirror's id, URL (without any ``user:password@``) and
-    what it mirrors, and each proxy's host, port, protocol, exceptions and whether it is
+    what it mirrors (all of the URL up to its last ``@`` is left out: a password may
+    hold ``/`` or ``@``), and each proxy's host, port, protocol, exceptions and whether it is
     on. Nothing else is copied: servers, profiles and their properties can hold a
     credential under any name. Written once per run; a file that is not XML gives empty
     settings."""
@@ -312,7 +314,7 @@ def _maven_settings(source: Path, copy: Path) -> Path | None:
                 for value in named(found, field)[:1]:
                     text = (value.text or "").strip()
                     ET.SubElement(written, field).text = (
-                        re.sub(r"(?<=://)[^/@]*@", "", text) if field == "url" else text)
+                        re.sub(r"(?<=://).*@", "", text) if field == "url" else text)
     copy.parent.mkdir(parents=True, exist_ok=True)
     copy.write_text(ET.tostring(settings, encoding="unicode") + "\n")
     return copy
