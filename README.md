@@ -163,53 +163,57 @@ The revised package's `.origin.json` records `revision_of`, its score after the 
 
 Edit mode is a preview in this release. `CONTRACT.md` in the package folder shows what its modes take and give ([Contracts →](refactory/docs/contracts.md)). On Linux, the code create builds runs walled off from your keys, using bubblewrap or Landlock ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). What is not finished yet: [Known gaps →](refactory/docs/known-gaps.md)
 
-## Optimize your own task
+## Your own task, end to end
 
-**1. Describe the task:** items plus a scorer. The quickest way is `task from` on a data file — it infers the fields, writes a TOML card, and runs `task check`:
-```bash
-mkdir -p ~/my_task/data && cd ~/my_task
-cat > data/questions.jsonl <<'EOF'
-{"qid": "q1", "question": "What is 7 * 8?", "answer": "56"}
-{"qid": "q2", "question": "What is the capital of France?", "answer": "Paris"}
-{"qid": "q3", "question": "How many sides does a hexagon have?", "answer": "6"}
-{"qid": "q4", "question": "What is 15% of 200?", "answer": "30"}
-{"qid": "q5", "question": "Which planet is closest to the Sun?", "answer": "Mercury"}
-EOF
-uv run --project ~/refactory refactory task from data/questions.jsonl --out my_task.toml
-```
-This infers `qid` as the id, `question` as the input, `answer` as the answer, picks `answer_match` as the scorer and writes:
-```toml
-source = "data/questions.jsonl"
-id = "qid"
-inputs = ["question"]
-answer = "answer"
-kind = "exact-answer"
-scorer = "answer_match"
+A whole cycle on a tiny example: make a Task from your data, have create build a harness for it, score that harness, then let the outer loop try to improve it. The data is 20 support messages, each labelled with the team that should handle it (`billing`, `technical`, `account` or `other`). Every command runs unattended.
 
-[split]
-val = 0.2
-test = 0.2
-seed = 0
-
-[meta]
-source = "data/questions.jsonl"
-license = "unknown"
-```
-For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)). `answer_match` compares the reply's final answer with the gold one, ignoring case, formatting such as "The answer is …", and `4` vs `4.0`.
-**2. Check it** before spending anything on it: a correct answer must pass, empty or garbage output must fail, scoring must give the same result twice, the answer must not be readable from what the harness sees, and IDs and splits must be sound.
-```bash
-uv run --project ~/refactory refactory task check my_task.toml
-```
-For this card every line reads PASS or SKIP (label balance applies only to multiple-choice tasks). On your own task, a WARN is worth a look and a FAIL names what to fix.
-**3. Build a harness for it** by handing that card to create ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
+**1. Make a Task** (seconds). A Task is a set of items plus a scorer. `task from` reads a data file, infers the fields, writes a card and checks it:
 
 ```bash
-uv run --project ~/refactory refactory create "Answer these questions" --task my_task.toml --name qa_pack
+mkdir -p ~/tickets && cd ~/tickets
+cp ~/refactory/examples/support-tickets/tickets.jsonl .
+uv run --project ~/refactory refactory task from tickets.jsonl --scorer answer_match
+uv run --project ~/refactory refactory task check tickets.toml
 ```
 
-**Then optimize it** ([optimization tutorial](refactory/docs/tutorials/02-optimize-it.md)).
+It takes `id` as the id, `message` as the input and `label` as the answer, splits the items 12/4/4 into training, validation and test (each team in every part), and writes `tickets.toml`. Every check reads PASS or SKIP. The warnings that the validation and test parts have fewer than 10 items are expected on a set this small. `answer_match` accepts a reply such as "The answer is billing" as well as `billing`; a card for your own data that leaves `--scorer` out gets exact matching, and `task check` warns that it is fragile. For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)).
 
-What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md) · [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)
+**2. Create a harness for it** (TIME_CREATE). Create researches the task, writes the harness, runs it on the items and reviews it ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
+
+```bash
+uv run --project ~/refactory refactory create \
+  "Route each support message to the team that should handle it: billing, technical, account or other" \
+  --task tickets.toml --name tickets_pack --headless --approve gate_strategy=proceed
+```
+
+It ends `refactory: Done. Package tickets_pack installed (…)` and names the project folder, `~/refactory-projects/tickets_pack`. The model names the mode; `refactory list` shows it. Below it is `tickets_pack/MODE`.
+
+**3. Score it** (TIME_RUN):
+
+```bash
+cd ~/refactory-projects/tickets_pack
+uv run --project ~/refactory refactory list
+uv run --project ~/refactory refactory run tickets_pack/MODE --headless
+```
+
+SCORE_LINE
+
+**4. Try to improve it** (TIME_OPT), with a deliberately tiny search: one round of two candidates. Keep the result as a new package and run it.
+
+The outer loop cannot yet run a package that a model wrote inside the wall that keeps such code away from your keys, so this step needs the opt-out `REFACTORY_WORKSPACE_SANDBOX=unconfined`: for this one command, the harness's code and agents run with your account's full access and could read your keys. Read the package's code first (it is in `.factory/packages/tickets_pack/`), or run this on a machine or account that holds no keys you care about ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
+
+```bash
+REFACTORY_WORKSPACE_SANDBOX=unconfined uv run --project ~/refactory refactory optimize tickets_pack/MODE \
+  --epochs 1 --batch-size 2 --runs-root .factory/loop/tickets
+uv run --project ~/refactory refactory adopt --run .factory/loop/tickets --as tickets_tuned
+uv run --project ~/refactory refactory run tickets_tuned/MODE --headless
+```
+
+OPT_RESULT
+
+On a toy task, read this step as the machinery at work, not a promise of a better score: the loop runs the harness on the training items, reads which ones failed and why, proposes changes to the harness's code and settings, checks each candidate, and keeps one only if it does better on the validation items. With four validation items, one item is 25 points, so a small search can just as well keep the starting harness. Bigger sets and longer searches are where it pays off (see Results below; [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)).
+
+What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md)
 
 ## Results
 

@@ -96,33 +96,28 @@ def test_the_gui_commands_say_how_to_reach_the_page():
 
 
 def test_the_readme_task_from_example_runs(tmp_path):
-    """The README's ``task from`` example runs and produces a valid card."""
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    data_file = data_dir / "questions.jsonl"
-    data_file.write_text(
-        '{"qid": "q1", "question": "What is 7 * 8?", "answer": "56"}\n'
-        '{"qid": "q2", "question": "What is the capital of France?", "answer": "Paris"}\n'
-        '{"qid": "q3", "question": "How many sides does a hexagon have?", "answer": "6"}\n'
-        '{"qid": "q4", "question": "What is 15% of 200?", "answer": "30"}\n'
-        '{"qid": "q5", "question": "Which planet is closest to the Sun?", "answer": "Mercury"}\n'
-    )
-    out = tmp_path / "my_task.toml"
+    """The README's end-to-end example: `task from` on the shipped tickets file, with the
+    scorer the README names, writes the card the README describes and its checks pass."""
+    commands = _commands(README)
+    assert "cp ~/refactory/examples/support-tickets/tickets.jsonl ." in commands
+    shown = "uv run --project ~/refactory refactory task from tickets.jsonl --scorer answer_match"
+    assert shown in commands
+    data_file = tmp_path / "tickets.jsonl"
+    data_file.write_text((ROOT / "examples" / "support-tickets" / "tickets.jsonl").read_text())
     ran = subprocess.run(
-        [sys.executable, "-m", "refactory_dsh.cli", "task", "from",
-         str(data_file), "--out", str(out)],
+        [sys.executable, "-m", "refactory_dsh.cli", "task", "from", data_file.name,
+         "--scorer", "answer_match"],
         cwd=tmp_path, capture_output=True, text=True,
         env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"},
     )
-    assert out.exists(), ran.stderr
-    assert ran.returncode == 0, ran.stderr
-    card_text = out.read_text()
-    assert 'source = "data/questions.jsonl"' in card_text
-    assert 'inputs = ["question"]' in card_text
-    assert 'id = "qid"' in card_text
-    assert 'answer = "answer"' in card_text
-    assert 'kind = "exact-answer"' in card_text
-    assert 'scorer = "answer_match"' in card_text
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    card_text = (tmp_path / "tickets.toml").read_text()
+    for line in ('inputs = ["message"]', 'answer = "label"', 'kind = "classification"',
+                 'scorer = "answer_match"'):
+        assert line in card_text, card_text
+    verdicts = re.findall(r"^\s*(PASS|SKIP|WARN|FAIL)\b", ran.stdout, re.MULTILINE)
+    assert verdicts and set(verdicts) <= {"PASS", "SKIP"}, ran.stdout
+    assert "{'train': 12, 'val': 4, 'test': 4}" in ran.stdout
 
 
 def test_the_readme_verifies_an_adopted_package_before_smoking_it():

@@ -1,0 +1,20 @@
+{"id": "t01", "message": "I was charged twice for my subscription this month.", "label": "billing"}
+{"id": "t02", "message": "Can I get a refund for the annual plan I bought yesterday?", "label": "billing"}
+{"id": "t03", "message": "My invoice shows the wrong company name, please fix it.", "label": "billing"}
+{"id": "t04", "message": "Why did my card get declined when I tried to upgrade?", "label": "billing"}
+{"id": "t05", "message": "Do you offer a discount for nonprofits?", "label": "billing"}
+{"id": "t06", "message": "The app crashes every time I open the settings page.", "label": "technical"}
+{"id": "t07", "message": "Exports to CSV come out empty since the last update.", "label": "technical"}
+{"id": "t08", "message": "The dashboard takes over a minute to load.", "label": "technical"}
+{"id": "t09", "message": "Your API returns a 500 error when I send a date filter.", "label": "technical"}
+{"id": "t10", "message": "Notifications stopped arriving on my phone.", "label": "technical"}
+{"id": "t11", "message": "I forgot my password and the reset email never comes.", "label": "account"}
+{"id": "t12", "message": "How do I change the email address on my profile?", "label": "account"}
+{"id": "t13", "message": "Please close my profile and erase everything you store about me.", "label": "account"}
+{"id": "t14", "message": "I want to add two colleagues to our team workspace.", "label": "account"}
+{"id": "t15", "message": "I'm locked out after too many login attempts.", "label": "account"}
+{"id": "t16", "message": "Do you have an office in Berlin?", "label": "other"}
+{"id": "t17", "message": "I'd like to suggest a dark mode for the editor.", "label": "other"}
+{"id": "t18", "message": "Are you hiring support engineers?", "label": "other"}
+{"id": "t19", "message": "Great product, just wanted to say thanks!", "label": "other"}
+{"id": "t20", "message": "Can I interview someone on your team for a blog post?", "label": "other"}
