@@ -4967,19 +4967,54 @@ def _probe_findings(text: str) -> list[str]:
     return fails
 
 
-#: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
-_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
+#: An ask's verdict in a package review, as the reviewers are told to write it, and the
+#: spellings they use instead: ``not met``/``unmet``/``partially met`` and
+#: ``not verified``/``unverified``, in any case.
+_VERDICT = _re.compile(r"\b(?:NOT\s+(MET|VERIFIED)|(UNMET|UNVERIFIED)|PARTIALLY\s+(MET))\b",
+                       _re.IGNORECASE)
+#: What may come before a verdict written another way: the line's start (past a bullet,
+#: number, heading, table pipe or bold decoration) or a label's separator.
+_VERDICT_LEAD = _re.compile(r"(?:[\s*_`#+|>–—-]|\d+[.)])*")
 #: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
 #: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
 #: an ask's verdict.
-_DENIED_AFTER = _re.compile(r"\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+_SPELLING = r"(?:NOT\s+(?:MET|VERIFIED)|UNMET|UNVERIFIED|PARTIALLY\s+MET)"
+_DENIED_AFTER = _re.compile(rf"\b{_SPELLING}\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
                             _re.IGNORECASE)
 #: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
 #: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
 #: ("no output on empty input NOT MET").
-_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b",
+_DENIED_BEFORE = _re.compile(rf"\b(?:none|no|nothing|0)\b[^.;:|]*\b{_SPELLING}\b",
                              _re.IGNORECASE)
 _DENIAL_WORDS = 4
+
+
+def _kind(match: "_re.Match[str]") -> str:
+    """The verdict a match states, ``MET`` or ``VERIFIED``, whatever its spelling."""
+    word = (match.group(1) or match.group(2) or match.group(3) or "").upper()
+    return "VERIFIED" if word.endswith("VERIFIED") else "MET"
+
+
+def _is_reviewers_spelling(match: "_re.Match[str]") -> bool:
+    """Whether the match is the reviewers' own upper-case ``NOT MET``/``NOT VERIFIED``:
+    that one is read anywhere, as before. The other spellings are read only where a
+    verdict sits (`_in_verdict_position`), so a clean review's prose ("was not met",
+    "have not verified") stays prose."""
+    return match.group(1) is not None and match.group(0) == match.group(0).upper()
+
+
+def _in_verdict_position(plain: str, match: "_re.Match[str]") -> bool:
+    """Whether another spelling of a verdict sits where a verdict does: at the line's
+    start (past its decoration) or after a label's separator."""
+    before = plain[:match.start()].rstrip()
+    return bool(_VERDICT_LEAD.fullmatch(before)) or before.endswith((":", "|", "—", "–", "-"))
+
+
+def _real_verdicts(plain: str) -> list["_re.Match[str]"]:
+    """The verdicts in a line: every reviewer's upper-case one, and another spelling only
+    in a verdict's position."""
+    return [match for match in _VERDICT.finditer(plain)
+            if _is_reviewers_spelling(match) or _in_verdict_position(plain, match)]
 
 
 def _denies(plain: str) -> bool:
@@ -5001,11 +5036,11 @@ def _asks(line: str) -> set[str]:
 
 def verdict_findings(text: str) -> list[str]:
     """Every line of a package review that gives an ask's verdict as NOT MET or NOT
-    VERIFIED, however it is written (a bullet, a table row, bold, any section), outside
-    quotations (fenced blocks, block quotes, code spans), passed probes and earlier
-    reports appended to this one. A line naming both verdicts is a legend, and one that
-    counts or denies them (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing
-    else names no ask."""
+    VERIFIED (or its other spellings, ``unmet``, ``partially met``, ``unverified``), however
+    it is written (a bullet, a table row, bold, any section), outside quotations (fenced
+    blocks, block quotes, code spans), passed probes and earlier reports appended to this
+    one. A line naming both verdicts is a legend, and one that counts or denies them
+    (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing else names no ask."""
     from refactory_dsh.create_ops import in_old_report
 
     found: list[str] = []
@@ -5024,7 +5059,7 @@ def verdict_findings(text: str) -> list[str]:
             continue
         plain = _re.sub(r"`[^`]*`", "", stripped)
         cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ").replace("*", "")
-        if len({match[1] for match in _VERDICT.finditer(plain)}) != 1:
+        if len({_kind(match) for match in _real_verdicts(plain)}) != 1:
             continue
         if cleaned.upper().startswith("PASS") or _denies(plain):
             continue

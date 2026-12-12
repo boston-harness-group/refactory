@@ -960,6 +960,25 @@ def test_a_brief_for_a_jvm_target_is_shown_the_example_for_it_or_none(brief, kin
     assert picked.extra is None or not picked.extra.target
 
 
+@pytest.mark.parametrize("brief", [
+    "Write a regression test in a Go module",
+    "Fix the failing test with cargo test",
+    "Add a check script in a TypeScript project",
+    "Write tests for the Kotlin service",
+])
+def test_a_brief_for_another_target_gets_the_skeleton_not_a_python_example(brief, tmp_path):
+    """Mutation: let only the JVM words block the fallback → the Go and Cargo briefs get a
+    Python worked example."""
+    from refactory_dsh import create_ops
+
+    picked = examples.select(brief)
+    assert picked.example is None, picked
+    ctx = nn.RunContext(tmp_path, knobs={}, facts={})
+    examples.write_reference(ctx, brief)
+    written = ctx.read_text(create_ops.REFERENCE_FILE)
+    assert examples.SKELETON in written and "# Worked example" not in written
+
+
 def test_a_plan_that_names_a_jvm_target_gets_no_python_example_and_an_accurate_reason():
     """The plan's words name the target as well as the brief's, "JVM" among them; and a
     declared kind with no example for the target is said as that, not as no kind declared."""

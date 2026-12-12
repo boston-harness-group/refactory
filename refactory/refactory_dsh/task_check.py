@@ -854,8 +854,8 @@ def _project_packages(task_ref: str, project: Path | None) -> Path | None:
         if added is not None:
             registry.uninstall_workspace(added)
         raise TaskError(f"This Task is part of a package refactory runs walled off, so task "
-                        f"check won't load it here. Create already checked it; `refactory run "
-                        f"{name}/<mode>` runs it safely.")
+                        f"check won't load it here. Create's package check ran this mode with "
+                        f"its Task; `refactory run {name}/<mode>` runs it safely.")
     return added
 
 

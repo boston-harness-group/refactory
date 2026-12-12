@@ -191,6 +191,24 @@ def test_a_not_verified_however_written_has_an_id_and_is_no_blocking_line(text, 
     assert blocking_findings("# Review\n\n" + text) == []
 
 
+#: Other spellings of the two verdicts, in a verdict's place; each is read in any case.
+VERDICT_SPELLINGS = {
+    "not met, lower case": ("- not met: rows counted (ops.py)\n", "not met"),
+    "unmet": ("- unmet: rows counted (ops.py)\n", "unmet"),
+    "partially met": ("- partially met: rows counted (ops.py)\n", "partially met"),
+    "not verified, lower case": ("- not verified: offline: run w/o net\n", "not verified"),
+    "unverified": ("- unverified: offline: run w/o net\n", "unverified"),
+}
+
+
+@pytest.mark.parametrize("text, word", VERDICT_SPELLINGS.values(), ids=VERDICT_SPELLINGS.keys())
+def test_another_spelling_of_a_verdict_is_one_finding(text, word, tmp_path):
+    """Mutation: read only the upper-case spelling → each line gives no finding."""
+    [finding] = _found(tmp_path, text)
+    assert finding["id"] == "Q1" and word in finding["text"]
+    assert blocking_findings("# Review\n\n" + text) == []
+
+
 #: Verdicts whose own words begin like a denial ("nothing", "0"): each is an ask's verdict.
 VERDICTS_THAT_START_LIKE_A_DENIAL = {
     "nothing ran it": "- NOT VERIFIED: nothing ran the --dry-run ask\n",

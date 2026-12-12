@@ -194,15 +194,25 @@ def _score(example: Example, text: str) -> int:
 
 #: Words that say a brief's target is built for the JVM, whatever builds it.
 _JVM = r"\b(?:java|junit|jvm|maven|mvn|gradle|pom\.xml)\b"
+#: Words that name a target that is neither Python nor the JVM: no example (all Python
+#: modes) is for it, so none is shown and the builder gets the skeleton.
+_OTHER_TARGET = (
+    r"\bgolang\b", r"\bgo\.mod\b", r"\bgo\s+(?:modules?|programs?|projects?|packages?)\b",
+    r"\brust(?:c)?\b", r"\bcargo\b", r"\bkotlin\b",
+    r"\bnode\.?js\b", r"\bnpm\b", r"\byarn\b", r"\bpnpm\b", r"\bpackage\.json\b",
+    r"\btypescript\b", r"\btsconfig\b", r"\btsc\b",
+)
 
 
 def _candidates(text: str) -> tuple[Example, ...]:
     """The examples a brief may be shown: when its words name a target some examples are
-    for (`Example.target`), those only; when they name a JVM target none is for (`_JVM`),
-    none, never a Python one; else the examples for no target in particular."""
+    for (`Example.target`), those only; when they name a JVM target or one neither Python
+    nor the JVM (`_JVM`, `_OTHER_TARGET`) none is for, none, never a Python one; else the
+    examples for no target in particular."""
     named = tuple(example for example in EXAMPLES
                   if example.target and re.search(example.target, text, re.IGNORECASE))
-    if named or re.search(_JVM, text, re.IGNORECASE):
+    if (named or re.search(_JVM, text, re.IGNORECASE)
+            or any(re.search(pattern, text, re.IGNORECASE) for pattern in _OTHER_TARGET)):
         return named
     return tuple(example for example in EXAMPLES if not example.target)
 
