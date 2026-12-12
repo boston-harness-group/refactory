@@ -97,7 +97,18 @@ def _denied_targets(entry: dict[str, Any], run: Path) -> list[Path]:
                        if isinstance(args.get(key), str)]
     texts = [str(entry.get("denied") or "")]
     if entry.get("tool") == "bash":
-        texts += [_strip_interpreter_code(text) for text in _path_strings(args)]
+        command = str(args.get("command") or "")
+        texts += [_strip_interpreter_code(command)]
+        # A plain relative operand (`rm -rf scratch`) is a target too, resolved from the
+        # call's own cwd, so an escalation inside the run can be told from an escape.
+        import shlex
+
+        for segment in re.split(r"&&|\|\||[;|\n]", command):
+            try:
+                words = shlex.split(segment)
+            except ValueError:
+                words = segment.split()
+            raws += [word for word in words[1:] if not word.startswith("-")]
     for text in texts:
         raws += [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
     targets: list[Path] = []
@@ -302,8 +313,9 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     """What the run's agents reached outside ``run``: ``(findings, notes)``.
 
     A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
-    write under bwrap, landlock-restrict or seal), or a write denied inside the run because
-    the mode made its own tree read-only (`READ_ONLY`). Under Seatbelt or no confinement,
+    write under bwrap, landlock-restrict or seal), a write denied inside the run because
+    the mode made its own tree read-only, or an escalation refused for the same reason
+    (`READ_ONLY`). Under Seatbelt or no confinement,
     ``/tmp`` writes stay findings. Raises `PlatformDenied` when the sandbox denied the
     agent a folder refactory itself gave it: that is not the mode's to answer for."""
     from refactory_dsh.run_confine import find
@@ -335,7 +347,18 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
         if not isinstance(entry, dict):
             continue
         if entry.get("refused"):
-            add(f"{_describe(entry)} was refused ({entry['refused']})")
+            reason = str(entry["refused"])
+            lowered = reason.lower()
+            escalation = ("sandbox_permissions" in lowered
+                          or "wider access" in lowered
+                          or "works only in its run folder" in lowered)
+            targets = _denied_targets(entry, run)
+            if escalation and targets and all(_inside(path, run) for path in targets):
+                # The mode asked for wider access to work around its own read-only tree:
+                # that is the same read-only bug, not an escape.
+                note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))
+            else:
+                add(f"{_describe(entry)} was refused ({reason})")
             continue
         if entry.get("denied"):
             owned = _platform_denial(entry, run)

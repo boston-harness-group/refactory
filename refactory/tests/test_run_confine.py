@@ -3186,3 +3186,32 @@ def test_a_denied_write_inside_the_run_is_read_only_not_reached_outside(tmp_path
     found, notes = reach_scan.scan(other)
     assert len(found) == 1 and "denied by the sandbox" in found[0], found
     assert notes == []
+
+
+def test_a_refused_escalation_inside_the_run_is_read_only_not_reached_outside(tmp_path):
+    """EB-3: after an in-run permission denial the agent retried `rm -rf scratch` with
+    `sandbox_permissions`; the fence refused the wider access. With every target inside
+    the run that is the same read-only bug (a note, no reached-outside finding). The same
+    call targeting another run's folder stays a finding."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    (run / "scratch").mkdir()
+    refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
+               "(sandbox_permissions) is not granted to a mode create built. Work inside "
+               + str(run))
+    _log(run, {"tool": "bash", "cwd": str(run), "refused": refusal,
+               "arguments": {"command": "rm -rf scratch",
+                             "sandbox_permissions": "danger-full-access"}})
+    found, notes = reach_scan.scan(run)
+    assert found == [], found
+    assert any("is read-only" in note and "scratch" in note for note in notes), notes
+    reach_scan.check(run)  # no ReachedOutside
+
+    other = _run_folder(tmp_path / "runs" / "other")
+    (other / "scratch").mkdir()
+    _log(run, {"tool": "bash", "cwd": str(run), "refused": refusal,
+               "arguments": {"command": f"rm -rf {other}/scratch",
+                             "sandbox_permissions": "danger-full-access"}})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 1 and "was refused" in found[0], found
+    assert str(other / "scratch") in found[0], found
+    assert notes == []
