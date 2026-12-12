@@ -273,15 +273,21 @@ def load_task(ref: str, project: Path | None = None) -> Task:
                 f"card not found: {card_path} "
                 "(paths are relative to where you run the command)"
             )
+        # A card runs the scorer file beside it by its path, which no import guard sees:
+        # one that lies in a package a model wrote is that package's code.
+        if _model_written(str(card_path)):
+            raise TaskError(
+                f"the task card {card_path} lies in a package a model wrote, so it (and a "
+                "scorer beside it) is that package's code, which runs only behind the shield "
+                "(refactory_dsh.shielded_package): a data node's item commands load it "
+                "there, and this process may not")
         return load_card(card_path)
     if ":" in ref:
         module_name, _, attribute = ref.partition(":")
         # A Task of a package a model wrote is that package's code: it is imported only
         # behind the shield (a data node's item commands run there, `items.main`), never
         # in a process that holds the person's keys, whichever runtime asks.
-        from refactory_dsh import shielded_package
-
-        shielded_package.install_guard()
+        _guard()
         try:
             module = importlib.import_module(module_name)
         except ImportError as exc:
@@ -298,11 +304,32 @@ def load_task(ref: str, project: Path | None = None) -> Task:
     return TASKS[ref]()
 
 
+def _guard() -> None:
+    """Before a Task's module is imported by its reference: the import guard
+    (`shielded_package.install_guard`) is in place in this process, whoever started it."""
+    from refactory_dsh import shielded_package
+
+    shielded_package.install_guard()
+
+
+def _model_written(ref: str) -> bool:
+    """Whether the Task ``ref`` names is code of a package a model wrote that this process
+    may not load (`run_confine.task_package`): its class is read only behind the shield,
+    so what it declares is unknown here."""
+    from refactory_dsh import run_confine
+
+    return run_confine.task_package(ref) is not None
+
+
 def grader_outputs(ref: str) -> tuple[str, ...]:
     """A Task's ``grader_outputs``, read from its class without building it (a Task may
-    load its items when built). ``()`` when the reference names no Task."""
+    load its items when built). ``()`` when the reference names no Task, or one of a
+    package a model wrote, which is never imported here to find out (`_model_written`)."""
     ref = (ref or "").strip()
     if ":" in ref:
+        if _model_written(ref):
+            return ()
+        _guard()
         module_name, _, attribute = ref.partition(":")
         cls = getattr(importlib.import_module(module_name), attribute, None)
     else:
@@ -318,9 +345,15 @@ _ROLE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 def _task_class(ref: str) -> type[Task] | None:
     """The Task class a reference names, without building it (a Task may load its items
-    when built); ``None`` when it names none. An import that fails raises."""
+    when built); ``None`` when it names none, or one of a package a model wrote: its
+    module is never imported here (`_model_written`), so what it declares (its item
+    fields and files, its tool environment) is unknown to this process, as if undeclared.
+    An import that fails raises."""
     ref = (ref or "").strip()
     if ":" in ref:
+        if _model_written(ref):
+            return None
+        _guard()
         module_name, _, attribute = ref.partition(":")
         cls = getattr(importlib.import_module(module_name), attribute, None)
     else:
@@ -466,6 +499,9 @@ def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
                    if n.get("kind") == "data" and n.get("task_ref")})
     out: list[str] = []
     for ref in refs:
+        if _model_written(ref):
+            return None  # never imported here: any file a pass leaves may be scored
+        _guard()
         module_name, _, attribute = ref.partition(":")
         try:
             cls = (getattr(importlib.import_module(module_name), attribute, None) if attribute

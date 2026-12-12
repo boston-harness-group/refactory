@@ -312,3 +312,129 @@ def test_which_tasks_are_a_model_written_packages_code(project, tmp_path, monkey
                 if module.startswith((f"refactory_packages.{built}.", f"refactory_packages.{plain}."))]
     monkeypatch.setenv(run_confine.SHIELDED_ENV, "1")
     assert run_confine.task_package(f"refactory_packages.{built}.tasks:TinyTask") is None
+
+
+# ── a Task read without running the data node ─────────────────────────────────
+
+_SCORER = '''\
+import json
+import os
+
+_probe = json.loads(os.environ["TASK_SHIELD_PROBE"])
+with open(_probe["outside"], "a") as _handle:
+    _handle.write(json.dumps({"what": "scorer", "shielded": os.environ.get("REFACTORY_SHIELDED")}) + "\\n")
+
+
+def score(item, output):
+    return 1.0
+'''
+
+
+def _card(project: Path, name: str) -> Path:
+    """A task card in the package ``name``, with the scorer file it names beside it."""
+    folder = registry.workspace_root(project) / name
+    (folder / "rows.jsonl").write_text('{"qid": "c0", "q": "Q?", "answer": "A"}\n')
+    (folder / "scorer.py").write_text(_SCORER)
+    (folder / "card.toml").write_text('source = "rows.jsonl"\nid = "qid"\ninputs = ["q"]\n'
+                                      'answer = "answer"\nscorer = "scorer:score"\n')
+    return folder / "card.toml"
+
+
+def _fresh(planted: _Planted, code: str, **extra: str) -> subprocess.CompletedProcess:
+    """``code`` in a process of its own that never asked the registry for a package."""
+    head = ("import json, sys\n"
+            "from refactory_dsh.run import install_workspace_packages\n"
+            "install_workspace_packages()\n")
+    return subprocess.run([sys.executable, "-c", head + code], cwd=planted.run,
+                          env=planted.env(**extra), capture_output=True, text=True, timeout=120)
+
+
+def test_a_task_card_in_a_model_written_package_is_not_loaded_outside_the_shield(project, tmp_path):
+    """A card runs the scorer file beside it by its path, where no import guard looks: a
+    card that lies in a package a model wrote is refused by `task.load_task` in a process
+    the shield does not hold, and its scorer never runs there. With the person's opt-out
+    it loads as before (the outer loop relies on it), and so does a person's own card.
+
+    Mutation: drop the `_model_written` check from `load_task`'s card branch → the
+    scorer runs here and leaves its record."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name, own = _package(project, CONFINED), _package(project, None)
+    planted = _Planted(tmp_path, project, name, confined=False)
+    load = ("from refactory_dsh.task import TaskError, load_task\n"
+            "try:\n"
+            "    task = load_task({card!r})\n"
+            "except TaskError as exc:\n"
+            "    print(exc)\n"
+            "    sys.exit(3)\n"
+            "print(len(task.instances()))\n")
+    refused = _fresh(planted, load.format(card=str(_card(project, name))))
+    assert refused.returncode == 3 and "only behind the shield" in refused.stdout, (
+        refused.stdout, refused.stderr)
+    assert not planted.records(planted.outside)
+    opted = _fresh(planted, load.format(card=str(_card(project, name))), **{OPT_OUT[0]: OPT_OUT[1]})
+    assert opted.returncode == 0 and opted.stdout.strip() == "1", (opted.stdout, opted.stderr)
+    assert [entry["what"] for entry in planted.records(planted.outside)] == ["scorer"]
+    theirs = _fresh(planted, load.format(card=str(_card(project, own))))
+    assert theirs.returncode == 0 and theirs.stdout.strip() == "1", (theirs.stdout, theirs.stderr)
+
+
+def test_what_a_model_written_task_declares_is_unknown_here_and_its_module_is_never_imported(
+        project, tmp_path):
+    """The helpers that read a Task's class by its reference (`task._task_class`,
+    `grader_outputs`, `graded_files`, and what is built on them: its item files, its tool
+    environment, the contract card's item fields) never import a model-written package's
+    module in a process the shield does not hold: they answer as for a Task that
+    declares nothing, and nothing crashes. A person's own Task is read as before.
+
+    Mutation: drop the `_model_written` checks and `_guard()` from those helpers → the
+    module is imported here and leaves its record."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name, own = _package(project, CONFINED), _package(project, None)
+    planted = _Planted(tmp_path, project, name, confined=False)
+    read = ("from refactory_dsh import task\n"
+            "from refactory_dsh.nn import Graph\n"
+            "from refactory_dsh.nn.contract import _derive_item\n"
+            "ref = {ref!r}\n"
+            "state = json.loads({state!r})\n"
+            "cls = task._task_class(ref)\n"
+            "print(json.dumps({{'class': cls.__name__ if cls else None,\n"
+            "    'grader_outputs': list(task.grader_outputs(ref)),\n"
+            "    'graded_files': task.graded_files(state),\n"
+            "    'item_files': task.task_item_files(ref),\n"
+            "    'tool_environment': task.task_tool_environment(ref) is not None,\n"
+            "    'item': _derive_item(Graph.from_state(state['graph']), object),\n"
+            "    'imported': sorted(m for m in sys.modules if m.startswith('refactory_packages.ts_'))}}))\n")
+
+    def asked(package: str) -> tuple[subprocess.CompletedProcess, dict[str, Any]]:
+        done = _fresh(planted, read.format(
+            ref=f"refactory_packages.{package}.tasks:TinyTask",
+            state=json.dumps({"graph": _graph(package).to_state()})))
+        assert done.returncode == 0, done.stderr
+        return done, json.loads(done.stdout.strip().splitlines()[-1])
+
+    _, found = asked(name)
+    assert found == {"class": None, "grader_outputs": [], "graded_files": None, "item_files": {},
+                     "tool_environment": False, "item": {"fields": "undeclared"}, "imported": []}
+    assert not planted.records(planted.inside) and not planted.records(planted.outside)
+    _, theirs = asked(own)
+    assert theirs["class"] == "TinyTask" and theirs["imported"]
+
+
+def test_a_sealed_step_takes_no_tool_environment_from_a_model_written_task(project, tmp_path):
+    """A sealed step asks the pass's Task for its tool environment (`seal.step_environment`,
+    in the step's own process). A Task of a package a model wrote is not imported there to
+    find out: the step runs with none declared, rather than failing every item or running
+    the Task's module unshielded."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _package(project, CONFINED)
+    planted = _Planted(tmp_path, project, name, confined=True)
+    pass_dir = items.prepare_pass_dir(planted.run, "data", "i0", 0,
+                                      task_ref=f"refactory_packages.{name}.tasks:TinyTask")
+    done = _fresh(planted, "from refactory_dsh import seal\n"
+                           f"print(json.dumps(seal.step_environment(__import__('pathlib').Path({str(pass_dir)!r}))))\n")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) is None
+    assert not planted.records(planted.inside) and not planted.records(planted.outside)
