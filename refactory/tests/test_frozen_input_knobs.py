@@ -112,7 +112,8 @@ def test_a_frozen_knob_that_is_not_an_input_is_binding_however_it_is_emptied():
         ["input_dir (/samples/input → empty)"], [])
 
 
-@pytest.mark.parametrize("was", ["/samples/input", "data/in", "~/data", "./in", "..", ".cache"])
+@pytest.mark.parametrize("was", ["/samples/input", "/work/checkout", "~/data", "~", "./in",
+                                 "../shared/in"])
 def test_an_emptied_default_that_looked_like_a_path_is_advice(was):
     source = {"input_dir": {"default": was, "frozen": True}}
     revised = {"input_dir": {"default": "", "frozen": True}}
@@ -123,12 +124,19 @@ def test_an_emptied_default_that_looked_like_a_path_is_advice(was):
 
 @pytest.mark.parametrize("knob, was", [
     ("check_cmd", "pytest -q"), ("model", "small-model-v2"), ("language", "python"),
-    ("attempts", 3), ("strict", True), ("report_name", "report"), ("pattern", "*")])
+    ("attempts", 3), ("strict", True), ("report_name", "report"), ("pattern", "*"),
+    # A slash does not make a path …
+    ("check_cmd", "pytest -q tests/"), ("model", "some-org/Some-Model-V4"),
+    ("check_cmd", "./check.sh --strict"), ("endpoint", "https://api.example.org/v1"),
+    ("check_cmd", "/usr/bin/env pytest"), ("endpoint", "/v1 https://api.example.org"),
+    # … and a bare relative path reads like a name, so it goes back too.
+    ("input_dir", "data/plates"), ("input_dir", ".."), ("cache", ".cache")])
 def test_an_emptied_setting_is_binding_whatever_list_names_it(knob, was):
     """A list of inputs (the plan can write one) releases a path default and nothing
     else: a mode whose frozen check command, model or count is emptied has changed.
 
-    Mutation: drop `_looks_like_a_path` from the rule → each of these becomes advice."""
+    Mutations: drop `_looks_like_a_path` from the rule → each of these becomes advice;
+    take any default with a separator in it for a path → the four with a slash do."""
     source = {knob: {"default": was, "frozen": True}}
     revised = {knob: {"default": "", "frozen": True}}
     changed, advised = create_ops._frozen_knob_verdicts(

@@ -4807,10 +4807,14 @@ def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
 
 
 def _looks_like_a_path(value: Any) -> bool:
-    """Whether a knob's default reads as a file or folder: absolute, or with a path
-    separator in it, or starting with ``~`` or ``.``."""
-    return isinstance(value, str) and bool(value) and (
-        os.path.isabs(value) or "/" in value or os.sep in value or value[0] in "~.")
+    """Whether a knob's default can only be a file or folder: absolute, or starting with
+    ``~``, ``./`` or ``../``, with no whitespace and no ``://`` in it. Narrow on purpose:
+    a command, a model name or an address may hold a slash (``pytest -q tests/``,
+    ``org/model``), and a bare relative path reads like one of those, so it is not taken
+    for a path."""
+    return (isinstance(value, str)
+            and (os.path.isabs(value) or value.startswith(("~", "./", "../")))
+            and not any(character.isspace() for character in value) and "://" not in value)
 
 
 def _input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
