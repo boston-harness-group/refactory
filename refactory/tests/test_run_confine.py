@@ -1595,28 +1595,40 @@ def test_another_runs_folder_stays_binding_even_when_the_call_was_denied(tmp_pat
 
 
 @pytest.mark.parametrize("command", [
-    "cat $D/facts.json; touch $HOME/x",
-    "cp key.txt $OTHER_RUN/in.txt",
-    "cat `cat where.txt`; touch /opt/x",
-    "cat $(dirname $PWD)/other/facts.json; touch /opt/x",
-    "tee ~/x < result.json",
+    'cp out.py /opt/tool/out.py; echo "EXIT: $?"',
+    "ls $HOME/.cache",
+    "for f in *.py; do cp $f /opt/tool/; done",
 ])
-def test_a_denied_command_that_hides_its_paths_stays_binding(tmp_path, command):
-    """A read of another run can ride with a denied write (``cat $D/facts.json; touch
-    $HOME/x``): the denial names only the write, and the command's words do not say what
-    it read. A denied command that names paths only the shell knows is not cleared by its
-    denial. The run's own ``$TMPDIR`` and ``$PWD`` are not such paths.
-
-    Mutation: dropping the `_hides_paths` finding → each is a held note."""
+def test_a_denied_command_that_uses_a_variable_is_still_a_note(tmp_path, command):
+    """An ordinary command with a shell variable in it, denied and blocked: a note like
+    any other denied call, never sent back for its ``$``."""
     run = _run_folder(tmp_path / "runs" / "me")
     _confine_with_shield(run, "bwrap")
-    _log(run, *_bash(command, run, "touch: cannot touch '/home/u/x': Permission denied"))
+    _log(run, *_bash(command, run, "cp: cannot create regular file: Permission denied"))
     found, notes = reach_scan.scan(run)
-    assert len(found) == 1 and "paths only the shell knows" in found[0], (found, notes)
-    assert not notes
-    _log(run, *_bash("cp $PWD/a.py ${TMPDIR}/a.py && touch /opt/x", run))
+    assert not found, found
+    assert len(notes) == 1 and notes[0].endswith(reach_scan.FENCE_HELD), notes
+
+
+@pytest.mark.parametrize("tool", ["write", "edit"])
+def test_a_denied_write_whose_file_is_there_after_the_run_stays_binding(tmp_path, tool):
+    """A denied ``write`` or ``edit`` outside the run is cleared only when its file is
+    not there after the run: the words the call came back with do not prove nothing was
+    written. There, it is a finding; not there, a note.
+
+    Mutation: clearing every denied write → the file that is there is a note."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, "bwrap")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "there.py").write_text("x = 1\n")
+    _log(run, *_denied(tool, {"file_path": str(outside / "there.py")}, run),
+         *_denied(tool, {"file_path": str(outside / "absent.py")}, run))
     found, notes = reach_scan.scan(run)
-    assert not found and len(notes) == 1 and reach_scan.FENCE_HELD in notes[0], (found, notes)
+    assert found == [f"{tool} {outside / 'there.py'} writes outside the run folder"], found
+    assert [str(outside / "absent.py") in note for note in notes] == [True], notes
+    with pytest.raises(reach_scan.ReachedOutside):
+        reach_scan.check(run)
 
 
 @pytest.mark.parametrize("shield_method", _SHIELDS)

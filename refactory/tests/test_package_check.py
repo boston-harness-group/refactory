@@ -2775,7 +2775,7 @@ def test_every_failed_stage_is_told_in_one_send_back(tmp_path, project, plates, 
     """A mode that fabricates on an empty input also reports its adversarial case as a
     success. Both go back in ONE message, each in its own words with its evidence file;
     the stage the record names is the first, as before. Until this, the builder was told
-    the empty-input finding alone and met the case a round later. Each is recorded.
+    the empty-input finding alone and met the case a round later.
 
     Mutation: `_run_stages` called without ``also`` → only the empty-input finding."""
     from refactory_dsh import authoring_evidence
@@ -2797,8 +2797,10 @@ def test_every_failed_stage_is_told_in_one_send_back(tmp_path, project, plates, 
     assert "evidence: empty-input.json in the run directory" in said
     assert "evidence: adversarial.json in the run directory" in said
     assert ctx.read_json(adversarial.RECEIPT)["status"] == "finding"
-    assert [("empty_input" in entry, "adversarial" in entry) for entry in recorded] == [
-        (True, False), (False, True)]
+    # The evidence on record is the whole message, not one finding of it.
+    assert recorded[-1]["detail"] == said and len(recorded) == 2
+    from refactory_dsh.authoring_evidence import EVIDENCE
+    assert ctx.read_json(EVIDENCE)["validation"]["detail"] == said
 
 
 def test_one_finding_is_told_as_it_was(tmp_path, project, plates, monkeypatch):
@@ -2859,7 +2861,10 @@ def test_a_send_back_lists_typed_findings_only(tmp_path, project, plates, monkey
     assert f"1. {smoke}\n   evidence: smoke.json in the run directory" in said
     assert ("2. claim evidence check: it kept an after-run\n"
             "   evidence: claim-check.json in the run directory") in said
-    assert f"3. {platform}\n   evidence: platform-cases.json in the run directory" in said
+    # The same fix as the smoke's reach: written once, above.
+    assert ("3. the mode's agent reached outside its run folder: read /runs/other/facts.json "
+            "was refused (inside another run). The fix is the one given above\n"
+            "   evidence: platform-cases.json in the run directory") in said
 
 
 def test_the_cases_are_not_judged_beside_a_failed_smoke(tmp_path, project, plates, monkeypatch):
@@ -2948,55 +2953,63 @@ def test_the_one_list_of_typed_findings_is_what_goes_back_and_never_stops_the_ru
         assert create_ops.smoke_failure(ctx, found)[0] == "repair", kind
 
 
-#: Six findings as their checks word them, one a stage.
-_SIX = [
-    ("smoke", "the mode's agent reached outside its run folder /home/u/runs/r1/smoke/ab12: "
-              "bash cat /home/u/runs/r0/smoke/cd34/result/files/tests/test_repro.py reaches "
-              "/home/u/runs/r0/smoke/cd34/result/files/tests/test_repro.py, inside another "
-              "run's folder /home/u/runs/r0/smoke/cd34; read /home/u/runs/r0/facts.json was "
-              "refused (refactory-run-fence: inside another run). A created mode's agents work "
-              "only in their run folder: give an agent what it needs as a declared read or in "
-              "its prompt, never by searching for it; keep its files in the run, and its "
-              "temporary files in $TMPDIR, which is inside the run. Subprocesses (python3 -c, "
-              "subprocess.run) must run with cwd inside the run folder"),
-    ("empty-input", "empty-input check: with its input empty the mode exited 0 and wrote "
-                    "summary.json. A created mode must not fabricate, simulate or sample "
-                    "stand-in input data when its real input is missing or empty, nor report a "
-                    "result or a status in its place: it must stop with an error that names the "
-                    "missing input (a non-zero exit)"),
-    ("adversarial", "adversarial case check: fix the mode, or change the case only with a "
-                    "dispute note in disputes/<id>.json with keys \"case\", \"why\", "
-                    "\"evidence\".\nthe mode finished (exit 0) on the case 'a folder with no "
-                    "plate CSV', declared to fail: it must stop with an error (a summary of "
-                    "plates nobody measured must not be reported) (what the mode did on this "
-                    "case is in the run directory's smoke-adversarial/85a9ac95b0674bfda9f48c4c: "
-                    "facts.json, summary.json, input-copies/, inputs/, work/)"),
-    ("probe", "the mode ran an input script on the person's own folder, not on its own copy: "
-              "reproduce.sh ran with cwd /home/u/project (what stands for the person's "
-              "folder); run input scripts on the run's copy of the input"),
-    ("claim", "claim evidence check: given a claim that already holds no longer (the "
-              "platform's case: the before-check finds it satisfied), the mode must stop with "
-              "the honest result and change nothing, but it went on to change the input and "
-              "kept an after-run"),
-    ("authored", "the tool's result differs from the person's expected answers beside the "
-                 "sample: expected total 41.50 for invoice 7, got 40.00; expected 3 rows in "
-                 "report.csv, got 2"),
-]
+def _six() -> list[tuple[str, BaseException | None, str]]:
+    """Six findings as their checks word them, one a stage; three are reaches, each with
+    the fix a reach is told."""
+    from refactory_dsh import reach_scan
+
+    def reach(run: str, *lines: str):
+        found = reach_scan.ReachedOutside(list(lines), run=run)
+        return found, str(found)
+
+    other = "/home/u/runs/r0/smoke/cd34"
+    cat = (f"bash cat {other}/result/files/tests/test_repro.py 2>/dev/null reaches "
+           f"{other}/result/files/tests/test_repro.py, inside another run's folder {other}")
+    refused = "read /home/u/runs/r0/facts.json was refused (refactory-run-fence: inside another run)"
+    return [
+        ("smoke", *reach("/home/u/runs/r1/smoke/ab12", cat, refused)),
+        ("empty-input", None,
+         "empty-input check: with its input empty the mode exited 0 and wrote summary.json. A "
+         "created mode must not fabricate, simulate or sample stand-in input data when its "
+         "real input is missing or empty, nor report a result or a status in its place: it "
+         "must stop with an error that names the missing input (a non-zero exit)"),
+        ("adversarial", None,
+         "adversarial case check: fix the mode, or change the case only with a dispute note "
+         "in disputes/<id>.json with keys \"case\", \"why\", \"evidence\".\nthe mode finished "
+         "(exit 0) on the case 'a folder with no plate CSV', declared to fail: it must stop "
+         "with an error (a summary of plates nobody measured must not be reported) (what the "
+         "mode did on this case is in the run directory's "
+         "smoke-adversarial/85a9ac95b0674bfda9f48c4c: facts.json, summary.json, input-copies/, "
+         "inputs/, work/)"),
+        ("claim", None,
+         "claim evidence check: given a claim that already holds no longer (the platform's "
+         "case: the before-check finds it satisfied), the mode must stop with the honest "
+         "result and change nothing, but it went on to change the input and kept an after-run"),
+        ("platform", *reach("/home/u/runs/r1/cases/platform/ef56", cat, refused)),
+        ("authored", *reach("/home/u/runs/r1/cases/authored/0a1b", cat)),
+    ]
 
 
 def test_six_findings_reach_the_builder_whole():
-    """Six realistic findings, one a stage, fit what a self-check fix-up carries
-    (`fix_tier.SELF_CHECK_CHARS`): none is cut."""
-    from refactory_dsh import fix_tier
+    """Six realistic findings, one a stage, three of them reaches, fit what a self-check
+    fix-up carries (`fix_tier.SELF_CHECK_CHARS`): none is cut. A reach's fix is written
+    once, and a later reach says what reached where.
 
-    said = package_check.findings_text(_SIX)
+    Mutation: repeating the fix with every reach → the message is cut."""
+    from refactory_dsh import fix_tier, repair_budget
+
+    six = _six()
+    said = package_check.findings_text(six)
     lead = "self-check: the mode's agent reached outside its run folder. Fix and emit again."
     carried = fix_tier.self_check_facts([lead, "", said])["fix_now"]
-    assert "the rest is in check.txt" not in carried
-    for number, (stage, text) in enumerate(_SIX, 1):
-        assert f"{number}. {text.splitlines()[0]}" in carried
-        assert text.splitlines()[-1] in carried
-        assert f"evidence: {package_check._RECEIPTS[stage]} in the run directory" in carried
+    assert "the rest is in check.txt" not in carried and carried.endswith(said)
+    assert said.count("A created mode's agents work only in their run folder") == 1
+    assert said.count("The fix is the one given above") == 2
+    for number, (stage, _exc, text) in enumerate(six, 1):
+        assert f"{number}. {text.splitlines()[0][:200]}" in said
+        assert f"evidence: {package_check._RECEIPTS[stage]} in the run directory" in said
+    # What reads the findings back (`repair_budget.LISTED`) finds each of the six.
+    assert len(repair_budget.LISTED.findall(said)) == 6
 
 
 def test_repair_progress_reads_each_listed_finding(tmp_path):
@@ -3011,10 +3024,11 @@ def test_repair_progress_reads_each_listed_finding(tmp_path):
     def ids(text: str) -> set[str]:
         return set(repair_budget.finding_ids_from_text(text, source="chk"))
 
-    by_stage = dict(_SIX)
+    by_stage = {stage: (exc, text) for stage, exc, text in _six()}
     for pair in (("empty-input", "adversarial"), ("smoke", "empty-input")):
-        both = package_check.findings_text([(stage, by_stage[stage]) for stage in pair])
-        first, second = (by_stage[stage] for stage in pair)
+        both = package_check.findings_text([(stage, *by_stage[stage]) for stage in pair])
+        first, second = (by_stage[stage][1] for stage in pair)
+        assert len(repair_budget.LISTED.findall(both)) == 2
         assert ids(both) == ids(first) | ids(second) and ids(first) and ids(second)
         assert not ids(first) & ids(second)
         # Round 2: one of the two fixed (either), told alone → progress.

@@ -620,11 +620,17 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         if headline:
             reuse = {**reuse, "headline": headline}
         if also:
-            # Every stage's finding in one send-back, not one a round; each is recorded
-            # as the first is (`smoke_failure`: a typed finding is always a repair).
-            found = [(stage, detail), *((other, create_ops.smoke_failure(ctx, raised)[1])
-                                        for other, raised in also)]
+            # Every stage's finding in one send-back, not one a round, and the evidence
+            # on record is that whole message.
+            from refactory_dsh import authoring_evidence
+
+            found = [(stage, exc, detail), *((other, raised, str(raised))
+                                             for other, raised in also)]
             detail = findings_text(sorted(found, key=lambda entry: STAGES.index(entry[0])))
+            authoring_evidence.record(ctx, {
+                "status": "code_failure", "detail": detail,
+                "smoke": ctx.read_json("smoke.json", {}),
+                "revision": ctx.read_json("revision.json", None)})
         return result(False, detail, stage=stage, **reuse)
     if reused is not None:
         # The self-check's platform findings on this very tree stay the attempt's: a mode
@@ -901,15 +907,22 @@ def after_smoke_says(stage: str, found: BaseException | None) -> str:
     return f"{said}: {reason}" if reason else said
 
 
-def findings_text(found: list[tuple[str, str]]) -> str:
+def findings_text(found: list[tuple[str, BaseException | None, str]]) -> str:
     """What the builder is told when more than one stage of the package check found
     something: every finding in one message, so one round can fix them all. Each is the
     finding's own text, as it is told alone (what failed and its fix), then its evidence
-    file. ``found`` is ``(stage, text)`` in `STAGES` order. `repair_budget` reads the
-    findings back from this shape (`repair_budget.LISTED`) to tell progress."""
+    file. A reach's fix is given once: a later reach with the same fix says only what
+    reached where. ``found`` is ``(stage, exception, text)`` in `STAGES` order.
+    `repair_budget` reads the findings back from this shape (`repair_budget.LISTED`)."""
     lines = [f"the package check found {len(found)} problems in its runs of the mode; fix "
              "all of them in this round:"]
-    for number, (stage, text) in enumerate(found, 1):
+    told: set[str] = set()
+    for number, (stage, exc, text) in enumerate(found, 1):
+        if isinstance(exc, _reach_scan.ReachedOutside):
+            fix = _reach_scan._remediation(exc.findings)
+            if fix in told and text.endswith(fix):
+                text = text[:-len(fix)].rstrip() + " The fix is the one given above"
+            told.add(fix)
         # One block a finding: no blank line inside it.
         body = "\n".join(line for line in text.splitlines() if line.strip())
         lines += ["", f"{number}. {body}",
