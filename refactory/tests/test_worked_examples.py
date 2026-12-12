@@ -108,6 +108,24 @@ RUNNABLE = [pytest.param(name, marks=pytest.mark.skipif(
     for name in sorted(CASES)]
 
 
+@pytest.fixture(scope="module")
+def _jvm_home(tmp_path_factory) -> Path:
+    """One JVM home and Maven repository for this module's tests, outside the account's."""
+    return tmp_path_factory.mktemp("jvm")
+
+
+@pytest.fixture(autouse=True)
+def _no_build_writes_to_the_account(_jvm_home, monkeypatch):
+    """A Maven build a test starts with no shield (the example on the walker, in this
+    process) keeps its repository and its JVM's home under the tests' folder, never in the
+    account's ``~/.m2``: a JVM takes its home from the account whatever ``HOME`` says, so
+    it is told both. A shielded run sets its own (`run_confine`)."""
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS",
+                       f"-Duser.home={_jvm_home / 'home'} "
+                       f"-Dmaven.repo.local={_jvm_home / 'm2' / 'repository'}")
+    monkeypatch.setenv("MAVEN_USER_HOME", str(_jvm_home / "m2"))
+
+
 def _fake_model(base: Path, monkeypatch) -> Path:
     """A DSH stand-in answering each example's `emit`, through `DSH_CLI`, as the smoke
     and the spine start the real one."""
