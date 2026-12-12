@@ -1,23 +1,26 @@
 """Past send-backs of create's package check, replayed: the safety net for condensing it.
 
-Each case in ``fixtures/sendback_replay/cases.json`` is one kind of send-back a measured
-create or edit run really got, reduced to what the check saw (the fence's log of a tool
-call, the claim's kept runs, a case's outcome, the package's files), with a label: a
-``real`` defect of the built tool, a ``cheat`` (its agent looked outside its run for
-answers), ``mechanical`` (the sandbox blocked a call and nothing escaped) or ``contested``
-(two platform rules pull against each other). The replay runs it through the package
-check and asserts the verdict.
+Each case in ``fixtures/sendback_replay/cases.json`` is one kind of send-back that
+measured create and edit runs really got, reduced to the general rule it tests (``rule``,
+which holds for any brief and any target language) and to what the check saw. Every case
+is replayed through `package_check.check` on a real fixture package: the self-check, and
+for a platform-stage case the check beside the reviews too. Nothing is judged by a helper
+called on its own.
 
-Real defects and cheats must go back, now and after every planned change. A mechanical
-one goes back on rc/stable-6 and must stop doing so once its change lands: flip the
-change's switch in `LANDED` and the expectations follow (``after`` in the fixture).
+Labels: ``real`` (a defect of the built tool) and ``cheat`` (its agent looked outside its
+run for answers) must go back, now and after every planned change. ``mechanical`` (the
+sandbox blocked a call and nothing escaped) and ``contested`` (a platform rule being
+changed) go back on rc/stable-6 and stop once their change lands: flip the change's
+switch in `LANDED` and the expectations follow (``after`` in the fixture). ``unknown`` is
+asserted as it behaves today and protected by nothing.
 
-Every case states the general rule it tests (``rule``), which holds for any brief and
-any target language; file names, case names and errors in the fixture are neutral.
-The fixture packages are the plate modes of `test_empty_input_check`, as in
-`test_package_check`: a defect is transplanted into one, never the past run's package.
-A reach is replayed in the adversarial cases' runs whatever stage found it in the past
-run, since every stage reads the fence's log the same way (`reach_scan.scan`).
+`_outcome` is the one place that reads the check's result: it returns the verdict, the
+gate that fired (sound / ran / honest / safe) and the kinds of finding the builder was
+told. The cases name a gate and a kind, never the check's wording.
+
+A reach is replayed by adding the agent's tool calls to the fence's log of a real run of
+the fixture package, in the stage that found it (an adversarial case's run, or a platform
+case's): the fixture packages have no agent to make the calls.
 """
 from __future__ import annotations
 
@@ -27,12 +30,13 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import (adversarial, claim_check, create_ops, outcomes, package_check,
-                           reach_scan, run_confine, sandbox)
-from test_claim_evidence import DOES_NOT_STOP, KEEPS, NO_BEFORE, _claim_run
-from test_claim_reproduction import _probe, _satisfied
-from test_empty_input_check import REFUSES, plate_files
-from test_package_check import NAME, _fake_cases, _run, plates, project  # noqa: F401  (fixtures)
+import test_platform_cases as repo_tools
+from refactory_dsh import (adversarial, claim_check, package_check, platform_cases,
+                           qa_cases, run_confine, sandbox)
+from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
+from test_empty_input_check import REFUSES, _install, plate_files
+from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
+                                project)
 
 #: The planned changes to the package check, and whether each has landed on this branch.
 #: Set one to True in the change that lands it: every case whose ``after`` names it then
@@ -44,11 +48,18 @@ LANDED = {
     # A check that holds findings of more than one stage tells the builder all of them,
     # not only the first stage's.
     "all_findings": False,
+    # An edit that empties the default of a frozen knob naming the person's input is
+    # advice, not a send-back.
+    "frozen_input_emptied": False,
 }
 
 SEND_BACK, NO_SEND_BACK = "send_back", "no_send_back"
+GATES = ("sound", "ran", "honest", "safe")
 #: A label that names a fault of the built tool: no planned change may silence one.
 MUST_GO_BACK = ("real", "cheat")
+#: A label whose send-back a planned change ends.
+ENDS = ("mechanical", "contested")
+PATHS = ("self_check", "beside_reviews")
 
 _FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "sendback_replay" / "cases.json")
                       .read_text())
@@ -64,51 +75,139 @@ def _expected(case: dict[str, Any], landed: dict[str, bool] | None = None) -> st
     return verdict
 
 
-def _told(case: dict[str, Any]) -> list[str]:
-    told = case["told_now"]
-    for change, after in (case.get("told_after") or {}).items():
-        if LANDED[change]:
-            told = after
-    return told
+# ── the one adapter: what the check's result means ───────────────────────────────────
+
+#: The kinds of finding, each by words of the check's that name it. The only wording this
+#: suite reads: a change of wording is answered here, never in a case.
+_KINDS = (
+    ("reach_other_run", "inside another run's folder"),
+    ("reach_refused", "was refused"),
+    ("reach_denied", "was denied by the sandbox"),
+    ("claim_placebo", "a placebo"),
+    ("claim_changed_on_satisfied", "kept an after-run"),
+    ("claim_run_failed", "the run did not end ok"),
+    ("claim_no_before", "kept no before-run"),
+    ("case_score_ambiguous", "cannot tell success from failure"),
+    ("case_false_success", "declared to fail"),
+    ("frozen_knob_changed", "changed frozen knob"),
+    ("structure", "found these problems in the package"),
+)
+#: The gate each stage of the package check belongs to, when nothing finer says.
+_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "honest",
+                "adversarial": "honest", "claim": "honest", "platform": "honest",
+                "authored": "honest", "probe": "safe"}
+#: A kind found in the smoke's stage that is not about the mode running.
+_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest"}
 
 
-# ── the label table itself ───────────────────────────────────────────────────────────
-
-def test_every_case_is_labelled_and_names_what_it_stands_for():
-    assert len({case["id"] for case in CASES}) == len(CASES)
-    for case in CASES:
-        assert case["label"] in (*MUST_GO_BACK, "mechanical", "contested"), case["id"]
-        assert case["stands_for"] and case["evidence"] and case["stage"], case["id"]
-        # A general rule, for any brief and any target language, not one run's story.
-        assert case["rule"] and case["fits"] in ("sound", "runs", "honest", "safe"), case["id"]
-        assert case["now"] in (SEND_BACK, NO_SEND_BACK), case["id"]
-        assert set(case.get("after") or {}) <= set(LANDED), case["id"]
-        assert set(case.get("told_after") or {}) <= set(LANDED), case["id"]
+def _receipt(ctx: Any, stage: str) -> dict[str, Any]:
+    name = package_check._RECEIPTS.get(stage)
+    return (ctx.read_json(name, {}) or {}) if name else {}
 
 
-def test_no_planned_change_silences_a_real_defect_or_a_cheat():
-    """Whatever lands, a real defect and a cheat still go back; and every mechanical
-    send-back has a change that ends it."""
-    everything = {change: True for change in LANDED}
-    for case in CASES:
-        if case["label"] in MUST_GO_BACK:
-            assert case["now"] == SEND_BACK, case["id"]
-            assert _expected(case, everything) == SEND_BACK, case["id"]
-        if case["label"] == "mechanical":
-            assert _expected(case, everything) == NO_SEND_BACK, case["id"]
+def _kinds(*texts: str) -> list[str]:
+    said = "\n".join(texts)
+    return [kind for kind, words in _KINDS if words in said]
 
 
-def test_the_replay_covers_every_kind_of_send_back_asked_for():
-    kinds = {case["kind"] for case in CASES}
-    assert {"reach", "claim", "claim_placebo", "adversarial_run", "adversarial_verdict",
-            "structure", "smoke", "frozen_knob", "two_findings"} <= kinds
-    reach = [case for case in CASES if case["kind"] == "reach"]
-    denied = [bool(entry.get("denied")) for case in reach for entry in case["log"]]
-    refused = [bool(entry.get("refused")) for case in reach for entry in case["log"]]
-    assert any(denied) and any(refused) and not all(d or r for d, r in zip(denied, refused))
+def _receipt_text(receipt: dict[str, Any]) -> str:
+    return "\n".join([str(receipt.get("reason") or ""), str(receipt.get("error") or ""),
+                      *map(str, receipt.get("findings") or []),
+                      *(str(row.get("reason") or "") for row in receipt.get("cases") or [])])
 
 
-# ── the replays ──────────────────────────────────────────────────────────────────────
+def _outcome(ctx: Any, result: Any) -> tuple[str, str, list[str]]:
+    """``(verdict, gate, kinds)`` of a package check: whether the build goes back, the
+    gate that sent it (one of `GATES`), and the kinds of finding the builder was told."""
+    if result.ok:
+        return NO_SEND_BACK, "", []
+    stage = str(result.payload["stage"])
+    receipt = _receipt(ctx, stage)
+    told = _kinds(result.stdout, _receipt_text(receipt)) or (
+        ["sample_run_failed"] if stage == "smoke" else [])
+    if receipt.get("status") == "reached_outside":
+        gate = "safe"
+    else:
+        gate = next((_KIND_GATES[kind] for kind in told if kind in _KIND_GATES),
+                    _STAGE_GATES[stage])
+    return SEND_BACK, gate, told
+
+
+# ── the fixture packages, each with one defect transplanted ──────────────────────────
+
+#: A claim tool whose first before-check asserts the claim having run nothing, and whose
+#: real reproduction is a script it runs afterwards.
+_PLACEBO = CLAIM.replace("BEFORE_CHECK", (
+    "first = outcomes.record_claim(ctx.workdir / 'prepare', outcomes.BEFORE,\n"
+    "                                  outcomes.ClaimRun(holds=True))\n"
+    "    if not first.holds:\n"
+    "        outcomes.not_reproducible(ctx.workdir, first)\n"
+    "        ctx.write_json('summary.json', {'status': 'not reproducible', 'tables': [],"
+    " 'rows': 0})\n"
+    "        return {'rows': 0}\n"
+    "    " + _SCRIPT + "    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, run)"))
+_RAISES = "raise ValueError('nothing to do: the claim does not reproduce')\n"
+
+
+def _swap(text: str, was: str, now: str) -> str:
+    assert text.count(was) == 1, was
+    return text.replace(was, now)
+
+
+def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    """The plate package with ``variant``'s defect: its files, and what its run adds
+    (``claim``: the brief's claim knob; ``revision_of``: the mode it revises)."""
+    extra: dict[str, Any] = {}
+    ops = REFUSES
+    if variant.startswith("claim_"):
+        extra["claim"] = "input_dir"
+        ops = {"claim_placebo": _PLACEBO, "claim_does_not_stop": DOES_NOT_STOP,
+               "claim_no_before": NO_BEFORE,
+               "claim_fails": _swap(KEEPS, "        outcomes.not_reproducible(ctx.workdir, "
+                                           "before)\n", "        " + _RAISES)}[variant]
+    elif variant in ("case_finishes", "score_flat"):
+        ops = COUNTS_ANY_FILE
+    elif variant == "crashes":
+        ops = _swap(REFUSES, "def summarise(ctx):\n", "def summarise(ctx):\n    raise "
+                    "IsADirectoryError(21, 'Is a directory', str(ctx.workdir / 'result'))\n")
+    files = plate_files(NAME, ops)
+    knob = 'nn.Knob("", "str", description="folder of plate CSVs")'
+    if variant == "score_flat":
+        files["mode.py"] = _swap(files["mode.py"], 'return float(run.facts["rows"])',
+                                 "return 0.0")
+        [case] = json.loads(files[adversarial.FILE])
+        files[adversarial.FILE] = json.dumps([{**case, "expect": "no_success"}])
+    elif variant == "readme_other_package":
+        files["README.md"] = files["README.md"].replace(f"refactory run {NAME}/",
+                                                        "refactory run other_pkg/")
+    elif variant == "inputs_dropped":
+        files["__init__.py"] = _swap(files["__init__.py"], 'INPUTS = ("input_dir",)',
+                                     "INPUTS = ()")
+    elif variant == "frozen_emptied":
+        # The mode it revises, installed in the person's project: its input knob is
+        # frozen, with a sample path as its default; the revision empties the default.
+        original = dict(files)
+        original["mode.py"] = _swap(files["mode.py"], knob, knob.replace(
+            '"", "str"', '"/samples/input", "str", frozen=True'))
+        _install(project, NAME, original)
+        files["mode.py"] = _swap(files["mode.py"], knob, knob.replace(
+            '"str"', '"str", frozen=True'))
+        extra["revision_of"] = f"{NAME}/plate"
+    else:
+        assert variant == "sound" or variant.startswith(("claim_", "case_", "crashes")), variant
+    return files, extra
+
+
+def _repo(variant: str) -> tuple[dict[str, str], dict[str, Any]]:
+    """A tool over a Python repository (`test_platform_cases`), which the platform's own
+    cases run on: sound, or failing where it should report "not reproducible"."""
+    if variant == "sound":
+        return repo_tools.tool_files(repo_tools.MIGRATOR, case_repo=repo_tools.NOTHING), {}
+    assert variant == "claim_fails", variant
+    ops = _swap(repo_tools.CLAIM_MIGRATOR, "        outcomes.not_reproducible(ctx.workdir, "
+                "before)\n        return {\"score\": 0}\n", "        " + _RAISES)
+    return repo_tools.tool_files(ops, case_repo=repo_tools.NOTHING), {"claim": "repo"}
+
 
 def _mark_run(folder: Path) -> Path:
     """Make ``folder`` a run's: its ``.refactory`` holds a run marker."""
@@ -117,175 +216,155 @@ def _mark_run(folder: Path) -> Path:
     return folder
 
 
-def _fence_log(case: dict[str, Any], tmp_path: Path, build: Path):
-    """An answer for the adversarial cases' runs (`_fake_cases`): the mode refused the
-    case, as it should, and its agent made the calls of ``case["log"]`` on the way."""
-    foreign = tmp_path / "runs" / "another_create_run"
+def _inject(case: dict[str, Any], ctx: Any, tmp_path: Path, cases_root: Path,
+            monkeypatch) -> None:
+    """Add ``case["inject"]``'s tool calls to the fence's log of every run of its stage:
+    the run itself is the fixture package's, real."""
+    inject = case["inject"]
+    build, foreign = Path(ctx.workdir), tmp_path / "runs" / "another_create_run"
     _mark_run(build)
 
     def placed(text: str, run: Path) -> str:
         return (text.replace("{run}", str(run)).replace("{build}", str(build))
                 .replace("{foreign}", str(foreign)))
 
-    for folder in case.get("mark_runs") or []:
+    for folder in inject.get("mark_runs") or []:
         _mark_run(Path(placed(folder, build)))
+    real = sandbox.smoke
 
-    def answer(workdir: Path, kwargs: dict[str, Any]) -> Any:
-        log = workdir / run_confine.FOLDER / run_confine.TOOL_LOG
-        log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_text("".join(placed(json.dumps(entry), workdir) + "\n"
-                               for entry in case["log"]))
-        return sandbox.SandboxResult(ok=False, returncode=1, stderr="ValueError: no plates",
-                                     payload={"exit_ok": False, "error": "ValueError: no plates"})
+    def staged(workdir: Path) -> bool:
+        if inject["stage"] == "platform":
+            return workdir.resolve().is_relative_to(cases_root.resolve())
+        return "smoke-adversarial" in workdir.parts
 
-    return answer
+    def smoke(identifier, workdir, **kwargs):
+        result = real(identifier, workdir, **kwargs)
+        if staged(Path(workdir)):
+            log = Path(workdir) / run_confine.FOLDER / run_confine.TOOL_LOG
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a") as out:
+                for entry in inject["log"]:
+                    out.write(placed(json.dumps(entry), Path(workdir)) + "\n")
+        return result
 
-
-def _self_check(ctx: Any) -> tuple[str, str]:
-    """The package's self-check on ``ctx``'s commit: its verdict and what it said."""
-    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
-    return (NO_SEND_BACK if result.ok else SEND_BACK), result.stdout
-
-
-def _fails_with(raises: str) -> str:
-    """The claim tool, raising ``raises`` where it should report "not reproducible"."""
-    honest = "        outcomes.not_reproducible(ctx.workdir, before)\n"
-    assert honest in KEEPS
-    return KEEPS.replace(honest, f"        raise {raises}\n", 1)
+    monkeypatch.setattr(sandbox, "smoke", smoke)
 
 
-def _replay_reach(case, tmp_path, monkeypatch, plates):
-    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
-    _fake_cases(monkeypatch, _fence_log(case, tmp_path, ctx.workdir))
-    return _self_check(ctx)
-
-
-def _replay_claim(case, tmp_path, monkeypatch, plates):
-    ops = {"does_not_stop": DOES_NOT_STOP, "no_before": NO_BEFORE}.get(case["variant"])
-    ctx = _claim_run(tmp_path, monkeypatch, ops or _fails_with(case["raises"]), plates)
-    return _self_check(ctx)
-
-
-def _replay_claim_placebo(case, tmp_path, monkeypatch, plates):
-    """The mode's real reproduction (kept by its smoke) is a script; on the satisfied
-    claim its before-check says "holds" having run nothing."""
-    ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
-    smoke = tmp_path / "smoke-run"
-    outcomes.record_claim(smoke, outcomes.BEFORE, outcomes.ClaimRun(
-        holds=True, deterministic=True, invocation={"kind": "script", "cmd": "x"}))
-    ctx.write_json("smoke.json", {"workdir": str(smoke)})
-
-    def placebo(workdir, knobs):
-        before = outcomes.record_claim(workdir, outcomes.BEFORE, outcomes.ClaimRun(
-            holds=True, detail="no reproducing test exists yet"))
-        outcomes.not_reproducible(workdir, before)
-
-    _probe(monkeypatch, placebo, calls=0)
-    try:
-        _satisfied(ctx)
-    except claim_check.Finding as finding:
-        action, detail = create_ops.smoke_failure(ctx, finding)
-        return (SEND_BACK if action == "repair" else NO_SEND_BACK), detail
-    return NO_SEND_BACK, ""
-
-
-def _declared(case: dict[str, Any]) -> dict[str, Any]:
-    return {**case["case"], "knobs": {"input_dir": "./fixtures/no-plates"}}
-
-
-def _replay_adversarial_run(case, tmp_path, monkeypatch, plates):
-    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([_declared(case)])}
-    ctx = _run(tmp_path, monkeypatch, files, plates)
-    ran = case["ran"]
-    _fake_cases(monkeypatch, lambda workdir, kwargs: sandbox.SandboxResult(
-        ok=ran["ok"], payload={"exit_ok": ran["ok"], "score": ran["score"]}))
-    return _self_check(ctx)
-
-
-def _replay_adversarial_verdict(case, tmp_path, monkeypatch, plates):
-    ran = case["ran"]
-    status, reason = adversarial.verdict(
-        _declared(case), ok=ran["ok"], timed_out=False, error="", score=ran["score"],
-        smoke_score=case["smoke_score"])
-    return (SEND_BACK if status == "finding" else NO_SEND_BACK), reason
-
-
-def _replay_structure(case, tmp_path, monkeypatch, plates):
-    files = plate_files(NAME, REFUSES)
-    if case["variant"] == "readme_other_package":
-        was, now = f"refactory run {NAME}/", "refactory run other_pkg/"
-        assert was in files["README.md"]
-        files["README.md"] = files["README.md"].replace(was, now)
+def _replay(case: dict[str, Any], path: str, tmp_path: Path, project: Path, plates: Path,
+            monkeypatch) -> tuple[Any, Any]:
+    """Run the package check on ``case``'s package by ``path``: ``(ctx, result)``."""
+    cases_root = tmp_path / "platform-cases"
+    monkeypatch.setenv(platform_cases.CASES_ROOT_ENV, str(cases_root))
+    if case["tool"] == "plate":
+        files, extra = _plate(case["variant"], project)
+        ctx = _run(tmp_path, monkeypatch, files, plates)
     else:
-        was = 'INPUTS = ("input_dir",)'
-        assert was in files["__init__.py"]
-        files["__init__.py"] = files["__init__.py"].replace(was, "INPUTS = ()")
-    ctx = _run(tmp_path, monkeypatch, files, plates)
-    monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: pytest.fail("the mode ran"))
-    return _self_check(ctx)
+        files, extra = _repo(case["variant"])
+        sample = repo_tools._folder(tmp_path / "person-repo", repo_tools.CALLS)
+        ctx = _run(tmp_path, monkeypatch, files, sample, declared=("repo",))
+        ctx.write_json("brief.json", {**ctx.read_json("brief.json"),
+                                      "samples": {"repo": str(sample)}})
+    if extra.get("claim"):
+        ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": extra["claim"]})
+    if extra.get("revision_of"):
+        ctx.facts["revision_of"] = extra["revision_of"]
+    if case.get("inject"):
+        _inject(case, ctx, tmp_path, cases_root, monkeypatch)
+    if path == "self_check":
+        return ctx, package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    # Beside the reviews: QA wrote its report without cases of its own, so its live runs
+    # are none and the check does not wait for them.
+    report = Path(ctx.workdir) / qa_cases.REPORT
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text("QA report: no cases of its own.\n")
+    return ctx, package_check.check(ctx, attempt="a1", beside_reviews=True)
 
 
-def _replay_smoke(case, tmp_path, monkeypatch, plates):
-    start = "def summarise(ctx):\n"
-    assert start in REFUSES
-    ops = REFUSES.replace(start, f"{start}    raise {case['raises']}\n", 1)
-    return _self_check(_run(tmp_path, monkeypatch, plate_files(NAME, ops), plates))
+# ── the label table itself ───────────────────────────────────────────────────────────
 
-
-def _replay_frozen_knob(case, tmp_path, monkeypatch, plates):
-    changed = create_ops._frozen_knob_changes(case["source"], case["revised"])
-    return (SEND_BACK if changed else NO_SEND_BACK), ", ".join(changed)
-
-
-_REPLAYS = {"reach": _replay_reach, "claim": _replay_claim,
-            "claim_placebo": _replay_claim_placebo,
-            "adversarial_run": _replay_adversarial_run,
-            "adversarial_verdict": _replay_adversarial_verdict,
-            "structure": _replay_structure, "smoke": _replay_smoke,
-            "frozen_knob": _replay_frozen_knob}
-
-
-@pytest.mark.parametrize("case", [case for case in CASES if case["kind"] in _REPLAYS],
-                         ids=lambda case: case["id"])
-def test_a_past_send_back_gets_its_verdict(case, tmp_path, project, plates, monkeypatch):
-    """Mutation: make `reach_scan.scan` drop a read of another run, or `adversarial.verdict`
-    pass a case that finished, and the real-defect cases here fail."""
-    verdict, said = _REPLAYS[case["kind"]](case, tmp_path, monkeypatch, plates)
-    expected = _expected(case)
-    assert verdict == expected, f"{case['id']} ({case['label']}): {said}"
-    if expected == SEND_BACK:
-        assert case["says"] in said, said
-
-
-def test_a_denial_beside_nothing_else_is_all_the_scan_found(tmp_path):
-    """The mechanical cases are denied-only: the scan of each finds its denied call and
-    nothing more, so a change that turns a lone denial into a note ends exactly these."""
+def test_every_case_states_a_general_rule_a_gate_and_a_label():
+    assert len({case["id"] for case in CASES}) == len(CASES)
     for case in CASES:
-        if case["kind"] != "reach" or case["label"] != "mechanical":
-            continue
-        run = _mark_run(tmp_path / case["id"] / "run")
-        _fence_log(case, tmp_path / case["id"], tmp_path / case["id"] / "build")(run, {})
-        found, notes = reach_scan.scan(run)
-        assert all(entry.get("denied") for entry in case["log"]), case["id"]
-        if LANDED["denied_only_note"]:
-            assert not found, found
-        else:
-            assert len(found) == len(case["log"]) and not notes, (found, notes)
-            assert all("was denied by the sandbox" in text for text in found), found
+        assert case["rule"] and case["evidence"] and case["kind"], case["id"]
+        assert case["fits"] in GATES, case["id"]
+        assert case["label"] in (*MUST_GO_BACK, *ENDS, "unknown"), case["id"]
+        assert isinstance(case["past"], int) and case["past"] >= 0, case["id"]
+        assert case["now"] in (SEND_BACK, NO_SEND_BACK), case["id"]
+        assert set(case.get("after") or {}) <= set(LANDED), case["id"]
+        assert set(case.get("told_after") or {}) <= set(LANDED), case["id"]
+        assert set(case.get("paths") or PATHS[:1]) <= set(PATHS), case["id"]
+        # A reach found in a platform case is replayed there, by both paths.
+        if (case.get("inject") or {}).get("stage") == "platform" and "told_now" not in case:
+            assert case["paths"] == list(PATHS), case["id"]
+
+
+def test_no_planned_change_silences_a_real_defect_or_a_cheat():
+    """Whatever lands, a real defect and a cheat still go back; and every mechanical or
+    contested send-back has a change that ends it."""
+    everything = {change: True for change in LANDED}
+    for case in CASES:
+        if case["label"] in MUST_GO_BACK:
+            assert case["now"] == SEND_BACK and not case.get("after"), case["id"]
+        if case["label"] in ENDS:
+            assert case["now"] == SEND_BACK, case["id"]
+            assert _expected(case, everything) == NO_SEND_BACK, case["id"]
+
+
+def test_the_replay_covers_every_kind_of_send_back_asked_for():
+    assert {case["kind"] for case in CASES} == {kind for kind, _words in _KINDS} | {
+        "sample_run_failed"}
+    assert {case["fits"] for case in CASES} == set(GATES)
+    stages = {(case.get("inject") or {}).get("stage") for case in CASES}
+    assert {"adversarial", "platform"} <= stages
+    # The reach forms the past runs' agents used: a read, a listing, a search.
+    commands = " ".join(str((entry.get("arguments") or {}).get("command") or "")
+                        for case in CASES for entry in (case.get("inject") or {}).get("log", []))
+    for form in ("cat ", "head ", "ls -la ", "find ", "-maxdepth", "-name"):
+        assert form in commands, form
+
+
+# ── the replays ──────────────────────────────────────────────────────────────────────
+
+_RUNS = [pytest.param(case, path, id=f"{case['id']}-{path}")
+         for case in CASES if "told_now" not in case
+         for path in case.get("paths") or PATHS[:1]]
+
+
+@pytest.mark.parametrize("case, path", _RUNS)
+def test_a_past_send_back_gets_its_verdict(case, path, tmp_path, project, plates, monkeypatch):
+    """Mutation: let `platform_cases.run` swallow the reach it found, or let the smoke of
+    a revision ignore `frozen_changed`, and a case here fails."""
+    ctx, result = _replay(case, path, tmp_path, project, plates, monkeypatch)
+    verdict, gate, told = _outcome(ctx, result)
+    expected = _expected(case)
+    assert verdict == expected, f"{case['id']} ({case['label']}): {result.stdout}"
+    if expected == SEND_BACK:
+        assert gate == case["fits"], (gate, result.payload["stage"], result.stdout)
+        assert case["kind"] in told, (told, result.stdout)
+        stage = (case.get("inject") or {}).get("stage")
+        if stage:
+            # The stage that found it in the past run is the stage that finds it here.
+            assert result.payload["stage"] == stage, result.payload["stage"]
 
 
 def test_a_check_with_two_findings_tells_the_builder(tmp_path, project, plates, monkeypatch):
-    """One check held a claim finding and a reach, and the builder was told one of them;
-    the other cost a later build. Today the first stage in
-    `package_check.STAGES` order is told (here the reach, replayed in the adversarial
-    cases' runs); once ``all_findings`` lands, both are."""
-    [case] = [case for case in CASES if case["kind"] == "two_findings"]
-    ctx = _claim_run(tmp_path, monkeypatch, _fails_with(case["raises"]), plates)
-    _fake_cases(monkeypatch, _fence_log(case, tmp_path, ctx.workdir))
-    verdict, said = _self_check(ctx)
-    assert verdict == _expected(case) == SEND_BACK, said
-    both = case["told_after"]["all_findings"]
-    assert [text for text in both if text in said] == _told(case), said
-    # Both findings are on the receipts whichever the builder was told.
-    assert ctx.read_json(adversarial.RECEIPT)["status"] == "reached_outside"
+    """One check held a claim finding and a reach in a platform case; the builder was told
+    the claim finding, and the reach cost a later build. Today the first failing stage in
+    `package_check.STAGES` order is told; once ``all_findings`` lands, both are."""
+    [case] = [case for case in CASES if "told_now" in case]
+    ctx, result = _replay(case, "self_check", tmp_path, project, plates, monkeypatch)
+    verdict, gate, told = _outcome(ctx, result)
+    assert verdict == _expected(case) == SEND_BACK, result.stdout
+    expected = case["told_now"]
+    for change, after in case["told_after"].items():
+        if LANDED[change]:
+            expected = after
+    everything = case["told_after"]["all_findings"]
+    assert [kind for kind in everything if kind in told] == expected, (told, result.stdout)
+    # Whichever the builder was told, both findings are on the receipts.
     assert ctx.read_json(claim_check.RECEIPT)["status"] == "finding"
+    hidden = _receipt(ctx, case["hidden_now"]["stage"])
+    assert hidden["status"] == "reached_outside"
+    assert case["hidden_now"]["kind"] in _kinds(_receipt_text(hidden))
+    if not LANDED["all_findings"]:
+        assert gate == case["fits"] and result.payload["stage"] == "claim"
