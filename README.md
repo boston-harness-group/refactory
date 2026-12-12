@@ -165,9 +165,11 @@ Edit mode is a preview in this release. `CONTRACT.md` in the package folder show
 
 ## Your own task, end to end
 
-A whole cycle on a tiny example: make a Task from your data, have create build a harness for it, score that harness, then let the outer loop try to improve it. The data is 20 support messages, each labelled with the team that should handle it (`billing`, `technical`, `account` or `other`). Every command runs unattended.
+One whole cycle on a tiny example: make a Task from your data, have create build a harness for it, score the harness, then let the outer loop try to improve it. Every command runs unattended.
 
-**1. Make a Task** (seconds). A Task is a set of items plus a scorer. `task from` reads a data file, infers the fields, writes a card and checks it:
+The data is 20 support messages, each labelled with the team that should handle it: `billing`, `technical`, `account` or `other`. The labels follow a house rule that the brief below does not mention: changing or cancelling a plan goes to `account`, and anything broken goes to `technical`, even on a payment page.
+
+**1. Make a Task** (seconds). A Task is a set of items plus a scorer. `task from` reads a data file, infers the fields, writes a card and checks it; `task check` runs the same checks again, for example after you edit the card:
 
 ```bash
 mkdir -p ~/tickets && cd ~/tickets
@@ -176,7 +178,7 @@ uv run --project ~/refactory refactory task from tickets.jsonl --scorer answer_m
 uv run --project ~/refactory refactory task check tickets.toml
 ```
 
-It takes `id` as the id, `message` as the input and `label` as the answer, splits the items 12/4/4 into training, validation and test (each team in every part), and writes `tickets.toml`. Every check reads PASS or SKIP. The warnings that the validation and test parts have fewer than 10 items are expected on a set this small. `answer_match` accepts a reply such as "The answer is billing" as well as `billing`; a card for your own data that leaves `--scorer` out gets exact matching, and `task check` warns that it is fragile. For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)).
+It takes `message` as the input and `label` as the answer, splits the items 12/4/4 into training, validation and test (each team in every part), and writes `tickets.toml`. Every check reads PASS or SKIP. The warnings that the validation and test parts have fewer than 10 items are expected on a set this small. `answer_match` also accepts a reply such as "The answer is billing"; without `--scorer`, a card with labels gets exact matching, and `task check` warns that it is fragile. For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)).
 
 **2. Create a harness for it** (TIME_CREATE). Create researches the task, writes the harness, runs it on the items and reviews it ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
 
@@ -186,32 +188,32 @@ uv run --project ~/refactory refactory create \
   --task tickets.toml --name tickets_pack --headless --approve gate_strategy=proceed
 ```
 
-It ends `refactory: Done. Package tickets_pack installed (…)` and names the project folder, `~/refactory-projects/tickets_pack`. The model names the mode; `refactory list` shows it. Below it is `tickets_pack/MODE`.
+It ends `refactory: Done. Package tickets_pack installed (…)`, and the package lives in `~/refactory-projects/tickets_pack`. The model names the mode: in our run it was `tickets_pack/route`; if yours differs, use the name `refactory list` shows.
 
-**3. Score it** (TIME_RUN):
+**3. Score it** (under a minute):
 
 ```bash
 cd ~/refactory-projects/tickets_pack
 uv run --project ~/refactory refactory list
-uv run --project ~/refactory refactory run tickets_pack/MODE --headless
+uv run --project ~/refactory refactory run tickets_pack/route --headless
 ```
 
 SCORE_LINE
 
-**4. Try to improve it** (TIME_OPT), with a deliberately tiny search: one round of two candidates. Keep the result as a new package and run it.
+**4. Try to improve it** (TIME_OPT), with a deliberately tiny search: one round of two candidates. Then keep the result as a new package and run it.
 
 By default `optimize` refuses a package a model wrote. The loop runs the harness's code, its scorer and its Task in its own process, outside the wall that keeps model-written code away from your keys, so it goes on only when you opt out with `REFACTORY_WORKSPACE_SANDBOX=unconfined`. For that one command, the package's code and agents run with your account's full access and could read your keys. Read the package first (`.factory/packages/tickets_pack/`), or run this on a machine or account that holds no keys you care about ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). The adopted copy is a package a model wrote too, so the same holds for searching it.
 
 ```bash
-REFACTORY_WORKSPACE_SANDBOX=unconfined uv run --project ~/refactory refactory optimize tickets_pack/MODE \
+REFACTORY_WORKSPACE_SANDBOX=unconfined uv run --project ~/refactory refactory optimize tickets_pack/route \
   --epochs 1 --batch-size 2 --runs-root .factory/loop/tickets
 uv run --project ~/refactory refactory adopt --run .factory/loop/tickets --as tickets_tuned
-uv run --project ~/refactory refactory run tickets_tuned/MODE --headless
+uv run --project ~/refactory refactory run tickets_tuned/route --headless
 ```
 
 OPT_RESULT
 
-On a toy task, read this step as the machinery at work, not a promise of a better score: the loop runs the harness on the training items, reads which ones failed and why, proposes changes to the harness's code and settings, checks each candidate, and keeps one only if it does better on the validation items. With four validation items, one item is 25 points, so a small search can just as well keep the starting harness. Bigger sets and longer searches are where it pays off (see Results below; [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)).
+Read this step as the machinery at work, not a promise: the loop runs the harness on the training items, reads which ones failed and why, proposes changes to the harness's code and settings, checks each candidate, and keeps one only if it does better on the validation items. With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off (see Results below; [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)).
 
 What the loop can change, how it proposes, and how it selects: [Outer-loop reference →](refactory/docs/outer-loop.md)
 
