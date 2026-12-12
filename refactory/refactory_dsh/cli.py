@@ -23,6 +23,7 @@ because "describe what you want" is the use case, and everything else is plumbin
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Iterator
 
 from refactory_dsh.paths import REPO_ROOT, node_bin, venv_bin
 # One spelling of a run's flags for every command that starts one (dm-134); kept here by
@@ -1228,35 +1230,26 @@ def _should_shield_folder(pkg_dir: Path) -> bool:
     return True
 
 
-def _card_from_path_shielded(
-    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
-) -> int:
-    """Load the package behind the shield and generate cards from stand-in modes."""
-    from refactory_dsh.nn.contract import Contract
-    from refactory_dsh import registry, shielded_package, run_confine
-
-    registry.install_workspace(project)
-
+@contextlib.contextmanager
+def _package_folder_importable(pkg_dir: Path) -> Iterator[None]:
+    """While held, the folder's parent is among the places packages are imported from, so
+    the package in ``pkg_dir`` and the ones beside it are found; as it was afterwards."""
     import refactory_packages
+
     parent = str(pkg_dir.parent)
     old_path = list(refactory_packages.__path__)
+    if parent not in refactory_packages.__path__:
+        refactory_packages.__path__.insert(0, parent)
     try:
-        if parent not in refactory_packages.__path__:
-            refactory_packages.__path__.insert(0, parent)
-        package = shielded_package.load(pkg_name, project, pkg_dir)
-    except run_confine.ConfinementRefused as exc:
-        print(f"refactory: {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:
-        print(
-            f"refactory: cannot load package at {pkg_dir}: {exc}\n"
-            f"If this is a chain package, its component modes must be importable.\n"
-            f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
-            file=sys.stderr,
-        )
-        return 2
+        yield
     finally:
         refactory_packages.__path__[:] = old_path
+
+
+def _cards_of(package: Any, pkg_dir: Path) -> list[Any]:
+    """The contract card of each of the package's modes; one that cannot be generated is
+    said, with its cause first, and left out."""
+    from refactory_dsh.nn.contract import Contract
 
     cards = []
     for mode_cls in package.modes:
@@ -1269,6 +1262,35 @@ def _card_from_path_shielded(
                 f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
                 file=sys.stderr,
             )
+    return cards
+
+
+def _card_from_path_shielded(
+    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
+) -> int:
+    """Load the package behind the shield and generate cards from stand-in modes."""
+    from refactory_dsh import registry, shielded_package, run_confine
+
+    registry.install_workspace(project)
+
+    # The folder stays findable until the cards are built: a card reads the Task a mode
+    # binds, which may live in this package (asked behind the shield, which is handed
+    # these paths) or beside it.
+    with _package_folder_importable(pkg_dir):
+        try:
+            package = shielded_package.load(pkg_name, project, pkg_dir)
+        except run_confine.ConfinementRefused as exc:
+            print(f"refactory: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:
+            print(
+                f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+                f"If this is a chain package, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+                file=sys.stderr,
+            )
+            return 2
+        cards = _cards_of(package, pkg_dir)
     if not cards:
         return 2
     if as_json:
@@ -1282,55 +1304,37 @@ def _card_from_path_in_process(
     pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
 ) -> int:
     """Load the package in process (opted out or not on Linux)."""
-    from refactory_dsh.nn.contract import Contract
     from refactory_dsh.nn.package import Package
     from refactory_dsh import registry
 
     import importlib
-    import refactory_packages
 
-    parent = str(pkg_dir.parent)
     registry.install_workspace(project)
 
-    old_path = list(refactory_packages.__path__)
-    try:
-        if parent not in refactory_packages.__path__:
-            refactory_packages.__path__.insert(0, parent)
-        mod_name = f"refactory_packages.{pkg_name}"
-        for key in list(sys.modules):
-            if key == mod_name or key.startswith(mod_name + "."):
-                del sys.modules[key]
-        module = importlib.import_module(mod_name)
-    except Exception as exc:
-        print(
-            f"refactory: cannot load package at {pkg_dir}: {exc}\n"
-            f"If this is a chain package, its component modes must be importable.\n"
-            f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
-            file=sys.stderr,
-        )
-        return 2
-    finally:
-        refactory_packages.__path__[:] = old_path
-
-    package = getattr(module, "PACKAGE", None)
-    if not isinstance(package, Package):
-        print(
-            f"refactory: {pkg_dir} does not declare PACKAGE = Package(...)",
-            file=sys.stderr,
-        )
-        return 2
-
-    cards = []
-    for mode_cls in package.modes:
+    with _package_folder_importable(pkg_dir):
         try:
-            cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+            mod_name = f"refactory_packages.{pkg_name}"
+            for key in list(sys.modules):
+                if key == mod_name or key.startswith(mod_name + "."):
+                    del sys.modules[key]
+            module = importlib.import_module(mod_name)
         except Exception as exc:
             print(
-                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}\n"
-                f"If this is a chain mode, its component modes must be importable.\n"
+                f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+                f"If this is a chain package, its component modes must be importable.\n"
                 f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
                 file=sys.stderr,
             )
+            return 2
+
+        package = getattr(module, "PACKAGE", None)
+        if not isinstance(package, Package):
+            print(
+                f"refactory: {pkg_dir} does not declare PACKAGE = Package(...)",
+                file=sys.stderr,
+            )
+            return 2
+        cards = _cards_of(package, pkg_dir)
     if not cards:
         return 2
     if as_json:

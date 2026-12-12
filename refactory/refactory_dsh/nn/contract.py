@@ -316,7 +316,13 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
     if not data_nodes:
         return {"fields": None}
 
+    from ..shielded_package import CARD_ITEM_ATTRIBUTE
     from ..task import Task, _task_class
+
+    # A mode whose package runs behind the shield: its Tasks are read there, not here.
+    shielded = getattr(mode_cls, CARD_ITEM_ATTRIBUTE, None)
+    if shielded is not None:
+        return shielded()
 
     item_fields_all: list[str] = []
     any_declared = False

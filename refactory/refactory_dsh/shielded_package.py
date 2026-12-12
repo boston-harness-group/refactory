@@ -49,6 +49,10 @@ HOOKS = ("protected_nodes", "grader_nodes", "claude_code_versions", "edit_protec
 #: The class attribute a stand-in carries: its package's folder (`run_confine.package_root`
 #: cannot ask the import system where a class it never imported came from).
 ROOT_ATTRIBUTE = "__refactory_package_root__"
+#: The class attribute through which a stand-in answers its contract card's item fields
+#: (`nn.contract._derive_item`): the Task a mode binds may be the package's own code, so
+#: it is read behind the shield, never imported by the driver.
+CARD_ITEM_ATTRIBUTE = "__refactory_card_item__"
 #: Seconds a shielded child gets to import a package and answer.
 TIMEOUT_S = 300
 
@@ -358,6 +362,14 @@ def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict
             raise RuntimeError(exc.message).with_traceback(None) from None
         return float(answer["score"])
 
+    def card_item(cls: type) -> dict[str, Any]:
+        try:
+            return dict(ask(package, project, package_dir,
+                            {"do": "card_item", "mode": entry["mode"]})["item"])
+        except _Failed as exc:
+            # As importing the Task in process would read.
+            raise RuntimeError(exc.message).with_traceback(None) from None
+
     def upgrade_state(cls: type, state_: Any) -> tuple[dict[str, Any], list[str]]:
         answer = ask(package, project, package_dir,
                      {"do": "upgrade_state", "mode": entry["mode"], "state": dict(state_)})
@@ -388,7 +400,7 @@ def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict
         "__module__": entry["module"], "__qualname__": entry["class"], "__doc__": entry.get("doc"),
         "name": entry["mode"], "description": entry["description"],
         "unscored_reason": entry["unscored_reason"], "output_scope": tuple(entry["output_scope"]),
-        ROOT_ATTRIBUTE: str(package_dir),
+        ROOT_ATTRIBUTE: str(package_dir), CARD_ITEM_ATTRIBUTE: classmethod(card_item),
         "declare": classmethod(declare), "build": build, "ports": ports, "memory": memory,
     }
     if entry["insertable"]:
@@ -506,6 +518,10 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
                             "extends": package.extends, "requires": list(package.requires)},
                 "modes": modes}
     cls = package.mode(request["mode"])
+    if request["do"] == "card_item":
+        from refactory_dsh.nn.contract import _derive_item
+
+        return {"item": _derive_item(cls().graph(), cls)}
     if request["do"] == "score":
         return {"score": float(cls(state=request["state"]).score(request["result"]))}
     if request["do"] == "invariant":
