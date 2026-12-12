@@ -287,8 +287,10 @@ def test_optimize_refuses_a_built_package_unless_the_person_opted_out(project, m
     last = ending + (keep if report["best_score"] > 0.25 else nothing)
     assert said.err.rstrip().splitlines()[-1] == last
     assert (runs / "report.md").read_text().splitlines()[2] == last
-    # The package declares no INPUTS: said once for the search, not once per inner run.
+    # The package declares no INPUTS, and the opt-out is on: each said once for the
+    # search, not once per inner run.
     assert said.err.count("declares no INPUTS") == 1
+    assert said.err.count("account's full access") == 1
     assert json.loads((root / registry.ORIGIN).read_text()) == CONFINED
     assert run_confine.is_built(root)
 
@@ -489,3 +491,68 @@ def test_a_fault_before_the_search_is_one_sentence_not_a_traceback(project, made
                              "--runs-root", str(tmp_path / "none"), "--evaluator", "walker",
                              "--optimizer", "random"]) == 2
     assert "could not start" not in capsys.readouterr().err
+
+
+# ── from a trusted project folder, as a person stands in it ───────────────────
+
+@pytest.fixture
+def trusted(tmp_path, monkeypatch, marker, graph_profile_home) -> Any:
+    """A project the person trusts and stands in (a folder inside it), with no
+    ``REFACTORY_PROJECT``: what `refactory list` and `refactory run` find by themselves.
+    The package there is one a person wrote; the graph runtime is the real one."""
+    from refactory_dsh.trust import trust
+
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    project = tmp_path / "trusted"
+    project.mkdir()
+    trust(project)
+    name = f"made_{uuid.uuid4().hex[:8]}"
+    names = [name]
+    _write(project, name, origin=None)
+    (project / "notes").mkdir()
+    monkeypatch.chdir(project / "notes")
+    yield project, name, names
+    _forget(names)
+
+
+def test_optimize_and_adopt_find_the_trusted_project_you_stand_in(trusted, capfd):
+    """`refactory optimize --evaluator dsh` and `refactory adopt`, typed in a trusted
+    project's folder with no --project and no ``REFACTORY_PROJECT``: each candidate's run
+    on the graph runtime finds the package there (its node commands run in the run's
+    folder, so the project is stated to them), the ending's command works as printed, and
+    adopt writes into that project and says how it went in one line.
+
+    Mutation: do not state the project to the candidates' runs → every candidate fails
+    (no module named the package) and there is no best score. Or let adopt keep the
+    checkout as its project → "there is no package … here"."""
+    from refactory_dsh import cli
+
+    project, name, names = trusted
+    assert "REFACTORY_PROJECT" not in os.environ
+    code = cli.main(["optimize", f"{name}/made", "--evaluator", "dsh", "--optimizer", "random",
+                     "--preset", "knob_only", "--epochs", "1", "--batch-size", "2", "--seed", "3",
+                     "--runs-root", "search"])
+    said = capfd.readouterr()
+    assert code == 0, said.err[-3000:]
+    report = json.loads(said.out[said.out.index("{"):])
+    assert report["evaluator"] == "dsh" and report["seed_score"] == 0.25
+    assert report["best_score"] is not None and report["best_score"] > 0.25, said.err[-3000:]
+    assert "REFACTORY_PROJECT" not in os.environ, "the command left its project behind"
+    ending = said.err.rstrip().splitlines()[-1]
+    runs = (project / "notes" / "search").resolve()
+    keep = f"To keep it: refactory adopt --run {runs} --as <new-name>"
+    assert ending.endswith(keep), ending
+    # The printed command, as printed (with a name), from the same folder.
+    better = f"{name}_better"
+    names.append(better)
+    printed = keep.split("To keep it: refactory ", 1)[1].replace("<new-name>", better).split()
+    code = cli.main(printed)
+    said = capfd.readouterr()
+    assert code == 0, said.err[-3000:]
+    adopted = json.loads(said.out[said.out.index("{"):])
+    assert adopted["package"] == better and adopted["adopted_from"] == f"{name}/made"
+    assert Path(adopted["package_root"]) == registry.workspace_root(project).resolve() / better
+    assert said.err.rstrip().splitlines()[-1] == (
+        f"Adopted as {better}: score {report['best_score']} vs 0.25. "
+        f"Run it: refactory run {better}/made")

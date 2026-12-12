@@ -259,11 +259,6 @@ def _longer_than_a_path(value: str) -> bool:
                                 for part in value.split("/"))
 
 
-#: The packages already told they declare no ``INPUTS`` (`rewrite`), for this process and
-#: its children.
-_TOLD = "REFACTORY_NO_INPUTS_TOLD"
-
-
 def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             project: Path | None = None) -> dict[str, Any]:
     """``values`` (the run's knob values) with each declared input pointed at the run's own
@@ -278,15 +273,13 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
         return values
     names = declared(mode)
     if names is None:
-        # Said once for a package, not once for each inner run of a search: this process
-        # and the ones it starts (a search's candidates) carry who has been told.
+        # Said once for a package, not once for each inner run of a search.
         who = confined.package or "this mode"
-        told = [name for name in os.environ.get(_TOLD, "").split(os.pathsep) if name]
-        if who not in told:
-            os.environ[_TOLD] = os.pathsep.join([*told, who])
-            target_guard.warn(f"{who} declares no {NAME}, so its inputs are "
-                              "not copied into the run: it may change the person's own files. Rebuild it "
-                              "with create, or edit it to declare them")
+        target_guard.warn_once(
+            f"no-inputs:{who}",
+            f"{who} declares no {NAME}, so its inputs are "
+            "not copied into the run: it may change the person's own files. Rebuild it "
+            "with create, or edit it to declare them")
         return values
     project = Path(project or project_for_nodes()).expanduser().resolve()
     in_place = {name.strip() for name in os.environ.get(IN_PLACE, "").split(",") if name.strip()}

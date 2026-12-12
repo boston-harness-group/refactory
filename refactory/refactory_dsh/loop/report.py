@@ -178,8 +178,9 @@ def _next_step(payload: dict[str, Any], root: Path | str) -> str:
     """How a search ended and what to do next, in one line a person reads without opening
     anything: for `refactory optimize`'s last words and the top of ``report.md``. The
     command to keep the winner is given only when the search changed the mode."""
+    root = Path(root).expanduser().resolve()  # the command works from any folder
     line = (f"Best score {payload.get('best_score')} (started at {payload.get('seed_score')}) "
-            f"after {payload.get('evaluations')} evaluations. Report: {Path(root) / 'report.md'}.")
+            f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
     if (payload.get("best") or {}).get("edits"):
         return f"{line} To keep it: refactory adopt --run {root} --as <new-name>"
     return f"{line} The best is the mode as it was, so there is nothing to adopt."

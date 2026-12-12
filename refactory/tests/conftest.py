@@ -58,9 +58,9 @@ def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.delenv("REFACTORY_PROJECT", raising=False)
     # A person's own Claude Code choice would change every claude_code worker's route.
     patch.delenv("REFACTORY_CLAUDE_EXECUTABLE", raising=False)
-    # Who was told their package declares no INPUTS is carried in the environment (once
-    # for a run and the runs it starts): a test starts with nobody told.
-    patch.setenv("REFACTORY_NO_INPUTS_TOLD", "")
+    # What a run has said once is carried in the environment (`target_guard.warn_once`,
+    # for the run and the runs it starts): a test starts with nothing said.
+    patch.setenv("REFACTORY_WARNINGS_TOLD", "")
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)
 
 

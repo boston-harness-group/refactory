@@ -130,6 +130,23 @@ def _start_failure(mode: str, exc: BaseException) -> str:
 def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     """``python -m refactory_dsh.loop <package>/<mode> [options]``.
 
+    The command itself is `_main`; the project it settles on is stated in the environment
+    while it runs, and what was there is put back after."""
+    import os
+
+    before = os.environ.get("REFACTORY_PROJECT")
+    try:
+        return _main(argv, _client_factory=_client_factory)
+    finally:
+        if before is None:
+            os.environ.pop("REFACTORY_PROJECT", None)
+        else:
+            os.environ["REFACTORY_PROJECT"] = before
+
+
+def _main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
+    """``python -m refactory_dsh.loop <package>/<mode> [options]``.
+
     ``_client_factory`` replaces ``DshModelClient`` when given: it receives the
     same keyword arguments, so a caller (``refactory grid``) or a test can see the
     resolved route and answer with a stub.
@@ -153,6 +170,11 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     parser.add_argument("--resolved-config", default="", help="exact resolved snapshot prepared by the console")
     args = parser.parse_args(argv)
     project = Path(args.project)
+    # Each candidate's run and its node commands resolve the mode's package against the
+    # project this command found (a trusted project you stand in, or --project), as
+    # `refactory run` states it for its own run: their working directory is the run's.
+    import os
+    os.environ["REFACTORY_PROJECT"] = str(project.expanduser().resolve())
     from refactory_dsh.model import DshModelClient, ModelChoiceError, require_model_choice
 
     def settle() -> dict[str, Any]:

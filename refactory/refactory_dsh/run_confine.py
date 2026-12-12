@@ -811,9 +811,13 @@ def require_shield(confinement: Confinement) -> None:
         from refactory_dsh import target_guard
         from refactory_dsh.workspace import UNCONFINED_OPT_IN
 
-        target_guard.warn(f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} is set: "
-                          f"{confinement.package or 'this mode'}'s code and agents run with your "
-                          "account's full access and can read your keys")
+        # Once for a package in a run and the runs it starts, not once per inner run.
+        who = confinement.package or "this mode"
+        target_guard.warn_once(
+            f"unconfined:{who}",
+            f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} is set: "
+            f"{who}'s code and agents run with your "
+            "account's full access and can read your keys")
         return
     runner, why = code_shield(confinement)
     if runner is None:
