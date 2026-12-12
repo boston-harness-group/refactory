@@ -114,6 +114,19 @@ def _coerce_strategy_value(raw: str) -> Any:
         pass
     return raw
 
+def _refuse_secrets(package: str, project: Path | None) -> None:
+    """A package that declares SECRETS is not searched, whoever wrote it: said before the
+    refusal of a package a model wrote (`shielded_package.for_outer_loop`), which is the
+    less specific of the two. Read from the package's source; nothing is imported."""
+    from refactory_dsh import secrets as _secrets
+
+    if _secrets.declared(registry.where(package, project)):
+        raise LoopError(
+            f"{package} declares SECRETS; the outer loop refuses to run "
+            f"proposer-written code with live keys (a future version could run "
+            f"with dummy values and the network off)")
+
+
 def _start_failure(mode: str, exc: BaseException) -> str:
     """What a person is told when the search could not be set up for a reason nothing
     here expected: one sentence naming the failure and where it was raised (what a report
@@ -209,8 +222,9 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         # Said before anything is settled or asked (`Loop` refuses it too, for a library
         # caller): a package a model wrote is not loaded in this process by default.
         from refactory_dsh import shielded_package
+        _refuse_secrets(args.mode.split("/", 1)[0], project)
         shielded_package.for_outer_loop(registry.where(args.mode.split("/", 1)[0], project))
-    except shielded_package.OuterLoopRefused as exc:
+    except (LoopError, shielded_package.OuterLoopRefused) as exc:
         print(f"refactory: {exc}", file=sys.stderr)
         return 2
     try:
@@ -252,7 +266,9 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
                 strategy_options=config.strategy_options,
                 project=project, model=model,
             )
-        except (EvaluationInterrupted, ChainRefused, LoopError):
+        except (EvaluationInterrupted, ChainRefused, LoopError, profiles.ProfileError, ValueError):
+            # A refusal, or a setting that is wrong: each leaves as it always did, with
+            # its own message, never as a fault of refactory or the package.
             raise
         except Exception as exc:  # noqa: BLE001 - as above: nothing has run yet
             print(_start_failure(args.mode, exc), file=sys.stderr)
@@ -452,6 +468,7 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         # searched only when the person opted out of the shield (`shielded_package`).
         from refactory_dsh import shielded_package
 
+        _refuse_secrets(mode_id.split("/", 1)[0], self.project)
         try:
             shielded_package.for_outer_loop(registry.where(mode_id.split("/", 1)[0], self.project))
             package, self.mode_class = registry.resolve(self.project, mode_id)
@@ -465,13 +482,7 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         stages = chain_stages(self.mode.graph())
         if stages:
             raise ChainRefused(refuse_chain(mode_id, stages, verb="optimize"))
-        from refactory_dsh import secrets as _secrets
-        _pkg_root = registry.where(package.name, self.project)
-        if _secrets.declared(_pkg_root):
-            raise LoopError(
-                f"{package.name} declares SECRETS; the outer loop refuses to run "
-                f"proposer-written code with live keys (a future version could run "
-                f"with dummy values and the network off)")
+        _refuse_secrets(package.name, self.project)
         if callable(getattr(model, "context", None)):
             # A Claude Code too old for a node's model is refused here, before the run
             # directory exists, not at the first candidate's first call: each seed node
