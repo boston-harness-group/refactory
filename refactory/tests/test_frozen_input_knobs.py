@@ -1,4 +1,4 @@
-"""An edit may empty the default of a frozen knob that names a person's input, and
+"""An edit may empty the default of a frozen knob that names an input of the brief, and
 nothing else about a frozen knob (`create_ops._frozen_knob_verdicts`).
 
 A frozen input knob often holds a path on its author's machine as its default. Edits
@@ -7,8 +7,8 @@ each was sent back with "the revision changed frozen knob(s) <input knob> (<a pa
 and put the path back in the next build. That one change is now advice for the reviewers.
 It is narrow on purpose, and every side of it is held here:
 
-- the knob is an input by the SOURCE package's ``INPUTS``, never the revision's; a source
-  from before ``INPUTS`` falls back to the brief's list only when the person gave it;
+- the knob is an input by the run's ``requires_input`` fact (the person's list or the
+  plan's), never by ``brief.json`` or by the revision's own ``INPUTS``;
 - the new default is ``""`` or ``None``, nothing else;
 - the mode as constructed holds that same empty value, and a missing report of what it
   holds proves nothing.
@@ -51,7 +51,7 @@ def _verdicts(revised: Any, constructed: Any, inputs: tuple[str, ...] = ("input_
 
 @pytest.mark.parametrize("empty", ["", None])
 def test_an_emptied_frozen_input_default_is_advice(empty):
-    shown = "" if empty == "" else "null"
+    shown = "empty" if empty == "" else "null"
     assert _verdicts(_revised(input_dir=empty), _held(input_dir=empty)) == (
         [], [f"input_dir (/samples/input → {shown})"])
 
@@ -79,7 +79,7 @@ def test_no_report_of_what_the_mode_holds_is_binding(constructed):
     Mutation: take a missing ``constructed`` (or one without the knob) as agreeing →
     these become advice."""
     assert _verdicts(_revised(input_dir=""), constructed) == (
-        ["input_dir (/samples/input → )"], [])
+        ["input_dir (/samples/input → empty)"], [])
 
 
 @pytest.mark.parametrize("held", ["/srv/somewhere/else", "/samples/input", None, 0],
@@ -89,7 +89,7 @@ def test_a_mode_constructed_with_another_value_than_its_empty_default_is_binding
     it): the declared default is not what a run gets. The constructed value must be that
     same empty value, so ``None`` does not stand in for ``""``."""
     assert _verdicts(_revised(input_dir=""), _held(input_dir=held)) == (
-        ["input_dir (/samples/input → )"], [])
+        ["input_dir (/samples/input → empty)"], [])
 
 
 def test_a_removed_frozen_input_knob_is_binding():
@@ -103,75 +103,97 @@ def test_a_frozen_knob_that_is_not_an_input_is_binding_however_it_is_emptied():
     revised = {**_revised(), "cache_dir": {"default": "", "frozen": True}}
     held = _held(cache_dir="")
     assert create_ops._frozen_knob_verdicts(source, revised, held, inputs=("input_dir",)) == (
-        ["cache_dir (/var/cache/x → )"], [])
-    # No inputs known (the default, and `_frozen_knob_changes`): nothing is advice.
-    assert _verdicts(_revised(input_dir=""), _held(input_dir=""), inputs=()) == (
-        ["input_dir (/samples/input → )"], [])
-    assert create_ops._frozen_knob_changes(SOURCE, _revised(input_dir=""),
-                                           _held(input_dir="")) == ["input_dir (/samples/input → )"]
+        ["cache_dir (/var/cache/x → empty)"], [])
+    # No inputs known (the default): nothing is advice.
+    assert create_ops._frozen_knob_verdicts(SOURCE, _revised(input_dir=""),
+                                            _held(input_dir="")) == (
+        ["input_dir (/samples/input → empty)"], [])
 
 
 def test_an_emptied_input_beside_a_real_change_sends_back_only_the_real_change():
     assert _verdicts(_revised(input_dir="", seed=42), _held(input_dir="", seed=42)) == (
-        ["seed (7 → 42)"], ["input_dir (/samples/input → )"])
+        ["seed (7 → 42)"], ["input_dir (/samples/input → empty)"])
     # A frozen input knob left alone, held at another value, is the constructed
     # difference it always was.
     assert _verdicts(_revised(), _held(input_dir="")) == (
-        ["input_dir (/samples/input → , the value the mode holds as constructed)"], [])
+        ["input_dir (/samples/input → empty, the value the mode holds as constructed)"], [])
 
 
-# ── which knobs are a person's inputs ────────────────────────────────────────────────
+# ── which knobs are inputs: the run's requires_input fact ────────────────────────────
 
-def _with_inputs(files: dict[str, str], inputs: str | None) -> dict[str, str]:
-    """``files`` with ``inputs`` (source text) as the package's ``INPUTS``; None: none."""
-    return files if inputs is None else {
-        **files, "__init__.py": files["__init__.py"] + f"INPUTS = {inputs}\n"}
+@pytest.mark.parametrize("source", ["--input", "plan", ""])
+def test_the_inputs_are_the_names_the_requires_input_fact_lists(source):
+    """Read back from the fact `prepare` and the plan write, with or without samples (a
+    sample's value is not a name)."""
+    names = ("input_dir", "report_path")
+    assert create_ops._requires_input_names(
+        create_ops._requires_input_fact(names, source=source)) == names
+    assert create_ops._requires_input_names(create_ops._requires_input_fact(
+        names, source=source, samples={"input_dir": "/samples/`odd`/input"})) == names
+    assert create_ops._requires_input_names(create_ops._requires_input_fact(())) == ()
+    for other in (None, "", "`input_dir`", "The brief says this mode takes `input_dir`"):
+        assert create_ops._requires_input_names(other) == ()
 
 
-def _edit(tmp_path: Path, project: Path, plates: Path, *, source_inputs: str | None,  # noqa: F811
-          revised_inputs: str | None, brief: dict[str, Any],
+def _fact(source: str, *names: str) -> str:
+    return create_ops._requires_input_fact(names, source=source)
+
+
+def _edit(tmp_path: Path, project: Path, plates: Path, *, fact: str | None,  # noqa: F811
+          brief: dict[str, Any] | None = None, revised_inputs: str | None = None,
           **revised: Any) -> tuple[nn.RunContext, dict[str, Any]]:
-    """An edit's smoke, as the package check runs it: the original (``source_inputs`` as
-    its ``INPUTS``) in the person's project, the revision (``revised_inputs``) in a view
-    of the attempt's commit, the person's folder given as the sample."""
-    _install(project, _with_inputs(_files(str(plates)), source_inputs))
+    """An edit's smoke, as the package check runs it: the original, which declares no
+    ``INPUTS`` (as the edited packages did), in the person's project; the revision
+    (``revised_inputs`` as its ``INPUTS``) in a view of the attempt's commit; the person's
+    folder given as the sample; ``fact`` as the run's ``requires_input`` fact."""
+    _install(project, _files(str(plates)))
     view = tmp_path / "view"
     view.mkdir()
     revised.setdefault("input_default", "")
-    package = _install(view, _with_inputs(_files(**revised), revised_inputs))
+    files = _files(**revised)
+    if revised_inputs is not None:
+        files["__init__.py"] += f"INPUTS = {revised_inputs}\n"
+    package = _install(view, files)
     run = tmp_path / "run"
     run.mkdir()
     ctx = nn.RunContext(run, knobs={"sample_knobs": json.dumps([f"input_dir={plates}"]),
                                     "smoke_timeout_s": 120},
                         facts={"name": NAME, "revision_of": f"{NAME}/plate",
-                               "package_path": str(package)},
+                               "package_path": str(package),
+                               **({} if fact is None else {"requires_input": fact})},
                         enforce_writes=False)
-    ctx.write_json("brief.json", brief)
+    ctx.write_json("brief.json", brief or {})
     return ctx, create_ops.smoke(ctx, project=view)
 
 
-GIVEN = {"requires_input": ["input_dir"], "requires_input_source": "--input"}
-PLANNED = {"requires_input": ["input_dir"], "requires_input_source": "plan"}
-SENT_BACK = r"frozen knob\(s\) input_dir \(.*plates → \)"
+def _advice(ctx: nn.RunContext) -> list[str]:
+    return [line for line in ctx.read_text(hygiene.ADVICE).splitlines() if line.startswith("- ")]
 
 
+SENT_BACK = r"frozen knob\(s\) input_dir \(.*plates → empty\)"
+
+
+@pytest.mark.parametrize("source", ["plan", "--input"])
 def test_an_edit_that_empties_a_frozen_input_default_passes_with_one_advice_line(
-        tmp_path, project, plates):  # noqa: F811
-    ctx, produced = _edit(tmp_path, project, plates, source_inputs='("input_dir",)',
-                          revised_inputs='("input_dir",)', brief={})
+        tmp_path, project, plates, source):  # noqa: F811
+    """The past send-backs' shape: a source with no ``INPUTS``, the input named by the
+    plan (or by the person), its machine path emptied by the edit."""
+    ctx, produced = _edit(tmp_path, project, plates, fact=_fact(source, "input_dir"))
     assert produced["smoke_ok"] is True and produced["regressed"] is False
-    advice = [line for line in ctx.read_text(hygiene.ADVICE).splitlines()
-              if line.startswith("- ")]
-    assert len(advice) == 1, advice
-    assert "emptied the default of frozen input knob(s) input_dir (" in advice[0]
-    assert f"{plates} → )" in advice[0]
+    assert _advice(ctx) == [
+        f"- the revision emptied the default path of input knob(s) input_dir ({plates} → "
+        "empty). Runs must now name this input, and no code may fall back to a fixed path. "
+        "Restore it only if the brief relies on the default."]
 
 
-def test_the_same_knob_set_to_another_value_is_sent_back(tmp_path, project, plates):  # noqa: F811
-    """Mutation: drop the "emptied" condition → this passes with advice."""
+def test_an_input_of_the_plans_list_set_to_another_value_is_sent_back(
+        tmp_path, project, plates):  # noqa: F811
+    """The plan's list releases nothing but an emptied default.
+
+    Mutation: drop the "emptied" condition → this passes with advice."""
     with pytest.raises(ValueError, match=r"frozen knob\(s\) input_dir \(.*plates → /srv/other\)"):
-        _edit(tmp_path, project, plates, source_inputs='("input_dir",)',
-              revised_inputs='("input_dir",)', brief={}, input_default="/srv/other")
+        _edit(tmp_path, project, plates, fact=_fact("plan", "input_dir"),
+              input_default="/srv/other")
 
 
 def test_an_empty_default_the_mode_does_not_hold_is_sent_back(tmp_path, project, plates):  # noqa: F811
@@ -183,42 +205,39 @@ def test_an_empty_default_the_mode_does_not_hold_is_sent_back(tmp_path, project,
             self._apply_knob_values({"input_dir": "/srv/somewhere/else"})
 """
     with pytest.raises(ValueError, match=SENT_BACK):
-        _edit(tmp_path, project, plates, source_inputs='("input_dir",)',
-              revised_inputs='("input_dir",)', brief={}, extra=moves)
+        _edit(tmp_path, project, plates, fact=_fact("plan", "input_dir"), extra=moves)
 
 
-def test_a_revision_that_adds_the_knob_to_its_own_inputs_is_sent_back(
-        tmp_path, project, plates):  # noqa: F811
-    """The source says the knob is no input. The revision cannot make it one to release it.
+@pytest.mark.parametrize("fact", [None, _fact("plan"), _fact("--input", "report_path")],
+                         ids=["no fact", "a fact that names none", "a fact that names another"])
+def test_a_knob_the_fact_does_not_name_is_sent_back_whatever_else_names_it(
+        tmp_path, project, plates, fact):  # noqa: F811
+    """Only the run's fact says what an input is: not ``brief.json`` (a file in the run a
+    builder could write) and not the revision's own ``INPUTS``.
 
-    Mutation: read the revision's ``INPUTS`` in `_person_input_knobs` → this passes."""
+    Mutation: read ``brief.json``'s list, or the revision's ``INPUTS`` → these pass."""
     with pytest.raises(ValueError, match=SENT_BACK):
-        _edit(tmp_path, project, plates, source_inputs="()",
-              revised_inputs='("input_dir",)', brief=GIVEN)
+        _edit(tmp_path, project, plates, fact=fact, revised_inputs='("input_dir",)',
+              brief={"requires_input": ["input_dir"], "requires_input_source": "--input"})
 
 
-def test_a_source_without_inputs_takes_the_list_the_person_gave(tmp_path, project, plates):  # noqa: F811
-    ctx, produced = _edit(tmp_path, project, plates, source_inputs=None,
-                          revised_inputs='("input_dir",)', brief=GIVEN)
-    assert produced["smoke_ok"] is True
-    assert "frozen input knob(s) input_dir (" in ctx.read_text(hygiene.ADVICE)
-
-
-@pytest.mark.parametrize("brief", [PLANNED, {"requires_input": ["input_dir"]}],
-                         ids=["the plan's list", "a list from nowhere"])
-def test_a_source_without_inputs_and_a_list_the_person_did_not_give_is_sent_back(
-        tmp_path, project, plates, brief):  # noqa: F811
-    """The planner can write ``requires_input``; a model's list releases no frozen knob.
-
-    Mutation: accept ``requires_input_source == "plan"`` → the first of these passes."""
-    with pytest.raises(ValueError, match=SENT_BACK):
-        _edit(tmp_path, project, plates, source_inputs=None,
-              revised_inputs='("input_dir",)', brief=brief)
-
-
-def test_a_removed_frozen_input_knob_is_sent_back(tmp_path, project, plates):  # noqa: F811
-    """`seed` is no input and is removed: sent back, beside an emptied input that is not."""
+def test_a_removed_frozen_knob_is_sent_back_beside_an_emptied_input(tmp_path, project, plates):  # noqa: F811
     with pytest.raises(ValueError, match=r"frozen knob\(s\) seed \(7 → removed from declare\(\)\)\. "):
-        _edit(tmp_path, project, plates, source_inputs='("input_dir",)',
-              revised_inputs='("input_dir",)', brief={},
+        _edit(tmp_path, project, plates, fact=_fact("plan", "input_dir"),
               extra=REMOVES_SEED.format(input_default=""))
+
+
+def test_a_model_calling_edit_of_the_same_shape_is_advice_at_the_rule():
+    """The other past shape (an edit of a mode that calls a model, so no smoke here): two
+    frozen input knobs with machine paths, one emptied to ``""`` and held so, the plan's
+    list naming both; the frozen settings beside them untouched."""
+    source = {"repo_path": {"default": "/work/checkout", "frozen": True},
+              "report_path": {"default": "/work/report.md", "frozen": True},
+              "attempts": {"default": 3, "frozen": True},
+              "style": {"default": "short", "frozen": False}}
+    revised = {**source, "repo_path": {"default": "", "frozen": True},
+               "report_path": {"default": "", "frozen": True}}
+    held = {"repo_path": "", "report_path": "", "attempts": 3, "style": "short"}
+    inputs = create_ops._requires_input_names(_fact("plan", "repo_path", "report_path"))
+    assert create_ops._frozen_knob_verdicts(source, revised, held, inputs=inputs) == (
+        [], ["repo_path (/work/checkout → empty)", "report_path (/work/report.md → empty)"])

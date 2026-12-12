@@ -2440,6 +2440,20 @@ def package_requirements(ctx: Any) -> dict[str, Any]:
     }
 
 
+#: How the ``requires_input`` fact begins when it names inputs, and where its list ends.
+_INPUTS_LEAD = "The brief says this mode takes these as input"
+_INPUTS_END = ". It must receive each one"
+
+
+def _requires_input_names(fact: Any) -> tuple[str, ...]:
+    """The input names a ``requires_input`` fact lists (`_requires_input_fact`), whoever
+    listed them; none for the fact that names none, or for anything else."""
+    text = str(fact or "")
+    if not text.startswith(_INPUTS_LEAD) or _INPUTS_END not in text:
+        return ()
+    return tuple(re.findall(r"`([^`]+)`", text[len(_INPUTS_LEAD):text.index(_INPUTS_END)]))
+
+
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
                          samples: dict[str, str] | None = None) -> str:
     """The ``requires_input`` fact text for a list of input names."""
@@ -2454,7 +2468,7 @@ def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "
         )
     source_note = f" (from {source})" if source else ""
     return (
-        f"The brief says this mode takes these as input{source_note}: "
+        f"{_INPUTS_LEAD}{source_note}: "
         + ", ".join(f"`{name}`" for name in inputs)
         + ". It must receive each one as a declared knob named after it, or by "
         "reading a file under that name from the run directory. A mode that "
@@ -4779,38 +4793,11 @@ def _changed_defaults(source_declared: Any, revised_declared: Any,
 def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
     """A mode's knobs as its code declares them (`nn.Mode.declare`): each name's
     ``default`` and whether it is ``frozen``. The shape the sandboxed smoke reports for the
-    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_changes` compare
+    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_verdicts` compare
     alike. ``mode`` is an instance, as `nn.Mode` itself calls ``declare`` (an author may
     write it as a plain method)."""
     return {name: {"default": knob.default, "frozen": bool(knob.frozen)}
             for name, knob in mode.declare().items()}
-
-
-def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> list[str]:
-    """The original's frozen knobs the revision changed, each as ``name (old → new)``:
-    `_frozen_knob_verdicts` with no knob known to be a person's input."""
-    return _frozen_knob_verdicts(source, revised, constructed)[0]
-
-
-def _person_input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
-    """The knobs of the mode a revision came from (``source``, an instance) that name a
-    person's inputs, for `_frozen_knob_verdicts`: the ``INPUTS`` of the source's own
-    package, as the run start reads them (`run_inputs.declared`). Never the revision's
-    ``INPUTS``: an edit could then release any frozen knob by listing it there.
-
-    Only a source that declares no ``INPUTS`` at all (a package from before them) falls
-    back to the brief's ``requires_input``, and only when the person gave that list
-    (``requires_input_source == "--input"``): the planner can write it otherwise
-    (`_adopt_strategy_inputs`), and a model's list must not release a knob either."""
-    from refactory_dsh import run_inputs
-
-    declared = run_inputs.declared(source)
-    if declared is not None:
-        return declared
-    brief = ctx.read_json("brief.json", {}) or {}
-    if brief.get("requires_input_source") != "--input":
-        return ()
-    return tuple(str(name) for name in brief.get("requires_input") or ())
 
 
 def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
@@ -4818,18 +4805,16 @@ def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
     """The original's frozen knobs the revision changed, each as ``name (old → new)``:
     those that send the revision back, and those that are advice for the reviewers.
 
-    Advice is one case only. A frozen knob that is a person's input (``inputs``,
-    `_person_input_knobs`) often holds a path on the author's machine as its default, and
-    an edit that empties it changes nothing a run is given: every run names its own
-    input. It is advice when all three hold: the knob is in ``inputs``; the revision's
-    declared default is empty (``""`` or ``None``, nothing else); and the mode as
-    constructed holds that same empty value. ``constructed`` missing, or not holding the
-    knob, is not proof of that, so the change stays binding. Any other new value, a
-    removal, a constructed difference, and every frozen knob that is not an input send
-    the revision back as before.
-
-    A frozen knob controls speed or infrastructure, never the mode's quality; a search
-    must not move it, and an edit must not change its default unless the person asked.
+    Advice is one case only. A frozen knob that names an input of the brief (``inputs``,
+    `_requires_input_names` of the run's ``requires_input`` fact) often holds a path on
+    the author's machine as its default, and an edit that empties it changes nothing a
+    run is given: every run names its own input. It is advice when all three hold: the
+    knob is in ``inputs``; the revision's declared default is empty (``""`` or ``None``,
+    nothing else); and the mode as constructed holds that same empty value.
+    ``constructed`` missing, or not holding the knob, is not proof of that, so the change
+    stays binding. Whoever listed the input (the person or the plan), the other two
+    conditions hold the line: any other new value, a removal, a constructed difference,
+    and every frozen knob that is not an input send the revision back as before.
 
     ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
     original's, and the revision's as its smoke reported them. A frozen knob whose declared
@@ -4858,6 +4843,8 @@ def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
         return json_form((entry or {}).get("default"))
 
     def shown(value: Any) -> str:
+        if value == "":
+            return "empty"
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
     frozen = {name for name, entry in source.items()
@@ -5029,7 +5016,7 @@ def _revision(
     source_declared = declared_knobs(source)
     frozen_changed, frozen_emptied = _frozen_knob_verdicts(
         source_declared, revised_declared, revised_constructed,
-        inputs=_person_input_knobs(ctx, source))
+        inputs=_requires_input_names(ctx.facts.get("requires_input")))
     overridden = _knob_method_overrides(source, revised_methods)
     if (frozen_changed or overridden) and not allowed:
         said = []
@@ -5052,10 +5039,9 @@ def _revision(
         from refactory_dsh import hygiene
 
         hygiene.advise(ctx, [
-            f"the revision emptied the default of frozen input knob(s) "
-            f"{', '.join(frozen_emptied)}. Each names an input a run is given, so no run "
-            "that names its input changes; a run that relied on the old default now has "
-            "none. Check that the brief asked for this or that nothing relies on the default"])
+            f"the revision emptied the default path of input knob(s) "
+            f"{', '.join(frozen_emptied)}. Runs must now name this input, and no code may "
+            "fall back to a fixed path. Restore it only if the brief relies on the default."])
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.

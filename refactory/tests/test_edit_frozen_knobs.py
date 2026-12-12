@@ -1,5 +1,5 @@
 """An edit's frozen-knob check compares what the code declares, never what a run held
-(`create_ops._frozen_knob_changes`).
+(`create_ops._frozen_knob_verdicts`).
 
 ea2 and eb1: every build of an edit was sent back with "the revision changed frozen
 knob(s) plates_dir (<the person's folder> → <the run's copy of it>)": the smoke points
@@ -240,16 +240,16 @@ def test_an_input_knob_moved_in_init_is_refused(tmp_path, project, plates):
 
 
 def test_what_the_mode_holds_as_constructed_is_compared_with_the_originals_default():
-    from refactory_dsh.create_ops import _frozen_knob_changes
+    from refactory_dsh.create_ops import _frozen_knob_verdicts
 
     declared = {"input_dir": {"default": "/data/plates", "frozen": True},
                 "seed": {"default": 7, "frozen": True},
                 "scale": {"default": 1.0, "frozen": False}}
     constructed = {"input_dir": "/data/plates", "seed": 7, "scale": 2.0}
-    assert _frozen_knob_changes(declared, declared, constructed) == []
-    assert _frozen_knob_changes(declared, declared, {**constructed, "seed": 42}) == [
-        "seed (7 → 42, the value the mode holds as constructed)"]
-    assert _frozen_knob_changes(declared, declared, None) == []
+    assert _frozen_knob_verdicts(declared, declared, constructed) == ([], [])
+    assert _frozen_knob_verdicts(declared, declared, {**constructed, "seed": 42}) == (
+        ["seed (7 → 42, the value the mode holds as constructed)"], [])
+    assert _frozen_knob_verdicts(declared, declared, None) == ([], [])
 
 
 #: Reviewer probes: the mode's own knob methods, overridden to run with seed 42 while
@@ -368,7 +368,7 @@ def test_where_a_knob_method_resolves_decides_what_is_an_override(monkeypatch):
 def test_an_unfrozen_knob_and_a_newly_frozen_one_are_not_frozen_changes():
     """Frozen is the original's word: a knob the original does not freeze may move, even
     when the revision freezes it."""
-    from refactory_dsh.create_ops import _frozen_knob_changes
+    from refactory_dsh.create_ops import _frozen_knob_verdicts
 
     source = {"seed": {"default": 7, "frozen": True},
               "budget": {"default": 3, "frozen": False},
@@ -376,6 +376,6 @@ def test_an_unfrozen_knob_and_a_newly_frozen_one_are_not_frozen_changes():
     revised = {"seed": {"default": 7, "frozen": True},
                "budget": {"default": 8, "frozen": False},
                "cap": {"default": 4000, "frozen": True}}
-    assert _frozen_knob_changes(source, revised) == []
+    assert _frozen_knob_verdicts(source, revised) == ([], [])
     revised["seed"] = {"default": 9, "frozen": False}
-    assert _frozen_knob_changes(source, revised) == ["seed (7 → 9)"]
+    assert _frozen_knob_verdicts(source, revised) == (["seed (7 → 9)"], [])

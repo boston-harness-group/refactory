@@ -281,7 +281,7 @@ def good_files(name: str) -> dict[str, str]:
 def circle_revision_files(name: str) -> dict[str, str]:
     """`good_files` as a revision of `circle_packing/adaptive`: it keeps the source's
     frozen `seed` declared and read as it was, as an edit must (a revision that removes a
-    frozen knob is refused, `create_ops._frozen_knob_changes`)."""
+    frozen knob is refused, `create_ops._frozen_knob_verdicts`)."""
     files = good_files(name)
     declared = '{"target": nn.Knob(3, "int", lo=1, hi=9, description="where to stop")}'
     assert files["mode.py"].count(declared) == 1
