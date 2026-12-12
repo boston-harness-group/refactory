@@ -191,6 +191,24 @@ def test_a_not_verified_however_written_has_an_id_and_is_no_blocking_line(text, 
     assert blocking_findings("# Review\n\n" + text) == []
 
 
+#: Verdicts whose own words begin like a denial ("nothing", "0"): each is an ask's verdict.
+VERDICTS_THAT_START_LIKE_A_DENIAL = {
+    "nothing ran it": "- NOT VERIFIED: nothing ran the --dry-run ask\n",
+    "0 rows": "- NOT MET: 0 rows are written when the input has three\n",
+    "table row": "| ask | verdict | why |\n|---|---|---|\n| --dry-run changes nothing on disk | NOT VERIFIED | nothing ran it |\n",
+}
+
+
+@pytest.mark.parametrize("text", VERDICTS_THAT_START_LIKE_A_DENIAL.values(),
+                         ids=VERDICTS_THAT_START_LIKE_A_DENIAL.keys())
+def test_a_verdict_whose_words_begin_like_a_denial_is_still_a_finding(text, tmp_path):
+    """Mutation: let "nothing"/"none"/"0" right after the verdict deny it wherever the line
+    goes on → all three are dropped."""
+    [line] = design_ops.verdict_findings(text)
+    [finding] = _found(tmp_path, text)
+    assert finding["id"] == "Q1" and ("NOT VERIFIED" in line or "NOT MET" in line)
+
+
 @pytest.mark.parametrize("text", NO_VERDICT.values(), ids=NO_VERDICT.keys())
 def test_a_quotation_a_legend_or_an_empty_verdict_is_no_finding(text, tmp_path):
     assert _found(tmp_path, text) == []

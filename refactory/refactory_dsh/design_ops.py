@@ -4969,9 +4969,12 @@ def _probe_findings(text: str) -> list[str]:
 
 #: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
 _VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
-#: A count or a denial of verdicts, not one: "none NOT MET", "NOT MET: 0 asks".
+#: A count or a denial of verdicts, not one: "none NOT MET", "NOT MET: 0 asks". After the
+#: verdict it is a denial only when the line ends there: "NOT MET: 0 rows are written" and
+#: "NOT VERIFIED: nothing ran it" give an ask's verdict.
 _NO_VERDICT = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b"
-                          r"|\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)\b", _re.IGNORECASE)
+                          r"|\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+                          _re.IGNORECASE)
 
 
 def _asks(line: str) -> set[str]:

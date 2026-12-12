@@ -193,7 +193,7 @@ def _score(example: Example, text: str) -> int:
 
 
 #: Words that say a brief's target is built for the JVM, whatever builds it.
-_JVM = r"\b(?:java|junit|maven|mvn|gradle|pom\.xml)\b"
+_JVM = r"\b(?:java|junit|jvm|maven|mvn|gradle|pom\.xml)\b"
 
 
 def _candidates(text: str) -> tuple[Example, ...]:
@@ -218,6 +218,8 @@ def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
         of_kind = [example for example in candidates if example.kind == kind]
         if of_kind:
             return Selection(of_kind[0], None, f"the plan declares its output kind `{kind}`")
+        return Selection(None, None, f"The plan declares its output kind `{kind}`, and no "
+                                     "example of that kind is for the brief's target")
     for source, text in (() if kind in KINDS else
                          (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}"))):
         ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(candidates)),

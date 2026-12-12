@@ -922,6 +922,18 @@ def test_a_brief_for_a_jvm_target_is_shown_the_example_for_it_or_none(brief, kin
     assert picked.extra is None or not picked.extra.target
 
 
+def test_a_plan_that_names_a_jvm_target_gets_no_python_example_and_an_accurate_reason():
+    """The plan's words name the target as well as the brief's, "JVM" among them; and a
+    declared kind with no example for the target is said as that, not as no kind declared."""
+    assert examples.select("Add regression tests for the parser").example.name == "repro_test"
+    assert examples.select("Add regression tests for the parser",
+                           "plan: target is a JVM app").example is None
+    declared = examples.select("Fix a failing JUnit test in a Maven project", kind="changes_code")
+    assert declared.example is None and "declares its output kind `changes_code`" in declared.reason
+    assert "no example of that kind is for the brief's target" in declared.reason
+    assert "declares none" not in declared.reason
+
+
 def test_a_maven_run_of_the_example_may_be_silent_for_ten_minutes(tmp_path, monkeypatch):
     """A compiler or a test can say nothing for minutes: the example's Maven runs are
     stopped after 600 s of silence, not a command's usual 180 s, and print as they go.
