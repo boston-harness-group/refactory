@@ -577,7 +577,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     # The QA director hears the crash rule and the input rule once, from the review half.
     qa = nodes["qa_director"].prompt_template
     assert "never reported as success" not in qa and "deliberate raise" not in qa
-    assert "a change to either breaks rule (d) below" in qa
+    assert "a change to either is BLOCKING" in qa
     assert qa.count("Checksum (`sha256`)") == 1
 
 _IMPOSSIBLE = ("A no_success or fail case must make success IMPOSSIBLE under the brief, not "
@@ -600,7 +600,7 @@ def test_a_new_packages_builder_is_told_a_case_must_make_success_impossible(tmp_
     # An edit keeps its package's cases, so it is not told how to write new ones.
     edit = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": "v1"}))
     assert _IMPOSSIBLE not in edit
-    assert "off-brief case, or one a correct tool succeeds on, is a finding" in BUILT_TOOL_REVIEW
+    assert "off-brief case, nor one a correct tool succeeds on" in BUILT_TOOL_REVIEW
 
 
 @pytest.mark.parametrize("name", ["create", "edit"])

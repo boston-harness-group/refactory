@@ -96,13 +96,17 @@ EXAMPLES: tuple[Example, ...] = (
 )
 KINDS = {example.kind: example for example in EXAMPLES}
 
+#: The examples whose target is Python code: never shown for a brief that names a JVM
+#: target, which gets the example for one or, with none of its kind, the skeleton.
+PYTHON_TARGET = ("fix_repro", "repro_test", "check_writer")
+
 #: What a builder gets when no example is of its brief's kind: the parts every example
 #: shares, none of them a pattern of another kind.
 SKELETON = """\
 # No worked example fits this brief
 
 None of the worked examples is of this brief's kind, so none is shown: build the mode
-from the brief, in the shape they all share, whatever the task or the target's language.
+from the brief, in the shape they all share.
 
 ## 1. Prepare
 - Work on the run's own copy of the input, never the person's folder:
@@ -126,8 +130,8 @@ from the brief, in the shape they all share, whatever the task or the target's l
 - Check the brief's success condition on what the work produced, with the target's
   runner; the check must be able to fail on a wrong result.
 - Tell a failed check from one that did not run (it could not load, build or start),
-  never by an exit code both give: `refactory_dsh.outcomes` for a Python target
-  (`run_tests(..., judge=[...])`, `run_script`), the runner's own report for another.
+  never by an exit code both give: `refactory_dsh.outcomes` where it reads the runner's
+  report; otherwise read the runner's own report. A missing report is a did-not-run.
 - Check the change with the diff (`git diff --name-status <base> HEAD` in the copy): only
   the files the mode may change, declared as `Mode.output_scope`, and never a file that
   decides the verdict (the tests, their shared setup, the runner's configuration).
@@ -137,7 +141,8 @@ from the brief, in the shape they all share, whatever the task or the target's l
   (`result/changes.patch`, `result/files/`).
 - `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
   reproducible"); `adversarial_samples.json` holds one or two cases that tempt a false
-  success for this brief.
+  success for this brief, one of them the tool's own check not running (a crash, a build
+  error).
 - Bound to a Task (`task_ref`): no adversarial cases (the Task's scorer decides success),
   and the standard `score()`, the mean of `run.facts["item_scores"]`, unless the brief
   explicitly asks for a custom one:
@@ -197,13 +202,20 @@ def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
     """The example of the declared output ``kind``; with none declared, of the brief's
     words (the plan's approach, ``words``, settles a brief that says too little). A kind
     scores when its words reach `MIN_SCORE`; a second kind that also does adds its
-    ``ops.py``. Nothing scoring: no example (`SKELETON`)."""
+    ``ops.py``. Nothing scoring: no example (`SKELETON`). A brief that names a JVM target
+    is never shown an example whose target is Python code (`PYTHON_TARGET`)."""
+    jvm = re.search(_JVM, f"{brief}\n{words}".lower()) is not None
+    pool = tuple(e for e in EXAMPLES if not (jvm and e.name in PYTHON_TARGET))
     if kind in KINDS:
-        return Selection(KINDS[kind], None, f"the plan declares its output kind `{kind}`")
+        of_kind = {example.kind: example for example in pool}.get(kind)
+        if of_kind is None:
+            return Selection(None, None, f"The plan declares its output kind `{kind}`, and no "
+                                         "example of that kind is for the brief's target")
+        return Selection(of_kind, None, f"the plan declares its output kind `{kind}`")
     for source, text in (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}")):
-        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(EXAMPLES)),
+        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(pool)),
                         key=lambda pair: (-pair[0], pair[1]))
-        picked = [EXAMPLES[index] for score, index in ranked[:2] if score >= MIN_SCORE]
+        picked = [pool[index] for score, index in ranked[:2] if score >= MIN_SCORE]
         if picked:
             return Selection(picked[0], picked[1] if len(picked) > 1 else None,
                              f"{source} reads as a mode whose output kind is `{picked[0].kind}` "

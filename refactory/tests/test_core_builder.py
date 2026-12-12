@@ -1134,3 +1134,5 @@ def test_creates_rules_name_no_brief_shape_and_say_each_safety_rule_once():
     assert "/tmp" not in BUILT_TOOL_RULES
     assert CREATE_EMIT_PROMPT.count("/tmp") == BUILDER_CHECKLIST.count("/tmp") == 1
     assert BUILT_TOOL_RULES.lower().count("crash is never a success") == 1
+    assert "A missing report is a did-not-run" in BUILT_TOOL_RULES
+    assert "one of them the tool's own check not running (a crash, a build error)" in BUILT_TOOL_RULES

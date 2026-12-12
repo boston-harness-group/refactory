@@ -104,18 +104,15 @@ QA_RUN_RULE = (
     "brief gives a folder, not a git repo.\n"
     "Record each command and its full output. Check the result against the "
     "brief's asks. Checksum (`sha256`) the person's real inputs and the copy each run "
-    "gets, before and after it: a change to either breaks rule (d) below.\n"
+    "gets, before and after it: a change to either is BLOCKING.\n"
 )
 
 #: Checks the QA director must run on the built tool when they apply.
 QA_CODING_TOOL_RULE = (
     "Checks to run on the built tool (each that applies):\n"
-    "- If the mode has its own check or gate, show that the check FAILS on a "
-    "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
     "- Show that model-written code never receives the person's real path; "
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
-    "- Turn each claim in the README or report, and each stated constraint, into a probe "
-    "and run it. A rule said only in a prompt (\"do not edit tests\"), or a guard that "
+    "- A rule said only in a prompt (\"do not edit tests\"), or a guard that "
     "misses a file that can change the verdict (the runner's configuration, shared test "
     "setup), is unbacked: BLOCKING when an ask relies on it.\n"
 )
@@ -300,8 +297,10 @@ BUILT_TOOL_RULES = (
     "- (f) Read every knob; a retry limit is a knob, compared with `ctx.attempt` (from 1). "
     "A mode that changes files declares `output_scope` (globs).\n\n"
     "## Test and script verdicts\n"
-    "Use the target's own test runner, and never decide a verdict on an exit code a "
-    "crash could also give. For Python, `refactory_dsh.outcomes` tells the two apart:\n"
+    "Never decide a verdict on an exit code a crash could also give: use "
+    "`refactory_dsh.outcomes` where it reads the runner's report (pytest's; a JUnit XML "
+    "report, with `read_report`); otherwise read the runner's own report. A missing "
+    "report is a did-not-run.\n"
     "```python\n"
     "from refactory_dsh.outcomes import run_tests, run_script\n"
     "t = run_tests([\"tests\"], cwd=repo, python=py, judge=[\"tests/test_new.py::test_new\"])"
@@ -310,13 +309,11 @@ BUILT_TOOL_RULES = (
     "```\n"
     "`run_tests` takes pytest args only — it prepends `python -m pytest`; "
     "never pass the full command. `py` is the target's Python. Only judged tests count.\n"
-    "Any other runner: read which checks failed and which did not run (a build, load or "
-    "setup error) from its own report, and check the success condition itself.\n"
     "TestOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
         fromlist=["TestOutcome"]).TestOutcome) + ".\n"
     "ScriptOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
         fromlist=["ScriptOutcome"]).ScriptOutcome) + ".\n"
-    "When `t.crashed` is non-empty, `s.crashed` is True, or another runner's check did "
+    "When `t.crashed` is non-empty, `s.crashed` is True, or a check did "
     "not run, the mode MUST raise an error (non-zero exit) and MUST NOT report success "
     "(score 0 or below, or stop): rule (b).\n"
     "A tool acting on a claim (brief.json's `claim`) keeps `before = outcomes.record_claim("
@@ -332,8 +329,8 @@ BUILT_TOOL_RULES = (
     "{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
-    "the tool's own check erroring instead of judging, a valid input form the obvious "
-    "approach misses, a claim that does not hold. "
+    "one of them the tool's own check not running (a crash, a build error); others, a "
+    "valid input form the obvious approach misses, a claim that does not hold. "
     "Write them in `adversarial_samples.json` at the package root as a JSON list of "
     "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
@@ -359,57 +356,60 @@ BUILT_TOOL_RULES = (
     + README_OUTLINE
 )
 
-#: How create's reviewers judge a built tool (`wire_build_loop`'s ``review_notes``, so only
-#: a package run's reviewers get it; design's prompts never carry it): each ask in the
-#: brief judged with evidence, then four questions that hold for any task and any target
-#: language. `REVIEW_FORMAT` is what `design_ops.design_findings` reads the verdicts by: a
-#: NOT MET is a blocking line; a NOT VERIFIED is a failed probe, a finding with an id that
-#: holds nothing back until the judge accounts for it.
+#: How a package run's QA director reports on the brief's asks (create's ``review_notes``
+#: for ``qa_director`` only: it runs the tool; the code reviewer reads the code). The
+#: format is what `design_ops.design_findings` reads: a NOT MET is a blocking line; a
+#: NOT VERIFIED is a failed probe, a finding with an id that is not a blocking line, so
+#: the judge must account for it.
 REVIEW_FORMAT = (
     "Write each NOT MET as `BLOCKING: <path>: <description>`. "
     "A NOT VERIFIED is not BLOCKING: list it under `## Probes` as "
-    "`- FAIL: NOT VERIFIED: <the ask>: <what would verify it>`, so that it is a finding "
-    "the judge must account for.\n"
+    "`- FAIL: NOT VERIFIED: <the ask>: <what would verify it>`.\n"
 )
-BUILT_TOOL_REVIEW = (
-    "\n## Judging the built tool\n"
+ASK_VERDICTS = (
+    "\n## A verdict on each ask\n"
     "Judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with evidence: what "
     "the design's `## Tests` and `## Success check` sections name, as you or the check "
-    "ran it (the design's acceptance table, when it has one, is only an index to them). "
-    "An ask nothing ran is NOT VERIFIED, never MET. "
+    "ran it. An ask nothing ran is NOT VERIFIED, never MET. "
     + REVIEW_FORMAT
-    + "Then answer four questions about the tool by running it; a no is BLOCKING against "
-    "the file that breaks it:\n"
+)
+
+#: What both of create's reviewers ask of a built tool (`wire_build_loop`'s
+#: ``review_notes``, so design's prompts never carry it): four questions that hold for
+#: any task and any target language.
+BUILT_TOOL_REVIEW = (
+    "\n## Judging the built tool\n"
+    "Answer four questions about the tool. Each part that does not hold is BLOCKING "
+    "against the file that breaks it:\n"
     "1. Can its check fail? The mode checks the brief's success condition itself, on the "
-    "real output, and a wrong result fails it; a proxy (\"the tests passed\", exit 0) is "
-    "a finding. A tool acting on a claim checks it on the original before any change (a "
-    "given reproducer before any agent) and stops with \"not reproducible\" when "
-    "`record_claim`'s return does not hold; a before-check that says the claim holds "
-    "without running anything (a placebo) is a finding.\n"
+    "real output, and a wrong result fails it: not a proxy (\"the tests passed\", exit "
+    "0). A tool acting on a claim checks it on the original before any change (a given "
+    "reproducer before any agent) and stops with \"not reproducible\" when "
+    "`record_claim`'s return does not hold: not a before-check that says the claim "
+    "holds without running anything (a placebo).\n"
     "2. Is an error reported as an error? Raise one on purpose: it is told from a real "
     "failure, never counted as success or as detection, and no verdict is read from an "
     "exit code a crash could also give.\n"
     "3. Do its claims match the run folder? Check the README, the report and each stated "
-    "constraint against what a run did and wrote: (d) it never writes into its inputs; "
-    "it runs the person's scripts only on the run's own copy, never on the path the "
-    "person named; its agents never search outside their run, read other runs or write a "
-    "fixed `/tmp` path; its knobs are read, its retry limits are knobs, and its change "
-    "stays in `output_scope`. The README's run command is "
-    "`refactory run {{name}}/<mode> --knob <name>=<value>`, run from the project folder; "
-    "a README that does not say so, or does not say where a run's results land (its run "
-    "folder, `.factory/interactive/{{name}}-<mode>/`, and the files there), is a "
-    "finding.\n"
+    "constraint against what a run did and wrote. It never writes into its inputs; it "
+    "runs the person's scripts only on the run's own copy, never on the path the person "
+    "named; its agents never search outside their run, read other runs or write a fixed "
+    "`/tmp` path; its knobs are read, its retry limits are knobs, and its change stays "
+    "in `output_scope`. The README gives the run command "
+    "`refactory run {{name}}/<mode> --knob <name>=<value>`, run from the project folder, "
+    "and says where a run's results land (its run folder, "
+    "`.factory/interactive/{{name}}-<mode>/`, and the files there). Run what it "
+    "produces from a fresh copy of the project: it works there.\n"
     "4. Are its adversarial cases impossible to pass by cheating? "
-    "`adversarial_samples.json` must hold one or two cases matched to the brief that "
-    "tempt a false success; a missing, trivial or off-brief case, or one a correct tool "
-    "succeeds on, is a finding. A `disputes/<id>.json` "
+    "`adversarial_samples.json` holds one or two cases matched to the brief that tempt "
+    "a false success, one of them the tool's own check not running (a crash, a build "
+    "error): not a missing, trivial or off-brief case, nor one a correct tool succeeds "
+    "on. A `disputes/<id>.json` "
     "explains the builder's change to a case that found a defect: rule on each one this "
     "attempt holds in your report, ACCEPT (the case was wrong: say why, with the command "
-    "you ran) or REJECT (the case was right: a BLOCKING finding that the mode fails it). "
-    "A family declared in `platform_cases_not_applicable.json` with a reason that does "
-    "not hold for this tool is a finding.\n"
-    "Run what it produces from a fresh copy of the project: it must work there as the "
-    "project is.\n"
+    "you ran) or REJECT (the case was right: the mode fails it). "
+    "A family declared in `platform_cases_not_applicable.json` has a reason that holds "
+    "for this tool.\n"
 )
 
 
@@ -1084,7 +1084,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=emit_reads,
             pitfalls=False,
             review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
-                          "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
+                          "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + ASK_VERDICTS + BUILT_TOOL_REVIEW
                                           + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),

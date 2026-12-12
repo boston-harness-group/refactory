@@ -293,13 +293,13 @@ a hard-coded sibling path; it never writes into its inputs, working on a copy or
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
 
-A package run's reviewers judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with
-evidence from what the design's `## Tests` and `## Success check` name. A NOT MET is a
-`BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking: it is listed as a
-failed probe under `## Probes`, so it is a finding with an id that the judge must account
-for. They then answer four questions for any tool in any language: can its check fail, is
-an error reported as an error, do its claims match the run folder, and are its adversarial
-cases impossible to pass by cheating.
+A package run's QA director, which runs the tool, judges each ask in the brief as MET, NOT
+MET or NOT VERIFIED, with evidence from what the design's `## Tests` and `## Success check`
+name. A NOT MET is a `BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking:
+it is listed as a failed probe under `## Probes`, so it is a finding with an id that the
+judge must account for. Both reviewers answer four questions for any tool in any language:
+can its check fail, is an error reported as an error, do its claims match the run folder,
+and are its adversarial cases impossible to pass by cheating.
 
 ### Worked examples
 
@@ -311,7 +311,9 @@ words, and again at the strategy review by the output kind the plan declares (C5
 its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
 `reference.md` with the reason and "adapt this pattern; don't search other checkouts":
 one example whole (code, README, adversarial cases and fixtures), and, when the brief
-also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
+also names a second kind, that kind's `ops.py` only. A brief that names a JVM target is
+never shown an example whose target is Python code: it gets the Java example when its
+kind is `writes_test`, and otherwise the skeleton. When nothing fits, the file holds the
 safe parts every example shares (`examples.SKELETON`), not a pattern of another kind: a
 shape for any task and target language (prepare, do the work, the tool's own check on
 the real output, an honest ending), with the test runner read from the target. The

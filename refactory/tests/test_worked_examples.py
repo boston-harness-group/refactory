@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -897,17 +898,26 @@ def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("brief, name, extra", [
-    ("Write a JUnit regression test for each bug report in a Maven project", "java_repro_test", "repro_test"),
-    ("For our Gradle services,\nadd a failing test that reproduces the reported bug", "java_repro_test", "repro_test"),
-    # Its words count only beside a JVM target's; a plan's declared kind is unchanged.
+    ("Write a JUnit regression test for each bug report in a Maven project", "java_repro_test", None),
+    ("For our Gradle services,\nadd a failing test that reproduces the reported bug", "java_repro_test", None),
+    # Its words count only beside a JVM target's.
     ("Add regression tests for the date parser", "repro_test", None),
     ("Write tests for the javascript parser", "repro_test", None),
     ("Report every TODO left in a Gradle project", "input_report", None),
+    # A JVM target with no example of its kind gets the skeleton, never a Python one.
+    ("Fix the failing test in our Gradle Java project", None, None),
+    ("Write a check script that fails on the defect in a Maven project", None, None),
 ])
-def test_a_test_writer_for_a_jvm_target_is_shown_the_java_example(brief, name, extra):
+def test_a_brief_for_a_jvm_target_is_shown_the_java_example_or_none(brief, name, extra):
     picked = examples.select(brief)
-    assert (picked.example.name, picked.extra.name if picked.extra else None) == (name, extra), picked
-    assert examples.select(brief, kind="writes_test").example.name == "repro_test"
+    assert (picked.example.name if picked.example else None,
+            picked.extra.name if picked.extra else None) == (name, extra), picked
+    jvm = "java_repro_test" if re.search(examples._JVM, brief.lower()) else "repro_test"
+    assert examples.select(brief, kind="writes_test").example.name == jvm
+    # A declared kind with no example for a JVM target: the skeleton.
+    fix = examples.select(brief, kind="changes_code").example
+    assert (fix is None) if jvm == "java_repro_test" else fix.name == "fix_repro"
+    assert examples.select("Add tests", "the target is a Maven build").example.name == "java_repro_test"
 
 
 def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_path, project, installed,
@@ -955,7 +965,9 @@ def test_the_skeleton_is_a_shape_for_any_target_and_forces_no_test_runner():
                         "## 3. The tool's own check, on the real output",
                         "## 4. An honest ending"]
     assert "test runner from the target itself" in skeleton
-    for forced in ("conftest", "pytest's configuration", "one of them a crash", "holds two cases"):
+    for forced in ("conftest", "pytest's configuration", "holds two cases"):
         assert forced not in skeleton, forced
-    assert "for a Python target" in skeleton and "the runner's own report for another" in skeleton
+    # The crash case stays, said for any runner; a missing report is no pass.
+    assert "one of them the tool's own check not running (a crash, a build" in skeleton
+    assert "A missing report is a did-not-run" in skeleton
     assert "four" not in examples.select("nothing that names a kind").reason
