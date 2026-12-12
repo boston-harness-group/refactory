@@ -1290,7 +1290,11 @@ def test_a_denial_of_a_folder_refactory_gave_the_agent_is_refactorys_fault_not_t
         assert recorded[-1]["status"] == "platform_error", "never recorded as the code's failure"
     _log(run, {"tool": "bash", "arguments": {"command": f"echo x > {run}/.refactory/confine.json"},
                "denied": f"bash: {run}/.refactory/confine.json: Read-only file system\n{denied}"})
-    assert ["denied by the sandbox" in found for found in reach_scan.findings(run)] == [True]
+    # Every denied path is inside the run: the run made its own tree read-only, so it is
+    # a plain read-only note, never a reached-outside finding (owner's ruling).
+    found, notes = reach_scan.scan(run)
+    assert found == [], found
+    assert any("is read-only" in note and "confine.json" in note for note in notes), notes
 
 
 # ── the tool-call scan ────────────────────────────────────────────────────────
