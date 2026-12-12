@@ -144,20 +144,27 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     """``python -m refactory_dsh.loop <package>/<mode> [options]``.
 
     The command itself is `_main`; the project it settles on is stated in the environment
-    while it runs, and what was there is put back after."""
+    while it runs, and what was there is put back after. So is the limit on what the
+    process imports while it searches a package a model wrote (`shielded_package.hold`)."""
     import os
 
+    from refactory_dsh import shielded_package
+
     before = os.environ.get("REFACTORY_PROJECT")
+    held: list[Any] = []
     try:
-        return _main(argv, _client_factory=_client_factory)
+        return _main(argv, _client_factory=_client_factory, _held=held)
     finally:
+        for one in held:
+            shielded_package.release(one)
         if before is None:
             os.environ.pop("REFACTORY_PROJECT", None)
         else:
             os.environ["REFACTORY_PROJECT"] = before
 
 
-def _main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
+def _main(argv: list[str] | None = None, *, _client_factory: Any = None,
+          _held: list[Any]) -> int:
     """``python -m refactory_dsh.loop <package>/<mode> [options]``.
 
     ``_client_factory`` replaces ``DshModelClient`` when given: it receives the
@@ -223,7 +230,8 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         # caller): a package a model wrote is not loaded in this process by default.
         from refactory_dsh import shielded_package
         _refuse_secrets(args.mode.split("/", 1)[0], project)
-        shielded_package.for_outer_loop(registry.where(args.mode.split("/", 1)[0], project))
+        # Held until the command ends (`main`): settling the profile loads the package too.
+        _held.append(shielded_package.hold(registry.where(args.mode.split("/", 1)[0], project)))
     except (LoopError, shielded_package.OuterLoopRefused) as exc:
         print(f"refactory: {exc}", file=sys.stderr)
         return 2
@@ -358,6 +366,17 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         self.evaluator.budget = budget
 
     def run(self) -> dict[str, Any]:
+        """`_run_limited`, with what this process imports limited for as long as it searches a
+        package a model wrote (`shielded_package.searching`), and no longer."""
+        from refactory_dsh import shielded_package
+
+        try:
+            with shielded_package.searching(registry.where(self.package.name, self.project)):
+                return self._run_limited()
+        except shielded_package.OuterLoopRefused as exc:
+            raise LoopError(str(exc)) from exc
+
+    def _run_limited(self) -> dict[str, Any]:
         """Own strategy execution; a report-only replay does not start a search."""
         from concurrent.futures import CancelledError
 
@@ -470,14 +489,17 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
 
         _refuse_secrets(mode_id.split("/", 1)[0], self.project)
         try:
-            shielded_package.for_outer_loop(registry.where(mode_id.split("/", 1)[0], self.project))
-            package, self.mode_class = registry.resolve(self.project, mode_id)
+            # What this process imports is limited while the package loads, and again
+            # while the search runs (`run`), not for the life of the process.
+            with shielded_package.searching(registry.where(mode_id.split("/", 1)[0], self.project)):
+                package, self.mode_class = registry.resolve(self.project, mode_id)
+                mode = self.mode_class()
         except (PackageError, shielded_package.OuterLoopRefused) as exc:
             # A mode that cannot be resolved is a loop that cannot be set up, so
             # it is reported as one rather than as a registry error.
             raise LoopError(str(exc)) from exc
         self.package = package
-        self.mode = self.mode_class()
+        self.mode = mode
         from refactory_dsh.nn.chain import chain_stages, refuse_chain
         stages = chain_stages(self.mode.graph())
         if stages:

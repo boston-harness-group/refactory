@@ -33,6 +33,7 @@ loop's, which load a package in process).
 from __future__ import annotations
 
 import contextlib
+import contextlib
 import json
 import os
 import pickle
@@ -138,9 +139,10 @@ class OuterLoopRefused(RuntimeError):
 
 
 #: Under the person's opt-out, the model-written packages the outer loop's process may
-#: import: each searched package and the packages it was adopted from (`for_outer_loop`).
-#: Empty until a search of a model-written package starts; then `_Guard` refuses any other.
-_searched: set[str] = set()
+#: import while a search of one runs: one entry per search under way (`searching`), each the
+#: searched package and the packages it was adopted from. Empty when no such search runs,
+#: and then `_Guard` limits nothing.
+_searches: list[tuple[str, ...]] = []
 
 
 def model_wrote(package_dir: Path | None) -> bool:
@@ -170,8 +172,43 @@ def for_outer_loop(package_dir: Path | None) -> None:
         return
     if wanted(package_dir):
         raise OuterLoopRefused(OUTER_LOOP_REFUSAL)
-    if run_confine._linux() and run_confine._opted_out():
-        _searched.update(_lineage(Path(package_dir)))
+
+
+def hold(package_dir: Path | None) -> tuple[str, ...] | None:
+    """`for_outer_loop`, and from here until `release` the limit on what this process
+    imports while it searches the package (the person opted out): what to hand `release`,
+    or None when there is nothing to limit. The limit lasts as long as the search and no
+    longer: any other command in this process (another verb, a later test) imports a
+    model-written package as it always did."""
+    from refactory_dsh import run_confine
+
+    for_outer_loop(package_dir)
+    if (package_dir is None or not model_wrote(package_dir)
+            or not (run_confine._linux() and run_confine._opted_out())):
+        return None
+    held = tuple(_lineage(Path(package_dir)))
+    with _lock:
+        _searches.append(held)
+    return held
+
+
+def release(held: tuple[str, ...] | None) -> None:
+    """End the limit `hold` began (nothing for None, or one already ended)."""
+    with _lock:
+        for index, entry in enumerate(_searches):
+            if entry is held:
+                del _searches[index]
+                return
+
+
+@contextlib.contextmanager
+def searching(package_dir: Path | None) -> Any:
+    """`hold` for the length of a block."""
+    held = hold(package_dir)
+    try:
+        yield
+    finally:
+        release(held)
 
 
 def _lineage(package_dir: Path) -> list[str]:
@@ -331,14 +368,16 @@ class _Guard:
                 from refactory_dsh import run_confine
 
                 # The person opted out, and a search of a model-written package runs in
-                # this process (`for_outer_loop`): it imports that package and the ones
+                # this process (`searching`): it imports that package and the ones
                 # it was adopted from, and no other model-written package.
-                if not (_searched and parts[1] not in _searched and run_confine._linux()
+                with _lock:
+                    admitted = {name for held in _searches for name in held}
+                if not (admitted and parts[1] not in admitted and run_confine._linux()
                         and os.environ.get(run_confine.SHIELDED_ENV) != "1"
                         and model_wrote(folder)):
                     return None
                 why = (f"{fullname} is code a model wrote that the package being searched was "
-                       f"not adopted from ({', '.join(sorted(_searched))}): the outer loop's "
+                       f"not adopted from ({', '.join(sorted(admitted))}): the outer loop's "
                        "process does not import it")
             spec = importlib.machinery.PathFinder.find_spec(fullname, path)
             if spec is not None:

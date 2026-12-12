@@ -166,7 +166,6 @@ def _write(project: Path, name: str, *, extra: str = "", origin: dict[str, Any] 
 
 def _forget(names: list[str]) -> None:
     """As a new command finds it: nothing of these packages imported or admitted here."""
-    shielded_package._searched.clear()
     for used in names:
         shielded_package._in_process.discard(used)
         for module in [m for m in sys.modules if m.startswith(f"refactory_packages.{used}")]:
@@ -342,7 +341,6 @@ def test_the_winner_of_a_built_package_is_adopted_behind_the_same_wall(project, 
     assert json.loads(said.out[said.out.index("{"):])["seed_score"] == result["score"]
     assert "there is nothing to adopt" in said.err.rstrip().splitlines()[-1] or \
         "To keep it: refactory adopt --run" in said.err.rstrip().splitlines()[-1]
-    assert shielded_package._searched == {better, name}
     assert f"{name}:top" in _ran(marker)
 
 
@@ -354,7 +352,8 @@ def test_a_search_imports_no_model_written_package_it_was_not_adopted_from(proje
     run. A package a person wrote is imported as ever.
 
     Mutation: admit whatever the searched code imports → the unrelated package's marker
-    is written and the search runs."""
+    is written and the search runs. Or keep the limit for the life of the process → a
+    later load of an unrelated built package in the same process is refused."""
     name, root, names = made
     other, reader, plain = f"{name}_other", f"{name}_reader", f"{name}_plain"
     names += [other, reader, plain]
@@ -372,10 +371,19 @@ def test_a_search_imports_no_model_written_package_it_was_not_adopted_from(proje
     assert f"{plain}:top" in ran, "a hand-written package was refused too"
     assert not [line for line in ran if line.startswith(f"{other}:")]
     assert not (runs / "journal.jsonl").exists()
-    # Nothing is limited where no search of a model-written package runs.
-    _forget(names)
+    # The limit lasts as long as the search: once the command has ended, and after a
+    # loop that was set up and never run, this process imports a model-written package
+    # as it always did under the opt-out (another verb in the same process, a later test).
+    assert shielded_package._searches == []
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(*workspace.UNCONFINED_OPT_IN)
+        assert _optimize(project, f"{name}/made", tmp_path / "first", opt_out=True) == 0
+        from refactory_dsh.loop import Loop, LoopConfig
+
+        Loop(f"{name}/made", LoopConfig(runs_root=str(tmp_path / "unrun"), evaluator="walker",
+                                        optimizer="random"), project=project)
+        assert shielded_package._searches == []
+        marker.unlink()
         registry.resolve(project, f"{reader}/made")
     assert f"{other}:top" in _ran(marker)
 
@@ -422,7 +430,7 @@ def test_a_hand_written_packages_winner_is_adopted_without_a_record(project, mad
     runs = tmp_path / "opt"
     assert _optimize(project, f"{name}/made", runs, "--epochs", "2") == 0
     capsys.readouterr()
-    assert shielded_package._searched == set()
+    assert shielded_package._searches == []
     better = f"{name}_better"
     names.append(better)
     result = adopt_module.adopt(runs, as_name=better, project=project)
