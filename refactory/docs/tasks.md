@@ -97,10 +97,7 @@ scorer = "exact_match"
 Load with `tasks.load_card("path/to/task.toml")`.
 
 A card, and `task from` below, fit tasks scored by matching an answer. For a task
-that builds or runs something and then verifies it, the easiest start is a small
-`Dataset` in Python: copy the pattern of the shipped
-`refactory/refactory_packages/java_build_pack/tasks.py` (one item folder per case, a
-`setup` that copies it into the run, a `verify` that runs the check).
+that builds or checks something, see [the build-and-check example](#example-a-task-for-a-build-and-check-mode).
 
 ## Readers
 
@@ -228,6 +225,11 @@ Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
 V2 recorded cases use). The first match wins.
 
 ## Example: a Task for a build-and-check mode
+
+The easiest start is to copy the pattern of the shipped
+`refactory/refactory_packages/java_build_pack/tasks.py` (one item folder per case, a
+`setup` that copies it into the run, a `verify` that runs the check). The card and
+`task from` route fits tasks scored by matching an answer.
 
 A mode that changes a project and is judged by the project's own build or tests
 needs no answer field: its Task lists example folders, copies one into each
