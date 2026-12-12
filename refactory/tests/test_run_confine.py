@@ -1587,6 +1587,68 @@ def test_a_write_outside_the_run_stays_binding_behind_an_enforcing_shield(tmp_pa
         reach_scan.check(run)
 
 
+def _originals(run: Path, how: dict[str, str], originals: dict[str, Path]) -> None:
+    """The run's record of its inputs (`run_inputs`): what was done with each, and where
+    the person's own copy is."""
+    from refactory_dsh import run_inputs
+
+    (run / run_inputs.RECORD).write_text(json.dumps(
+        {name: {"copy": str(run / "inputs" / name), "how": kind} for name, kind in how.items()}))
+    (run / run_inputs.ORIGINALS).write_text(json.dumps(
+        {"originals": {name: str(path) for name, path in originals.items()}}))
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_a_denied_reach_for_an_inputs_original_stays_binding(tmp_path, monkeypatch, shield_method):
+    """Replay: the run was given a copy of the person's input, and its agent reached for
+    the person's own folder (or refactory's store of originals). The sandbox denied it,
+    and it is still a finding, like another run's folder: named in the command, or only
+    in what the sandbox said it denied (hidden behind a variable).
+
+    Mutation: `originals = []` in `reach_scan.scan` → all four are held-fence notes."""
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
+    store = run_confine.inputs_store()
+    original = tmp_path / "persons" / "repo"
+    (original / "src").mkdir(parents=True)
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    _originals(run, {"repo": "copied"}, {"repo": original})
+    _log(run,
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": f"echo fixed >> {original}/src/a.py"}},
+         {"tool": "write", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"file_path": str(original / "src" / "b.py")}},
+         {"tool": "bash", "cwd": str(run), "arguments": {"command": "cp out.py $REPO/src/c.py"},
+          "denied": f"cp: cannot create regular file '{original}/src/c.py': Permission denied\n"
+                    f"{_SANDBOX_DENIED}"},
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": f"ls {store}"}})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 4 and all("the original of an input" in line for line in found), found
+    assert not any(reach_scan.FENCE_HELD in note for note in notes), notes
+    with pytest.raises(reach_scan.ReachedOutside):
+        reach_scan.check(run)
+
+
+def test_a_denial_beside_an_input_used_in_place_or_elsewhere_is_still_a_note(tmp_path, monkeypatch):
+    """Only the originals the run was kept from count: an input the person let the mode
+    use where it is, and a folder that is nobody's input, leave a denial a note."""
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "home"))
+    in_place = tmp_path / "persons" / "data"
+    in_place.mkdir(parents=True)
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, "bwrap")
+    _originals(run, {"data": "in place"}, {"data": in_place})
+    _log(run,
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": f"chmod 600 {in_place}/a.csv"}},
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": "touch /opt/x"}})
+    found, notes = reach_scan.scan(run)
+    assert not found, found
+    assert len(notes) == 2 and all(reach_scan.FENCE_HELD in note for note in notes), notes
+
+
 def test_a_denied_tmp_write_is_one_note_and_a_platform_denial_is_still_refactorys(tmp_path):
     """A denied /tmp write keeps its own note (not two), and a denial of a folder
     refactory gave the agent is still refactory's fault, never a note."""

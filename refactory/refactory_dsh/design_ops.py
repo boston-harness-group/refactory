@@ -3272,7 +3272,8 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     if result.ok:
         unparsed = ""
     else:
-        unparsed = package_check.stage_says(ctx, stage)
+        # The check's own headline when the run passed and a check after it did not.
+        unparsed = str(payload.get("headline") or "") or package_check.stage_says(ctx, stage)
         more = len(payload.get("also") or ())
         if more:
             # The digest lists them all (`package_check.findings_text`).

@@ -123,16 +123,14 @@ STAGE_SAYS = {
 }
 
 #: What the smoke stage found when the run on the brief's samples itself passed and a
-#: check of what it left did not (`AFTER_SMOKE`, on the smoke's receipt): the headline
-#: names that check, never a failed run.
+#: check of what it left did not (`after_smoke_says`): the send-back's headline names
+#: that check, never a failed run. Said in the message only; no receipt keeps it.
 AFTER_SMOKE_SAYS = {
     "claim": ("the mode ran on the brief's samples, but its evidence for its claim was "
               "missing or wrong"),
     "scope": ("the mode ran on the brief's samples, but its change went outside its "
               "declared output scope"),
 }
-#: The key on ``smoke.json`` that says which check after a passing smoke failed, and why.
-AFTER_SMOKE = "after_smoke"
 
 
 def _cases_says(receipt: dict[str, Any]) -> str:
@@ -168,13 +166,6 @@ def stage_says(ctx: Any, stage: str) -> str:
     receipt = ctx.read_json(receipt_name, {}) or {}
     if not receipt:
         return fallback
-
-    after = receipt.get(AFTER_SMOKE) if stage == "smoke" else None
-    if isinstance(after, dict) and after.get("check") in AFTER_SMOKE_SAYS:
-        # The run itself passed: say which check of what it left failed, not "the mode
-        # failed when run on the brief's samples".
-        said = AFTER_SMOKE_SAYS[str(after["check"])]
-        return f"{said}: {after['reason']}" if after.get("reason") else said
 
     if receipt.get("status") == "reached_outside":
         found = receipt.get("findings") or []
@@ -611,6 +602,10 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
+        # In memory only, for the send-back's headline (`design_ops._package_self_check`).
+        headline = after_smoke_says(stage, exc)
+        if headline:
+            reuse = {**reuse, "headline": headline}
         if also:
             # Every stage's finding in one send-back, not one a round.
             found = sorted([(stage, exc, detail), *((other, raised, str(raised))
@@ -764,12 +759,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                                    described=described, check_input=False,
                                    agent_nodes=agent_nodes,
                                    env={claim_outcomes.KEY_ENV: key})
-            try:
-                claim_check.check_before(ctx, key=key)
-                hygiene.check_smoke(ctx)
-            except (claim_check.Finding, hygiene.Finding) as found:
-                _mark_after_smoke(ctx, found)
-                raise
+            claim_check.check_before(ctx, key=key)
+            hygiene.check_smoke(ctx)
             return ran
         finally:
             smoke_done.set()
@@ -894,16 +885,17 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     return "", None, ""
 
 
-def _mark_after_smoke(ctx: Any, found: BaseException) -> None:
-    """Record on the smoke's receipt that the run passed and a check of what it left did
-    not (`AFTER_SMOKE`), so the headline names that check (`stage_says`)."""
-    from refactory_dsh import claim_check
+def after_smoke_says(stage: str, found: BaseException | None) -> str:
+    """The send-back's headline when the smoke stage's failure is a check made after the
+    run on the brief's samples passed (the claim's evidence, the change's scope); empty
+    for any other failure, whose headline `stage_says` reads from the stage's receipt."""
+    from refactory_dsh import claim_check, hygiene
 
-    receipt = ctx.read_json("smoke.json", {}) or {}
-    reason = str((getattr(found, "receipt", None) or {}).get("reason") or found)
-    ctx.write_json("smoke.json", {**receipt, AFTER_SMOKE: {
-        "check": "claim" if isinstance(found, claim_check.Finding) else "scope",
-        "reason": reason}})
+    if stage != "smoke" or not isinstance(found, (claim_check.Finding, hygiene.Finding)):
+        return ""
+    said = AFTER_SMOKE_SAYS["claim" if isinstance(found, claim_check.Finding) else "scope"]
+    reason = str((getattr(found, "receipt", None) or {}).get("reason") or "")
+    return f"{said}: {reason}" if reason else said
 
 
 def _is_finding(exc: BaseException) -> bool:

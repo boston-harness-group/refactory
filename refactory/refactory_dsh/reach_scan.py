@@ -12,7 +12,8 @@ test into another folder and wrote ``/tmp/fixed_maintenance.py``):
 - a call the sandbox denied (a write outside the agent's folder), when the run's commands
   were not behind an enforcing shield. Behind one (`_ENFORCING_SHIELDS`) the fence held:
   the call is an advisory note for the delivery report, not a send-back, unless the call
-  also names another run's folder (reading it or writing it stays a finding);
+  (or what the sandbox said it denied) names another run's folder or the originals of the
+  person's inputs (`_protected_originals`): reaching for those stays a finding;
 - a ``write`` or ``edit`` of a path outside the run (a run whose confinement was turned off);
 - a path in a call's arguments, a shell command's included, absolute or climbing out with
   ``..``, that lies inside another run's folder (not one the run's record allows: create's
@@ -171,6 +172,25 @@ def _remediation(found: list[str]) -> str:
             "inside the run. Subprocesses (python3 -c, subprocess.run) must run with "
             "cwd inside the run folder")
     return ". ".join(parts)
+
+
+def _protected_originals(run: Path) -> list[Path]:
+    """What the run fence keeps from a built mode besides other runs: the store of inputs'
+    originals (`run_confine.inputs_store`) and the person's own copy of each input the run
+    was given a copy of (`run_inputs`). An input the person let the mode use where it is
+    is not one: the mode works there as asked."""
+    from refactory_dsh import run_inputs
+    from refactory_dsh.run_confine import inputs_store
+
+    roots = [_resolved(str(inputs_store()))]
+    record = run_inputs._record(run)
+    for name, value in run_inputs._originals(run).items():
+        entry = record.get(name)
+        if isinstance(entry, dict) and entry.get("how") == "in place":
+            continue
+        if value.strip():
+            roots.append(_resolved(value))
+    return roots
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -347,6 +367,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     allowed = [Path(root) for root in (confined.allow if confined is not None else ())]
     tmp_blocked = confined is not None and confined.shield in _TMP_BLOCKED_SHIELDS
     fence_holds = confined is not None and confined.shield in _ENFORCING_SHIELDS
+    originals = _protected_originals(run) if fence_holds else []
     log = run / FOLDER / TOOL_LOG
     if not log.is_file():
         return [], []
@@ -417,6 +438,11 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                     continue
                 if (other := _another_run(path, run)) is not None:
                     add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
+                elif denied and any(_inside(path, root) for root in originals):
+                    # Denied, so nothing was written; reaching for the person's own copy
+                    # of an input is still the mode's to fix, never a held-fence note.
+                    add(f"{_describe(entry)} was denied {raw}, the original of an input "
+                        "(work on the copy in the run folder)")
         written = ([args["file_path"]] if entry.get("tool") in ("write", "edit")
                    and isinstance(args.get("file_path"), str) else
                    _shell_writes(str(args.get("command") or "")) if entry.get("tool") == "bash" else [])
@@ -438,6 +464,9 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 if (other := _another_run(path, run)) is not None:
                     add(f"{_describe(entry)} was denied {path}, inside another run's folder "
                         f"{other}")
+                elif any(_inside(path, root) for root in originals):
+                    add(f"{_describe(entry)} was denied {path}, the original of an input "
+                        "(work on the copy in the run folder)")
             if not said:
                 note(f"{_describe(entry)} {FENCE_HELD}")
     if platform:

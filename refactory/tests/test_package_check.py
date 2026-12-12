@@ -2880,25 +2880,23 @@ def test_a_budget_run_out_is_still_raised_beside_findings(tmp_path, project, pla
 
 def test_the_smoke_headline_names_the_check_that_failed_after_a_passing_run(tmp_path):
     """The run on the brief's samples passed and the claim's evidence did not: the
-    headline says so, not "the mode failed when run on the brief's samples".
+    send-back's headline says so, not "the mode failed when run on the brief's samples".
+    It is said in the message only: no receipt gains a key for it.
 
-    Mutation: dropping the `AFTER_SMOKE` branch of `stage_says` → the generic sentence."""
-    ctx = nn.RunContext(tmp_path, enforce_writes=False)
-    ctx.write_json("smoke.json", {"ok": True, "status": "pass", "score": 1.0})
-    assert package_check.stage_says(ctx, "smoke") == package_check.STAGE_SAYS["smoke"]
-    from refactory_dsh import claim_check, hygiene
+    Mutation: `after_smoke_says` returning "" → the generic sentence leads the send-back."""
+    from refactory_dsh import claim_check, empty_input as empty, hygiene
 
-    package_check._mark_after_smoke(ctx, claim_check.Finding(
+    said = package_check.after_smoke_says("smoke", claim_check.Finding(
         {"status": "finding", "reason": "its run on the brief's sample kept no before-run"}))
-    said = package_check.stage_says(ctx, "smoke")
     assert said == ("the mode ran on the brief's samples, but its evidence for its claim "
                     "was missing or wrong: its run on the brief's sample kept no before-run")
-    assert "failed when run" not in said
-    assert ctx.read_json("smoke.json")["status"] == "pass"  # the run's own result stands
-    package_check._mark_after_smoke(ctx, hygiene.Finding(
-        {"status": "finding", "reason": "the run's change touches a.py"}))
-    assert package_check.stage_says(ctx, "smoke").startswith(
+    assert package_check.after_smoke_says("smoke", hygiene.Finding(
+        {"status": "finding", "reason": "the run's change touches a.py"})).startswith(
         "the mode ran on the brief's samples, but its change went outside its declared")
+    # Any other failure keeps the headline its receipt gives (`stage_says`).
+    assert package_check.after_smoke_says("smoke", ValueError("the mode crashed")) == ""
+    assert package_check.after_smoke_says("claim", claim_check.Finding({"reason": "x"})) == ""
+    assert package_check.after_smoke_says("empty-input", empty.Finding({"reason": "x"})) == ""
 
 
 # ── a fence that held: a note on the delivery report ──────────────────────────
