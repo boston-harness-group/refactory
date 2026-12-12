@@ -285,13 +285,23 @@ declares (`--knob <name>=<value>`). A new package's README must show at least on
 The builder's prompt (create and edit) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
 review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
-directly and refuses to report done when it does not hold, with no proxy such as
-"pytest passed"; it tells a crash or error from a real failure and never counts one as
-success or detection; what it produces (tests, checks, patches) works in the person's
-own repository and CI, with normal imports and pytest's `tmp_path`, never a hard-coded
-sibling path; it never writes into its inputs, working on a copy or a scratch repository
+directly, on the real output, and refuses to report done when it does not hold, with no
+proxy such as a passing run or exit 0; it tells a crash or error from a real failure and
+never counts one as success or detection; what it produces works in the person's own
+project and CI, in the target's own language, layout, test runner and conventions, never
+a hard-coded sibling path; it never writes into its inputs, working on a copy or a scratch repository
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
+
+A package run's QA director, which runs the tool, judges each ask in the brief as MET, NOT
+MET or NOT VERIFIED, with evidence from what the design's `## Tests` and `## Success check`
+name. A NOT MET is a `BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking:
+it is listed as a failed probe under `## Probes`, so it is a finding with an id that the
+judge must account for. A verdict written any other way (a bullet, a table row, another
+section) is still read as a finding of a package run (`design_ops.verdict_findings`). Both
+reviewers answer four questions for any tool in any language:
+can its check fail, is an error reported as an error, do its claims match the run folder,
+and are its adversarial cases impossible to pass by cheating.
 
 ### Worked examples
 
@@ -303,8 +313,12 @@ words, and again at the strategy review by the output kind the plan declares (C5
 its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
 `reference.md` with the reason and "adapt this pattern; don't search other checkouts":
 one example whole (code, README, adversarial cases and fixtures), and, when the brief
-also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
-safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
+also names a second kind, that kind's `ops.py` only. A brief that names a JVM target is
+never shown an example whose target is Python code: it gets the Java example when it
+names a Maven project and its kind is `writes_test`, and otherwise the skeleton. When nothing fits, the file holds the
+safe parts every example shares (`examples.SKELETON`), not a pattern of another kind: a
+shape for any task and target language (prepare, do the work, the tool's own check on
+the real output, an honest ending), with the test runner read from the target. The
 builder's prompt has one line pointing at the file.
 
 | output kind | example | its verdict |

@@ -596,7 +596,7 @@ def test_the_reviewers_probe_claims_and_the_builder_is_told():
     from refactory_dsh.create import CreateMode
 
     graph = CreateMode().build()
-    assert "misses conftest.py or pytest config is unbacked" in \
+    assert "a guard that misses a file that can change the verdict" in \
         graph.nodes["qa_director"].prompt_template
     assert "declares `output_scope`" in graph.nodes["emit"].prompt_template
 

@@ -89,7 +89,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
     assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
-    assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
+    assert "## Judging the built tool" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
     # The scratch repository is the run's own, never listed as one of the person's projects.
@@ -568,7 +568,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     nodes = mode_class().build().nodes
     emit = nodes["emit"].prompt_template
     assert BUILT_TOOL_RULES in emit
-    for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
+    for rule in ("(a) It checks the brief's success condition itself", "(b) **A crash is never a success.**",
                  "(c) What it produces", "(d) It never writes into its inputs",
                  "adversarial_samples.json", "refactory run {{name}}/<mode> --knob"):
         assert rule in emit, rule
@@ -577,7 +577,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     # The QA director hears the crash rule and the input rule once, from the review half.
     qa = nodes["qa_director"].prompt_template
     assert "never reported as success" not in qa and "deliberate raise" not in qa
-    assert "a change to either breaks rule (d) below" in qa
+    assert "a change to either is BLOCKING" in qa
     assert qa.count("Checksum (`sha256`)") == 1
 
 _IMPOSSIBLE = ("A no_success or fail case must make success IMPOSSIBLE under the brief, not "
@@ -600,7 +600,7 @@ def test_a_new_packages_builder_is_told_a_case_must_make_success_impossible(tmp_
     # An edit keeps its package's cases, so it is not told how to write new ones.
     edit = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": "v1"}))
     assert _IMPOSSIBLE not in edit
-    assert "off-brief case, or one a correct tool succeeds on, is a finding" in BUILT_TOOL_REVIEW
+    assert "off-brief case, nor one a correct tool succeeds on" in BUILT_TOOL_REVIEW
 
 
 @pytest.mark.parametrize("name", ["create", "edit"])

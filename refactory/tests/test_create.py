@@ -3712,9 +3712,10 @@ def test_qa_director_prompt_carries_coding_tool_checks():
     """The QA director is told to verify checks fail on wrong answers."""
     graph = CreateMode().build()
     prompt = graph.nodes["qa_director"].prompt_template
-    assert "check FAILS on a deliberately wrong answer" in prompt
-    # The crash rule is said once, by the built-tool review rules (C33's (b)).
-    assert "never counted as success or as detection (raise one on purpose" in prompt
+    assert "1. Can its check fail?" in prompt and "a wrong result fails it" in prompt
+    # The crash rule is said once, by the built-tool review's second question.
+    assert "Is an error reported as an error? Raise one on purpose" in prompt
+    assert prompt.count("never counted as success or as detection") == 1
     assert "model-written code never receives the person's real path" in prompt
 
 
@@ -4241,7 +4242,7 @@ def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path)
     single = _rendered_emit(CreateMode, tmp_path, [], False)
     assert "## The Task and the `data` node" not in single
     assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
-    assert "Treat the Task input's documented JSON" not in single
+    assert "Treat the Task input's documented values" not in single
 
 
 def _rendered_create_prompts(tmp_path, *, data_node, revision_of=""):
@@ -4264,7 +4265,7 @@ def test_a_single_shot_creation_is_told_nothing_about_tasks_or_data_nodes(tmp_pa
     bound = _rendered_create_prompts(tmp_path, data_node=True, revision_of="pkg/mode")
     for rule, nodes in (("subgraph_entry", ("synthesize_strategy", "emit")),
                         ("`data` node is the harness's input port", ("design",)),
-                        ("Treat the Task input's documented JSON", ("emit",)),
+                        ("Treat the Task input's documented values", ("emit",)),
                         ("A revision starts from the package it revises", ("emit",))):
         for node in nodes:
             assert rule in bound[node], (rule, node)
