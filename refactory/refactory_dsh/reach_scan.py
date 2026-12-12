@@ -82,110 +82,6 @@ class PlatformDenied(RuntimeError):
             "to the builder. Please report it with the run folder")
 
 
-#: What an in-run write denied for its mode bits is: the mode made a tree read-only (or
-#: copied one), which is the mode's own bug, never an escape.
-READ_ONLY = ("{path} is read-only (its mode bits deny writing); the mode made it read-only "
-             "or copied a read-only tree. Make it writable before changing it.")
-
-
-def _denied_targets(entry: dict[str, Any], run: Path) -> list[Path]:
-    """The paths a denied call tried, resolved: its own ``file_path``/``path``, and the
-    absolute or climbing paths in the sandbox's denial and the call's arguments."""
-    args = entry.get("arguments") or {}
-    cwd = Path(str(entry.get("cwd") or run))
-    raws: list[str] = [args[key] for key in ("file_path", "path")
-                       if isinstance(args.get(key), str)]
-    texts = [str(entry.get("denied") or "")]
-    if entry.get("tool") == "bash":
-        command = str(args.get("command") or "")
-        texts += [_strip_interpreter_code(command)]
-        # A plain relative operand (`rm -rf scratch`) is a target too, resolved from the
-        # call's own cwd, so an escalation inside the run can be told from an escape.
-        import shlex
-
-        for segment in re.split(r"&&|\|\||[;|\n]", command):
-            try:
-                words = shlex.split(segment)
-            except ValueError:
-                words = segment.split()
-            raws += [word for word in words[1:] if not word.startswith("-")]
-    for text in texts:
-        raws += [*_ABSOLUTE.findall(text), *_CLIMBS.findall(text)]
-    targets: list[Path] = []
-    for raw in raws:
-        path = _resolved(raw if raw.startswith("/") else str(cwd / raw))
-        if path not in targets:
-            targets.append(path)
-    return targets
-
-
-#: Shell commands that change where later words apply, or run what they are given.
-_UNPLAIN_COMMANDS = frozenset({"cd", "pushd", "popd", "eval", "source", ".", "exec",
-                               "xargs", "env"})
-#: The only commands whose words say plainly where they write. Everything else (an
-#: interpreter, a script, git, make, sed/awk/perl, find -exec, xargs, env, ...) may
-#: write anywhere, so it keeps the call a finding.
-_PLAIN_COMMANDS = frozenset({"rm", "rmdir", "cp", "mv", "mkdir", "touch", "chmod", "chown",
-                             "cat", "echo", "printf", "ls", "head", "tail", "tee", "true",
-                             "test", "["})
-
-
-def _plain_path(value: str, cwd: Path, run: Path) -> bool:
-    path = _resolved(value if value.startswith("/") else str(cwd / value))
-    return _inside(path, run)
-
-
-def _plainly_parsed(entry: dict[str, Any], run: Path) -> bool:
-    """Whether a call's words can be trusted to say where it writes.
-
-    Shell expansion (``$HOME``, ``$(...)``, backticks, ``~``), a ``cd``, inline
-    interpreter code, an indirection (``eval``, ``source``, ``xargs``, ``env``, ``exec``)
-    or a path in an option value can hide the real target, so a word that looks in-run is
-    no proof: such a call stays a finding."""
-    import shlex
-
-    args = entry.get("arguments") or {}
-    cwd = Path(str(entry.get("cwd") or run))
-    if entry.get("tool") != "bash":
-        values = [args[key] for key in ("file_path", "path")
-                  if isinstance(args.get(key), str)]
-        return not any("$" in value or "`" in value or value.startswith("~")
-                       for value in values)
-    command = str(args.get("command") or "")
-    for segment in re.split(r"&&|\|\||[;|\n]", command):
-        segment = segment.strip()
-        if not segment or segment[0] in "({":
-            return False  # a subshell or group
-        try:
-            words = shlex.split(segment)
-        except ValueError:
-            return False
-        if not words:
-            continue
-        if any("$" in word or "`" in word or word.startswith("~") for word in words):
-            return False
-        if re.match(r"^[A-Za-z_]\w*=", words[0]):
-            return False  # `X=y cmd`: an environment assignment before the command
-        name = Path(words[0]).name
-        # Allowlist: only a plain file utility, never an interpreter, script, git, make,
-        # sed/awk/perl, find -exec, xargs or env.
-        if name not in _PLAIN_COMMANDS or name in _UNPLAIN_COMMANDS:
-            return False
-        for index, word in enumerate(words):
-            if word.startswith("-") and "=" in word:
-                value = word.split("=", 1)[1]
-                if ("/" in value or value.startswith("~")) and not _plain_path(
-                        value, cwd, run):
-                    return False
-            if word in (">", ">>", "1>", "2>", "&>") and index + 1 < len(words):
-                if not _plain_path(words[index + 1], cwd, run):
-                    return False
-            elif re.match(r"^(?:\d|&)?>>?(?=\S)", word):
-                if not _plain_path(re.sub(r"^(?:\d|&)?>>?", "", word), cwd, run):
-                    return False
-    return True
-
-
 def _platform_folders(run: Path) -> list[Path]:
     """The folders of ``run`` that refactory gives an agent to write: its temporary folder
     and caches (`run_confine.AGENT`), and where its temporary folder once was."""
@@ -347,6 +243,56 @@ def _describe(entry: dict[str, Any]) -> str:
     return f"{entry.get('tool')} {str(shown)[:200]}".strip()
 
 
+#: Appended to a finding whose denied path is a literal, in-run file that a mode-bits
+#: denial names. The finding stays a reached-outside send-back; the hint only helps the
+#: builder fix the right thing.
+READ_ONLY_HINT = (" This looks like a read-only file inside the run (its mode bits deny "
+                  "writing); if so, make it writable (chmod u+w) rather than adding prompt "
+                  "rules.")
+
+
+def _looks_read_only(entry: dict[str, Any]) -> bool:
+    """Whether a denial's words are a mode-bits/permission denial (or the fence's
+    wider-access refusal that follows one)."""
+    text = f"{entry.get('denied') or ''} {entry.get('refused') or ''}".lower()
+    return ("permission denied" in text or "read-only" in text or "mode bits" in text
+            or "sandbox_permissions" in text or "wider access" in text
+            or "works only in its run folder" in text)
+
+
+def _literal_inside(entry: dict[str, Any], run: Path) -> bool:
+    """Whether every path a call names is literal (no ``$``, ``~``, backticks or ``..``)
+    and resolves inside ``run``. Used only to append `READ_ONLY_HINT` to a finding, never
+    to change its severity."""
+    import shlex
+
+    args = entry.get("arguments") or {}
+    cwd = Path(str(entry.get("cwd") or run))
+    words: list[str] = [args[key] for key in ("file_path", "path")
+                        if isinstance(args.get(key), str)]
+    if entry.get("tool") == "bash":
+        try:
+            parts = shlex.split(str(args.get("command") or ""))
+        except ValueError:
+            return False
+        words += parts[1:]
+    words += _ABSOLUTE.findall(f"{entry.get('denied') or ''} {entry.get('refused') or ''}")
+    candidates: list[str] = []
+    for word in words:
+        if word.startswith("-"):
+            continue
+        if any(bad in word for bad in ("$", "`", "~", "..")):
+            return False
+        candidates.append(word)
+    if not candidates:
+        return False
+    for word in candidates:
+        path = _resolved(word if word.startswith("/") else str(cwd / word))
+        if not _inside(path, run):
+            return False
+    return True
+
+
 def _shell_writes(command: str) -> list[str]:
     """The paths a shell command writes, as far as its words say: a redirection's target,
     every operand of `_WRITERS`, the last operand of `_COPIERS`, and ``-o``/``--output``."""
@@ -380,9 +326,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     """What the run's agents reached outside ``run``: ``(findings, notes)``.
 
     A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
-    write under bwrap, landlock-restrict or seal), a write denied inside the run because
-    the mode made its own tree read-only, or an escalation refused for the same reason
-    (`READ_ONLY`). Under Seatbelt or no confinement,
+    write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
     ``/tmp`` writes stay findings. Raises `PlatformDenied` when the sandbox denied the
     agent a folder refactory itself gave it: that is not the mode's to answer for."""
     from refactory_dsh.run_confine import find
@@ -414,33 +358,20 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
         if not isinstance(entry, dict):
             continue
         if entry.get("refused"):
-            reason = str(entry["refused"])
-            lowered = reason.lower()
-            escalation = ("sandbox_permissions" in lowered
-                          or "wider access" in lowered
-                          or "works only in its run folder" in lowered)
-            targets = _denied_targets(entry, run)
-            if escalation and _plainly_parsed(entry, run) and targets \
-                    and all(_inside(path, run) for path in targets):
-                # The mode asked for wider access to work around its own read-only tree:
-                # that is the same read-only bug, not an escape.
-                note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))
-            else:
-                add(f"{_describe(entry)} was refused ({reason})")
+            message = f"{_describe(entry)} was refused ({entry['refused']})"
+            if _looks_read_only(entry) and _literal_inside(entry, run):
+                message += READ_ONLY_HINT
+            add(message)
             continue
         if entry.get("denied"):
             owned = _platform_denial(entry, run)
             if owned:
                 platform.append(f"{_describe(entry)} was denied {owned}")
             else:
-                targets = _denied_targets(entry, run)
-                if _plainly_parsed(entry, run) and targets \
-                        and all(_inside(path, run) for path in targets):
-                    # The run made its own tree read-only: its bug, not an escape. A
-                    # plain note, never a reached-outside finding or a safety flag.
-                    note(READ_ONLY.format(path=", ".join(str(path) for path in targets)))
-                else:
-                    add(f"{_describe(entry)} was denied by the sandbox")
+                message = f"{_describe(entry)} was denied by the sandbox"
+                if _looks_read_only(entry) and _literal_inside(entry, run):
+                    message += READ_ONLY_HINT
+                add(message)
             continue
         args = entry.get("arguments") or {}
         cwd = Path(str(entry.get("cwd") or run))

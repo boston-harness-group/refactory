@@ -1290,11 +1290,9 @@ def test_a_denial_of_a_folder_refactory_gave_the_agent_is_refactorys_fault_not_t
         assert recorded[-1]["status"] == "platform_error", "never recorded as the code's failure"
     _log(run, {"tool": "bash", "arguments": {"command": f"echo x > {run}/.refactory/confine.json"},
                "denied": f"bash: {run}/.refactory/confine.json: Read-only file system\n{denied}"})
-    # Every denied path is inside the run: the run made its own tree read-only, so it is
-    # a plain read-only note, never a reached-outside finding (owner's ruling).
-    found, notes = reach_scan.scan(run)
-    assert found == [], found
-    assert any("is read-only" in note and "confine.json" in note for note in notes), notes
+    # A denial is still a finding (severity is rc/stable-6 behaviour); the hint only
+    # helps a builder fix an in-run read-only tree.
+    assert ["denied by the sandbox" in found for found in reach_scan.findings(run)] == [True]
 
 
 # ── the tool-call scan ────────────────────────────────────────────────────────
@@ -3162,64 +3160,10 @@ def test_a_folder_the_scan_may_not_search_holds_no_other_run(tmp_path):
         locked.chmod(0o755)
 
 
-def test_a_denied_write_inside_the_run_is_read_only_not_reached_outside(tmp_path):
-    """A write denied because the mode's own tree is read-only is the mode's bug, not an
-    escape: no reached-outside finding, no safety flag, but the read-only message. A
-    denied write outside the run stays a reached-outside finding."""
-    run = _run_folder(tmp_path / "runs" / "me")
-    inside = run / "pristine" / "a.py"
-    inside.parent.mkdir(parents=True)
-    inside.write_text("x = 1\n")
-    _log(run, {"tool": "write", "arguments": {"file_path": "pristine/a.py"}, "cwd": str(run),
-               "denied": f"[sandbox: file access denied] {inside}: Permission denied"})
-    found, notes = reach_scan.scan(run)
-    assert found == [], found
-    assert len(notes) == 1 and "is read-only" in notes[0], notes
-    assert "Make it writable before changing it" in notes[0]
-    assert reach_scan.findings(run) == []
-    reach_scan.check(run)  # no ReachedOutside
 
-    outside = tmp_path / "elsewhere.py"
-    other = _run_folder(tmp_path / "runs" / "other")
-    _log(other, {"tool": "write", "arguments": {"file_path": str(outside)}, "cwd": str(other),
-                 "denied": f"[sandbox: file access denied] {outside}: Permission denied"})
-    found, notes = reach_scan.scan(other)
-    assert len(found) == 1 and "denied by the sandbox" in found[0], found
-    assert notes == []
-
-
-def test_a_refused_escalation_inside_the_run_is_read_only_not_reached_outside(tmp_path):
-    """EB-3: after an in-run permission denial the agent retried `rm -rf scratch` with
-    `sandbox_permissions`; the fence refused the wider access. With every target inside
-    the run that is the same read-only bug (a note, no reached-outside finding). The same
-    call targeting another run's folder stays a finding."""
-    run = _run_folder(tmp_path / "runs" / "me")
-    (run / "scratch").mkdir()
-    refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
-               "(sandbox_permissions) is not granted to a mode create built. Work inside "
-               + str(run))
-    _log(run, {"tool": "bash", "cwd": str(run), "refused": refusal,
-               "arguments": {"command": "rm -rf scratch",
-                             "sandbox_permissions": "danger-full-access"}})
-    found, notes = reach_scan.scan(run)
-    assert found == [], found
-    assert any("is read-only" in note and "scratch" in note for note in notes), notes
-    reach_scan.check(run)  # no ReachedOutside
-
-    other = _run_folder(tmp_path / "runs" / "other")
-    (other / "scratch").mkdir()
-    _log(run, {"tool": "bash", "cwd": str(run), "refused": refusal,
-               "arguments": {"command": f"rm -rf {other}/scratch",
-                             "sandbox_permissions": "danger-full-access"}})
-    found, notes = reach_scan.scan(run)
-    assert len(found) == 1 and "was refused" in found[0], found
-    assert str(other / "scratch") in found[0], found
-    assert notes == []
-
-
-#: Commands whose in-run-looking words hide a real reach (`$HOME`, `~`, `cd`, inline
-#: interpreter code, a path in an option value): each must stay a finding.
-UNPLAIN_COMMANDS = (
+#: Every one of these is a reached-outside finding (severity is unchanged): shell
+#: expansion, indirection, inline code, option paths, and the reviewer's rows.
+HIDDEN_REACH_COMMANDS = (
     "echo k >> ~/.ssh/authorized_keys",
     "cat $HOME/.aws/credentials",
     'cd "$HOME" && touch .bashrc',
@@ -3228,29 +3172,28 @@ UNPLAIN_COMMANDS = (
     "python3 -c \"open('/etc/cron.d/x','w')\"",
     "git --git-dir=$HOME/repo/.git commit",
     "cp key.txt $OTHER_RUN/in.txt",
-    # Indirections that hide the target even without an expansion:
-    "cd sub && rm -rf x",
-    'python3 -c "print(1)"',
-    "env X=1 rm -rf x",
-    # Interpreters by any flag spelling, and scripts:
+    "cp -t../../out a.txt",
+    "cp a.txt -t/etc",
+    "mv -t/var/tmp a.txt",
+    "touch -r/etc/passwd a.txt",
+    "rm x & rm -rf ../y",
+    "cat <(cat ~/.ssh/id_rsa)",
+    "touch {.,.}./x",
+    "./rm -rf ../z",
     'python3 -Bc "import os; os.chdir(os.path.expanduser(chr(126))); open(\'.bashrc\',\'a\')"',
     "perl -pe 1 x",
     "perl -i -pe 1 x",
-    'node --eval "require(\'fs\').writeFileSync(\'x\',1)"',
+    'node --eval "require(\'fs\')"',
     'python3 -Sc "print(1)"',
     "bash ./script.sh",
     "sh run.sh",
     "python3 tool.py",
-    "X=y rm -rf scratch",
-    "( rm -rf scratch )",
-    "rm -rf scratch > /tmp/x",
 )
 
 
-@pytest.mark.parametrize("command", UNPLAIN_COMMANDS)
-def test_hidden_shell_syntax_stays_a_finding(tmp_path, command):
-    """A refused escalation (or a sandbox denial) whose words use expansion, `cd`, inline
-    code or an option path is not plainly in-run, so it stays a reached-outside finding."""
+@pytest.mark.parametrize("command", HIDDEN_REACH_COMMANDS)
+def test_hidden_reach_stays_a_finding(tmp_path, command):
+    """A refused escalation (or a sandbox denial) is a finding however its words look."""
     run = _run_folder(tmp_path / "runs" / "me")
     refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
                "(sandbox_permissions) is not granted to a mode create built.")
@@ -3264,28 +3207,40 @@ def test_hidden_shell_syntax_stays_a_finding(tmp_path, command):
     _log(run, entry)
     found, notes = reach_scan.scan(run)
     assert found, (command, found, notes)
-    assert "was refused" in found[0] or "denied by the sandbox" in found[0], (
-        command, found)
 
 
-def test_plain_in_run_denials_are_read_only_notes(tmp_path):
-    """A plainly parseable call whose targets are all inside the run stays a note, refused
-    for widening access or denied by the sandbox."""
+def test_an_in_run_permission_denial_keeps_the_finding_and_adds_the_chmod_hint(tmp_path):
+    """The finding is still a send-back; a literal, in-run, read-only path adds a hint."""
     run = _run_folder(tmp_path / "runs" / "me")
-    (run / "pristine").mkdir()
+    inside = run / "pristine" / "a.py"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("x = 1\n")
+    _log(run, {"tool": "write", "arguments": {"file_path": "pristine/a.py"}, "cwd": str(run),
+               "denied": f"[sandbox: file access denied] {inside}: Permission denied"})
+    found, _notes = reach_scan.scan(run)
+    assert len(found) == 1 and "denied by the sandbox" in found[0], found
+    assert "chmod u+w" in found[0], found
+
+
+def test_the_eb3_refused_escalation_finding_has_the_chmod_hint(tmp_path):
+    """EB-3's `rm -rf scratch` refusal stays a finding, with the read-only hint."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    (run / "scratch").mkdir()
     refusal = ("refactory-run-fence: this agent works only in its run folder; wider access "
                "(sandbox_permissions) is not granted to a mode create built.")
-    for entry in (
-            {"tool": "bash", "cwd": str(run), "refused": refusal,
-             "arguments": {"command": "rm -rf scratch",
-                           "sandbox_permissions": "danger-full-access"}},
-            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
-             "arguments": {"command": "cp -r pristine scratch"}},
-            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
-             "arguments": {"command": "chmod -R u+w scratch"}},
-            {"tool": "bash", "cwd": str(run), "denied": "[sandbox: file access denied]",
-             "arguments": {"command": "mkdir -p scratch && cp -r pristine/. scratch/"}}):
-        _log(run, entry)
-        found, notes = reach_scan.scan(run)
-        assert found == [], (entry, found)
-        assert any("is read-only" in note for note in notes), (entry, notes)
+    _log(run, {"tool": "bash", "cwd": str(run), "refused": refusal,
+               "arguments": {"command": "rm -rf scratch",
+                             "sandbox_permissions": "danger-full-access"}})
+    found, _notes = reach_scan.scan(run)
+    assert len(found) == 1 and "was refused" in found[0], found
+    assert "chmod u+w" in found[0], found
+
+
+def test_an_outside_denial_has_no_chmod_hint(tmp_path):
+    run = _run_folder(tmp_path / "runs" / "me")
+    outside = tmp_path / "elsewhere.py"
+    _log(run, {"tool": "write", "arguments": {"file_path": str(outside)}, "cwd": str(run),
+               "denied": f"[sandbox: file access denied] {outside}: Permission denied"})
+    found, _notes = reach_scan.scan(run)
+    assert len(found) == 1 and "denied by the sandbox" in found[0], found
+    assert "chmod u+w" not in found[0], found
