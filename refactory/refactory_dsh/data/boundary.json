@@ -311,6 +311,12 @@
         "imports": "refactory_dsh.package_contract",
         "reason": "approved_access reads the run's design contract (package_contract.DRAFT) to compare the person's approved SECRETS and NETWORK; moves to a product bridge module after the split"
       }
+    ],
+    "refactory_dsh.reach_scan": [
+      {
+        "imports": "refactory_dsh.run_inputs",
+        "reason": "_protected_originals reads the run's input record (run_inputs._record, _originals) to keep a denied reach for an input's original binding; moves to a product bridge module after the split"
+      }
     ]
   },
   "references": [
