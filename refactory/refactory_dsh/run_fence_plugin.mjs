@@ -198,7 +198,9 @@ export function apply(ctx, config) {
     const content = Array.isArray(result?.content) ? result.content : []
     const text = content.map(block => (typeof block?.text === 'string' ? block.text : '')).join('\n')
     if (text.includes('[sandbox: file access denied')) {
-      record({ tool: exec.name, arguments: exec.arguments ?? {}, denied: text.slice(0, 2000) })
+      // The start and the end: the paths come first, the sandbox's own line last.
+      const kept = text.length > 2000 ? `${text.slice(0, 1000)}\n[...]\n${text.slice(-1000)}` : text
+      record({ tool: exec.name, arguments: exec.arguments ?? {}, denied: kept })
     }
     if (networkHint && result && NETWORK_PATTERNS.some(p => text.includes(p))) {
       if (Array.isArray(result.content)) {

@@ -77,6 +77,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_check,
+                           empty_input as _empty_input, hygiene as _hygiene,
+                           input_guard as _input_guard, input_probe as _input_probe,
+                           reach_scan as _reach_scan, success_author as _success_author)
+
+#: The typed findings about the mode that a repair can fix: what a send-back may list
+#: (`_run_stages`), what `create_ops.smoke_failure` sends back as it is, and never a
+#: platform error (`_is_platform_error`). Not a plain error (a stopped run, a crash in
+#: the check), a budget, or a write into the person's input.
+FINDINGS = (_success_author.ExpectedAnswerFinding, _empty_input.Finding, _adversarial.Finding,
+            _claim_check.Finding, _hygiene.Finding, _input_guard.InputCopyChanged,
+            _reach_scan.ReachedOutside, _input_probe.ProbeFinding)
+
 #: Where each attempt's project view is made, inside the run directory.
 ACCEPT = "accept"
 
@@ -607,12 +620,11 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         if headline:
             reuse = {**reuse, "headline": headline}
         if also:
-            # Every stage's finding in one send-back, not one a round.
-            found = sorted([(stage, exc, detail), *((other, raised, str(raised))
-                                                    for other, raised in also)],
-                           key=lambda entry: STAGES.index(entry[0]))
-            return result(False, findings_text(found), stage=stage,
-                          also=[other for other, _raised in also], **reuse)
+            # Every stage's finding in one send-back, not one a round; each is recorded
+            # as the first is (`smoke_failure`: a typed finding is always a repair).
+            found = [(stage, detail), *((other, create_ops.smoke_failure(ctx, raised)[1])
+                                        for other, raised in also)]
+            detail = findings_text(sorted(found, key=lambda entry: STAGES.index(entry[0])))
         return result(False, detail, stage=stage, **reuse)
     if reused is not None:
         # The self-check's platform findings on this very tree stay the attempt's: a mode
@@ -720,7 +732,7 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     ``also`` is filled with the other stages' findings, in `STAGES` order, when the
     failure told is a stage's own (never beside a budget run out or a write into the
     person's input): the builder gets them all in one send-back (`findings_text`), not
-    one a round. Only a typed finding is one (`_is_finding`): a stage stopped because the
+    one a round. Only a typed finding is one (`FINDINGS`): a stage stopped because the
     smoke failed, or one that crashed, says nothing sure about the mode."""
     import threading
 
@@ -850,33 +862,24 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     person.sort(key=lambda stage: not getattr(failures[stage], "repeated", False))
     if person:
         return person[0], failures[person[0]], WINDOWS["runs"] if len(ran) > 1 else ""
+    if "adversarial" in ran and "adversarial" not in failures and "smoke" not in failures:
+        # The cases ran to their end beside a smoke that passed: judged against its score
+        # whatever else failed, so a false success there is told with the rest.
+        smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
+        try:
+            create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
+                                         smoke_score=smoke_score, kept=kept)
+        except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
+            if isinstance(exc, FINDINGS) or not failures:
+                failures["adversarial"] = exc
     failed = ([stage for stage in STAGES if stage in triggers]
               or [stage for stage in STAGES if stage in failures])
     if failed:
         if also is not None:
             also.extend((stage, failures[stage]) for stage in STAGES
                         if stage in failures and stage != failed[0]
-                        and _is_finding(failures[stage]))
-            if ("adversarial" in ran and "adversarial" not in failures and not triggers
-                    and "smoke" not in failures and outcomes.get("adversarial") is not None):
-                # The cases ran to their end beside a smoke that passed: judged now, so a
-                # false success there is told with the rest, not a round later.
-                smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
-                try:
-                    create_ops.judge_adversarial(ctx, outcomes["adversarial"],
-                                                 smoke_score=smoke_score, kept=kept)
-                except Exception as exc:  # noqa: BLE001 - only a typed finding is told
-                    if _is_finding(exc):
-                        also.append(("adversarial", exc))
-                        also.sort(key=lambda found: STAGES.index(found[0]))
+                        and isinstance(failures[stage], FINDINGS))
         return failed[0], failures[failed[0]], ""
-    if "adversarial" in ran:
-        smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
-        try:
-            create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
-                                         smoke_score=smoke_score, kept=kept)
-        except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
-            return "adversarial", exc, ""
     if advice:
         # Never a send-back by itself (`platform_cases`): recorded, and a finding the
         # judges account for.
@@ -898,94 +901,19 @@ def after_smoke_says(stage: str, found: BaseException | None) -> str:
     return f"{said}: {reason}" if reason else said
 
 
-def _is_finding(exc: BaseException) -> bool:
-    """Whether ``exc`` is a typed finding about the mode that a repair can fix: what a
-    send-back may list beside the failure it is for (`_run_stages` ``also``). Never a
-    plain error (a stopped run, a crash in the check), a budget, or the person's input."""
-    from refactory_dsh import adversarial, claim_check, empty_input, hygiene
-    from refactory_dsh import input_guard, input_probe, reach_scan, success_author
-
-    return isinstance(exc, (
-        success_author.ExpectedAnswerFinding, empty_input.Finding, adversarial.Finding,
-        claim_check.Finding, hygiene.Finding, input_guard.InputCopyChanged,
-        reach_scan.ReachedOutside, input_probe.ProbeFinding))
-
-
-#: What each finding of a send-back that lists several is called (`findings_text`).
-_FINDING_TITLES = {
-    "smoke": "the run on the brief's samples",
-    "empty-input": "the run with its input empty",
-    "adversarial": "the adversarial cases",
-    "probe": "the input probe",
-    "claim": "the run on a claim already satisfied",
-    "platform": "the platform's own cases",
-    "authored": "the success author's cases",
-    "qa": "the QA director's live runs",
-}
-#: The one fix for each, by stage.
-_FINDING_FIXES = {
-    "smoke": "make the mode finish a run on the brief's samples without this error",
-    "empty-input": "stop with an honest failure when the input is empty; report nothing "
-                   "made up",
-    "adversarial": "make the mode fail on this case (or score it below the sample), by "
-                   "what it checks, never by the case's words",
-    "probe": "run input scripts on the run's copy of the input, never on the person's "
-             "folder",
-    "claim": "stop as not reproducible, changing nothing, when the before-check finds the "
-             "claim already satisfied",
-    "platform": "report failure when the input's code crashes, an unrelated test fails or "
-                "the mode's own result is run again",
-    "authored": "make the tool's result match the expected answers beside the sample",
-    "qa": "fix what the live run shows",
-}
-#: How many reaches a send-back that lists several findings quotes per finding; the
-#: evidence file keeps them all.
-_REACHES_SHOWN = 2
-
-
-def _finding_lines(stage: str, exc: BaseException, detail: str, told: set[str]) -> list[str]:
-    """One finding of `findings_text`: what failed, its evidence file, the one fix. A fix
-    already given for an earlier finding (``told``) is referred to, not repeated."""
-    from refactory_dsh import claim_check, hygiene, input_guard, reach_scan
-
-    title, fix = _FINDING_TITLES.get(stage, stage), _FINDING_FIXES.get(stage, "")
-    what = detail
-    if isinstance(exc, reach_scan.ReachedOutside):
-        shown = "; ".join(exc.findings[:_REACHES_SHOWN])
-        more = (f" (and {len(exc.findings) - _REACHES_SHOWN} more, in the evidence file)"
-                if len(exc.findings) > _REACHES_SHOWN else "")
-        what = f"the mode's agent reached outside its run folder: {shown}{more}"
-        fix = reach_scan._remediation(exc.findings)
-    elif isinstance(exc, input_guard.InputCopyChanged):
-        fix = "never write into the input's copy; write what the mode makes in its run folder"
-    elif stage == "smoke" and isinstance(exc, claim_check.Finding):
-        title = "the claim's evidence, after the run on the brief's samples passed"
-        fix = ("check the claim on the original before any change and keep it with "
-               "`outcomes.record_claim`")
-    elif stage == "smoke" and isinstance(exc, hygiene.Finding):
-        title = "the change's scope, after the run on the brief's samples passed"
-        fix = "commit only paths inside the mode's output_scope"
-    if fix in told:
-        fix = "the same fix as above"
-    else:
-        told.add(fix)
-    evidence = _RECEIPTS.get(stage, "")
-    return [f"{title}: {what}",
-            *([f"   evidence: {evidence} in the run directory"] if evidence else []),
-            *([f"   fix: {fix}"] if fix else [])]
-
-
-def findings_text(found: list[tuple[str, BaseException, str]]) -> str:
+def findings_text(found: list[tuple[str, str]]) -> str:
     """What the builder is told when more than one stage of the package check found
-    something: every finding in one message, each as what failed, its evidence file and
-    the one fix, so one round can fix them all. ``found`` is ``(stage, exception,
-    detail)`` in `STAGES` order."""
-    told: set[str] = set()
-    lines = [f"the package check found {len(found)} problems in its runs of the mode. Fix "
-             "all of them in this round; each is what failed, its evidence, and the one fix:"]
-    for number, (stage, exc, detail) in enumerate(found, 1):
-        first, *rest = _finding_lines(stage, exc, detail, told)
-        lines += ["", f"{number}. {first}", *rest]
+    something: every finding in one message, so one round can fix them all. Each is the
+    finding's own text, as it is told alone (what failed and its fix), then its evidence
+    file. ``found`` is ``(stage, text)`` in `STAGES` order. `repair_budget` reads the
+    findings back from this shape (`repair_budget.LISTED`) to tell progress."""
+    lines = [f"the package check found {len(found)} problems in its runs of the mode; fix "
+             "all of them in this round:"]
+    for number, (stage, text) in enumerate(found, 1):
+        # One block a finding: no blank line inside it.
+        body = "\n".join(line for line in text.splitlines() if line.strip())
+        lines += ["", f"{number}. {body}",
+                  f"   evidence: {_RECEIPTS.get(stage, stage)} in the run directory"]
     return "\n".join(lines)
 
 
@@ -1020,22 +948,8 @@ def _is_platform_error(exc: BaseException) -> bool:
     adversarial cases, input-guard violations, etc.) are legitimate send-backs; anything
     else (PermissionError, OSError, unexpected crashes) is a platform error that must
     stop the run, never reach the builder."""
-    from refactory_dsh import adversarial, claim_check, empty_input, hygiene
-    from refactory_dsh import input_guard, input_probe, reach_scan, success_author
-
-    return not isinstance(exc, (
-        success_author.ExpectedAnswerFinding,
-        empty_input.Finding,
-        adversarial.Finding,
-        claim_check.Finding,
-        hygiene.Finding,
-        input_guard.InputCopyChanged,
-        input_guard.InputChanged,
-        input_guard.InputCopyFailed,
-        reach_scan.ReachedOutside,
-        input_probe.ProbeFinding,
-        ValueError,
-    ))
+    return not isinstance(exc, (*FINDINGS, _input_guard.InputChanged,
+                                _input_guard.InputCopyFailed, ValueError))
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:

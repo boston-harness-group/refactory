@@ -3932,8 +3932,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
             "workdir": str(workdir.resolve()),
         })
         raise input_guard.InputCopyChanged(copy_writes, failure=failed)
-    _check_reach(ctx, "smoke.json", workdir, identifier=identifier,
-                 failed=error if (error or not result.ok or exit_ok is False) else "")
+    reach_notes = _check_reach(
+        ctx, "smoke.json", workdir, identifier=identifier,
+        failed=error if (error or not result.ok or exit_ok is False) else "")
     if item_records:
         from refactory_dsh.optim.base import pipeline_item_errors
         active = [r for r in item_records if str(r.get("id")) not in excluded_ids]
@@ -3978,6 +3979,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "warnings": warnings,
         "incident_reruns": {"excluded": sorted(excluded_ids)} if excluded_ids else None,
         "item_errors": item_errors or None,
+        # What the confinement blocked in this run (`_check_reach`), for the report.
+        **({"reach_notes": reach_notes} if reach_notes else {}),
         "status": ("pass" if ok else "split_refused" if refused else
                    smoke_failure_kind(ctx, error, workdir=workdir, project=project,
                                       timed_out=result.timed_out, returncode=result.returncode)),
@@ -4150,10 +4153,12 @@ def archive_receipts(ctx: Any) -> None:
 
 
 def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
-                 failed: str = "") -> None:
+                 failed: str = "") -> list[str]:
     """Raise `reach_scan.ReachedOutside` when a run of the created mode in ``workdir``
     reached outside it, recording it on the run's ``receipt`` first: a fix-up for the
-    builder, as a write into the input's copy is (C33)."""
+    builder, as a write into the input's copy is (C33). Returns what the confinement
+    blocked (the scan's notes, kept on the receipt as ``reach_notes``), for a caller
+    that writes the receipt again."""
     from refactory_dsh import reach_scan
 
     found, notes = reach_scan.scan(workdir)
@@ -4163,7 +4168,7 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
     if not found:
         if notes:
             ctx.write_json(receipt, existing)
-        return
+        return notes
     ctx.write_json(receipt, {**existing, "mode": identifier,
                              "ok": False, "status": "reached_outside", "findings": found,
                              **({"error": failed} if failed else {}),
@@ -4182,22 +4187,17 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, reach_scan, success_author
+    from refactory_dsh import reach_scan
+    from refactory_dsh.package_check import FINDINGS
 
-    if isinstance(exc, success_author.ExpectedAnswerFinding):
-        detail = str(exc)
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        return "repair", detail
-    if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
-                        hygiene.Finding, input_guard.InputCopyChanged,
-                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
-        # A typed, repairable code finding: its reason quotes file names the mode chose,
-        # so it is never classified by its words (`evidence.failure_kind`). The empty-input
-        # run reported on no input; an adversarial case was reported as a success; the
-        # run wrote into its copy of the input; its agent reached outside its run folder;
-        # or it ran the person's script on what stands for their own folder (the probe).
+    if isinstance(exc, FINDINGS):
+        # A typed, repairable code finding (`package_check.FINDINGS`): its reason quotes
+        # file names the mode chose, so it is never classified by its words
+        # (`evidence.failure_kind`). The empty-input run reported on no input; an
+        # adversarial case was reported as a success; the result differs from the person's
+        # expected answers; the run wrote into its copy of the input; its agent reached
+        # outside its run folder; or it ran the person's script on what stands for their
+        # own folder (the probe).
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
                    {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
@@ -5204,6 +5204,10 @@ def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
     # write): the fence held, so it is a note here, never a send-back (`reach_scan.scan`).
     fence_held = reach_scan.notes_warning(
         {name: ctx.read_json(name, None) for name in package_check._RECEIPTS.values()})
+    if fence_held:
+        # A run warning, so the person reads it in the run's ending as well as here.
+        from refactory_dsh import target_guard as _guard
+        _guard.warn(fence_held)
     damaged = input_guard.damage(ctx.workdir)
     if damaged:
         payload["input_damage"] = damaged

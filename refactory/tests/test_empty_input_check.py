@@ -761,8 +761,8 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
     assert "empty-input check" in emit_prompts[-1]
     assert "must not fabricate" in emit_prompts[-1]
     # The same send-back carries the adversarial case the package also got wrong: one
-    # round for both, and the headline says more is listed.
-    assert "(and 1 more finding, all listed below)" in emit_prompts[-1]
+    # round for both.
+    assert "the package check found 2 problems" in emit_prompts[-1]
     assert "the case 'a folder with no plate CSV', declared to fail" in emit_prompts[-1]
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert created["empty_input_check"]["status"] == "pass"
