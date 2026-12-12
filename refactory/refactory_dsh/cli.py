@@ -1273,10 +1273,10 @@ def _card_from_path_shielded(
 
     registry.install_workspace(project)
 
-    # The folder stays findable until the cards are built: a card reads the Task a mode
-    # binds, which may live in this package (asked behind the shield, which is handed
-    # these paths) or beside it.
-    with _package_folder_importable(pkg_dir):
+    # The folder stays findable behind the shield until the cards are built: a card reads
+    # the Task a mode binds, which may live in this package or beside it. Never findable
+    # in this process, which must not import what is in it.
+    with shielded_package.also_from(pkg_dir.parent):
         try:
             package = shielded_package.load(pkg_name, project, pkg_dir)
         except run_confine.ConfinementRefused as exc:

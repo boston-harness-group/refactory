@@ -32,6 +32,7 @@ loop's, which load a package in process).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pickle
@@ -40,7 +41,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 #: The hooks of a mode whose answers are plain data: asked once behind the shield and
 #: answered by the stand-in from then on.
@@ -53,6 +54,8 @@ ROOT_ATTRIBUTE = "__refactory_package_root__"
 #: (`nn.contract._derive_item`): the Task a mode binds may be the package's own code, so
 #: it is read behind the shield, never imported by the driver.
 CARD_ITEM_ATTRIBUTE = "__refactory_card_item__"
+#: The most item fields a card takes from a shielded child, and the longest one.
+CARD_FIELDS, CARD_FIELD_CHARS = 64, 120
 #: Seconds a shielded child gets to import a package and answer.
 TIMEOUT_S = 300
 
@@ -145,6 +148,40 @@ def resolves(target: str, package_dir: Path) -> str | None:
 
 
 _resolved: dict[tuple[Any, ...], str | None] = {}
+#: Each mode's card item fields as its child last answered, by its folder and files' state.
+_card_items: dict[tuple[Any, ...], dict[str, Any]] = {}
+#: Folders a shielded child also finds packages in (`also_from`), never this process.
+_also_from: list[str] = []
+
+
+@contextlib.contextmanager
+def also_from(folder: Path | str) -> Iterator[None]:
+    """While held, the children asked here also find packages in ``folder`` (a package's
+    folder that is no installed package, and the ones beside it). This process's own
+    package path is left as it is, so nothing here can import from that folder."""
+    found = str(folder)
+    _also_from.append(found)
+    try:
+        yield
+    finally:
+        _also_from.remove(found)
+
+
+def _checked_card_item(answer: Any) -> dict[str, Any]:
+    """A child's answer to ``card_item`` as the card takes it: ``{"fields": ...}`` and
+    nothing else, the fields none, undeclared, or a short list of short one-line names.
+    The answer is the package's to forge, so anything else is refused."""
+    item = answer.get("item") if isinstance(answer, dict) else None
+    fields = item.get("fields") if isinstance(item, dict) and "fields" in item else ...
+    if fields is None or (isinstance(fields, str) and fields == "undeclared"):
+        return {"fields": fields}
+    if (isinstance(fields, list) and len(fields) <= CARD_FIELDS
+            and all(isinstance(name, str) and 0 < len(name) <= CARD_FIELD_CHARS
+                    and name.isprintable() for name in fields)):
+        return {"fields": list(fields)}
+    raise RuntimeError("the package did not answer its card's item fields as a card takes "
+                       f"them (none, undeclared, or at most {CARD_FIELDS} one-line names "
+                       f"of at most {CARD_FIELD_CHARS} characters)")
 
 
 # ── nothing imports it here by another road ───────────────────────────────────
@@ -241,7 +278,7 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
         (folder / _REQUEST).write_bytes(pickle.dumps({
             **request, "name": name, "project": str(project) if project else None,
             "sys_path": list(sys.path),
-            "package_paths": list(getattr(packages, "__path__", ()))}))
+            "package_paths": _package_paths(getattr(packages, "__path__", ()))}))
         here = str(Path(__file__).resolve().parents[1])
         code = (f"import sys; sys.path.insert(0, {here!r}); "
                 f"from refactory_dsh.shielded_package import child_main; child_main({str(folder)!r})")
@@ -268,6 +305,13 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
     if "error" in answer:
         raise _Failed(str(answer.get("kind") or "RuntimeError"), str(answer["error"]))
     return answer
+
+
+def _package_paths(here: Any) -> list[str]:
+    """Where a child finds packages: where this process does, after the folders held
+    for it alone (`also_from`)."""
+    paths = [str(path) for path in here]
+    return [*(folder for folder in _also_from if folder not in paths), *paths] if paths else []
 
 
 def _refused_type() -> type:
@@ -363,12 +407,19 @@ def _stand_in(package: str, project: Path | None, package_dir: Path, entry: dict
         return float(answer["score"])
 
     def card_item(cls: type) -> dict[str, Any]:
+        key = (str(Path(package_dir).resolve()), _fingerprint(package_dir), entry["mode"])
+        with _lock:
+            if key in _card_items:
+                return dict(_card_items[key])
         try:
-            return dict(ask(package, project, package_dir,
-                            {"do": "card_item", "mode": entry["mode"]})["item"])
+            item = _checked_card_item(ask(package, project, package_dir,
+                                          {"do": "card_item", "mode": entry["mode"]}))
         except _Failed as exc:
             # As importing the Task in process would read.
             raise RuntimeError(exc.message).with_traceback(None) from None
+        with _lock:
+            _card_items[key] = item
+        return dict(item)
 
     def upgrade_state(cls: type, state_: Any) -> tuple[dict[str, Any], list[str]]:
         answer = ask(package, project, package_dir,

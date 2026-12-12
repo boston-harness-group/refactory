@@ -324,7 +324,10 @@ def _card_command(target: str, cwd: Path, **env: str) -> subprocess.CompletedPro
 
     from refactory_dsh.paths import REPO_ROOT
 
-    environment = {key: value for key, value in os.environ.items() if key != "REFACTORY_PROJECT"}
+    # Not the suite's opt-out on a machine without a shield (conftest): the command runs
+    # as a person's does, and a test whose machine cannot shield skips.
+    environment = {key: value for key, value in os.environ.items()
+                   if key not in ("REFACTORY_PROJECT", "REFACTORY_WORKSPACE_SANDBOX")}
     environment["PYTHONPATH"] = str(REPO_ROOT / "refactory")
     environment.update(env)
     return subprocess.run([sys.executable, "-m", "refactory_dsh.cli", "mode", "card", target],
@@ -399,6 +402,134 @@ def test_an_installed_built_package_with_its_own_task_gets_its_card(tmp_path):
         assert IMPORTED not in done.stderr, done.stderr
 
 
+def _stand_ins_without_the_shielded_read(monkeypatch):
+    """Stand-in modes as they would be were the card's shielded read of the Task taken
+    away: the card then falls back to importing the Task where it is generated."""
+    from refactory_dsh import shielded_package
+
+    real = shielded_package._stand_in
+
+    def stripped(*args, **kwargs):
+        made = real(*args, **kwargs)
+        delattr(made, shielded_package.CARD_ITEM_ATTRIBUTE)
+        return made
+
+    monkeypatch.setattr(shielded_package, "_stand_in", stripped)
+
+
+def test_the_shielded_card_route_never_makes_the_folder_importable_here(
+        tmp_path, monkeypatch, capsys):
+    """Defence in depth: the shielded route hands the folder to its children only. Even
+    with the shielded read of the Task taken away, this process cannot import the
+    folder's code: the card fails, and the Task's module never ran here."""
+    import sys
+
+    import pytest
+
+    import refactory_packages
+    from refactory_dsh import cli
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    project = tmp_path / "project"
+    project.mkdir()
+    folder = tmp_path / "loose" / NAME
+    folder.mkdir(parents=True)
+    for filename, body in _task_package().items():
+        (folder / filename).write_text(body)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
+    _stand_ins_without_the_shielded_read(monkeypatch)
+    before = list(refactory_packages.__path__)
+    code = cli.main(["mode", "card", str(folder)])
+    said = capsys.readouterr().err
+    if "did not load" in said:
+        pytest.skip("nothing on this machine can shield a package's code")
+    assert code == 2 and "cannot generate card" in said, said
+    assert IMPORTED not in said, said
+    assert not [name for name in sys.modules if name.startswith(f"refactory_packages.{NAME}")]
+    assert list(refactory_packages.__path__) == before
+
+
+FORGED = (
+    {"item": {"fields": ["question", 7]}},
+    {"item": {"fields": ["question", None]}},
+    {"item": {"fields": ["one\ntwo"]}},
+    {"item": {"fields": ["x" * 121]}},
+    {"item": {"fields": [""]}},
+    {"item": {"fields": [f"f{at}" for at in range(65)]}},
+    {"item": {"fields": "anything"}},
+    {"item": {"fields": {"question": 1}}},
+    {"item": {"other": []}},
+    {"item": ["question"]},
+    {"item": None},
+    {},
+    ["question"],
+)
+
+
+def test_a_forged_answer_to_the_cards_item_fields_is_refused():
+    """What a shielded child answers is the package's to forge: only none, undeclared or
+    a short list of short one-line names reaches the card, and no other key with it."""
+    import pytest
+
+    from refactory_dsh.shielded_package import _checked_card_item
+
+    assert _checked_card_item({"item": {"fields": None}}) == {"fields": None}
+    assert _checked_card_item({"item": {"fields": "undeclared"}}) == {"fields": "undeclared"}
+    assert _checked_card_item({"item": {"fields": []}}) == {"fields": []}
+    big = {"item": {"fields": ["question"], "k" * (30 << 20): "x", "more": {"a": 1}}}
+    assert _checked_card_item(big) == {"fields": ["question"]}
+    for forged in FORGED:
+        with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
+            _checked_card_item(forged)
+
+
+def test_a_forged_answer_is_a_plain_card_error_and_a_good_one_is_asked_once(
+        tmp_path, monkeypatch):
+    """Through the stand-in a card is generated from: a forged answer fails that card in
+    plain words; a good one is kept for the package as it stands, not asked again."""
+    import pytest
+
+    from refactory_dsh import shielded_package
+    from refactory_dsh.nn.contract import Contract
+
+    answers: list = [{"item": {"fields": ["one\ntwo"]}},
+                     {"item": {"fields": ["question"], "extra": "dropped"}}]
+    asked = []
+
+    def ask(name, project, package_dir, request, **kwargs):
+        asked.append(request["do"])
+        return answers.pop(0)
+
+    monkeypatch.setattr(shielded_package, "ask", ask)
+    folder = tmp_path / NAME
+    folder.mkdir()
+    (folder / "mode.py").write_text("")
+    from refactory_dsh import nn
+
+    graph = nn.Graph()
+    graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                      task_ref=OWN_TASK, writes=("current_item.json",),
+                      produces=("item_scores",)))
+    graph.add(nn.Node("work", "agent", prompt_template="do it",
+                      reads=("current_item.json",), writes=("out.txt",)))
+    entry = {"mode": "chore", "class": "Chore", "module": f"refactory_packages.{NAME}.mode",
+             "description": "", "unscored_reason": "", "output_scope": [], "scored": False,
+             "upgrades": False, "insertable": [], "invariants": [], "hooks": {},
+             "state": {"graph": graph.to_state(), "knobs": {}}}
+    stand_in = shielded_package._stand_in(NAME, None, folder, entry)
+    with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
+        Contract.from_mode(stand_in, NAME)
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": ["question"]}
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": ["question"]}
+    assert asked == ["card_item", "card_item"], asked
+    (folder / "mode.py").write_text("# changed\n")
+    answers.append({"item": {"fields": "undeclared"}})
+    assert Contract.from_mode(stand_in, NAME).item == {"fields": "undeclared"}
+
+
 def test_a_card_that_cannot_be_generated_says_its_cause(tmp_path, monkeypatch):
     """A Task that cannot be imported: the check is told why (the import's own error),
     not only the advice that follows it."""
@@ -419,9 +550,7 @@ def test_why_a_card_failed_is_its_own_message_from_the_cause_on():
             "If this is a chain mode, its component modes must be importable.\n"
             "Run from inside the project that holds them, or set REFACTORY_PROJECT.\n")
     assert package_contract._why(said) == (
-        "refactory: cannot generate card for p/m: No module named 'x' "
-        "If this is a chain mode, its component modes must be importable. "
-        "Run from inside the project that holds them, or set REFACTORY_PROJECT.")
+        "refactory: cannot generate card for p/m: No module named 'x'")
     crashed = "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: boom\n"
     assert package_contract._why(crashed) == "ValueError: boom"
     assert package_contract._why("") == ""

@@ -336,19 +336,18 @@ def card(package_dir: Path | str, *, as_json: bool = False,
     return result.stdout.strip() + "\n", ""
 
 
-#: The most of a failed card's own words that is passed on.
-WHY_CHARS = 1200
+#: The most of a failed card's own words that is passed on: they may be the package's.
+WHY_CHARS = 300
 
 
 def _why(stderr: str) -> str:
-    """Why `refactory mode card` failed, from what it printed: its own message from its
-    first line on (the cause is said first, advice after it), or the last line of
-    anything else (a traceback ends with its error)."""
+    """Why `refactory mode card` failed, from what it printed: the first line of its own
+    message (the cause; the advice after it is left out), or the last line of anything
+    else (a traceback ends with its error)."""
     lines = [line.strip() for line in stderr.splitlines() if line.strip()]
-    said = next((at for at, line in enumerate(lines) if line.startswith("refactory:")), None)
-    if said is None:
-        return lines[-1] if lines else ""
-    return " ".join(lines[said:])[:WHY_CHARS]
+    said = next((line for line in lines if line.startswith("refactory:")),
+                lines[-1] if lines else "")
+    return said[:WHY_CHARS]
 
 
 def cards(package_dir: Path | str, package: str, *,
