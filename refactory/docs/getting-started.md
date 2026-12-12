@@ -143,7 +143,7 @@ uv run refactory task from data/questions.jsonl --out my_task.toml
 uv run refactory task check my_task.toml
 ```
 
-`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Optimize your own task"](../../README.md#optimize-your-own-task) section for a worked example.
+`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Your own task, end to end"](../../README.md#your-own-task-end-to-end) section for a worked example.
 
 ### Create mode
 

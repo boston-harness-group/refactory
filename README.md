@@ -200,7 +200,7 @@ SCORE_LINE
 
 **4. Try to improve it** (TIME_OPT), with a deliberately tiny search: one round of two candidates. Keep the result as a new package and run it.
 
-The outer loop cannot yet run a package that a model wrote inside the wall that keeps such code away from your keys, so this step needs the opt-out `REFACTORY_WORKSPACE_SANDBOX=unconfined`: for this one command, the harness's code and agents run with your account's full access and could read your keys. Read the package's code first (it is in `.factory/packages/tickets_pack/`), or run this on a machine or account that holds no keys you care about ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
+By default `optimize` refuses a package a model wrote. The loop runs the harness's code, its scorer and its Task in its own process, outside the wall that keeps model-written code away from your keys, so it goes on only when you opt out with `REFACTORY_WORKSPACE_SANDBOX=unconfined`. For that one command, the package's code and agents run with your account's full access and could read your keys. Read the package first (`.factory/packages/tickets_pack/`), or run this on a machine or account that holds no keys you care about ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). The adopted copy is a package a model wrote too, so the same holds for searching it.
 
 ```bash
 REFACTORY_WORKSPACE_SANDBOX=unconfined uv run --project ~/refactory refactory optimize tickets_pack/MODE \

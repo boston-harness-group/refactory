@@ -5,6 +5,13 @@ it, reads what it found, and reads the diff that explains the result.
 
 Prerequisite: nothing. `circle_packing/adaptive` ships.
 
+A mode that ships, like this one, is searched as is. A package a model wrote (built by
+`create` or `edit`) is refused by default: the loop runs its code, scorer and Task in its
+own process, outside the wall that keeps model-written code from your keys. Read its code,
+then opt out for that one command with `REFACTORY_WORKSPACE_SANDBOX=unconfined`, which
+gives it your account's full access ([Safe by default](../getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
+The README's [end-to-end example](../../../README.md#your-own-task-end-to-end) does this on a created package.
+
 ## Run it
 
 ```bash

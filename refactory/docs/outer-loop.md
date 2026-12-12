@@ -18,6 +18,14 @@ run directory.
 
 Chains are not yet supported: optimize a stage's own mode and re-run the chain.
 
+A package a model wrote (one `create` or `edit` built, or an adopted copy of one) is
+refused by default. The loop runs the mode's code, its scorer and its Task in its own
+process, which the wall that keeps model-written code away from your keys does not
+cover. To search it anyway, read its code and opt out for that command:
+`REFACTORY_WORKSPACE_SANDBOX=unconfined refactory optimize <package>/<mode> …`. The
+package's code and agents then run with your account's full access and can read your
+keys. See [Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations).
+
 Key flags:
 
 | flag | what it sets |
