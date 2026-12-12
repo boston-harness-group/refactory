@@ -89,8 +89,24 @@ class CheckReport:
                 lines.append(f"        items: {ids}")
             for key, val in c.details.items():
                 lines.append(f"        {key}: {val}")
-        lines.append(f"\n  {len(self.checks)} checks in {self.elapsed_s:.1f}s")
+        lines.append(f"\n  {self.closing()}")
         return "\n".join(lines)
+
+    def closing(self) -> str:
+        """The last line: how many checks ran, or, when none of them scored anything,
+        what the counts mean and what shows the scorer at work."""
+        if any(c.name in _SCORING_CHECKS and c.status != "SKIP" for c in self.checks):
+            return f"{len(self.checks)} checks in {self.elapsed_s:.1f}s"
+        counts = [f"{sum(c.status == status for c in self.checks)} {word}"
+                  for status, word in (("PASS", "passed"), ("WARN", "warned"),
+                                       ("FAIL", "failed"), ("SKIP", "skipped"))
+                  if any(c.status == status for c in self.checks)]
+        return (f"{', '.join(counts)}: the scorer was not exercised. Run the mode on a few "
+                "items to see it score.")
+
+
+#: The checks that call the Task's scorer: when all of them SKIP, it never ran.
+_SCORING_CHECKS = frozenset({"reference_scoring", "scorer_determinism", "scorer_callable"})
 
 
 # ── workdir plumbing (reuses task_fixtures machinery) ───────────────────
@@ -671,7 +687,8 @@ def check_scorer_callable(
 ) -> CheckResult:
     """Check 6: score-only scorer can be called without raising."""
     if not isinstance(task, DsTask):
-        return CheckResult("scorer_callable", "SKIP", "not a Dataset task")
+        return CheckResult("scorer_callable", "SKIP",
+                           "only for tasks scored without an answer field")
     ds = task._dataset
     if getattr(ds, "answer", ""):
         return CheckResult("scorer_callable", "SKIP", "task has an answer field")
@@ -771,43 +788,59 @@ def run_checks(
                            cases_dir=cases_dir, project=project, t0=t0)
     finally:
         if added is not None:
-            _forget_project_packages(added)
+            from refactory_dsh import registry
+
+            registry.uninstall_workspace(added)
 
 
-def _project_packages(task_ref: str, project: Path | None) -> str | None:
+def _project_packages(task_ref: str, project: Path | None) -> Path | None:
     """Make the project's packages importable for a ``module:Class`` reference, as
     `refactory run` does (`registry.install_workspace`), so a Task that lives in a package
     of the project (``refactory_packages.<name>.tasks:MyTask``) loads here too. The
     project is ``project`` when given, else the trusted one the person stands in
     (`paths.trusted_project`); an untrusted project's packages are never added. Returns
-    the path entry this added, so it can be taken out again, or ``None``."""
+    the project whose packages this added, to take them out again, or ``None``.
+
+    A package a model wrote (`run_confine.is_built`, or one create is building) runs only
+    behind the shield, and this check runs a Task in this process: such a Task is refused,
+    never imported (`shielded_package.install_guard` stops any other road to it too)."""
     if ":" not in task_ref or task_ref.endswith(".toml"):
         return None
-    from refactory_dsh import registry
+    from refactory_dsh import registry, run_confine, shielded_package
     from refactory_dsh.paths import trusted_project
 
+    shielded_package.install_guard()
     found = project if project is not None else trusted_project()
-    if found is None:
-        return None
+    added = None
+    if found is not None:
+        import refactory_packages
+
+        root = registry.workspace_root(Path(found))
+        before = list(refactory_packages.__path__)
+        if registry.install_workspace(Path(found)) is not None \
+                and str(root.resolve()) not in before:
+            added = Path(found)
+    parts = task_ref.partition(":")[0].split(".")
+    if len(parts) < 2 or parts[0] != "refactory_packages":
+        return added
     import refactory_packages
 
-    before = list(refactory_packages.__path__)
-    root = registry.install_workspace(Path(found))
-    if root is None:
-        return None
-    entry = str(root.resolve())
-    return entry if entry not in before else None
-
-
-def _forget_project_packages(entry: str) -> None:
-    import importlib
-    import refactory_packages
-
-    try:
-        refactory_packages.__path__.remove(entry)
-    except ValueError:
-        pass
-    importlib.invalidate_caches()
+    name = parts[1]
+    folder = next((Path(entry) / name for entry in refactory_packages.__path__
+                   if (Path(entry) / name / "__init__.py").is_file()), None)
+    if folder is None:
+        if added is not None:
+            registry.uninstall_workspace(added)
+        where = registry.workspace_root(Path(found) if found is not None else Path.cwd())
+        raise TaskError(f"No package `{name}` found in {where}. Run from your project or "
+                        "pass --project DIR.")
+    if run_confine.is_built(folder) or shielded_package.wanted(folder):
+        if added is not None:
+            registry.uninstall_workspace(added)
+        raise TaskError(f"This Task is part of a package refactory runs walled off, so task "
+                        f"check won't load it here. Create already checked it; `refactory run "
+                        f"{name}/<mode>` runs it safely.")
+    return added
 
 
 def _run_checks(task_ref: str, *, task: Task | None, items_limit: int | None,

@@ -204,7 +204,10 @@ gives machine-readable output.
 
 A Task that lives in a package of your project is checked by its
 `module:Class`, from the project (or with `--project DIR`):
-`refactory task check refactory_packages.<package>.tasks:MyTask`.
+`refactory task check refactory_packages.<package>.tasks:MyTask`. A package
+create or edit built (or a draft it delivered) is walled off: task check does
+not load its Task, because create already checked it; `refactory run
+<package>/<mode>` runs it behind the wall.
 
 ### Reference output hook
 
@@ -271,12 +274,20 @@ class FixTheProject(Task):
 ```
 
 Partial credit comes from counting the checks that pass, so an attempt that
-fixes three of four failing tests scores 0.75. Bind it when you create the
-mode (`refactory create "..." --task fix_tasks:FixTheProject`, with `fix_tasks.py`
-on the Python path), then `refactory run <package>/<mode>`
-uses it with no `--task`, and its ending says the mean score over the items.
-`refactory task check` checks its IDs; the scoring checks SKIP for a Task like
-this (it has no reference output), so a first run on a few items is what shows
+fixes three of four failing tests scores 0.75.
+
+To use it:
+
+1. Put `fix_tasks.py` (and its `examples/` folder) in your project folder.
+2. Create the mode with it: `PYTHONPATH=. refactory create "..." --task fix_tasks:FixTheProject`.
+   If create wrote the Task into the package it built, it is
+   `refactory_packages.<package>.tasks:<Class>`.
+3. Run the mode: `refactory run <package>/<mode>`, with no `--task` (the mode
+   already uses its Task). Its ending says the mean score over the scored items.
+4. Then improve it: `refactory optimize <package>/<mode>`.
+
+`refactory task check` checks a Task like this one's IDs; its scoring checks
+SKIP (it has no reference output), so a first run on a few items is what shows
 the scorer working on real results.
 
 ## Discovery tasks (`discovery_math`)

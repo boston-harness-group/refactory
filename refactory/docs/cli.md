@@ -562,7 +562,7 @@ A check with nothing to work on says SKIP: a Task with no reference output
 | `--items N` | *advanced:* limit checks to *N* items |
 | `--part P` | *advanced:* select one part from the split |
 | `--cases DIR` | *advanced:* a directory of gold-output files, layout `<item_id>/<case_name>/<files>`; accepted case names: `gold`, `gold_pred` |
-| `--project DIR` | *advanced:* project root: card paths are relative to it, and a `module:Class` Task in one of its packages (`refactory_packages.<package>.tasks:MyTask`) is found there, as `refactory run` finds the package. Default: the trusted project you stand in, or `REFACTORY_PROJECT` |
+| `--project DIR` | *advanced:* project root: card paths are relative to it, and a `module:Class` Task in one of its packages (`refactory_packages.<package>.tasks:MyTask`) is found there, as `refactory run` finds the package (not one create or edit built: that Task runs only walled off, through `refactory run`). Default: the trusted project you stand in, or `REFACTORY_PROJECT` |
 
 Exit code 0 when no check FAILs, 1 otherwise. WARN does not fail the run.
 

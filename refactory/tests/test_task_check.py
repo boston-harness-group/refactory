@@ -1199,4 +1199,41 @@ def test_task_check_never_adds_an_untrusted_projects_packages(tmp_path, monkeypa
     monkeypatch.chdir(project)
     code = cli_main([ref, "--json"])
     assert code == 2
-    assert "cannot import" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "No package `" in err and "Run from your project or pass --project DIR." in err
+
+
+@pytest.mark.parametrize("origin", [{"confined": True, "trust": "imported"},
+                                    {"draft": True, "commit": "abc"}])
+def test_task_check_never_loads_a_walled_off_packages_task(tmp_path, monkeypatch, capsys, origin):
+    """A Task in a package a model wrote (confined, or a delivered draft) is refused, and
+    its code never runs here: its module would write a marker file on import."""
+    import sys
+    from refactory_dsh.task_check import cli_main
+
+    project, ref = _project_with_task(tmp_path)
+    package = project / ".factory" / "packages" / ref.split(".")[1]
+    marker = tmp_path / "imported"
+    (package / "tasks.py").write_text(
+        f"open({str(marker)!r}, 'w').write('ran')\n" + (package / "tasks.py").read_text())
+    (package / ".origin.json").write_text(json.dumps(origin))
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    code = cli_main([ref, "--project", str(project)])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "part of a package refactory runs walled off" in err
+    assert f"`refactory run {ref.split('.')[1]}/<mode>` runs it safely" in err
+    assert not marker.exists()
+    assert ref.partition(":")[0] not in sys.modules
+
+
+def test_a_check_that_never_scored_says_so_at_the_end(tmp_path, monkeypatch, capsys):
+    from refactory_dsh.task_check import cli_main
+
+    project, ref = _project_with_task(tmp_path)
+    monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
+    cli_main([ref, "--project", str(project)])
+    out = capsys.readouterr().out
+    assert out.rstrip().endswith("1 passed, 5 skipped: the scorer was not exercised. Run the mode "
+                                 "on a few items to see it score.")
+    assert "only for tasks scored without an answer field" in out

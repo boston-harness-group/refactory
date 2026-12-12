@@ -3,7 +3,7 @@ mode with a Task, run it, read its score; and when something stops, a message th
 what to do next.
 
 - `refactory run <package>/<mode> --task REF` on a mode that already binds its Task says
-  so (or takes the same Task), instead of "no knob 'task_ref'".
+  so, instead of "no knob 'task_ref'".
 - A finished run of a scored mode says its score.
 - A run DSH refused before it recorded anything points at the route's source.
 - A draft's README names why the check failed, and the CEO's report starts with the
@@ -71,12 +71,14 @@ def test_run_with_another_task_says_the_mode_already_uses_its_task(monkeypatch, 
     assert forwarded == []
 
 
-def test_run_with_the_same_task_runs_without_the_flag(monkeypatch, forwarded):
+def test_run_with_the_mode_own_task_is_refused_too(monkeypatch, capsys, forwarded):
+    """Even naming the Task the mode already uses: --task is create's flag."""
     from refactory_dsh.cli import main
 
     _bind(monkeypatch, _mode_binding("pkg.tasks:Theirs"))
-    assert main(["run", "pkg/fix", "--task", "pkg.tasks:Theirs", "--headless"]) == 0
-    assert not any(str(arg).startswith("task_ref=") for arg in forwarded[0])
+    assert main(["run", "pkg/fix", "--task", "pkg.tasks:Theirs", "--headless"]) == 2
+    assert "already uses its Task pkg.tasks:Theirs" in capsys.readouterr().err
+    assert forwarded == []
 
 
 def test_a_mode_that_declares_the_knob_still_gets_it(monkeypatch, forwarded):
@@ -107,12 +109,19 @@ def test_a_finished_scored_run_says_its_score(tmp_path):
         {"id": "e", "score": 1.0, "passed": True}])
     said = ending.ending(run).splitlines()
     assert said[0] == "refactory: Done. pkg/fix finished."
-    assert said[1] == "  Score 0.9 on 5 items (4 passed)"
+    assert said[1] == "  Mean score 0.9 over 5 scored items (4 passed)"
+
+
+def test_the_score_line_counts_items_not_scored(tmp_path):
+    run = _finished_run(tmp_path, [
+        {"id": "a", "score": 1.0, "passed": True}, {"id": "b", "score": 0.5, "passed": False},
+        {"id": "c", "passed": False, "error": "crashed"}])
+    assert ending.score_line(run) == "Mean score 0.75 over 2 scored items (1 passed; 1 not scored)"
 
 
 def test_an_unscored_run_says_no_score(tmp_path):
     said = ending.ending(_finished_run(tmp_path)).splitlines()
-    assert not any("Score" in line for line in said), said
+    assert not any("Mean score" in line for line in said), said
 
 
 # ── a run DSH refused before it started ─────────────────────────────────────────────────
@@ -123,15 +132,16 @@ def test_a_run_that_stopped_unrecorded_points_at_the_route(tmp_path, capsys):
     run.mkdir()
     interactive.say_end(run, 1)
     err = capsys.readouterr().err
-    assert "refactory.workers.json" in err and "refactory doctor" in err
-    assert "NO_ADAPTER" in err
+    assert ("The run stopped before recording why (exit 1); see the lines above. For a "
+            "model-route error, run `refactory doctor`.") in err
+    assert "docs/" not in err
 
 
 def test_a_waiting_run_gets_no_route_line(tmp_path, capsys):
     run = tmp_path / "run"
     _write(run / ".refactory" / "spine-status.json", {"status": "waiting_user"})
     interactive.say_end(run, 1)
-    assert "refactory.workers.json" not in capsys.readouterr().err
+    assert "stopped before recording" not in capsys.readouterr().err
 
 
 def test_no_adapter_in_a_recorded_stop_names_doctor():
@@ -180,10 +190,10 @@ def test_the_ceo_report_of_a_draft_starts_with_the_runs_own_ending(tmp_path, cap
     ending.say(run)  # said again (a resume, a supervisor): stamped once
     text = report.read_text()
     assert text.count("<!-- run-outcome -->") == 1
-    assert f"> Draft kept at: {draft} (kept aside, not installed)" in text
+    assert f"> Draft kept at: {draft} (not installed)" in text
     assert "> Draft — check attempts exhausted after 3 check failure(s)." in text
     assert text.index("not installed") < text.index("The package was installed as a draft")
-    assert "(kept aside, not installed)" in capsys.readouterr().err
+    assert "(not installed)" in capsys.readouterr().err
 
 
 def test_a_finished_runs_report_is_left_as_written(tmp_path):

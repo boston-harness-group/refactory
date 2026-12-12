@@ -136,7 +136,7 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
         lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
-            lines.append(f"  Draft kept at: {draft_path} (kept aside, not installed)")
+            lines.append(f"  Draft kept at: {draft_path} (not installed)")
         install = install_draft_command(draft_path, project) if name else ""
         if install:
             lines.append(f"  Install as-is: {install}")
@@ -457,19 +457,18 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
 
 
 def score_line(workdir: Path) -> str:
-    """``Score 0.8 on 5 items (4 passed)``: the mean of the scores the run's Task gave its
-    items (``item_records.json``, or the records the spine's status kept when the run
-    wrote none), or '' when no item was scored."""
+    """``Mean score 0.75 over 2 scored items (1 passed; 1 not scored)``: the mean of the
+    scores the run's Task gave its items (``item_records.json``, or the records the
+    spine's status kept when the run wrote none), or '' when no item was scored."""
     try:
         records = json.loads((Path(workdir) / "item_records.json").read_text())
     except (OSError, ValueError):
         records = _json(Path(workdir) / ".refactory" / "spine-status.json").get("item_records")
     if not isinstance(records, list):
         return ""
+    records = [record for record in records if isinstance(record, dict)]
     scores: list[tuple[float, bool]] = []
     for record in records:
-        if not isinstance(record, dict):
-            continue
         value = record.get("score")
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
@@ -478,9 +477,10 @@ def score_line(workdir: Path) -> str:
         return ""
     mean = sum(value for value, _ in scores) / len(scores)
     passed = sum(1 for _, ok in scores if ok)
+    unscored = len(records) - len(scores)
     count = len(scores)
-    return (f"Score {plain_score(mean)} on {count} item{'s' if count != 1 else ''} "
-            f"({passed} passed)")
+    return (f"Mean score {plain_score(mean)} over {count} scored item{'s' if count != 1 else ''} "
+            f"({passed} passed" + (f"; {unscored} not scored" if unscored else "") + ")")
 
 
 def _worktree_path(workdir: Path) -> Path | None:
@@ -681,10 +681,8 @@ def unrecorded_stop(workdir: Path, code: int) -> str:
     status = str(_json(Path(workdir) / ".refactory" / "spine-status.json").get("status") or "")
     if code == 0 or status in ("waiting_user", "paused"):
         return ""
-    return (f"refactory: the run stopped (exit {code}) before it recorded why; the lines above "
-            "say what happened. If they say NO_ADAPTER, no route serves that provider here: "
-            "declare it under provider_config in refactory.workers.json (see "
-            "refactory/docs/models.md); `refactory doctor` checks the route a run here uses.")
+    return (f"refactory: The run stopped before recording why (exit {code}); see the lines "
+            "above. For a model-route error, run `refactory doctor`.")
 
 
 def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:

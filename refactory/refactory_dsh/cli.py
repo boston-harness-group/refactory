@@ -129,23 +129,11 @@ def _worktree_knobs(args: argparse.Namespace, *, deliver: bool = True) -> list[s
     return worktree_knobs(args, deliver=deliver)
 
 
-def _same_task_ref(a: str, b: str) -> bool:
-    """Whether two Task references name the same Task: equal, or the same card file."""
-    a, b = a.strip(), b.strip()
-    if a == b:
-        return True
-    if a.endswith(".toml") and b.endswith(".toml"):
-        return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
-    return False
-
-
 def _bound_task_refusal(identifier: str, task_ref: str) -> str | None:
-    """What `refactory run <package>/<mode> --task REF` says when the mode already binds
-    its Task: ``--task`` is create's flag, so a mode that declares no ``task_ref`` knob
-    would otherwise refuse it as an unknown knob. ``""`` when REF names the Task the mode
-    binds (the flag is then dropped), a refusal naming the mode's Task when it names
-    another, and ``None`` when the mode takes the knob itself or cannot be read here
-    (the run then goes on as before and says why itself)."""
+    """Why `refactory run <package>/<mode> --task REF` is refused when the mode binds its
+    own Task, or binds none: ``--task`` is create's flag, and such a mode would otherwise
+    refuse it as an unknown knob. ``None`` when the mode takes a ``task_ref`` knob itself
+    or cannot be read here (the run then goes on and says why itself)."""
     from refactory_dsh import registry
     from refactory_dsh.paths import person_project
 
@@ -157,8 +145,6 @@ def _bound_task_refusal(identifier: str, task_ref: str) -> str | None:
                  if node.kind == "data" and node.task_ref]
     except Exception:  # noqa: BLE001 -- the run itself reports a mode it cannot load
         return None
-    if any(_same_task_ref(ref, task_ref) for ref in bound):
-        return ""
     if bound:
         return (f"refactory: --task is for create; {identifier} already uses its Task "
                 f"{', '.join(dict.fromkeys(bound))}. Run it without --task.")
@@ -239,8 +225,6 @@ def cmd_ceo(args: argparse.Namespace) -> int:
             if problem:
                 print(problem, file=sys.stderr)
                 return 2
-            if problem == "":
-                args.task_ref = ""  # the Task the mode already uses
         # A named mode takes them as its knobs; one that does not declare them refuses them by name.
         args.knob = run_flags.knobs(args, None, name=args.name, revision=args.revise,
                                     named=mode or target)
