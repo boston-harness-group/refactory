@@ -31,6 +31,16 @@ Built packages import these instead::
   command that could not run (exit 126 or 127, or not started), or a signal (a negative
   exit). A signal is never "on purpose".
 
+**A target in another language (Java).** The verdicts are not Python's alone. `read_report`
+reads a Maven Surefire or Gradle JUnit XML report as it reads pytest's: such a report
+names the exception's class (``type``), and a test ended by one of `_JAVA_RIGHT_REASON`
+(JUnit's and the JVM's assertion errors) ``failed``; one ended by any other exception
+``crashed``. `run_script` knows a JVM's uncaught exception (``Exception in thread "main"
+…``) as a crash, unless it is one of those assertion errors, and a JVM that could not
+start the program ("Could not find or load main class"). A build tool that exits 1
+(``mvn test``) says nothing by its exit code: read its reports, and count a missing one
+(the code did not compile) as a crash.
+
 `python` is the interpreter that runs pytest: the target's own (its virtual
 environment), so its dependencies are there, or ``sys.executable`` for the package's
 own environment, the default.
@@ -78,6 +88,14 @@ PASSED, FAILED, CRASHED, SKIPPED, XFAILED = "passed", "failed", "crashed", "skip
 #: The exceptions that are a test failing for the right reason: its own assertion, or
 #: ``pytest.fail``. A subclass of either is not recognised by name and counts as a crash.
 RIGHT_REASON = frozenset({"AssertionError", "Failed"})
+#: The same for a JVM test or program, by the full class name its report or its stack
+#: trace gives: the JVM's own assertion error and JUnit's (JUnit 5's through opentest4j,
+#: JUnit 3 and 4's own, and their comparison and grouped failures, which are those
+#: assertion errors' subclasses). Any other class, an unknown subclass too, is a crash.
+_JAVA_RIGHT_REASON = frozenset({
+    "java.lang.AssertionError", "org.opentest4j.AssertionFailedError",
+    "junit.framework.AssertionFailedError", "org.opentest4j.MultipleFailuresError",
+    "org.junit.ComparisonFailure", "junit.framework.ComparisonFailure"})
 #: How much of each output stream an outcome keeps (its end).
 TAIL_BYTES = 64 * 1024
 #: pytest's own exit codes beyond pass (0) and test failures (1).
@@ -96,6 +114,21 @@ _PYTHON_START = re.compile(
 _SYNTAX_START = re.compile(r'\s*File ".*", line \d+')
 _SYNTAX = re.compile(r"^((?:Syntax|Indentation|Tab)Error): ?(.*)$", re.M)
 _TRACEBACK = "Traceback (most recent call last):"
+#: A JVM ending on an exception nothing caught, as its default handler prints it on
+#: stderr: ``Exception in thread "main" java.lang.IllegalStateException: message``, then
+#: the stack. Only the main thread's: another thread's does not end the program.
+_JAVA_UNCAUGHT = re.compile(
+    r'^Exception in thread "main" ([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:: (.*))?$', re.M)
+#: A JVM that could not start the program, as its launcher says it first on stderr.
+_JAVA_START = re.compile(
+    r"Error: (?:Could not find or load main class |Unable to access jarfile "
+    r"|Invalid or corrupt jarfile |Main method not found in class "
+    r"|LinkageError occurred while loading main class )")
+#: A JVM that could not start at all (no memory for it under a limit): its first line.
+_JAVA_VM_START = "Error occurred during initialization of VM"
+#: What a JVM prints on stderr before anything else when its options come from the
+#: environment (a confined run sets ``JAVA_TOOL_OPTIONS``, `run_confine`).
+_JAVA_NOTICE = re.compile(r"Picked up _?JAVA_\w*OPTIONS: ")
 
 
 @dataclass
@@ -218,7 +251,9 @@ class ScriptOutcome:
     stdout: str
     stderr: str
     #: It ended without exiting on its own terms: an uncaught Python exception, Python
-    #: unable to start it, a command that could not run, a signal, or a stop.
+    #: unable to start it, a JVM's uncaught exception that is not an assertion error
+    #: (`_JAVA_RIGHT_REASON`), a JVM unable to start it, a command that could not run, a
+    #: signal, or a stop.
     crashed: bool
     error_type: str = ""
     message: str = ""
@@ -404,8 +439,11 @@ def script_crash(returncode: int | None, output: str) -> tuple[str, str]:
 
 
 def read_report(report: Path) -> list[TestCase] | None:
-    """Every test in a pytest JUnit XML report, classified as `run_tests` classifies them;
-    None when it cannot be read, [] when there is none."""
+    """Every test in a JUnit XML report (pytest's, or a Maven or Gradle build's), classified.
+    As `run_tests` classifies them; None when it cannot be read, [] when there is none.
+    In a JVM build's report (Maven Surefire's ``TEST-*.xml``, Gradle's) a test is named
+    ``Class::method`` by its full class name, and `_JAVA_RIGHT_REASON` says which
+    exceptions are a failure."""
     return _read_report(Path(report))
 
 
@@ -433,6 +471,30 @@ def _crash_of(ran: _Ran) -> tuple[str, str]:
         return syntax[-1].group(1), syntax[-1].group(2).strip()
     first = ran.stderr.lstrip("\n").split("\n", 1)[0]
     if _PYTHON_START.match(first):
+        return "CannotStart", first.strip()
+    return _java_crash(ran.stderr, ran.stdout)
+
+
+def _java_crash(stderr: str, stdout: str = "") -> tuple[str, str]:
+    """How a JVM's run crashed, as ``(type, message)``: the last exception its main thread
+    did not catch, unless that is an assertion error (`_JAVA_RIGHT_REASON`: the program
+    failed for the right reason, on its own terms), or the launcher unable to start the
+    program, as the first thing on stderr after the JVM's own notice of its options; or
+    the JVM itself unable to start (out of memory under a limit), which it says first on
+    stdout."""
+    if stdout.lstrip("\n").startswith(_JAVA_VM_START) or _JAVA_VM_START in stderr.split("\n", 3)[:3]:
+        failed = stdout if _JAVA_VM_START in stdout else stderr
+        after = failed.split(_JAVA_VM_START, 1)[1].strip().splitlines()
+        return "CannotStart", f"{_JAVA_VM_START}: {after[0].strip()}" if after else _JAVA_VM_START
+    uncaught = list(_JAVA_UNCAUGHT.finditer(stderr))
+    if uncaught:
+        kind, message = uncaught[-1].group(1), (uncaught[-1].group(2) or "").strip()
+        if kind in _JAVA_RIGHT_REASON:
+            return "", ""
+        return kind.rsplit(".", 1)[-1], message
+    first = next((line for line in stderr.splitlines()
+                  if line.strip() and not _JAVA_NOTICE.match(line)), "")
+    if _JAVA_START.match(first):
         return "CannotStart", first.strip()
     return "", ""
 
@@ -471,14 +533,22 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
     for child in children:
         message = (child.get("message") or "").strip()
         details = child.text or ""
+        # A JVM report (Maven Surefire, Gradle) names the exception's class; pytest's
+        # names none on a failure or an error, and its message is read instead.
+        java = _java_class(child.get("type"))
         if child.tag == "error":
             # A fixture's setup or teardown, or collection: never the test's assertion.
-            return TestCase(nodeid, CRASHED, _error_type(message, child.text) or "Error",
+            return TestCase(nodeid, CRASHED, java.rsplit(".", 1)[-1]
+                            or _error_type(message, child.text) or "Error",
                             _first_line(message), details=details)
         if child.tag == "failure":
             if message.startswith("[XPASS(strict)]"):
                 return TestCase(nodeid, FAILED, "UnexpectedPass",
                                 "a strict xfail passed unexpectedly")
+            if java:
+                # Gradle reports every exception as a failure, so the class decides.
+                return TestCase(nodeid, FAILED if java in _JAVA_RIGHT_REASON else CRASHED,
+                                java.rsplit(".", 1)[-1], _first_line(message), details=details)
             kind = _error_type(message, child.text)
             if kind in RIGHT_REASON:
                 return TestCase(nodeid, FAILED, kind, _first_line(message), details=details)
@@ -488,6 +558,13 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
             xfail = child.get("type") == "pytest.xfail"
             return TestCase(nodeid, XFAILED if xfail else SKIPPED, "", _first_line(message))
     return TestCase(nodeid, PASSED)
+
+
+def _java_class(declared: str | None) -> str:
+    """The exception class a JVM report's ``type`` names (``java.lang.AssertionError``), or
+    '' when it names none: a dotted class name, which no pytest failure or error has."""
+    declared = (declared or "").strip()
+    return declared if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", declared) else ""
 
 
 def _judge(outcome: TestOutcome, cwd: str | os.PathLike[str], judge: Sequence[str]) -> None:
@@ -777,13 +854,27 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
         signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
+def _in_worktrees(cwd: str | os.PathLike[str]) -> bool:
+    """Whether ``cwd`` is in a run's worktree: under refactory's home, wherever
+    ``REFACTORY_HOME`` puts it (the default is ``~/.refactory``)."""
+    if "/.refactory/worktrees/" in str(cwd):
+        return True
+    home = os.environ.get("REFACTORY_HOME")
+    if not home:
+        return False
+    try:
+        return Path(cwd).resolve().is_relative_to((Path(home).expanduser() / "worktrees").resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
     when ``input-copies/`` was not created."""
     import shutil
 
     cwd = str(invocation.get("cwd") or "")
-    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+    if not _in_worktrees(cwd) or not Path(cwd).is_dir():
         return
     baseline = workdir / "claim-baseline"
     if baseline.exists():

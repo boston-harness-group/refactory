@@ -110,7 +110,9 @@ def test_api_md_outcomes_section_is_generated_from_the_signatures(monkeypatch):
            "deadline.\n" in section
     assert "inactivity_s=None) -> TestOutcome" not in section
     assert "More detail here" not in section
-    assert len(create_ops._outcomes_section()) <= 2500  # api.md stays short
+    # api.md stays short; `read_report` and the test outcomes' names came with the example
+    # whose target is not Python, which reads a build's own report.
+    assert len(create_ops._outcomes_section()) <= 2750
 
 
 def test_every_outcomes_name_api_md_uses_is_listed():
@@ -162,7 +164,9 @@ def test_api_md_names_the_keys_not_reproducible_returns(tmp_path):
     examples = Path(create_ops.__file__).parent / "data" / "examples"
     for name in ("check_writer", "repro_test", "input_report", "fix_repro"):
         assert f"    {remap}\n" in (examples / name / "ops.py").read_text(), name
-    assert len(create_ops._outcomes_section()) <= 2500  # api.md stays short
+    # api.md stays short; `read_report` and the test outcomes' names came with the example
+    # whose target is not Python, which reads a build's own report.
+    assert len(create_ops._outcomes_section()) <= 2750
 
 
 def test_api_md_documents_ctx_attempt_and_not_the_runtime_dependent_iteration():

@@ -543,3 +543,135 @@ def test_d1_exact_call_shape_quiet_flags_before_full_command(tmp_path):
     repo = _project(tmp_path, **{"test_a.py": "def test_a():\n    assert True\n"})
     outcome = run_tests([*QUIET, *shlex.split(test_cmd)], cwd=repo)
     assert outcome.all_passed, outcome.summary
+
+
+# ── a target in another language: Java (Maven Surefire and Gradle reports, a JVM's exit) ──
+
+_SUREFIRE = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.calc.ReproTest" tests="{count}" errors="0" failures="0">
+{cases}
+</testsuite>
+"""
+
+
+def _java_case(name: str, tag: str = "", kind: str = "", message: str = "") -> str:
+    inner = (f'<{tag} message="{message}" type="{kind}"><![CDATA[{kind}: {message}\n'
+             f'\tat com.example.calc.ReproTest.{name}(ReproTest.java:10)\n]]></{tag}>' if tag else "")
+    return f'  <testcase name="{name}" classname="com.example.calc.ReproTest" time="0.01">{inner}</testcase>'
+
+
+def _java_report(tmp_path: Path, *cases: str) -> list:
+    report = tmp_path / "TEST-com.example.calc.ReproTest.xml"
+    report.write_text(_SUREFIRE.format(count=len(cases), cases="\n".join(cases)))
+    return outcomes.read_report(report)
+
+
+@pytest.mark.parametrize("kind", [
+    "org.opentest4j.AssertionFailedError",     # JUnit 5
+    "junit.framework.AssertionFailedError",    # JUnit 3 and 4's assertions
+    "java.lang.AssertionError",                # a plain `assert`, Hamcrest, AssertJ
+    "org.junit.ComparisonFailure", "junit.framework.ComparisonFailure",
+    "org.opentest4j.MultipleFailuresError",
+])
+def test_a_java_assertion_failure_is_a_failure_for_the_right_reason(tmp_path, kind):
+    """A Surefire report's message starts with JUnit's words ("expected: <5> ..."), which
+    read as an exception named `expected`: a crash, so a real reproduction was refused.
+
+    Mutation: drop the report's ``type`` from `_classify` → every case here is crashed."""
+    [test] = _java_report(tmp_path, _java_case("addSums", "failure", kind,
+                                               "expected: &lt;5&gt; but was: &lt;-1&gt;"))
+    assert (test.nodeid, test.outcome) == ("com.example.calc.ReproTest::addSums", outcomes.FAILED)
+    assert test.error_type == kind.rsplit(".", 1)[-1] and test.message == "expected: <5> but was: <-1>"
+    assert "ReproTest.java:10" in test.details
+    outcome = outcomes.TestOutcome(tests=[test])
+    assert outcome.failed_for_the_right_reason and not outcome.crashed
+
+
+def test_any_other_java_exception_is_a_crash_whichever_tag_reports_it(tmp_path):
+    """Surefire reports an exception as an error; Gradle reports every exception as a
+    failure, so the class decides, not the tag. A subclass nobody listed is a crash."""
+    tests = _java_report(
+        tmp_path,
+        _java_case("throwsInError", "error", "java.lang.IllegalStateException", "boom"),
+        _java_case("throwsInFailure", "failure", "java.lang.NullPointerException", "it was null"),
+        _java_case("ownSubclass", "failure", "com.example.MyAssertionError", "expected 5"),
+        _java_case("passes"))
+    assert [(t.outcome, t.error_type) for t in tests] == [
+        (outcomes.CRASHED, "IllegalStateException"), (outcomes.CRASHED, "NullPointerException"),
+        (outcomes.CRASHED, "MyAssertionError"), (outcomes.PASSED, "")]
+    assert tests[0].message == "boom"
+
+
+def test_a_pytest_report_is_read_as_before_beside_a_java_one(tmp_path):
+    """pytest names no exception class on a failure: its message decides, as it did. A
+    Python exception called like JUnit's is not the JVM's and stays a crash."""
+    repo = _project(tmp_path, **{"test_p.py": (
+        "class AssertionFailedError(Exception):\n    pass\n\n"
+        "def test_assert():\n    assert 1 == 2\n\n"
+        "def test_named_like_junit():\n    raise AssertionFailedError('expected 5')\n")})
+    outcome = run_tests(["test_p.py"], cwd=repo)
+    assert [t.nodeid for t in outcome.failed] == ["test_p.py::test_assert"]
+    assert [c["type"] for c in outcome.crashed] == ["AssertionFailedError"]
+
+
+_JVM_NOTICE = "Picked up JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=/run/.agent/tmp\n"
+
+
+@pytest.mark.parametrize("stderr, expected", [
+    # An uncaught exception in the main thread, as the JVM prints it: a crash.
+    ('Exception in thread "main" java.lang.IllegalStateException: boom\n'
+     "\tat Main.main(Main.java:3)\n", ("IllegalStateException", "boom")),
+    (_JVM_NOTICE + 'Exception in thread "main" java.lang.NullPointerException\n'
+     "\tat Main.main(Main.java:3)\n", ("NullPointerException", "")),
+    # An assertion error is the program failing for the right reason: on its own terms.
+    ('Exception in thread "main" java.lang.AssertionError: add(2, 3) is -1\n'
+     "\tat Check.main(Check.java:5)\n", ("", "")),
+    ('Exception in thread "main" org.opentest4j.AssertionFailedError: expected: <5> but was: <-1>\n'
+     "\tat Check.main(Check.java:5)\n", ("", "")),
+    # The launcher could not start the program: first on stderr, after the JVM's notice.
+    (_JVM_NOTICE + "Error: Could not find or load main class Check\n"
+     "Caused by: java.lang.ClassNotFoundException: Check\n",
+     ("CannotStart", "Error: Could not find or load main class Check")),
+    ("Error: Unable to access jarfile check.jar\n", ("CannotStart", "Error: Unable to access jarfile check.jar")),
+    # A program that logs those words and exits on purpose, or another thread's exception.
+    ("starting\nError: Could not find or load main class Plugin, running without it\n", ("", "")),
+    ('Exception in thread "worker-1" java.lang.IllegalStateException: boom\n', ("", "")),
+])
+def test_a_jvm_s_crash_is_told_from_an_exit_on_purpose(stderr, expected):
+    """A JVM exits 1 for an uncaught exception and for `System.exit(1)` alike; before, a
+    crashed Java program read as "exited 1 on purpose".
+
+    Mutation: return ("", "") from `_java_crash` → the crashes here read as on purpose."""
+    assert outcomes.script_crash(1, stderr) == expected
+    assert outcomes.script_crash(0, stderr) == ("", "")
+
+
+def test_a_jvm_that_cannot_start_under_a_memory_limit_is_a_crash(tmp_path):
+    """The JVM says it on stdout, and exits 1: a build tool that could not start is not a
+    failing test (`run_script` reads both streams; `script_crash` is given one)."""
+    script = ("import sys\nprint('Picked up JAVA_TOOL_OPTIONS: -Xmx1024m', file=sys.stderr)\n"
+              "print('Error occurred during initialization of VM')\n"
+              "print('Could not allocate compressed class space: 1073741824 bytes')\nsys.exit(1)\n")
+    outcome = run_script([sys.executable, "-c", script], cwd=tmp_path)
+    assert (outcome.crashed, outcome.error_type) == (True, "CannotStart"), outcome.summary
+    assert "Could not allocate compressed class space" in outcome.message
+
+
+def test_a_worktree_under_a_moved_refactory_home_is_kept_at_claim_time(tmp_path, monkeypatch):
+    """The claim's check is run again on the files it ran on: a snapshot of the worktree,
+    taken when the claim is kept. With ``REFACTORY_HOME`` set the worktrees are not under
+    ``~/.refactory``, and no snapshot was taken, so a file the mode added there (a new
+    test a build runs by its class name, not its path) was missing from the re-run.
+
+    Mutation: tell a worktree by the ``/.refactory/worktrees/`` path only → no snapshot."""
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "moved-home"))
+    tree = tmp_path / "moved-home" / "worktrees" / "target-1" / "run-1"
+    (tree / "src").mkdir(parents=True)
+    (tree / "src" / "NewTest.java").write_text("class NewTest {}\n")
+    outcomes.record_claim(tmp_path / "run", outcomes.BEFORE, outcomes.ClaimRun(
+        holds=True, deterministic=True, invocation={"kind": "script", "cmd": ["build", "test"], "cwd": str(tree)}))
+    assert (tmp_path / "run" / "claim-baseline" / "src" / "NewTest.java").is_file()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert not outcomes._in_worktrees(elsewhere)
+    assert outcomes._in_worktrees("/home/someone/.refactory/worktrees/target-1/run-1")

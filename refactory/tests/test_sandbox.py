@@ -545,8 +545,11 @@ def test_a_sandboxed_smoke_scores_a_real_mode(tmp_path):
 # A smoke with a model starts a DSH worker, which is Node, whose WebAssembly reserves
 # far more address space than it uses: under the snippet's 2 GB address-space cap it
 # died at load ("WebAssembly.instantiate(): Out of memory"), so create's smoke failed on
-# Linux for every mode with an agent node. Such a smoke drops only the address-space
-# cap; the heap cap stays, so the mode's own code is still bounded.
+# Linux for every mode with an agent node. A mode's own step may start a JVM (a Maven or
+# Gradle build of a Java target), which reserves 1 GB for class metadata alone and died
+# the same way ("Could not allocate compressed class space"), in a smoke without a model
+# too. A smoke drops only the address-space cap; the heap cap stays, so the mode's own
+# code is still bounded, and a JVM it starts is told the heap that fits the cap.
 
 
 def _stage_finishing_with(tmp_path: Path, lines: str) -> None:
@@ -558,7 +561,9 @@ def _stage_finishing_with(tmp_path: Path, lines: str) -> None:
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")
 @pytest.mark.parametrize("model", [False, True])
-def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap_only_for_a_model(tmp_path, model, graph_profile_home):
+def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap(tmp_path, model, graph_profile_home):
+    """Mutation: set the address-space default back to "only with a model" → the smoke
+    without one has the cap again, and a JVM its step starts cannot."""
     import resource
 
     from refactory_dsh.model import DshModelClient
@@ -576,7 +581,53 @@ def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap_only_for_a_m
     assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
     limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
     cap = sandbox.DEFAULT_MEMORY_MB * 1024 * 1024
-    assert limits == {"as": resource.RLIM_INFINITY if model else cap, "data": cap}
+    assert limits == {"as": resource.RLIM_INFINITY, "data": cap}
+
+
+def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkeypatch):
+    """A JVM sizes its heap from the machine's memory, not from its limits: under the heap
+    cap a Maven build died committing memory. What the run starts is told half the cap,
+    after whatever the caller forwards; the person's own options are not passed in.
+
+    Mutation: drop the JAVA_TOOL_OPTIONS lines from `run_sandboxed` → no -Xmx."""
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dthe.persons=own")
+    probe = "import json, os; print(json.dumps({'options': os.environ.get('JAVA_TOOL_OPTIONS')}))"
+    default = sandbox.run_sandboxed(probe, workdir=tmp_path / "a", env=dict(os.environ))
+    assert default.payload == {"options": f"-Xmx{sandbox.DEFAULT_MEMORY_MB // 2}m"}, default.stderr
+    smaller = sandbox.run_sandboxed(probe, workdir=tmp_path / "b", env=dict(os.environ), memory_mb=512,
+                                    forwarded={"JAVA_TOOL_OPTIONS": "-Djava.io.tmpdir=/run/tmp"})
+    assert smaller.payload == {"options": "-Djava.io.tmpdir=/run/tmp -Xmx256m"}, smaller.stderr
+
+
+@pytest.mark.parametrize("model", [False, True])
+def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, model, graph_profile_home,
+                                                                    monkeypatch):
+    """A build that finds its JDKs through environment variables (JAVA_HOME, one per Java
+    version) declares them in its package's tools.py: a smoke starts from a clean
+    environment, and they reach the step that runs the build, with a model and without."""
+    from refactory_dsh.model import DshModelClient
+
+    monkeypatch.setenv("JAVA_HOME", "/opt/jdks/21")
+    monkeypatch.setenv("JDK17_HOME", "/opt/jdks/17")
+    monkeypatch.setenv("NOT_DECLARED_HOME", "/opt/other")
+    files = dict(GOOD)
+    files["tools.py"] = (
+        "import os\nfrom refactory_dsh.toolchain import Tool\n\n"
+        "TOOLS = (Tool(name='shell', kind='binary', probe='sh', install='install a shell',\n"
+        "              why='it stands for a build tool',\n"
+        "              env=tuple((name, os.environ[name]) for name in ('JAVA_HOME', 'JDK17_HOME')\n"
+        "                        if os.environ.get(name))),)\n")
+    files["ops.py"] = GOOD["ops.py"].replace("def finish(ctx):\n", (
+        "def finish(ctx):\n    import json, os\n"
+        "    (ctx.workdir / '.refactory' / 'jdk.json').write_text(json.dumps({name: os.environ.get(name)"
+        " for name in ('JAVA_HOME', 'JDK17_HOME', 'NOT_DECLARED_HOME')}))\n"))
+    _stage(tmp_path, files)
+    context = DshModelClient(attempts=1).context() if model else None
+    result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
+                           model_context=context)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    assert json.loads((tmp_path / "run" / ".refactory" / "jdk.json").read_text()) == {
+        "JAVA_HOME": "/opt/jdks/21", "JDK17_HOME": "/opt/jdks/17", "NOT_DECLARED_HOME": None}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")

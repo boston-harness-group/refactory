@@ -172,7 +172,7 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
         return invocation
     invocation = {**invocation, "cwd": new_cwd}
     cmd = invocation.get("cmd")
-    if old_cwd and "/.refactory/worktrees/" in old_cwd and isinstance(cmd, list):
+    if old_cwd and outcomes._in_worktrees(old_cwd) and isinstance(cmd, list):
         invocation["cmd"] = [arg.replace(old_cwd, new_cwd) if old_cwd in arg else arg
                              for arg in cmd]
     return invocation
@@ -194,7 +194,10 @@ def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
     if inv_cwd:
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{inv_cwd}:{existing}" if existing else inv_cwd
-    result = sandbox.run_sandboxed(code, workdir=workdir, env=env, timeout_s=300)
+    # As the smoke ran it: under the heap cap, without the address-space cap, which a
+    # check that starts a JVM (a Maven build) cannot start under (`sandbox.smoke`).
+    result = sandbox.run_sandboxed(code, workdir=workdir, env=env, timeout_s=300,
+                                   address_space=False)
     try:
         return json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):

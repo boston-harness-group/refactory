@@ -676,6 +676,32 @@ def _limits(memory_mb: int, cpu_s: int, file_mb: int, *,
     return apply
 
 
+def _data_limit_mb() -> int:
+    """The heap cap this process runs under (RLIMIT_DATA, which everything it starts
+    inherits), in MB; 0 when it has none."""
+    try:
+        import resource
+
+        soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)
+    except (ImportError, AttributeError, ValueError, OSError):
+        return 0
+    return 0 if soft == resource.RLIM_INFINITY else max(soft // (1024 * 1024), 1)
+
+
+def _jvm_heap_option(memory_mb: int) -> str:
+    """The JVM option that keeps a JVM's heap inside a heap cap of ``memory_mb``
+    (`_limits`), or '' for no cap.
+
+    A JVM sizes its heap from the machine's memory, not from its limits: by default it
+    commits a sixty-fourth of RAM at once and grows to a quarter. On a 97 GB machine that
+    is 1.5 GB at the start, and under the 2,048 MB cap a Maven build of a two-class
+    project died before compiling ("insufficient memory for the Java Runtime Environment
+    ... committing reserved memory", measured 2026-12-12). Half the cap goes to the heap;
+    the rest is left for what else the cap counts (thread stacks, metaspace, the JIT's
+    code). A ``-Xmx`` a build gives its own JVMs on their command line still wins."""
+    return f"-Xmx{max(memory_mb // 2, 64)}m" if memory_mb > 0 else ""
+
+
 def _apply_forwarded(child_env: dict[str, str], forwarded: dict[str, str] | None) -> None:
     """Add the environment a declared tool needs, after containment is set.
 
@@ -791,6 +817,14 @@ def run_sandboxed(
     existing_pp = child_env.get("PYTHONPATH", "")
     child_env["PYTHONPATH"] = f"{refactory_root}:{existing_pp}" if existing_pp else refactory_root
     _apply_forwarded(child_env, forwarded)
+    if sys.platform != "win32":
+        # A JVM the snippet starts (a mode's Maven or Gradle build) is told the heap cap
+        # set below, which it would not find out by itself (`_jvm_heap_option`).
+        capped = min(memory_mb, _data_limit_mb() or memory_mb)
+        child_env["JAVA_TOOL_OPTIONS"] = " ".join(
+            part for part in (child_env.get("JAVA_TOOL_OPTIONS", ""), _jvm_heap_option(capped)) if part)
+        if not child_env["JAVA_TOOL_OPTIONS"]:
+            del child_env["JAVA_TOOL_OPTIONS"]
     if worker_keys:
         from refactory_dsh.run_confine import WORKER_ONLY_ENV
 
@@ -1739,14 +1773,17 @@ def smoke(
     forwarded.update(shield_env)
     forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
-    if model:
-        # A model call starts a DSH worker, which is Node, and Node's WebAssembly
-        # (fetch's HTTP parser among it) reserves far more address space than it uses.
-        # Under the snippet's address-space cap that fails with
-        # "WebAssembly.instantiate(): Out of memory" on Linux (dm-256), so a smoke with a
-        # model drops only that cap. The heap cap stays, so the mode's own code is
-        # still bounded; a smoke without a model keeps both.
-        kwargs.setdefault("address_space", False)
+    # A smoke drops the snippet's address-space cap and keeps its heap cap, so the mode's
+    # own code is still bounded. Two runtimes a smoke starts reserve far more address
+    # space than they use, and fail under that cap on Linux:
+    # - a model call starts a DSH worker, which is Node, whose WebAssembly (fetch's HTTP
+    #   parser among it) fails with "WebAssembly.instantiate(): Out of memory" (dm-256);
+    # - a mode's own step may start a JVM (a Maven or Gradle build of a Java target),
+    #   which reserves 1 GB for class metadata alone and fails with "Could not allocate
+    #   compressed class space: 1073741824 bytes" before it runs anything (measured under
+    #   the 2,048 MB cap, 2026-12-12). Whether a step will start one is not known before
+    #   it runs, so a smoke without a model drops the cap too.
+    kwargs.setdefault("address_space", False)
     if context.get("budget_ledger"):
         from refactory_dsh.budgets import RunBudget
 

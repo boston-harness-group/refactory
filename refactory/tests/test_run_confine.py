@@ -3244,3 +3244,111 @@ def test_an_outside_denial_has_no_chmod_hint(tmp_path):
     found, _notes = reach_scan.scan(run)
     assert len(found) == 1 and "denied by the sandbox" in found[0], found
     assert "chmod u+w" not in found[0], found
+
+
+# ── a JVM build tool (Maven, Gradle) in a confined run ───────────────────────────────
+
+
+def _jvm_options(env: dict) -> list[str]:
+    import shlex
+
+    return shlex.split(env["JAVA_TOOL_OPTIONS"])
+
+
+def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, monkeypatch):
+    """A JVM takes neither its home nor its temporary folder from the environment: Maven
+    wrote ``~/.m2`` and the JVM ``/tmp`` whatever HOME and TMPDIR said, and behind the
+    shield both are refused. An agent's command and a step of package code get the same.
+
+    Mutation: drop `_jvm_environment` from `Confinement.environment` → no JAVA_TOOL_OPTIONS."""
+    from refactory_dsh import sandbox
+
+    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dthe.persons=own")
+    confinement = _confined(tmp_path)
+    cache = confinement.run / run_confine.AGENT / "cache"
+    env = confinement.environment()
+    assert _jvm_options(env) == [f"-Djava.io.tmpdir={confinement.tmp()}",
+                                 f"-Dmaven.repo.local={cache / 'm2' / 'repository'}"]
+    assert env["MAVEN_USER_HOME"] == str(cache / "m2") and env["GRADLE_USER_HOME"] == str(cache / "gradle")
+    assert confinement.tmp().is_dir()
+    # An agent's command (`apply`): HOME stays the person's, read only.
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(run_confine, "shield", lambda kind, root, conf, where, **kw: (("/bin/bash", "shield"), ""))
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=None, confine=False, env=None)
+    assert "HOME" not in call.env
+    for name in ("JAVA_TOOL_OPTIONS", "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
+        assert call.env[name] == env[name], name
+    # A step of package code (`code_runner`), whichever shield holds it.
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    for kind in ("landlock-restrict", "bwrap"):
+        monkeypatch.setattr(run_confine, "code_shield", lambda conf, **kw: (
+            ("/bin/bash", "run_shield.sh", "refactory-shield", kind), ""))
+        _runner_prefix, step = run_confine.code_runner(confinement.run)
+        for name in ("JAVA_TOOL_OPTIONS", "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
+            assert step[name] == env[name], (kind, name)
+
+
+def test_a_jvm_is_told_its_folders_in_a_run_whose_path_has_a_space(tmp_path, monkeypatch):
+    """The JVM splits JAVA_TOOL_OPTIONS on spaces and honours quotes; where there is a
+    JVM, it reads the folder back whole."""
+    from refactory_dsh import sandbox
+
+    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
+    run = tmp_path / "my runs" / "run"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    env = run_confine.find(run).environment()
+    assert _jvm_options(env)[0] == f"-Djava.io.tmpdir={run / run_confine.AGENT / 'tmp'}"
+    java = shutil.which("java")
+    if java is None:
+        pytest.skip("this machine has no JVM")
+    shown = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True,
+                           env={**os.environ, "JAVA_TOOL_OPTIONS": env["JAVA_TOOL_OPTIONS"]}, timeout=120)
+    said = shown.stdout + shown.stderr
+    assert f"java.io.tmpdir = {run / run_confine.AGENT / 'tmp'}\n" in said, said[-2000:]
+    assert f"maven.repo.local = {run / run_confine.AGENT / 'cache' / 'm2' / 'repository'}\n" in said
+
+
+def test_a_jvm_under_a_heap_cap_is_told_the_heap_that_fits_it(tmp_path, monkeypatch):
+    """A JVM sizes its heap from the machine's memory: under a smoke's heap cap it died
+    committing memory. In a process under a cap, what it starts is told half of it.
+
+    Mutation: drop the heap option from `_jvm_environment` → no -Xmx under a cap."""
+    from refactory_dsh import sandbox
+
+    confinement = _confined(tmp_path)
+    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 2048)
+    assert _jvm_options(confinement.environment())[-1] == "-Xmx1024m"
+    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
+    assert not any(option.startswith("-Xmx") for option in _jvm_options(confinement.environment()))
+
+
+def test_maven_and_gradle_settings_are_covered_and_their_caches_are_not(tmp_path, monkeypatch):
+    """``~/.m2/settings.xml``, ``settings-security.xml`` and ``~/.gradle/gradle.properties``
+    hold repository passwords and tokens: covered for every confined command, and left
+    out of what Landlock may read. The artifact caches beside them stay readable.
+
+    Mutation: take the three out of `CREDENTIALS` → they are not covered."""
+    home = tmp_path / "users" / "fakehome"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(run_confine, "_homes", lambda: [home])
+    settings = [".m2/settings.xml", ".m2/settings-security.xml", ".gradle/gradle.properties"]
+    caches = [".m2/repository/junit/junit.jar", ".gradle/caches/modules-2/files.bin"]
+    for name in (*settings, *caches):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("x\n")
+    covered = run_confine._credential_paths()
+    for name in settings:
+        assert str(home / name) in covered, name
+    assert not any(Path(path) in (home / ".m2", home / ".gradle") or "repository" in path
+                   or "caches" in path for path in covered), covered
+    monkeypatch.setattr("refactory_dsh.shield_grants.GRANT_ENTRIES", 10**9)
+    grants = [Path(grant) for grant in run_confine._read_grants(covered)]
+    for name in settings:
+        assert not any(grant == home / name or grant in (home / name).parents for grant in grants), name
+    for name in caches:
+        assert any(grant == home / name or grant in (home / name).parents for grant in grants), name

@@ -60,6 +60,9 @@ class Example:
 _VERB = r"(?:write|writes|writing|add|adds|generate|generates|create|creates|produce|produces|build|builds|make|makes)"
 _NEAR = r"(?:\s+\S+){0,4}?\s+"
 
+#: Words that say a brief's target is built for the JVM.
+_JVM = r"\b(?:java|maven|mvn|gradle|junit|jvm|pom\.xml)\b"
+
 EXAMPLES: tuple[Example, ...] = (
     Example("fix_repro", "fix", "changes_code",
             "a fix to the person's source code, made only after its failing test is reproduced",
@@ -67,6 +70,15 @@ EXAMPLES: tuple[Example, ...] = (
               r"errors?|crash\w*|exceptions?|issues?|regressions?)\b", 3),
              (r"\b(?:failing|broken) tests?\b", 2),
              (r"\bmake\b.{0,60}?\btests?\b.{0,40}?\bpass(?:es)?\b", 3))),
+    # A test writer whose target is not Python. Its words count only in a brief that
+    # names such a target, and then outweigh `repro_test`'s. Before `repro_test`, so a
+    # plan that declares ``writes_test`` still gets that one (`KINDS` keeps the last).
+    Example("java_repro_test", "write_junit_test", "writes_test",
+            "a new JUnit test in a Maven project (a Python mode, a Java target), judged from "
+            "the build's own test report",
+            ((rf"(?s)(?=.*{_JVM}).*\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b"
+              rf"{_NEAR}(?:\w+\s+)?tests?\b", 4),
+             (rf"(?s)(?=.*{_JVM}).*\bregression tests?\b", 2))),
     Example("repro_test", "write_test", "writes_test",
             "a new test that fails on today's code by an assertion about the code's own values",
             ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
