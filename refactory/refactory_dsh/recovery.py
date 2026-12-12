@@ -38,7 +38,7 @@ def configuration_fingerprints(root: Path, identifier: str, project: Path) -> di
         raise ValueError('cannot locate the source of the prepared mode')
     manifest, mode = registry.resolve(project, identifier)
     paths = [Path(root) / 'graphs', Path(root) / lowering.DECLARATIONS, package]
-    from refactory_dsh.shielded_package import ROOT_ATTRIBUTE
+    from refactory_dsh.shielded_package import ROOT_ATTRIBUTE, module_file
 
     # A stand-in for a mode that loads only behind the shield has no file of its own
     # here: its package's folder, pinned above, holds its source.
@@ -51,6 +51,12 @@ def configuration_fingerprints(root: Path, identifier: str, project: Path) -> di
     for module in manifest.ops:
         if getattr(mode, ROOT_ATTRIBUTE, None) and f"{module}.".startswith(own):
             continue  # the package's own module: in its folder, and not imported here
+        behind = module_file(module)
+        if behind is not None:
+            # Another package's module that loads only behind the shield (an adopted
+            # mode runs the ops of the mode it came from): its file, not imported here.
+            paths.append(behind)
+            continue
         spec = importlib.util.find_spec(module)
         if spec is None or not spec.origin or not Path(spec.origin).is_file():
             raise ValueError(f'cannot fingerprint declared operation module {module!r}')

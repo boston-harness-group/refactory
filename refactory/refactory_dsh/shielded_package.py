@@ -108,15 +108,68 @@ def in_process(mode_class: type) -> type:
     root = getattr(mode_class, ROOT_ATTRIBUTE, None)
     if not root:
         return mode_class
-    name = Path(root).name
+    _admit(Path(root).name)
+    while True:
+        try:
+            module = importlib.import_module(mode_class.__module__)
+        except _RefusedImport as exc:
+            # Its code imports another package that loads behind the shield (an adopted
+            # mode subclasses the mode it was adopted from): that one is its code too.
+            other = str(exc.name or "").split(".")[1]
+            if other in _in_process:
+                raise
+            _admit(other)
+            continue
+        return getattr(module, mode_class.__qualname__)
+
+
+def _admit(name: str) -> None:
+    """Let this process import the package ``name`` from now on, said once (`in_process`)."""
     if name not in _in_process:
         from refactory_dsh import target_guard
 
         _in_process.add(name)
         target_guard.warn(f"the outer loop edits and loads {name}'s own code in its process, "
                           "outside the shield its steps run behind")
-    module = importlib.import_module(mode_class.__module__)
-    return getattr(module, mode_class.__qualname__)
+
+
+def source_file(mode_class: type) -> Path:
+    """The file a mode class was written in. A stand-in was never imported here, so
+    ``inspect.getfile`` has nothing to say about it: its file is found in its package's
+    folder, by its module's name, without importing anything."""
+    import inspect
+
+    root = getattr(mode_class, ROOT_ATTRIBUTE, None)
+    if not root:
+        return Path(inspect.getfile(mode_class))
+    found = _module_file(Path(root), str(mode_class.__module__))
+    if found is None:
+        raise FileNotFoundError(f"{mode_class.__module__} has no source file in {root}")
+    return found
+
+
+def module_file(module: str) -> Path | None:
+    """The source file of ``module`` when it belongs to a package that loads behind the
+    shield here (`wanted`), read from the package's folder; None for any other module
+    (the caller imports those as before) or when the folder holds no such file."""
+    parts = module.split(".")
+    if len(parts) < 2 or parts[0] != "refactory_packages":
+        return None
+    for root in getattr(sys.modules.get("refactory_packages"), "__path__", ()):
+        folder = Path(root) / parts[1]
+        if (folder / "__init__.py").exists():
+            return _module_file(folder, module) if wanted(folder) else None
+    return None
+
+
+def _module_file(package_dir: Path, module: str) -> Path | None:
+    """``refactory_packages.<pkg>[.<sub>...]`` as a file under ``package_dir``."""
+    inner = Path(package_dir).joinpath(*module.split(".")[2:])
+    for candidate in (inner.with_suffix(".py"), inner / "__init__.py") if module.count(".") > 1 \
+            else (inner / "__init__.py",):
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def resolves(target: str, package_dir: Path) -> str | None:
@@ -145,6 +198,10 @@ _resolved: dict[tuple[Any, ...], str | None] = {}
 
 # ── nothing imports it here by another road ───────────────────────────────────
 
+class _RefusedImport(ImportError):
+    """The refusal `_Refusing` raises: an ImportError a caller can tell from any other."""
+
+
 class _Refusing:
     """The loader of a module that loads only behind the shield: found, never run."""
 
@@ -155,7 +212,7 @@ class _Refusing:
         return None
 
     def exec_module(self, module: Any) -> None:
-        raise ImportError(
+        raise _RefusedImport(
             f"{self.name} is code a model wrote, which runs only behind the shield "
             "(refactory_dsh.shielded_package): this process may ask its package for a mode "
             "through the registry, and may not import it", name=self.name)

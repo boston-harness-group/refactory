@@ -533,7 +533,10 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
     if settings["knobs"]:
         mode._apply_knob_values(settings["knobs"])
     state = mode.state_dict()
-    source = Path(inspect.getfile(klass))
+    # A built package's mode is a stand-in here (`shielded_package`): its source is read
+    # from its package's folder, and so is each module of it a node names, never imported.
+    from refactory_dsh import shielded_package
+    source = shielded_package.source_file(klass)
     inputs = {}
     implementations = {}
     nodes = (state.get("graph") or {}).get("nodes") or []
@@ -552,7 +555,10 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
             else:
                 stable_key = ref
             try:
-                if key == "task_ref":
+                behind = None if ref.endswith(".toml") else shielded_package.module_file(ref.split(":", 1)[0])
+                if behind is not None:
+                    implementations[stable_key] = hashlib.sha256(behind.read_bytes()).hexdigest()
+                elif key == "task_ref":
                     from refactory_dsh.task import load_task
                     task = load_task(ref, project)
                     if ref.endswith(".toml"):

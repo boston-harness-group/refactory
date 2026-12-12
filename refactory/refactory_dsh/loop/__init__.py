@@ -114,6 +114,19 @@ def _coerce_strategy_value(raw: str) -> Any:
         pass
     return raw
 
+def _start_failure(mode: str, exc: BaseException) -> str:
+    """What a person is told when the search could not be set up for a reason nothing
+    here expected: one sentence naming the failure and where it was raised (what a report
+    of it needs), in place of a traceback. The exit status stays the one a crash had."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = f" (at {Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
+    return (f"refactory: optimize could not start on {mode}: {type(exc).__name__}: {exc}{where}. "
+            "Nothing was run. This is a fault in refactory or in the mode's package, not in "
+            "your settings")
+
+
 def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     """``python -m refactory_dsh.loop <package>/<mode> [options]``.
 
@@ -199,12 +212,21 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         # On stderr, as a sentence: stdout's one JSON object is the result, never an error.
         print(f"refactory: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 - said in a sentence, never as a traceback
+        print(_start_failure(args.mode, exc), file=sys.stderr)
+        return 1
     try:
-        loop = strategies.create(
-            config.strategy, args.mode, config,
-            strategy_options=config.strategy_options,
-            project=project, model=model,
-        )
+        try:
+            loop = strategies.create(
+                config.strategy, args.mode, config,
+                strategy_options=config.strategy_options,
+                project=project, model=model,
+            )
+        except (EvaluationInterrupted, ChainRefused, LoopError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - as above: nothing has run yet
+            print(_start_failure(args.mode, exc), file=sys.stderr)
+            return 1
         report = loop.run()
     except EvaluationInterrupted as exc:
         # Not a refused configuration: the run is whole and resumable.
