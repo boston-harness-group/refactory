@@ -26,11 +26,16 @@ knobs (comma-separated), and `repo_change`'s ``branch_in_target`` does so for ``
 Each choice is recorded. An input bigger than `LARGE_FILES` or `LARGE_BYTES` is still
 copied, and a run warning says how long it took and how to skip it. A package without
 ``INPUTS`` (one built before it) is run as before, with a warning.
+
+An input's value may be the input itself (text given inline) and not a path to it. A value
+that names nothing that exists is left as it is, and so is text no path lookup can take
+(`_named`); a path the run may not look at still stops the run.
 """
 
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import shutil
@@ -210,6 +215,31 @@ def _copy(source: Path, dest: Path, workdir: Path) -> Path:
     return dest / source.name
 
 
+def _named(value: str, project: Path) -> Path | None:
+    """The existing file or folder an input's value names, or None: nothing is there, or
+    the value is text and no path at all. An input may be given inline, and text cannot be
+    looked up as a path in exactly three ways, each of which is read as "text" and left
+    alone: it is longer than a path may be (``ENAMETOOLONG``), it holds a null byte, or it
+    starts with ``~name`` for a user this machine does not know. Any other failure to look
+    at the path (``EACCES``, an I/O error) is a path the run cannot read, and raises."""
+    try:
+        given = Path(value).expanduser()
+    except RuntimeError:
+        # pathlib's only RuntimeError here: no home folder for the ``~name`` it starts with.
+        return None
+    try:
+        source = (given if given.is_absolute() else project / given).resolve()
+        return source if source.exists() else None
+    except ValueError:
+        if "\0" in value:
+            return None
+        raise
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return None
+        raise
+
+
 def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             project: Path | None = None) -> dict[str, Any]:
     """``values`` (the run's knob values) with each declared input pointed at the run's own
@@ -241,9 +271,8 @@ def rewrite(workdir: Path, mode: Any, values: dict[str, Any], *,
             continue
         if not isinstance(value, str) or not value.strip():
             continue
-        given = Path(value).expanduser()
-        source = (given if given.is_absolute() else project / given).resolve()
-        if not source.exists():
+        source = _named(value, project)
+        if source is None:
             continue
         if name in in_place or (name == TARGET and _truthy(values.get("branch_in_target"))):
             record[name] = {"copy": str(source), "how": "in place",

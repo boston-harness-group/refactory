@@ -4787,7 +4787,46 @@ def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
 
 
 def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> list[str]:
-    """The original's frozen knobs the revision changed, each as ``name (old → new)``.
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``:
+    `_frozen_knob_verdicts` with no knob known to be a person's input."""
+    return _frozen_knob_verdicts(source, revised, constructed)[0]
+
+
+def _person_input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
+    """The knobs of the mode a revision came from (``source``, an instance) that name a
+    person's inputs, for `_frozen_knob_verdicts`: the ``INPUTS`` of the source's own
+    package, as the run start reads them (`run_inputs.declared`). Never the revision's
+    ``INPUTS``: an edit could then release any frozen knob by listing it there.
+
+    Only a source that declares no ``INPUTS`` at all (a package from before them) falls
+    back to the brief's ``requires_input``, and only when the person gave that list
+    (``requires_input_source == "--input"``): the planner can write it otherwise
+    (`_adopt_strategy_inputs`), and a model's list must not release a knob either."""
+    from refactory_dsh import run_inputs
+
+    declared = run_inputs.declared(source)
+    if declared is not None:
+        return declared
+    brief = ctx.read_json("brief.json", {}) or {}
+    if brief.get("requires_input_source") != "--input":
+        return ()
+    return tuple(str(name) for name in brief.get("requires_input") or ())
+
+
+def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
+                          inputs: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``:
+    those that send the revision back, and those that are advice for the reviewers.
+
+    Advice is one case only. A frozen knob that is a person's input (``inputs``,
+    `_person_input_knobs`) often holds a path on the author's machine as its default, and
+    an edit that empties it changes nothing a run is given: every run names its own
+    input. It is advice when all three hold: the knob is in ``inputs``; the revision's
+    declared default is empty (``""`` or ``None``, nothing else); and the mode as
+    constructed holds that same empty value. ``constructed`` missing, or not holding the
+    knob, is not proof of that, so the change stays binding. Any other new value, a
+    removal, a constructed difference, and every frozen knob that is not an input send
+    the revision back as before.
 
     A frozen knob controls speed or infrastructure, never the mode's quality; a search
     must not move it, and an edit must not change its default unless the person asked.
@@ -4809,7 +4848,7 @@ def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> 
     unfrozen one, is not caught here; the reviews judge the diff for that.
     """
     if not isinstance(source, dict) or not isinstance(revised, dict):
-        return []
+        return [], []
 
     def json_form(value: Any) -> Any:
         # Compared as JSON, the form the revision's report came back in.
@@ -4824,17 +4863,23 @@ def _frozen_knob_changes(source: Any, revised: Any, constructed: Any = None) -> 
     frozen = {name for name, entry in source.items()
               if isinstance(entry, dict) and entry.get("frozen")}
     changes: dict[str, str] = {}
+    advised: dict[str, str] = {}
     for name in sorted(frozen):
         was = default(source[name])
         if not isinstance(revised.get(name), dict):
             changes[name] = f"{name} ({shown(was)} → removed from declare())"
         elif default(revised[name]) != was:
-            changes[name] = f"{name} ({shown(was)} → {shown(default(revised[name]))})"
+            now = default(revised[name])
+            emptied = (name in inputs and (now == "" or now is None)
+                       and isinstance(constructed, dict) and name in constructed
+                       and json_form(constructed[name]) == now)
+            (advised if emptied else changes)[name] = f"{name} ({shown(was)} → {shown(now)})"
         elif (isinstance(constructed, dict) and name in constructed
               and json_form(constructed[name]) != was):
             changes[name] = (f"{name} ({shown(was)} → {shown(json_form(constructed[name]))}, "
                              "the value the mode holds as constructed)")
-    return [changes[name] for name in sorted(changes)]
+    return ([changes[name] for name in sorted(changes)],
+            [advised[name] for name in sorted(advised)])
 
 
 def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
@@ -4982,8 +5027,9 @@ def _revision(
         before = float(scored.payload.get("score") or 0.0)
 
     source_declared = declared_knobs(source)
-    frozen_changed = _frozen_knob_changes(source_declared, revised_declared,
-                                          revised_constructed)
+    frozen_changed, frozen_emptied = _frozen_knob_verdicts(
+        source_declared, revised_declared, revised_constructed,
+        inputs=_person_input_knobs(ctx, source))
     overridden = _knob_method_overrides(source, revised_methods)
     if (frozen_changed or overridden) and not allowed:
         said = []
@@ -5002,6 +5048,14 @@ def _revision(
                 "override can hide a frozen knob's real value from this check; declare "
                 "knobs in declare() and read them with ctx.knob() instead")
         raise ValueError(". Also, ".join(said))
+    if frozen_emptied:
+        from refactory_dsh import hygiene
+
+        hygiene.advise(ctx, [
+            f"the revision emptied the default of frozen input knob(s) "
+            f"{', '.join(frozen_emptied)}. Each names an input a run is given, so no run "
+            "that names its input changes; a run that relied on the old default now has "
+            "none. Check that the brief asked for this or that nothing relies on the default"])
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.

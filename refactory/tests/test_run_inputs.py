@@ -223,6 +223,113 @@ def test_a_package_a_person_added_is_not_rewritten_and_an_earlier_creates_is(pro
     assert rewritten["data_dir"] != str(folder) and (run / run_inputs.RECORD).exists()
 
 
+# ── an input given as text ────────────────────────────────────────────────────
+
+def _start(runtime: str, mode: Any, run: Path, monkeypatch) -> dict[str, Any]:
+    """The knob values a run starts with, on the walker (`Mode.run`'s own call,
+    `run_confine.copy_inputs`) or on the spine (what `dsh_runtime.evaluate_on_dsh` lowers)."""
+    if runtime == "walker":
+        assert run_confine.mark_run(run, mode)
+        return run_confine.copy_inputs(run, mode, mode.values())
+    from refactory_dsh import dsh_runtime
+
+    seen: list[dict[str, Any]] = []
+
+    def stop(state, workdir, **kwargs):
+        seen.append({name: entry["value"] for name, entry in state["knobs"].items()})
+        raise RuntimeError("stopped before DSH")
+
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", stop)
+    with pytest.raises(RuntimeError, match="stopped before DSH"):
+        dsh_runtime.evaluate_on_dsh(mode, mode.state_dict(), run)
+    return seen[0]
+
+
+RUNTIMES = pytest.mark.parametrize("runtime", ["walker", "spine"])
+#: Text no path lookup can take: longer than a file name may be, holding a null byte,
+#: and starting with ``~name`` for a user no machine has.
+TEXTS = {"long": "Summarise the notes below in three lines. " * 8,
+         "null byte": "first part\0second part",
+         "unknown user": "~no-such-user-0b7e/ is how the note begins"}
+
+
+@RUNTIMES
+@pytest.mark.parametrize("kind", sorted(TEXTS))
+def test_an_input_given_as_text_is_left_as_it_is_and_a_path_beside_it_is_copied(
+        project, person, tmp_path, monkeypatch, runtime, kind):
+    """An ``INPUTS`` knob may hold the input itself, not a path to it. The run start
+    looked every value up as a path and stopped on text a lookup cannot take
+    (``OSError: [Errno 36] File name too long`` on 300 characters).
+
+    Mutation: look the value up without the text rule (`run_inputs._named`) → each kind
+    raises here."""
+    folder, _script = person
+    text = TEXTS[kind]
+    assert kind != "long" or len(text) > 300
+    mode = _with(_built(project), data_dir=str(folder), script=text)
+    run = (tmp_path / "run").resolve()
+    values = _start(runtime, mode, run, monkeypatch)
+    assert values["script"] == text
+    assert values["data_dir"] == str(run / "inputs" / "data_dir")
+    assert (run / "inputs" / "data_dir" / "a.txt").read_text() == "a\n"
+    record = json.loads((run / run_inputs.RECORD).read_text())
+    assert sorted(record) == ["data_dir"] and record["data_dir"]["how"] == "copied"
+    assert run_inputs.original(run, "script") is None
+    assert not (run / "inputs" / "script").exists()
+
+
+@RUNTIMES
+def test_a_path_the_run_may_not_look_at_still_stops_the_run(
+        project, person, tmp_path, monkeypatch, runtime):
+    """Only text is left alone. A path the run cannot look at (``EACCES``) is not text:
+    the run stops there, as before, and does not go on with the person's own path.
+
+    Mutation: read every OSError as "text" in `run_inputs._named` → no error here, and
+    the knob keeps the person's path."""
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root may look into any folder")
+    folder, _script = person
+    locked = tmp_path / "persons" / "locked"
+    locked.mkdir()
+    (locked / "check.py").write_text(_WRITES)
+    mode = _with(_built(project), data_dir=str(folder), script=str(locked / "check.py"))
+    run = (tmp_path / "run").resolve()
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            _start(runtime, mode, run, monkeypatch)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_only_the_three_kinds_of_text_are_read_as_text(tmp_path, monkeypatch):
+    """`run_inputs._named`: a missing path and each kind of text name nothing; any other
+    failure to look at the path is raised, whatever it is."""
+    import errno
+
+    (tmp_path / "there.txt").write_text("x\n")
+    assert run_inputs._named("there.txt", tmp_path) == tmp_path.resolve() / "there.txt"
+    assert run_inputs._named("missing.txt", tmp_path) is None
+    for text in TEXTS.values():
+        assert run_inputs._named(text, tmp_path) is None
+
+    def fails(error: BaseException):
+        def exists(self):
+            raise error
+        return exists
+
+    for error in (OSError(errno.EIO, "I/O error"), PermissionError(errno.EACCES, "denied"),
+                  ValueError("not about a null byte")):
+        with monkeypatch.context() as patch, pytest.raises(type(error)):
+            patch.setattr(Path, "exists", fails(error))
+            run_inputs._named("there.txt", tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", fails(OSError(errno.ENAMETOOLONG, "too long")))
+        assert run_inputs._named("there.txt", tmp_path) is None
+
+
 # ── a repo_change target ──────────────────────────────────────────────────────
 
 _FIX_INIT = '''\
