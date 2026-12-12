@@ -52,6 +52,16 @@ CASES: dict[str, dict] = {
         "emit": "===FILE: checks/check_defect.py===\nimport sys\n\nsys.path.insert(0, '.')\n"
                 "from calc import add  # noqa: E402\n\nif add(2, 3) != 5:\n"
                 "    print('add(2, 3) is', add(2, 3))\n    sys.exit(1)\n"},
+    "java_repro_test": {
+        "mode": "write_junit_test", "brief": "write a JUnit test that reproduces Calc.add() subtracting",
+        "claim": "bug",
+        "samples": {"target": "fixtures/sample", "bug": "Calc.add(2, 3) returns -1 instead of 5",
+                    "fix_patch": "fixtures/fix.patch"},
+        "emit": "===FILE: src/test/java/ReproTest.java===\n"
+                "import static org.junit.jupiter.api.Assertions.assertEquals;\n\n"
+                "import com.example.calc.Calc;\nimport org.junit.jupiter.api.Test;\n\n"
+                "class ReproTest {\n    @Test\n    void addSums() {\n"
+                "        assertEquals(5, Calc.add(2, 3));\n    }\n}\n"},
     "input_report": {
         "mode": "report", "brief": "report every TODO left in a folder of files", "claim": "pattern",
         "samples": {"target": "fixtures/sample", "pattern": "TODO", "question": "what is left to do"},
@@ -60,6 +70,22 @@ CASES: dict[str, dict] = {
                 '{"finding": "no upgrade guide", "file": "notes.txt", '
                 '"quote": "TODO: write the upgrade guide"}]\n'},
 }
+
+
+def _builds_java() -> bool:
+    """Whether this machine can build the Java example's Maven project: Maven, and a JDK
+    with its compiler (the example's own check). Its first build also needs the network,
+    which a shield gives a package's commands through pasta."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    return not ops.toolchain_problem() and (sys.platform != "linux" or shutil.which("pasta") is not None)
+
+
+#: The examples as test cases; the one whose target is a Maven project runs only where
+#: this machine can build one (the others need nothing but Python).
+RUNNABLE = [pytest.param(name, marks=pytest.mark.skipif(
+    name == "java_repro_test" and not _builds_java(), reason="needs Maven, a JDK and the network"))
+    for name in sorted(CASES)]
 
 
 def _fake_model(base: Path, monkeypatch) -> Path:
@@ -136,7 +162,7 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("name", RUNNABLE)
 def test_each_example_passes_creates_package_check(tmp_path, project, monkeypatch, name):
     """The structure, the smoke on its sample (its score measuring something, its change in
     its output scope), the empty-input run, its own adversarial cases (a crash among
@@ -209,12 +235,13 @@ def _verdict(run: Path) -> str:
 #: What stops each `fail` case, in the run's error: the reason the case is about.
 WHY = {"crashing_test": "the test crashes on today's code, so it shows nothing to fix",
        "crashes_on_import": "the test crashed, which reproduces nothing",
+       "does_not_compile": "the test crashed, which reproduces nothing",
        "fix_does_not_fix": "the check still fails with the fix applied: exited 1 on purpose",
        "check_crashes": "the check crashed, which detects nothing",
        "file_not_text": "notes.txt is not text, so it cannot be scanned"}
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("name", RUNNABLE)
 def test_each_example_runs_on_the_walker_too(tmp_path, project, installed, name):
     """The walker: the sample succeeds (score 1) with its before-run kept and its result under
     `result/`, the person's folder as it was; an empty folder ends in an error; a `fail`
@@ -864,3 +891,87 @@ def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
     outside = ("import sys\nfrom pathlib import Path\n"
                "sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / \"x\"))\n")
     assert repro_gate.import_stubbing(ast.parse(outside), repo, source=source)
+
+
+# ── a target that is not Python (the Java example) ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("brief, kind, name", [
+    # A Maven test writer gets the example that is for one: by its words, and by a declared kind.
+    ("Write a JUnit regression test for each bug report in a Maven project", "", "java_repro_test"),
+    ("JUnit tests for the bug reports of our Maven services", "writes_test", "java_repro_test"),
+    # Any other brief that names a JVM target gets no example, never a Python one.
+    ("Fix a failing JUnit test in a Maven project", "", None),
+    ("Fix a failing JUnit test in a Maven project", "changes_code", None),
+    ("Write a JUnit regression test for each bug report in a Gradle project", "", None),
+    ("JUnit tests for the bug reports of our Gradle services", "writes_test", None),
+    ("Add regression tests to a Java project", "", None),
+    ("Report every TODO left in a Java project", "writes_report", None),
+    # Briefs that name no such target are picked as before.
+    ("Add regression tests for the date parser", "", "repro_test"),
+    ("Fix the parser and summarize the errors", "writes_test", "repro_test"),
+    ("Write tests for the javascript parser", "", "repro_test"),
+    ("Fix the crash in the parser and write a regression test for it", "changes_code", "fix_repro"),
+])
+def test_a_brief_for_a_jvm_target_is_shown_the_example_for_it_or_none(brief, kind, name):
+    """Mutation: pick a declared kind's example without looking at the brief's target →
+    the Maven brief of kind writes_test gets the Python test writer. Mutation: let a JVM
+    brief no example is for fall back to the others → the Gradle briefs get Python ones."""
+    picked = examples.select(brief, kind=kind)
+    assert (picked.example.name if picked.example else None) == name, picked
+    assert picked.extra is None or not picked.extra.target
+
+
+def test_a_maven_run_of_the_example_may_be_silent_for_ten_minutes(tmp_path, monkeypatch):
+    """A compiler or a test can say nothing for minutes: the example's Maven runs are
+    stopped after 600 s of silence, not a command's usual 180 s, and print as they go.
+
+    Mutation: drop ``inactivity_s`` from `maven_test` → the usual limit applies."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    seen = {}
+
+    def ran(cmd, cwd, env=None, *, inactivity_s=None):
+        seen.update(cmd=list(cmd), inactivity_s=inactivity_s)
+        return outcomes.ScriptOutcome(returncode=1, stdout="", stderr="", crashed=False)
+
+    monkeypatch.setattr(ops, "run_script", ran)
+    _ran, verdict, said = ops.maven_test(tmp_path, "ReproTest")
+    assert seen["inactivity_s"] == 600 and "--quiet" not in seen["cmd"] and "-q" not in seen["cmd"]
+    assert verdict == outcomes.CRASHED and "Maven wrote no test report for ReproTest" in said
+
+
+def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_path, project, installed,
+                                                                           monkeypatch):
+    """A Java runtime without a compiler is on PATH like a JDK; the build then fails late,
+    in the build tool's words, as if the code were wrong. The mode says it at its first
+    step, before any model call: no Maven, no Java, or no compiler, and what to install."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    def machine(name: str, *programs: str) -> Path:
+        folder = tmp_path / name / "bin"
+        folder.mkdir(parents=True)
+        for program in programs:
+            (folder / program).write_text("#!/bin/sh\nexit 0\n")
+            (folder / program).chmod(0o755)
+        return folder
+
+    rest = os.pathsep.join(entry for entry in os.environ["PATH"].split(os.pathsep)
+                           if not any((Path(entry) / tool).exists() for tool in ("mvn", "java", "javac")))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setenv("PATH", rest)
+    assert "Maven (`mvn`) is not on PATH" in ops.toolchain_problem()
+    monkeypatch.setenv("PATH", f"{machine('no-java', 'mvn')}{os.pathsep}{rest}")
+    assert "`java` is not on PATH; install a JDK" in ops.toolchain_problem()
+    runtime = machine("runtime", "mvn", "java")
+    monkeypatch.setenv("PATH", f"{runtime}{os.pathsep}{rest}")
+    problem = ops.toolchain_problem()
+    assert f"the Java at {runtime.parent} is a runtime without a compiler" in problem
+    assert "install a full JDK, or set JAVA_HOME to one" in problem
+    # The run stops there, with those words and no model call.
+    done = _walk(project, tmp_path / "run", "java_repro_test", installed("java_repro_test"))
+    assert not done.exit_ok and done.calls == 0
+    assert "cannot build the project on this machine" in done.error and "without a compiler" in done.error
+    # A JDK that JAVA_HOME names is used, whatever `java` is on PATH.
+    monkeypatch.setenv("JAVA_HOME", str(machine("jdk", "java", "javac").parent))
+    assert ops.toolchain_problem() == ""

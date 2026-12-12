@@ -31,6 +31,14 @@ Built packages import these instead::
   command that could not run (exit 126 or 127, or not started), or a signal (a negative
   exit). A signal is never "on purpose".
 
+**A target in another language (Java).** `read_report` reads a Maven Surefire or Gradle
+JUnit XML report as it reads pytest's. Such a report names the exception's class
+(``type``): a test ended by an assertion error (the JVM's, JUnit's, or a class named like
+one, `_JAVA_RIGHT_REASON`) ``failed``; one ended by any other exception, or by a failure
+whose class is not named, ``crashed``. A build tool that exits 1 (``mvn test``) says
+nothing by its exit code, and `run_script` knows only Python's crashes: read the build's
+reports, and count a missing one (the code did not compile) as a crash.
+
 `python` is the interpreter that runs pytest: the target's own (its virtual
 environment), so its dependencies are there, or ``sys.executable`` for the package's
 own environment, the default.
@@ -78,6 +86,12 @@ PASSED, FAILED, CRASHED, SKIPPED, XFAILED = "passed", "failed", "crashed", "skip
 #: The exceptions that are a test failing for the right reason: its own assertion, or
 #: ``pytest.fail``. A subclass of either is not recognised by name and counts as a crash.
 RIGHT_REASON = frozenset({"AssertionError", "Failed"})
+#: The same for a JVM test, by the end of the class name its report gives: the JVM's own
+#: assertion error and JUnit's (JUnit 5's through opentest4j, JUnit 3 and 4's own, their
+#: comparison and grouped failures), and a library's or a project's class named like one
+#: (they extend them). Any other class is a crash.
+_JAVA_RIGHT_REASON = ("AssertionError", "AssertionFailedError", "ComparisonFailure",
+                      "MultipleFailuresError")
 #: How much of each output stream an outcome keeps (its end).
 TAIL_BYTES = 64 * 1024
 #: pytest's own exit codes beyond pass (0) and test failures (1).
@@ -404,8 +418,11 @@ def script_crash(returncode: int | None, output: str) -> tuple[str, str]:
 
 
 def read_report(report: Path) -> list[TestCase] | None:
-    """Every test in a pytest JUnit XML report, classified as `run_tests` classifies them;
-    None when it cannot be read, [] when there is none."""
+    """Every test in a JUnit XML report (pytest's, or a Maven or Gradle build's), classified.
+    As `run_tests` classifies them; None when it cannot be read, [] when there is none.
+    In a JVM build's report (Maven Surefire's ``TEST-*.xml``, Gradle's) a test is named
+    ``Class::method`` by its full class name, and `_JAVA_RIGHT_REASON` says which
+    exceptions are a failure."""
     return _read_report(Path(report))
 
 
@@ -471,14 +488,25 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
     for child in children:
         message = (child.get("message") or "").strip()
         details = child.text or ""
+        # A JVM report (Maven Surefire, Gradle) names the exception's class (``type``);
+        # pytest's has no ``type`` on a failure or an error, and its message is read.
+        declared = child.get("type")
+        java = _java_class(declared)
         if child.tag == "error":
             # A fixture's setup or teardown, or collection: never the test's assertion.
-            return TestCase(nodeid, CRASHED, _error_type(message, child.text) or "Error",
+            return TestCase(nodeid, CRASHED, java.rsplit(".", 1)[-1]
+                            or _error_type(message, child.text) or "Error",
                             _first_line(message), details=details)
         if child.tag == "failure":
             if message.startswith("[XPASS(strict)]"):
                 return TestCase(nodeid, FAILED, "UnexpectedPass",
                                 "a strict xfail passed unexpectedly")
+            if declared is not None:
+                # Gradle reports every exception as a failure, so the class decides; a
+                # class that is not named is no evidence of an assertion.
+                kind = java.rsplit(".", 1)[-1]
+                return TestCase(nodeid, FAILED if kind.endswith(_JAVA_RIGHT_REASON) else CRASHED,
+                                kind or "Unknown", _first_line(message), details=details)
             kind = _error_type(message, child.text)
             if kind in RIGHT_REASON:
                 return TestCase(nodeid, FAILED, kind, _first_line(message), details=details)
@@ -488,6 +516,13 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
             xfail = child.get("type") == "pytest.xfail"
             return TestCase(nodeid, XFAILED if xfail else SKIPPED, "", _first_line(message))
     return TestCase(nodeid, PASSED)
+
+
+def _java_class(declared: str | None) -> str:
+    """The exception class a JVM report's ``type`` names (``java.lang.AssertionError``), or
+    '' when it names none: a dotted class name, which no pytest failure or error has."""
+    declared = (declared or "").strip()
+    return declared if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", declared) else ""
 
 
 def _judge(outcome: TestOutcome, cwd: str | os.PathLike[str], judge: Sequence[str]) -> None:
@@ -777,20 +812,46 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
         signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
+def _in_worktrees(cwd: str | os.PathLike[str]) -> bool:
+    """Whether ``cwd`` is in a run's worktree: under refactory's home, wherever
+    ``REFACTORY_HOME`` puts it (the default is ``~/.refactory``)."""
+    if "/.refactory/worktrees/" in str(cwd):
+        return True
+    home = os.environ.get("REFACTORY_HOME")
+    if not home:
+        return False
+    try:
+        return Path(cwd).resolve().is_relative_to((Path(home).expanduser() / "worktrees").resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _not_snapshot(folder: str, names: list[str]) -> set[str]:
+    """What a claim-time snapshot leaves out of ``folder``: bytecode, git's own folder,
+    and a build's output where the folder is a build's (Maven's ``target`` beside a
+    ``pom.xml``; Gradle's ``build`` and ``.gradle`` beside a ``build.gradle*``). A folder
+    that only has such a name (a Python package called ``build``) is kept."""
+    out = {"__pycache__", ".git"}
+    if "pom.xml" in names:
+        out.add("target")
+    if any(name.startswith("build.gradle") for name in names):
+        out |= {"build", ".gradle"}
+    return out & set(names)
+
+
 def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
     when ``input-copies/`` was not created."""
     import shutil
 
     cwd = str(invocation.get("cwd") or "")
-    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+    if not _in_worktrees(cwd) or not Path(cwd).is_dir():
         return
     baseline = workdir / "claim-baseline"
     if baseline.exists():
         return
     try:
-        shutil.copytree(cwd, str(baseline),
-                        ignore=shutil.ignore_patterns("__pycache__", ".git"))
+        shutil.copytree(cwd, str(baseline), ignore=_not_snapshot)
     except OSError:
         pass
 

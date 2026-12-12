@@ -277,6 +277,10 @@
     "refactory_dsh.data.examples.input_report.fixtures.unreadable.app",
     "refactory_dsh.data.examples.input_report.mode",
     "refactory_dsh.data.examples.input_report.ops",
+    "refactory_dsh.data.examples.java_repro_test",
+    "refactory_dsh.data.examples.java_repro_test.mode",
+    "refactory_dsh.data.examples.java_repro_test.ops",
+    "refactory_dsh.data.examples.java_repro_test.tools",
     "refactory_dsh.data.examples.repro_test",
     "refactory_dsh.data.examples.repro_test.fixtures.already_fixed.calc",
     "refactory_dsh.data.examples.repro_test.fixtures.broken_import.calc",
@@ -561,6 +565,61 @@
     },
     {
       "path": "refactory_dsh/data/examples/input_report/fixtures/unreadable/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/already_fixed/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/already_fixed/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/src/test/java/com/example/calc/CalcTest.java",
       "classification": "product",
       "reason": "worked example test fixture"
     },

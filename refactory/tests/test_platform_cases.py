@@ -1014,3 +1014,16 @@ def test_a_reach_finding_keeps_the_cases_verdict_beside_it(tmp_path, monkeypatch
     assert receipt["findings"] == reached
     statuses = {case["family"]: case["status"] for case in receipt["cases"]}
     assert statuses[platform_cases.CRASH] == "finding", receipt["cases"]
+
+
+def test_a_build_tool_s_output_folders_are_not_searched_for_code(tmp_path):
+    """Maven's and Gradle's output (`target`, `build`) and Gradle's project cache
+    (`.gradle`) hold copies and generated files, never the input's own code: the crash
+    case must not write into them.
+
+    Mutation: take `target` and `.gradle` out of `_SKIP_DIRS` → their files are listed."""
+    for folder in ("src", "target/classes", "build/generated", ".gradle/caches", "module/target"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "tool.py").write_text("VALUE = 1\n")
+    found = [path.relative_to(tmp_path).as_posix() for path in platform_cases._python_files(tmp_path)]
+    assert found == ["src/tool.py"]

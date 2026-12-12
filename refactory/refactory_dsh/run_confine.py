@@ -19,7 +19,8 @@ model through the same call (`model.DshModelClient.complete`, from the spine's
   from a folder that holds this run (it would sweep the runs beside it). Its shell can
   still read them: that needs read confinement, which is later work.
 - **A temporary folder of its own**: ``TMPDIR`` and the package caches (pip, uv, npm, pnpm,
-  ``XDG_CACHE_HOME``) point inside the run, so installs work, from a cold cache. Under
+  Maven, Gradle, the JVM's temporary folder, ``XDG_CACHE_HOME``) point inside the run, so
+  installs work, from a cold cache. Under
   bubblewrap ``/tmp`` is the command's own; under Landlock a second Landlock layer blocks
   ``/tmp`` writes with EPERM (the full shield with user namespaces gives an ephemeral
   ``/tmp``; the ``landlock-restrict`` fallback achieves the same through Landlock layer
@@ -168,6 +169,11 @@ class Confinement:
         what a tool would write there fails instead. A ``pip install --user`` therefore
         fails: install into a virtual environment in the run. Every variable naming a socket
         outside the run (`SOCKET_ENV`) is removed (None).
+
+        A JVM takes neither its home nor its temporary folder from the environment (it asks
+        the account and uses ``/tmp``), so Maven and Gradle are told theirs in the run too
+        (`_jvm_environment`): this holds for an agent's command, whose ``HOME`` is the
+        person's, and for package code, whose ``HOME`` is its run folder (`sandbox`).
         """
         tmp, cache = self.tmp(), self.run / AGENT / "cache"
         for folder in (tmp, cache):
@@ -176,7 +182,142 @@ class Confinement:
                 "XDG_CACHE_HOME": str(cache), "UV_CACHE_DIR": str(cache / "uv"),
                 "PIP_CACHE_DIR": str(cache / "pip"), "npm_config_cache": str(cache / "npm"),
                 "npm_config_store_dir": str(cache / "pnpm-store"),
+                **_jvm_environment(tmp, cache),
                 **dict.fromkeys(SOCKET_ENV)}
+
+
+def _jvm_option(name: str, value: Path) -> str:
+    """``-Dname=value`` as ``JAVA_TOOL_OPTIONS`` takes it (`_jvm_quoted`)."""
+    return _jvm_quoted(f"-D{name}={value}")
+
+
+def _jvm_quoted(option: str) -> str:
+    """One option as ``JAVA_TOOL_OPTIONS`` takes it: quoted when it has whitespace (the
+    JVM splits the variable on it and honours quotes)."""
+    if not any(character.isspace() for character in option):
+        return option
+    quote = "'" if '"' in option else '"'
+    return f"{quote}{option}{quote}"
+
+
+def _jvm_environment(tmp: Path, cache: Path) -> dict[str, str]:
+    """Where a JVM build tool of a confined run keeps its files: in the run's cache, as pip
+    and npm do.
+
+    - ``JAVA_TOOL_OPTIONS`` (every JVM reads it, and says so in one line on stderr) sets:
+      ``java.io.tmpdir``, the run's temporary folder, because a JVM ignores ``TMPDIR`` and
+      the shield refuses writes to ``/tmp``; ``user.home``, a folder in the run's cache,
+      because a JVM takes its home from the account whatever ``HOME`` says, and Maven
+      would read the person's ``~/.m2/settings.xml`` there, which is covered
+      (`CREDENTIALS`) and stops Maven when it cannot be read: the run's JVM home holds a
+      settings file with only their mirrors and proxies instead (`_maven_settings`); ``maven.repo.local``,
+      Maven's local repository, in the run; and ``maven.repo.local.tail`` (Maven 3.9),
+      the person's own repository when there is one, read after it and never written,
+      so a build whose dependencies they already have needs no network. System
+      properties rather than ``MAVEN_OPTS``, which the ``mvn`` script splits on spaces
+      without honouring quotes. Ours come after what is kept of the person's own
+      options (`_persons_jvm_options`: their proxy, trust store and JVM flags), so ours win.
+    - ``MAVEN_USER_HOME`` is where the Maven wrapper (``mvnw``) unpacks its distribution.
+    - ``GRADLE_USER_HOME`` is Gradle's whole home (caches, wrapper distributions,
+      daemons), so the person's ``~/.gradle`` is not read at all.
+
+    Under a heap cap (a smoke's, `sandbox.run_sandboxed`) the JVM is also told the heap
+    that fits it (`sandbox._jvm_heap_option`): it would size its heap from the machine's
+    memory and die on the cap."""
+    from refactory_dsh.sandbox import _data_limit_mb, _jvm_heap_option
+
+    m2, home, persons = cache / "m2", cache / "jvm-home", _homes()[0] / ".m2"
+    home.mkdir(parents=True, exist_ok=True)
+    _maven_settings(persons / "settings.xml", home / ".m2" / "settings.xml")
+    options = [_jvm_option("java.io.tmpdir", tmp), _jvm_option("user.home", home),
+               _jvm_option("maven.repo.local", m2 / "repository"),
+               _jvm_option("maven.repo.local.tail", persons / "repository")
+               if (persons / "repository").is_dir() else "",
+               _jvm_heap_option(_data_limit_mb())]
+    return {"JAVA_TOOL_OPTIONS": _after(_persons_jvm_options(os.environ.get("JAVA_TOOL_OPTIONS", "")),
+                                        " ".join(option for option in options if option)),
+            "MAVEN_USER_HOME": str(m2), "GRADLE_USER_HOME": str(cache / "gradle")}
+
+
+def _after(theirs: str, ours: str) -> str:
+    """``ours`` after ``theirs``, once: a process a confined run starts already has ours."""
+    return theirs if ours in theirs else " ".join(part for part in (theirs.strip(), ours) if part)
+
+
+#: What a confined run's JVMs keep of the person's own ``JAVA_TOOL_OPTIONS``: where their
+#: network's proxy and trust store are (never a password), the JVM's own ``-X``/``-XX``
+#: flags, and the folders a run that started this one already set (`_jvm_environment`).
+#: Any other option may carry a credential under any name, so none is passed.
+_JVM_KEPT = __import__("re").compile(
+    r"-D(?:https?\.proxyHost|https?\.proxyPort|http\.nonProxyHosts|javax\.net\.ssl\.trustStore"
+    r"|javax\.net\.ssl\.trustStoreType|java\.net\.useSystemProxies|java\.net\.preferIPv4Stack"
+    r"|https\.protocols|java\.io\.tmpdir|user\.home|maven\.repo\.local(?:\.tail)?)(?:=|$)"
+    r"|-X")
+
+
+@functools.lru_cache(maxsize=8)
+def _persons_jvm_options(value: str) -> str:
+    """The options of the person's own ``JAVA_TOOL_OPTIONS`` a confined run's JVMs keep
+    (`_JVM_KEPT`). The others are left out, and named once in one line: their names,
+    never their values. A value that cannot be split into options is left out whole."""
+    import re
+    import shlex
+
+    try:
+        options = shlex.split(value)
+    except ValueError:
+        options, dropped = [], ["all of it (its quotes do not match)"]
+    else:
+        dropped = sorted({re.split(r"[=:]", option, maxsplit=1)[0] for option in options
+                          if not _JVM_KEPT.match(option)})
+    if dropped:
+        print("refactory: run warning: this run's commands do not get these of your "
+              f"JAVA_TOOL_OPTIONS: {', '.join(dropped)} (only proxy, trust store and -X options "
+              "are kept)", file=sys.stderr)
+    return " ".join(_jvm_quoted(option) for option in options if _JVM_KEPT.match(option))
+
+
+def _maven_settings(source: Path, copy: Path) -> Path | None:
+    """What a confined run's Maven needs of the person's settings (``source``), written
+    new into the run's JVM home (``copy``); None when they have none. Only where their
+    repositories are reached: each mirror's id, URL (without any ``user:password@``) and
+    what it mirrors (all of the URL up to its last ``@`` is left out: a password may
+    hold ``/`` or ``@``), and each proxy's host, port, protocol, exceptions and whether it is
+    on. Nothing else is copied: servers, profiles and their properties can hold a
+    credential under any name. Written once per run; a file that is not XML gives empty
+    settings."""
+    import re
+    import xml.etree.ElementTree as ET
+
+    if copy.is_file():
+        return copy
+    if not source.is_file():
+        return None
+    settings = ET.Element("settings")
+    try:
+        root = ET.parse(source).getroot()
+    except ET.ParseError:
+        root = ET.Element("settings")
+    except OSError:
+        return None
+
+    def named(element: ET.Element, name: str) -> list[ET.Element]:
+        return [child for child in element if child.tag.rpartition("}")[2] == name]
+
+    for group, entry, fields in (("mirrors", "mirror", ("id", "mirrorOf", "url")),
+                                 ("proxies", "proxy", ("id", "active", "protocol", "host", "port",
+                                                       "nonProxyHosts"))):
+        kept = ET.SubElement(settings, group)
+        for found in (item for parent in named(root, group) for item in named(parent, entry)):
+            written = ET.SubElement(kept, entry)
+            for field in fields:
+                for value in named(found, field)[:1]:
+                    text = (value.text or "").strip()
+                    ET.SubElement(written, field).text = (
+                        re.sub(r"(?<=://).*@", "", text) if field == "url" else text)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(ET.tostring(settings, encoding="unicode") + "\n")
+    return copy
 
 
 _DSH_EXCLUDED_DIRS = {"sessions", "storages", ".plugin-manager"}
@@ -735,7 +876,13 @@ CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", 
                ".terraform.d", ".vault-token", ".password-store", ".local/share/keyrings",
                ".claude", ".claude.json", ".codex", ".config/anthropic",
                ".config/openai", ".dsh", ".config/rclone", ".s3cfg", ".boto", ".pgpass",
-               ".my.cnf", ".refactory/confined-inputs")
+               ".my.cnf", ".refactory/confined-inputs",
+               # The JVM build tools' own settings (Maven, Gradle and its init scripts, Ivy,
+               # sbt, Coursier) hold repository passwords and tokens; the artifact caches
+               # beside them hold none and stay readable.
+               ".m2/settings.xml", ".m2/settings-security.xml", ".m2/settings-security4.xml",
+               ".gradle/gradle.properties", ".gradle/init.gradle", ".gradle/init.d",
+               ".ivy2/.credentials", ".sbt", ".config/coursier")
 #: Key files people keep by habit rather than by a tool's convention: a file directly in
 #: the home whose name matches one of these (case-blind) is covered. Files only: a folder
 #: that merely has ``token`` in its name is left alone.

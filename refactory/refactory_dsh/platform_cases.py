@@ -135,7 +135,9 @@ def timeout_message(bound: int, sample_elapsed_s: Any) -> str:
 #: Folders never searched for the input's code or tests.
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules",
                         "__pycache__", "site-packages", "build", "dist", ".factory", ".tox",
-                        ".nox", ".mypy_cache", ".pytest_cache", ".eggs"})
+                        ".nox", ".mypy_cache", ".pytest_cache", ".eggs",
+                        # Maven's and Gradle's build output and Gradle's project cache.
+                        "target", ".gradle"})
 _TEST_DIRS = frozenset({"tests", "test", "testing"})
 
 #: The longest text file the crash case reads for its error, and how many it reads.
