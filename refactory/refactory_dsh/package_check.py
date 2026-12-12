@@ -122,6 +122,18 @@ STAGE_SAYS = {
                  "the sample"),
 }
 
+#: What the smoke stage found when the run on the brief's samples itself passed and a
+#: check of what it left did not (`AFTER_SMOKE`, on the smoke's receipt): the headline
+#: names that check, never a failed run.
+AFTER_SMOKE_SAYS = {
+    "claim": ("the mode ran on the brief's samples, but its evidence for its claim was "
+              "missing or wrong"),
+    "scope": ("the mode ran on the brief's samples, but its change went outside its "
+              "declared output scope"),
+}
+#: The key on ``smoke.json`` that says which check after a passing smoke failed, and why.
+AFTER_SMOKE = "after_smoke"
+
 
 def _cases_says(receipt: dict[str, Any]) -> str:
     """Format findings from a receipt whose cases are in a ``cases`` list."""
@@ -156,6 +168,13 @@ def stage_says(ctx: Any, stage: str) -> str:
     receipt = ctx.read_json(receipt_name, {}) or {}
     if not receipt:
         return fallback
+
+    after = receipt.get(AFTER_SMOKE) if stage == "smoke" else None
+    if isinstance(after, dict) and after.get("check") in AFTER_SMOKE_SAYS:
+        # The run itself passed: say which check of what it left failed, not "the mode
+        # failed when run on the brief's samples".
+        said = AFTER_SMOKE_SAYS[str(after["check"])]
+        return f"{said}: {after['reason']}" if after.get("reason") else said
 
     if receipt.get("status") == "reached_outside":
         found = receipt.get("findings") or []
@@ -566,10 +585,11 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     _had_dummy = os.environ.get(_secrets.DUMMY_ENV)
     if _has_secrets:
         os.environ[_secrets.DUMMY_ENV] = "1"
+    also: list[tuple[str, BaseException]] = []
     try:
         stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
                                       kept=kept, advice=True,
-                                      qa=beside_reviews and not self_check)
+                                      qa=beside_reviews and not self_check, also=also)
     finally:
         if _had_dummy is None:
             os.environ.pop(_secrets.DUMMY_ENV, None)
@@ -591,6 +611,13 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
+        if also:
+            # Every stage's finding in one send-back, not one a round.
+            found = sorted([(stage, exc, detail), *((other, raised, str(raised))
+                                                    for other, raised in also)],
+                           key=lambda entry: STAGES.index(entry[0]))
+            return result(False, findings_text(found), stage=stage,
+                          also=[other for other, _raised in also], **reuse)
         return result(False, detail, stage=stage, **reuse)
     if reused is not None:
         # The self-check's platform findings on this very tree stay the attempt's: a mode
@@ -669,7 +696,8 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 
 
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
-                kept: list[dict[str, Any]], advice: bool = False, qa: bool = False
+                kept: list[dict[str, Any]], advice: bool = False, qa: bool = False,
+                also: list[tuple[str, BaseException]] | None = None
                 ) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
     own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
@@ -692,7 +720,13 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     whose failure the builder is told, its exception and who the failure names (empty for
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
-    in `STAGES` order."""
+    in `STAGES` order.
+
+    ``also`` is filled with the other stages' findings, in `STAGES` order, when the
+    failure told is a stage's own (never beside a budget run out or a write into the
+    person's input): the builder gets them all in one send-back (`findings_text`), not
+    one a round. Only a typed finding is one (`_is_finding`): a stage stopped because the
+    smoke failed, or one that crashed, says nothing sure about the mode."""
     import threading
 
     from refactory_dsh import (claim_check, create_ops, hygiene, input_guard, platform_cases,
@@ -730,8 +764,12 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                                    described=described, check_input=False,
                                    agent_nodes=agent_nodes,
                                    env={claim_outcomes.KEY_ENV: key})
-            claim_check.check_before(ctx, key=key)
-            hygiene.check_smoke(ctx)
+            try:
+                claim_check.check_before(ctx, key=key)
+                hygiene.check_smoke(ctx)
+            except (claim_check.Finding, hygiene.Finding) as found:
+                _mark_after_smoke(ctx, found)
+                raise
             return ran
         finally:
             smoke_done.set()
@@ -824,6 +862,22 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     failed = ([stage for stage in STAGES if stage in triggers]
               or [stage for stage in STAGES if stage in failures])
     if failed:
+        if also is not None:
+            also.extend((stage, failures[stage]) for stage in STAGES
+                        if stage in failures and stage != failed[0]
+                        and _is_finding(failures[stage]))
+            if ("adversarial" in ran and "adversarial" not in failures and not triggers
+                    and "smoke" not in failures and outcomes.get("adversarial") is not None):
+                # The cases ran to their end beside a smoke that passed: judged now, so a
+                # false success there is told with the rest, not a round later.
+                smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
+                try:
+                    create_ops.judge_adversarial(ctx, outcomes["adversarial"],
+                                                 smoke_score=smoke_score, kept=kept)
+                except Exception as exc:  # noqa: BLE001 - only a typed finding is told
+                    if _is_finding(exc):
+                        also.append(("adversarial", exc))
+                        also.sort(key=lambda found: STAGES.index(found[0]))
         return failed[0], failures[failed[0]], ""
     if "adversarial" in ran:
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
@@ -838,6 +892,109 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
     return "", None, ""
+
+
+def _mark_after_smoke(ctx: Any, found: BaseException) -> None:
+    """Record on the smoke's receipt that the run passed and a check of what it left did
+    not (`AFTER_SMOKE`), so the headline names that check (`stage_says`)."""
+    from refactory_dsh import claim_check
+
+    receipt = ctx.read_json("smoke.json", {}) or {}
+    reason = str((getattr(found, "receipt", None) or {}).get("reason") or found)
+    ctx.write_json("smoke.json", {**receipt, AFTER_SMOKE: {
+        "check": "claim" if isinstance(found, claim_check.Finding) else "scope",
+        "reason": reason}})
+
+
+def _is_finding(exc: BaseException) -> bool:
+    """Whether ``exc`` is a typed finding about the mode that a repair can fix: what a
+    send-back may list beside the failure it is for (`_run_stages` ``also``). Never a
+    plain error (a stopped run, a crash in the check), a budget, or the person's input."""
+    from refactory_dsh import adversarial, claim_check, empty_input, hygiene
+    from refactory_dsh import input_guard, input_probe, reach_scan, success_author
+
+    return isinstance(exc, (
+        success_author.ExpectedAnswerFinding, empty_input.Finding, adversarial.Finding,
+        claim_check.Finding, hygiene.Finding, input_guard.InputCopyChanged,
+        reach_scan.ReachedOutside, input_probe.ProbeFinding))
+
+
+#: What each finding of a send-back that lists several is called (`findings_text`).
+_FINDING_TITLES = {
+    "smoke": "the run on the brief's samples",
+    "empty-input": "the run with its input empty",
+    "adversarial": "the adversarial cases",
+    "probe": "the input probe",
+    "claim": "the run on a claim already satisfied",
+    "platform": "the platform's own cases",
+    "authored": "the success author's cases",
+    "qa": "the QA director's live runs",
+}
+#: The one fix for each, by stage.
+_FINDING_FIXES = {
+    "smoke": "make the mode finish a run on the brief's samples without this error",
+    "empty-input": "stop with an honest failure when the input is empty; report nothing "
+                   "made up",
+    "adversarial": "make the mode fail on this case (or score it below the sample), by "
+                   "what it checks, never by the case's words",
+    "probe": "run input scripts on the run's copy of the input, never on the person's "
+             "folder",
+    "claim": "stop as not reproducible, changing nothing, when the before-check finds the "
+             "claim already satisfied",
+    "platform": "report failure when the input's code crashes, an unrelated test fails or "
+                "the mode's own result is run again",
+    "authored": "make the tool's result match the expected answers beside the sample",
+    "qa": "fix what the live run shows",
+}
+#: How many reaches a send-back that lists several findings quotes per finding; the
+#: evidence file keeps them all.
+_REACHES_SHOWN = 2
+
+
+def _finding_lines(stage: str, exc: BaseException, detail: str, told: set[str]) -> list[str]:
+    """One finding of `findings_text`: what failed, its evidence file, the one fix. A fix
+    already given for an earlier finding (``told``) is referred to, not repeated."""
+    from refactory_dsh import claim_check, hygiene, input_guard, reach_scan
+
+    title, fix = _FINDING_TITLES.get(stage, stage), _FINDING_FIXES.get(stage, "")
+    what = detail
+    if isinstance(exc, reach_scan.ReachedOutside):
+        shown = "; ".join(exc.findings[:_REACHES_SHOWN])
+        more = (f" (and {len(exc.findings) - _REACHES_SHOWN} more, in the evidence file)"
+                if len(exc.findings) > _REACHES_SHOWN else "")
+        what = f"the mode's agent reached outside its run folder: {shown}{more}"
+        fix = reach_scan._remediation(exc.findings)
+    elif isinstance(exc, input_guard.InputCopyChanged):
+        fix = "never write into the input's copy; write what the mode makes in its run folder"
+    elif stage == "smoke" and isinstance(exc, claim_check.Finding):
+        title = "the claim's evidence, after the run on the brief's samples passed"
+        fix = ("check the claim on the original before any change and keep it with "
+               "`outcomes.record_claim`")
+    elif stage == "smoke" and isinstance(exc, hygiene.Finding):
+        title = "the change's scope, after the run on the brief's samples passed"
+        fix = "commit only paths inside the mode's output_scope"
+    if fix in told:
+        fix = "the same fix as above"
+    else:
+        told.add(fix)
+    evidence = _RECEIPTS.get(stage, "")
+    return [f"{title}: {what}",
+            *([f"   evidence: {evidence} in the run directory"] if evidence else []),
+            *([f"   fix: {fix}"] if fix else [])]
+
+
+def findings_text(found: list[tuple[str, BaseException, str]]) -> str:
+    """What the builder is told when more than one stage of the package check found
+    something: every finding in one message, each as what failed, its evidence file and
+    the one fix, so one round can fix them all. ``found`` is ``(stage, exception,
+    detail)`` in `STAGES` order."""
+    told: set[str] = set()
+    lines = [f"the package check found {len(found)} problems in its runs of the mode. Fix "
+             "all of them in this round; each is what failed, its evidence, and the one fix:"]
+    for number, (stage, exc, detail) in enumerate(found, 1):
+        first, *rest = _finding_lines(stage, exc, detail, told)
+        lines += ["", f"{number}. {first}", *rest]
+    return "\n".join(lines)
 
 
 def literal_advice(ctx: Any, view: Path) -> list[str]:

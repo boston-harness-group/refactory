@@ -5198,8 +5198,12 @@ def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
         **_readme_report(ctx, package_dir),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
-    from refactory_dsh import empty_input, input_guard
+    from refactory_dsh import empty_input, input_guard, package_check, reach_scan
     dropped = (ctx.read_json("brief.json", {}) or {}).get("dropped_links") or []
+    # What the confinement blocked in the check's runs (a call the shield denied, a /tmp
+    # write): the fence held, so it is a note here, never a send-back (`reach_scan.scan`).
+    fence_held = reach_scan.notes_warning(
+        {name: ctx.read_json(name, None) for name in package_check._RECEIPTS.values()})
     damaged = input_guard.damage(ctx.workdir)
     if damaged:
         payload["input_damage"] = damaged
@@ -5210,6 +5214,7 @@ def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
     warnings = [*payload.pop("warnings", []),
                 *filter(None, [damage_notice]),
                 *filter(None, [empty_input.warning(payload["empty_input_check"])]),
+                *filter(None, [fence_held]),
                 *(_dropped_link_warning(str(ctx.facts.get("revision_of") or ctx.facts.get("name")
                                             or "").split("/")[0], link) for link in dropped)]
     if warnings:

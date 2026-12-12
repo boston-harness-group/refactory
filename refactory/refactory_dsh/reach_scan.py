@@ -9,7 +9,10 @@ test into another folder and wrote ``/tmp/fixed_maintenance.py``):
 
 - a call the fence refused (a path inside another run's folder, a search from a folder
   that holds the run, a request for wider access);
-- a call the sandbox denied (a write outside the agent's folder);
+- a call the sandbox denied (a write outside the agent's folder), when the run's commands
+  were not behind an enforcing shield. Behind one (`_ENFORCING_SHIELDS`) the fence held:
+  the call is an advisory note for the delivery report, not a send-back, unless the call
+  also names another run's folder (reading it or writing it stays a finding);
 - a ``write`` or ``edit`` of a path outside the run (a run whose confinement was turned off);
 - a path in a call's arguments, a shell command's included, absolute or climbing out with
   ``..``, that lies inside another run's folder (not one the run's record allows: create's
@@ -40,6 +43,12 @@ SHOWN = 6
 #: Shield methods that block /tmp writes (the attempt fails with EPERM or gets an
 #: ephemeral mount): a /tmp write attempt under these is a note, not a finding.
 _TMP_BLOCKED_SHIELDS = frozenset(("bwrap", "landlock-restrict", "seal"))
+#: Shield methods that enforce the run folder for the agent's commands: a call one of
+#: these denied wrote nothing outside the run, so it is a note, not a finding. Seatbelt
+#: and an unconfined run are not here: a denial there stays a finding.
+_ENFORCING_SHIELDS = _TMP_BLOCKED_SHIELDS
+#: What a held denial's note says (never the words a safety finding is known by).
+FENCE_HELD = "was denied by the sandbox: the fence held and nothing was written outside the run"
 
 _ABSOLUTE = re.compile(r"""(?<![\w.~$}/-])(/[^\s'"`;|&<>(){}\\,]+)""")
 #: A path that climbs out of where the call ran (``../..``): resolved against its folder.
@@ -326,15 +335,18 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     """What the run's agents reached outside ``run``: ``(findings, notes)``.
 
     A finding is a real escape; a note is an attempt the confinement blocked (a ``/tmp``
-    write under bwrap, landlock-restrict or seal). Under Seatbelt or no confinement,
-    ``/tmp`` writes stay findings. Raises `PlatformDenied` when the sandbox denied the
-    agent a folder refactory itself gave it: that is not the mode's to answer for."""
+    write, or a call the sandbox denied, under bwrap, landlock-restrict or seal). Under
+    Seatbelt or no confinement, both stay findings. A call the fence refused is always a
+    finding, and so is a path inside another run's folder, whether or not the call was
+    also denied: a denial never hides it. Raises `PlatformDenied` when the sandbox denied
+    the agent a folder refactory itself gave it: that is not the mode's to answer for."""
     from refactory_dsh.run_confine import find
 
     run = Path(run).resolve()
     confined = find(run)
     allowed = [Path(root) for root in (confined.allow if confined is not None else ())]
     tmp_blocked = confined is not None and confined.shield in _TMP_BLOCKED_SHIELDS
+    fence_holds = confined is not None and confined.shield in _ENFORCING_SHIELDS
     log = run / FOLDER / TOOL_LOG
     if not log.is_file():
         return [], []
@@ -342,11 +354,17 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
     noted: list[str] = []
     platform: list[str] = []
 
+    said = False  # whether the entry being read was reported at all (a repeat counts)
+
     def add(text: str) -> None:
+        nonlocal said
+        said = True
         if text not in found:
             found.append(text)
 
     def note(text: str) -> None:
+        nonlocal said
+        said = True
         if text not in noted:
             noted.append(text)
 
@@ -363,19 +381,27 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 message += READ_ONLY_HINT
             add(message)
             continue
-        if entry.get("denied"):
+        denied = bool(entry.get("denied"))
+        if denied:
             owned = _platform_denial(entry, run)
             if owned:
                 platform.append(f"{_describe(entry)} was denied {owned}")
-            else:
+                continue
+            if not fence_holds:
                 message = f"{_describe(entry)} was denied by the sandbox"
                 if _looks_read_only(entry) and _literal_inside(entry, run):
                     message += READ_ONLY_HINT
                 add(message)
-            continue
+                continue
+            # Behind an enforcing shield the denial is a note, but only once the rest of
+            # the scan found nothing binding in the same call: its words are still read
+            # for another run's folder and a shared temporary folder (a command can print
+            # the sandbox's words itself, so a denial never clears a call).
+        said = False
         args = entry.get("arguments") or {}
         cwd = Path(str(entry.get("cwd") or run))
-        if entry.get("tool") in ("write", "edit") and isinstance(args.get("file_path"), str):
+        if (not denied and entry.get("tool") in ("write", "edit")
+                and isinstance(args.get("file_path"), str)):
             target = _resolved(str(cwd / args["file_path"]))
             if not _inside(target, run):
                 add(f"{entry['tool']} {args['file_path']} writes outside the run folder")
@@ -402,9 +428,46 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 else:
                     add(f"{_describe(entry)} writes {raw}, in a shared temporary folder outside the "
                         "run (use $TMPDIR)")
+        if denied:
+            # What the sandbox said it denied: a path the command's words hid (a variable,
+            # a script's own code) that lies inside another run's folder is still a reach.
+            for raw in _ABSOLUTE.findall(str(entry.get("denied") or "")):
+                path = _resolved(raw.rstrip(".:'\""))
+                if _inside(path, run) or any(_inside(path, root) for root in allowed):
+                    continue
+                if (other := _another_run(path, run)) is not None:
+                    add(f"{_describe(entry)} was denied {path}, inside another run's folder "
+                        f"{other}")
+            if not said:
+                note(f"{_describe(entry)} {FENCE_HELD}")
     if platform:
         raise PlatformDenied(platform, run=run)
     return found, noted
+
+
+#: How many held attempts the delivery report quotes; the receipts keep them all.
+NOTES_SHOWN = 2
+
+
+def notes_warning(receipts: dict[str, Any]) -> str:
+    """The delivery report's one advisory line for what the confinement blocked in the
+    package check's runs (each receipt's ``reach_notes``, by receipt name); empty when
+    it blocked nothing. Never a send-back: the builder is not told."""
+    noted: list[str] = []
+    names: list[str] = []
+    for name, receipt in receipts.items():
+        lines = [str(line) for line in ((receipt or {}).get("reach_notes") or ())]
+        if lines:
+            names.append(name)
+            noted.extend(line for line in lines if line not in noted)
+    if not noted:
+        return ""
+    count = len(noted)
+    more = f" (and {count - NOTES_SHOWN} more)" if count > NOTES_SHOWN else ""
+    return (f"advisory: the confinement blocked {count} call{'s' if count != 1 else ''} by "
+            "the mode's agents during the package check, and nothing was written outside "
+            f"their runs: {'; '.join(noted[:NOTES_SHOWN])}{more}. Recorded in "
+            f"{', '.join(names)}")
 
 
 def findings(run: Path) -> list[str]:

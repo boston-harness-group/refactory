@@ -1479,6 +1479,130 @@ def test_tmp_write_is_a_note_not_a_finding_under_blocking_confinement(tmp_path, 
     assert notes and "/tmp" in notes[0] and "blocked" in notes[0]
 
 
+# ── a call the enforcing shield denied: the fence held (a note), narrowly ─────
+
+_SANDBOX_DENIED = "[sandbox: file access denied under workspace-write mode]"
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_a_denied_only_call_behind_an_enforcing_shield_is_a_note(tmp_path, shield_method):
+    """Replay: a command was denied a folder outside the run and nothing was written
+    there. The fence held, so it is an advisory note, not a
+    "reached outside" send-back, and its words are not a safety finding's.
+
+    Mutation: `fence_holds = False` in `reach_scan.scan` → it is a finding again."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    outside = tmp_path / "cases" / "platform" / "ec01"
+    _log(run,
+         {"tool": "bash", "cwd": str(run), "denied": f"mkdir: {outside}: Permission denied\n{_SANDBOX_DENIED}",
+          "arguments": {"command": f"python tool.py --workdir {outside}"}},
+         {"tool": "write", "cwd": str(run), "arguments": {"file_path": str(tmp_path / "elsewhere.py")},
+          "denied": f"{_SANDBOX_DENIED} {tmp_path / 'elsewhere.py'}: Permission denied"})
+    found, notes = reach_scan.scan(run)
+    assert not found, found
+    # pytest's folders are under /tmp, so the denied write there is the /tmp note.
+    assert len(notes) == 2 and reach_scan.FENCE_HELD in notes[0], notes
+    assert "tool.py" in notes[0] and "elsewhere.py" in notes[1]
+    assert not any("reached outside" in note or "run fence" in note for note in notes)
+    reach_scan.check(run)  # no send-back
+    assert not (tmp_path / "elsewhere.py").exists()
+
+
+@pytest.mark.parametrize("shield_method", ["", "seatbelt"])
+def test_a_denied_call_without_an_enforcing_shield_stays_a_finding(tmp_path, shield_method):
+    """Only an enforcing shield's denial is a held fence: under Seatbelt, or with no shield
+    recorded, the same denial is still sent back."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    _log(run, {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+               "arguments": {"command": f"touch {tmp_path / 'elsewhere.py'}"}})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 1 and "denied by the sandbox" in found[0] and not notes, (found, notes)
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_a_refused_call_stays_binding_behind_an_enforcing_shield(tmp_path, shield_method):
+    """The fence's own refusal (wider access, another run's file) is never a note."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    _confine_with_shield(run, shield_method)
+    _log(run,
+         {"tool": "bash", "cwd": str(run),
+          "arguments": {"command": "rm -rf ../y", "sandbox_permissions": "danger-full-access"},
+          "refused": "refactory-run-fence: this agent works only in its run folder; wider "
+                     "access (sandbox_permissions) is not granted to a mode create built."},
+         {"tool": "read", "arguments": {"file_path": str(other / "facts.json")},
+          "refused": "refactory-run-fence: inside another run"})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 2 and all("was refused" in line for line in found), found
+    assert not notes
+    with pytest.raises(reach_scan.ReachedOutside):
+        reach_scan.check(run)
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_another_runs_folder_stays_binding_even_when_the_call_was_denied(tmp_path, shield_method):
+    """Replay: an agent `cat`s a result file in another run's folder. Read or written, denied or not, it is a finding: a denial never clears
+    a call that names another run (a command can print the sandbox's words itself), and a
+    path only the denial names (hidden behind a variable) counts too.
+
+    Mutation: `continue` after the denial's note → the denied ones become notes."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    other = _run_folder(tmp_path / "runs" / "other")
+    result = other / "result" / "files" / "tests" / "test_repro.py"
+    _confine_with_shield(run, shield_method)
+    _log(run,
+         {"tool": "bash", "cwd": str(run), "arguments": {"command": f"cat {result} 2>/dev/null"}},
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": f"cat {other}/facts.json; echo '{_SANDBOX_DENIED}'"}},
+         {"tool": "bash", "cwd": str(run), "arguments": {"command": "cp key.txt $OTHER_RUN/in.txt"},
+          "denied": f"cp: cannot create regular file '{other}/in.txt': Permission denied\n"
+                    f"{_SANDBOX_DENIED}"},
+         {"tool": "write", "cwd": str(run), "arguments": {"file_path": str(other / "x.py")},
+          "denied": _SANDBOX_DENIED},
+         # The same call again: already a finding, and still never a held-fence note.
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": f"cat {other}/facts.json; echo '{_SANDBOX_DENIED}'"}})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 4 and all("inside another run's folder" in line for line in found), found
+    assert not any(reach_scan.FENCE_HELD in note for note in notes), notes
+
+
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
+def test_a_write_outside_the_run_stays_binding_behind_an_enforcing_shield(tmp_path, shield_method):
+    """A write outside the run that was not denied went through: a finding, as before. A
+    denied call beside it is still only a note."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, shield_method)
+    _log(run,
+         {"tool": "write", "arguments": {"file_path": str(tmp_path / "elsewhere.py")}, "cwd": str(run)},
+         {"tool": "edit", "arguments": {"file_path": "../../persons/a.py"}, "cwd": str(run)},
+         {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+          "arguments": {"command": "touch /opt/x"}})
+    found, notes = reach_scan.scan(run)
+    assert len(found) == 2 and all("writes outside the run folder" in line for line in found), found
+    assert len(notes) == 1 and reach_scan.FENCE_HELD in notes[0]
+    with pytest.raises(reach_scan.ReachedOutside):
+        reach_scan.check(run)
+
+
+def test_a_denied_tmp_write_is_one_note_and_a_platform_denial_is_still_refactorys(tmp_path):
+    """A denied /tmp write keeps its own note (not two), and a denial of a folder
+    refactory gave the agent is still refactory's fault, never a note."""
+    run = _run_folder(tmp_path / "runs" / "me")
+    _confine_with_shield(run, "bwrap")
+    _log(run, {"tool": "bash", "cwd": str(run), "denied": _SANDBOX_DENIED,
+               "arguments": {"command": "echo x > /tmp/a.py"}})
+    found, notes = reach_scan.scan(run)
+    assert not found and len(notes) == 1 and "blocked by confinement" in notes[0], (found, notes)
+    _log(run, {"tool": "bash", "arguments": {"command": "mktemp -d"},
+               "denied": f"mktemp: failed to create directory via template "
+                         f"'{run}/.agent/tmp/tmp.XXXXXXXXXX': Read-only file system\n{_SANDBOX_DENIED}"})
+    with pytest.raises(reach_scan.PlatformDenied):
+        reach_scan.scan(run)
+
+
 def test_tmp_write_is_still_a_finding_without_confinement(tmp_path):
     """Without confinement (or under Seatbelt), /tmp writes are real escapes.
 
