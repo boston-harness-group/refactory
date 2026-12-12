@@ -55,13 +55,14 @@ class Example:
     shows: str
     #: Words that say a brief is of this kind, each with its weight (`MIN_SCORE`).
     signals: tuple[tuple[str, int], ...]
+    #: Words that name the target this example is for, when it is for one kind of target
+    #: only (a Maven project): it is shown to a brief that has them, and to no other, and
+    #: such a brief is shown no example that lacks them (`_candidates`).
+    target: str = ""
 
 
 _VERB = r"(?:write|writes|writing|add|adds|generate|generates|create|creates|produce|produces|build|builds|make|makes)"
 _NEAR = r"(?:\s+\S+){0,4}?\s+"
-
-#: Words that say a brief's target is built for the JVM.
-_JVM = r"\b(?:java|maven|mvn|gradle|junit|jvm|pom\.xml)\b"
 
 EXAMPLES: tuple[Example, ...] = (
     Example("fix_repro", "fix", "changes_code",
@@ -70,15 +71,12 @@ EXAMPLES: tuple[Example, ...] = (
               r"errors?|crash\w*|exceptions?|issues?|regressions?)\b", 3),
              (r"\b(?:failing|broken) tests?\b", 2),
              (r"\bmake\b.{0,60}?\btests?\b.{0,40}?\bpass(?:es)?\b", 3))),
-    # A test writer whose target is not Python. Its words count only in a brief that
-    # names such a target, and then outweigh `repro_test`'s. Before `repro_test`, so a
-    # plan that declares ``writes_test`` still gets that one (`KINDS` keeps the last).
     Example("java_repro_test", "write_junit_test", "writes_test",
             "a new JUnit test in a Maven project (a Python mode, a Java target), judged from "
             "the build's own test report",
-            ((rf"(?s)(?=.*{_JVM}).*\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b"
-              rf"{_NEAR}(?:\w+\s+)?tests?\b", 4),
-             (rf"(?s)(?=.*{_JVM}).*\bregression tests?\b", 2))),
+            ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
+             (r"\bregression tests?\b", 2), (r"\breproduc\w*\b", 1)),
+            target=r"\b(?:maven|mvn|pom\.xml)\b"),
     Example("repro_test", "write_test", "writes_test",
             "a new test that fails on today's code by an assertion about the code's own values",
             ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
@@ -94,7 +92,7 @@ EXAMPLES: tuple[Example, ...] = (
              (r"^\W*(?:report|summari[sz]e|list|inventory|audit|count)\b", 3),
              (r"\bsummari[sz]e\b", 2))),
 )
-KINDS = {example.kind: example for example in EXAMPLES}
+KINDS = {example.kind: example for example in EXAMPLES if not example.target}
 
 #: What a builder gets when no example is of its brief's kind: the parts every example
 #: shares, none of them a pattern of another kind.
@@ -185,17 +183,30 @@ def _score(example: Example, text: str) -> int:
     return sum(weight for pattern, weight in example.signals if re.search(pattern, text, re.MULTILINE))
 
 
+def _candidates(text: str) -> tuple[Example, ...]:
+    """The examples a brief may be shown: when its words name a target some examples are
+    for (`Example.target`), those only, never one whose target is another; else the rest."""
+    named = tuple(example for example in EXAMPLES
+                  if example.target and re.search(example.target, text, re.IGNORECASE))
+    return named or tuple(example for example in EXAMPLES if not example.target)
+
+
 def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
     """The example of the declared output ``kind``; with none declared, of the brief's
     words (the plan's approach, ``words``, settles a brief that says too little). A kind
     scores when its words reach `MIN_SCORE`; a second kind that also does adds its
-    ``ops.py``. Nothing scoring: no example (`SKELETON`)."""
+    ``ops.py``. Nothing scoring: no example (`SKELETON`). A brief whose words name a target
+    some examples are for is shown one of those or none (`_candidates`)."""
+    candidates = _candidates(f"{brief}\n{words}")
     if kind in KINDS:
-        return Selection(KINDS[kind], None, f"the plan declares its output kind `{kind}`")
-    for source, text in (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}")):
-        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(EXAMPLES)),
+        of_kind = [example for example in candidates if example.kind == kind]
+        if of_kind:
+            return Selection(of_kind[0], None, f"the plan declares its output kind `{kind}`")
+    for source, text in (() if kind in KINDS else
+                         (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}"))):
+        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(candidates)),
                         key=lambda pair: (-pair[0], pair[1]))
-        picked = [EXAMPLES[index] for score, index in ranked[:2] if score >= MIN_SCORE]
+        picked = [candidates[index] for score, index in ranked[:2] if score >= MIN_SCORE]
         if picked:
             return Selection(picked[0], picked[1] if len(picked) > 1 else None,
                              f"{source} reads as a mode whose output kind is `{picked[0].kind}` "

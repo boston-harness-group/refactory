@@ -194,10 +194,17 @@ def _rerun(invocation: dict[str, Any], workdir: Path) -> dict[str, Any] | None:
     if inv_cwd:
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{inv_cwd}:{existing}" if existing else inv_cwd
-    # As the smoke ran it: under the heap cap, without the address-space cap, which a
-    # check that starts a JVM (a Maven build) cannot start under (`sandbox.smoke`).
-    result = sandbox.run_sandboxed(code, workdir=workdir, env=env, timeout_s=300,
-                                   address_space=False)
+    # A check that is a command may start a JVM (a Maven build): it keeps its caches and
+    # temporary files in this folder and reads no settings of the person's, as the run's
+    # own did (`run_confine._jvm_environment`), and has no address-space cap, which a JVM
+    # cannot start under (`sandbox.smoke`). A pytest check keeps both caps.
+    from refactory_dsh import run_confine
+
+    (workdir / "tmp").mkdir(exist_ok=True)
+    result = sandbox.run_sandboxed(
+        code, workdir=workdir, env=env, timeout_s=300,
+        forwarded=run_confine._jvm_environment(workdir / "tmp", workdir / "cache"),
+        address_space=invocation.get("kind") != "script")
     try:
         return json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):

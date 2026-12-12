@@ -1773,17 +1773,20 @@ def smoke(
     forwarded.update(shield_env)
     forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
-    # A smoke drops the snippet's address-space cap and keeps its heap cap, so the mode's
-    # own code is still bounded. Two runtimes a smoke starts reserve far more address
-    # space than they use, and fail under that cap on Linux:
-    # - a model call starts a DSH worker, which is Node, whose WebAssembly (fetch's HTTP
-    #   parser among it) fails with "WebAssembly.instantiate(): Out of memory" (dm-256);
-    # - a mode's own step may start a JVM (a Maven or Gradle build of a Java target),
-    #   which reserves 1 GB for class metadata alone and fails with "Could not allocate
-    #   compressed class space: 1073741824 bytes" before it runs anything (measured under
-    #   the 2,048 MB cap, 2026-12-12). Whether a step will start one is not known before
-    #   it runs, so a smoke without a model drops the cap too.
-    kwargs.setdefault("address_space", False)
+    declaration = toolchain._module_path(identifier.split("/", 1)[0], project)
+    if model or (declaration is not None and declaration.is_file()):
+        # Two runtimes a smoke may start reserve far more address space than they use,
+        # and fail under the snippet's address-space cap on Linux:
+        # - a model call starts a DSH worker, which is Node, whose WebAssembly (fetch's
+        #   HTTP parser among it) fails with "WebAssembly.instantiate(): Out of memory"
+        #   (dm-256);
+        # - a package that declares tools of its own (its tools.py) runs something that
+        #   is not Python: a JVM (a Maven or Gradle build) reserves 1 GB for class
+        #   metadata alone and fails with "Could not allocate compressed class space:
+        #   1073741824 bytes" before it runs anything (measured, 2026-12-12).
+        # Such a smoke drops only that cap. The heap cap stays, so the mode's own code is
+        # still bounded; a smoke of a Python-only package without a model keeps both.
+        kwargs.setdefault("address_space", False)
     if context.get("budget_ledger"):
         from refactory_dsh.budgets import RunBudget
 

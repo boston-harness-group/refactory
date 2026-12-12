@@ -200,27 +200,91 @@ def _jvm_environment(tmp: Path, cache: Path) -> dict[str, str]:
     """Where a JVM build tool of a confined run keeps its files: in the run's cache, as pip
     and npm do.
 
-    - ``JAVA_TOOL_OPTIONS`` (every JVM reads it, and says so in one line on stderr) sets
-      ``java.io.tmpdir`` to the run's temporary folder, because a JVM ignores ``TMPDIR``
-      and the shield refuses writes to ``/tmp``; and ``maven.repo.local``, Maven's local
-      repository, which would otherwise be ``~/.m2/repository`` under the account's home
-      whatever ``HOME`` says. A system property rather than ``MAVEN_OPTS``, which the
-      ``mvn`` script splits on spaces without honouring quotes.
+    - ``JAVA_TOOL_OPTIONS`` (every JVM reads it, and says so in one line on stderr) sets:
+      ``java.io.tmpdir``, the run's temporary folder, because a JVM ignores ``TMPDIR`` and
+      the shield refuses writes to ``/tmp``; ``user.home``, a folder in the run's cache,
+      because a JVM takes its home from the account whatever ``HOME`` says, and Maven
+      would read the person's ``~/.m2/settings.xml`` there, which is covered
+      (`CREDENTIALS`) and stops Maven when it cannot be read: the run's JVM home holds a
+      copy without its credentials instead (`_maven_settings`); ``maven.repo.local``,
+      Maven's local repository, in the run; and ``maven.repo.local.tail`` (Maven 3.9),
+      the person's own repository when there is one, read after it and never written,
+      so a build whose dependencies they already have needs no network. System
+      properties rather than ``MAVEN_OPTS``, which the ``mvn`` script splits on spaces
+      without honouring quotes. Ours come after the person's own options
+      (`_persons_jvm_options`), so theirs stay and ours win.
     - ``MAVEN_USER_HOME`` is where the Maven wrapper (``mvnw``) unpacks its distribution.
     - ``GRADLE_USER_HOME`` is Gradle's whole home (caches, wrapper distributions,
       daemons), so the person's ``~/.gradle`` is not read at all.
 
     Under a heap cap (a smoke's, `sandbox.run_sandboxed`) the JVM is also told the heap
     that fits it (`sandbox._jvm_heap_option`): it would size its heap from the machine's
-    memory and die on the cap. They replace the person's own values of these variables
-    in a confined run."""
+    memory and die on the cap."""
     from refactory_dsh.sandbox import _data_limit_mb, _jvm_heap_option
 
-    m2 = cache / "m2"
-    options = (_jvm_option("java.io.tmpdir", tmp), _jvm_option("maven.repo.local", m2 / "repository"),
-               _jvm_heap_option(_data_limit_mb()))
-    return {"JAVA_TOOL_OPTIONS": " ".join(option for option in options if option),
+    m2, home, persons = cache / "m2", cache / "jvm-home", _homes()[0] / ".m2"
+    home.mkdir(parents=True, exist_ok=True)
+    _maven_settings(persons / "settings.xml", home / ".m2" / "settings.xml")
+    options = [_jvm_option("java.io.tmpdir", tmp), _jvm_option("user.home", home),
+               _jvm_option("maven.repo.local", m2 / "repository"),
+               _jvm_option("maven.repo.local.tail", persons / "repository")
+               if (persons / "repository").is_dir() else "",
+               _jvm_heap_option(_data_limit_mb())]
+    return {"JAVA_TOOL_OPTIONS": _after(_persons_jvm_options(os.environ.get("JAVA_TOOL_OPTIONS", "")),
+                                        " ".join(option for option in options if option)),
             "MAVEN_USER_HOME": str(m2), "GRADLE_USER_HOME": str(cache / "gradle")}
+
+
+def _after(theirs: str, ours: str) -> str:
+    """``ours`` after ``theirs``, once: a process a confined run starts already has ours."""
+    return theirs if ours in theirs else " ".join(part for part in (theirs.strip(), ours) if part)
+
+
+@functools.lru_cache(maxsize=8)
+def _persons_jvm_options(value: str) -> str:
+    """The person's own ``JAVA_TOOL_OPTIONS``, kept for a confined run's JVMs, or '' when
+    it looks like it carries a credential (said once, in one line)."""
+    import re
+
+    if re.search(r"password|secret|token", value, re.IGNORECASE):
+        print("refactory: run warning: your JAVA_TOOL_OPTIONS looks like it holds a password, "
+              "secret or token, so this run's commands do not get it", file=sys.stderr)
+        return ""
+    return value
+
+
+def _maven_settings(source: Path, copy: Path) -> Path | None:
+    """A copy of the person's Maven settings (``source``) without their credentials, in
+    the run's JVM home (``copy``), or None when they have none: every ``<servers>`` entry,
+    and each proxy's ``<username>`` and ``<password>``, are left out; mirrors, proxy hosts
+    and profiles stay, so the build still reaches the repositories the person uses.
+    Written once per run. A file that is not XML becomes empty settings."""
+    import xml.etree.ElementTree as ET
+
+    if copy.is_file():
+        return copy
+    if not source.is_file():
+        return None
+    try:
+        tree = ET.parse(source)
+        root = tree.getroot()
+        namespace = root.tag[1:].partition("}")[0] if root.tag.startswith("{") else ""
+        if namespace:
+            ET.register_namespace("", namespace)
+        for parent in list(root.iter()):
+            for child in list(parent):
+                name = child.tag.rpartition("}")[2]
+                if name == "servers" or (name in ("username", "password")
+                                         and parent.tag.rpartition("}")[2] == "proxy"):
+                    parent.remove(child)
+        text = ET.tostring(root, encoding="unicode")
+    except ET.ParseError:
+        text = "<settings/>"
+    except OSError:
+        return None
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(text + "\n")
+    return copy
 
 
 _DSH_EXCLUDED_DIRS = {"sessions", "storages", ".plugin-manager"}
@@ -780,9 +844,12 @@ CREDENTIALS = (".ssh", ".gnupg", ".config/gh", ".config/hub", ".aws", ".azure", 
                ".claude", ".claude.json", ".codex", ".config/anthropic",
                ".config/openai", ".dsh", ".config/rclone", ".s3cfg", ".boto", ".pgpass",
                ".my.cnf", ".refactory/confined-inputs",
-               # Maven's and Gradle's own settings hold repository passwords and tokens;
-               # their artifact caches beside them hold none and stay readable.
-               ".m2/settings.xml", ".m2/settings-security.xml", ".gradle/gradle.properties")
+               # The JVM build tools' own settings (Maven, Gradle and its init scripts, Ivy,
+               # sbt, Coursier) hold repository passwords and tokens; the artifact caches
+               # beside them hold none and stay readable.
+               ".m2/settings.xml", ".m2/settings-security.xml", ".m2/settings-security4.xml",
+               ".gradle/gradle.properties", ".gradle/init.gradle", ".gradle/init.d",
+               ".ivy2/.credentials", ".sbt", ".config/coursier")
 #: Key files people keep by habit rather than by a tool's convention: a file directly in
 #: the home whose name matches one of these (case-blind) is covered. Files only: a folder
 #: that merely has ``token`` in its name is left alone.

@@ -29,9 +29,8 @@ project's `.factory/packages/`):
 
 It needs Maven (`mvn`) on `PATH` and a full JDK (`JAVA_HOME`, or the `java` on `PATH`):
 a Java runtime without a compiler is refused at the start, in those words. It also needs
-the network: each run starts with an empty
-Maven repository in its own folder, so Maven downloads its plugins and the project's
-dependencies (the package declares `NETWORK = True`).
+the network for whatever is not yet in your own Maven repository (`~/.m2/repository`,
+which a run reads but never writes): the package declares `NETWORK = True`.
 
 ## Outputs
 
@@ -48,5 +47,5 @@ score is 1 for a reproducing test (`resolved` with a fix, `reproduced` without),
 Without a fix it cannot show the test fails *because of this bug*: only that it fails by
 an assertion and names the project's code. Give the fix when you have one. Whether the
 test is tied to the code is read from its text, not by a Java parser. It runs Maven only
-(no Gradle), the project's default build, one module, and JUnit through Surefire. It
+(not Gradle), the project's default build, one module, and JUnit through Surefire. It
 writes one test class and does not fix the bug.

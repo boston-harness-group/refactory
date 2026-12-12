@@ -24,6 +24,6 @@ PACKAGE = Package(
     ops=("refactory_packages.java_repro_test.ops", "refactory_dsh.repo_change"),
 )
 INPUTS = ("target", "fix_patch")
-#: Maven fetches its plugins and the project's dependencies: each run starts from an
-#: empty local repository inside its own folder.
+#: Maven fetches the plugins and dependencies that are not in the person's own
+#: repository yet: a run writes its own, inside its folder.
 NETWORK = True

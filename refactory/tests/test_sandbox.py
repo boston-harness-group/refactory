@@ -545,11 +545,12 @@ def test_a_sandboxed_smoke_scores_a_real_mode(tmp_path):
 # A smoke with a model starts a DSH worker, which is Node, whose WebAssembly reserves
 # far more address space than it uses: under the snippet's 2 GB address-space cap it
 # died at load ("WebAssembly.instantiate(): Out of memory"), so create's smoke failed on
-# Linux for every mode with an agent node. A mode's own step may start a JVM (a Maven or
-# Gradle build of a Java target), which reserves 1 GB for class metadata alone and died
-# the same way ("Could not allocate compressed class space"), in a smoke without a model
-# too. A smoke drops only the address-space cap; the heap cap stays, so the mode's own
-# code is still bounded, and a JVM it starts is told the heap that fits the cap.
+# Linux for every mode with an agent node. Such a smoke drops only the address-space
+# cap; the heap cap stays, so the mode's own code is still bounded. So does the smoke of
+# a package that declares tools of its own (a tools.py): what it runs is not Python, and
+# a JVM (a Maven or Gradle build) reserves 1 GB for class metadata alone and died the
+# same way ("Could not allocate compressed class space"). A JVM is told the heap that
+# fits the heap cap.
 
 
 def _stage_finishing_with(tmp_path: Path, lines: str) -> None:
@@ -561,9 +562,7 @@ def _stage_finishing_with(tmp_path: Path, lines: str) -> None:
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")
 @pytest.mark.parametrize("model", [False, True])
-def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap(tmp_path, model, graph_profile_home):
-    """Mutation: set the address-space default back to "only with a model" → the smoke
-    without one has the cap again, and a JVM its step starts cannot."""
+def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap_only_for_a_model(tmp_path, model, graph_profile_home):
     import resource
 
     from refactory_dsh.model import DshModelClient
@@ -581,7 +580,31 @@ def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap(tmp_path, mo
     assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
     limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
     cap = sandbox.DEFAULT_MEMORY_MB * 1024 * 1024
-    assert limits == {"as": resource.RLIM_INFINITY, "data": cap}
+    assert limits == {"as": resource.RLIM_INFINITY if model else cap, "data": cap}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")
+def test_a_smoke_of_a_package_that_declares_tools_drops_the_address_space_cap(tmp_path):
+    """Without a model too: a package with a tools.py runs something that is not Python
+    (a JVM cannot start under the cap). The heap cap stays.
+
+    Mutation: drop the declaration from the condition in `smoke` → the cap is back."""
+    import resource
+
+    files = dict(GOOD)
+    files["tools.py"] = (
+        "from refactory_dsh.toolchain import Tool\n\n"
+        "TOOLS = (Tool(name='shell', kind='binary', probe='sh', install='install a shell',\n"
+        "              why='it stands for a build tool'),)\n")
+    files["ops.py"] = GOOD["ops.py"].replace("def finish(ctx):\n", (
+        "def finish(ctx):\n    import json, resource\n"
+        "    (ctx.workdir / '.refactory' / 'limits.json').write_text(json.dumps({"
+        "'as': resource.getrlimit(resource.RLIMIT_AS)[0], 'data': resource.getrlimit(resource.RLIMIT_DATA)[0]}))\n"))
+    _stage(tmp_path, files)
+    result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=False)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
+    assert limits == {"as": resource.RLIM_INFINITY, "data": sandbox.DEFAULT_MEMORY_MB * 1024 * 1024}
 
 
 def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkeypatch):

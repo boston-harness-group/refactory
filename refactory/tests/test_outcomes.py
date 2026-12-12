@@ -589,16 +589,25 @@ def test_a_java_assertion_failure_is_a_failure_for_the_right_reason(tmp_path, ki
 
 def test_any_other_java_exception_is_a_crash_whichever_tag_reports_it(tmp_path):
     """Surefire reports an exception as an error; Gradle reports every exception as a
-    failure, so the class decides, not the tag. A subclass nobody listed is a crash."""
+    failure, so the class decides, not the tag. A class named like an assertion error
+    (a library's, a project's own) extends one and is a failure; a failure whose class
+    is not named is no evidence of an assertion, and is a crash.
+
+    Mutation: read a failure with an unusable ``type`` by its message → `noClass` fails
+    for the right reason on the words "expected: <5>"."""
     tests = _java_report(
         tmp_path,
         _java_case("throwsInError", "error", "java.lang.IllegalStateException", "boom"),
         _java_case("throwsInFailure", "failure", "java.lang.NullPointerException", "it was null"),
-        _java_case("ownSubclass", "failure", "com.example.MyAssertionError", "expected 5"),
+        _java_case("ownSubclass", "failure", "com.example.MoneyAssertionError", "expected 5"),
+        _java_case("assertionInName", "failure", "com.example.AssertionErrorHandlerBroke", "boom"),
+        _java_case("noClass", "failure", "", "AssertionError: expected: &lt;5&gt;"),
+        _java_case("notAClass", "failure", "failure", "assert 1 == 2"),
         _java_case("passes"))
     assert [(t.outcome, t.error_type) for t in tests] == [
         (outcomes.CRASHED, "IllegalStateException"), (outcomes.CRASHED, "NullPointerException"),
-        (outcomes.CRASHED, "MyAssertionError"), (outcomes.PASSED, "")]
+        (outcomes.FAILED, "MoneyAssertionError"), (outcomes.CRASHED, "AssertionErrorHandlerBroke"),
+        (outcomes.CRASHED, "Unknown"), (outcomes.CRASHED, "Unknown"), (outcomes.PASSED, "")]
     assert tests[0].message == "boom"
 
 
@@ -614,47 +623,25 @@ def test_a_pytest_report_is_read_as_before_beside_a_java_one(tmp_path):
     assert [c["type"] for c in outcome.crashed] == ["AssertionFailedError"]
 
 
-_JVM_NOTICE = "Picked up JAVA_TOOL_OPTIONS: -Djava.io.tmpdir=/run/.agent/tmp\n"
-
-
-@pytest.mark.parametrize("stderr, expected", [
-    # An uncaught exception in the main thread, as the JVM prints it: a crash.
-    ('Exception in thread "main" java.lang.IllegalStateException: boom\n'
-     "\tat Main.main(Main.java:3)\n", ("IllegalStateException", "boom")),
-    (_JVM_NOTICE + 'Exception in thread "main" java.lang.NullPointerException\n'
-     "\tat Main.main(Main.java:3)\n", ("NullPointerException", "")),
-    # An assertion error is the program failing for the right reason: on its own terms.
-    ('Exception in thread "main" java.lang.AssertionError: add(2, 3) is -1\n'
-     "\tat Check.main(Check.java:5)\n", ("", "")),
-    ('Exception in thread "main" org.opentest4j.AssertionFailedError: expected: <5> but was: <-1>\n'
-     "\tat Check.main(Check.java:5)\n", ("", "")),
-    # The launcher could not start the program: first on stderr, after the JVM's notice.
-    (_JVM_NOTICE + "Error: Could not find or load main class Check\n"
-     "Caused by: java.lang.ClassNotFoundException: Check\n",
-     ("CannotStart", "Error: Could not find or load main class Check")),
-    ("Error: Unable to access jarfile check.jar\n", ("CannotStart", "Error: Unable to access jarfile check.jar")),
-    # A program that logs those words and exits on purpose, or another thread's exception.
-    ("starting\nError: Could not find or load main class Plugin, running without it\n", ("", "")),
-    ('Exception in thread "worker-1" java.lang.IllegalStateException: boom\n', ("", "")),
-])
-def test_a_jvm_s_crash_is_told_from_an_exit_on_purpose(stderr, expected):
-    """A JVM exits 1 for an uncaught exception and for `System.exit(1)` alike; before, a
-    crashed Java program read as "exited 1 on purpose".
-
-    Mutation: return ("", "") from `_java_crash` → the crashes here read as on purpose."""
-    assert outcomes.script_crash(1, stderr) == expected
-    assert outcomes.script_crash(0, stderr) == ("", "")
-
-
-def test_a_jvm_that_cannot_start_under_a_memory_limit_is_a_crash(tmp_path):
-    """The JVM says it on stdout, and exits 1: a build tool that could not start is not a
-    failing test (`run_script` reads both streams; `script_crash` is given one)."""
-    script = ("import sys\nprint('Picked up JAVA_TOOL_OPTIONS: -Xmx1024m', file=sys.stderr)\n"
-              "print('Error occurred during initialization of VM')\n"
-              "print('Could not allocate compressed class space: 1073741824 bytes')\nsys.exit(1)\n")
+def test_a_java_program_s_exit_is_read_as_any_command_s(tmp_path):
+    """`run_script` knows Python's crashes only: a JVM that ends on an exception exits 1
+    like one that chose to, and is not called a crash here. A Java target's verdict comes
+    from its build's test report (`read_report`)."""
+    script = ("import sys\nprint('Exception in thread \"main\" java.lang.IllegalStateException: boom',"
+              " file=sys.stderr)\nsys.exit(1)\n")
     outcome = run_script([sys.executable, "-c", script], cwd=tmp_path)
-    assert (outcome.crashed, outcome.error_type) == (True, "CannotStart"), outcome.summary
-    assert "Could not allocate compressed class space" in outcome.message
+    assert (outcome.crashed, outcome.failed_on_purpose) == (False, True)
+
+
+def test_the_claim_s_snapshot_leaves_build_output_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("REFACTORY_HOME", str(tmp_path / "moved-home"))
+    tree = tmp_path / "moved-home" / "worktrees" / "target-1" / "run-1"
+    for folder in ("src", "target/classes", "build/libs", ".gradle/8.0"):
+        (tree / folder).mkdir(parents=True)
+        (tree / folder / "file.txt").write_text("x\n")
+    outcomes.record_claim(tmp_path / "run", outcomes.BEFORE, outcomes.ClaimRun(
+        holds=True, deterministic=True, invocation={"kind": "script", "cmd": ["build"], "cwd": str(tree)}))
+    assert sorted(entry.name for entry in (tmp_path / "run" / "claim-baseline").iterdir()) == ["src"]
 
 
 def test_a_worktree_under_a_moved_refactory_home_is_kept_at_claim_time(tmp_path, monkeypatch):

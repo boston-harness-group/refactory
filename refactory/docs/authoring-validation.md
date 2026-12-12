@@ -311,9 +311,17 @@ builder's prompt has one line pointing at the file.
 |---|---|---|
 | `changes_code` | `fix_repro/fix` | the person's test fails by assertion before any model call; the change touches source files only (no test, `conftest.py` or pytest configuration); the test and the suite pass after |
 | `writes_test` | `repro_test/write_test` | one new test file; every assertion in a judged test is about a value the code produced, no float compared with `==`; it fails by assertion on today's code, and passes once a given fix is applied |
-| `writes_test`, a Java target | `java_repro_test/write_junit_test` | a Python mode whose target is a Maven project: Maven and a JDK with its compiler are there before any model call; one new JUnit test class that uses the project's own classes; it fails by a JUnit assertion in the build's own test report (a build that did not compile is a crash), and passes once a given fix is applied. Shown to a brief whose words name a JVM target |
+| `writes_test`, a Maven project | `java_repro_test/write_junit_test` | a Python mode whose target is a Java project built with Maven (not Gradle): Maven and a JDK with its compiler are there before any model call; one new JUnit test class that uses the project's own classes; it fails by a JUnit assertion in the build's own test report (a build that did not compile is a crash), and passes once a given fix is applied. Shown only to a brief whose words name Maven |
 | `writes_check` | `check_writer/write_check` | the fix patch applies before any model call; the new script is the only change, fails on purpose on the defect and exits 0 with the fix applied |
 | `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
+
+**Java targets.** A confined run points a JVM's temporary folder, home and Maven and
+Gradle caches into the run through `JAVA_TOOL_OPTIONS` (after your own options, which are
+kept). Known limit: every JVM then prints one line on stderr, `Picked up
+JAVA_TOOL_OPTIONS: ...`, before anything else; a tool that reads a Java program's stderr
+must expect it. Your `~/.m2/settings.xml` is read as a copy without its `<servers>` and
+proxy passwords, so a build that needs those credentials cannot fetch from a private
+repository; what is already in your `~/.m2/repository` is used, read only.
 
 Each checks its claim before any model call and keeps that run
 (`outcomes.record_claim`); a claim that does not hold ends the run with the honest

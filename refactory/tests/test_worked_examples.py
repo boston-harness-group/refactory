@@ -896,18 +896,27 @@ def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
 # ── a target that is not Python (the Java example) ───────────────────────────────────────
 
 
-@pytest.mark.parametrize("brief, name, extra", [
-    ("Write a JUnit regression test for each bug report in a Maven project", "java_repro_test", "repro_test"),
-    ("For our Gradle services,\nadd a failing test that reproduces the reported bug", "java_repro_test", "repro_test"),
-    # Its words count only beside a JVM target's; a plan's declared kind is unchanged.
-    ("Add regression tests for the date parser", "repro_test", None),
-    ("Write tests for the javascript parser", "repro_test", None),
-    ("Report every TODO left in a Gradle project", "input_report", None),
+@pytest.mark.parametrize("brief, kind, name", [
+    # A Maven target gets the example that is for one: by its words, and by a declared kind.
+    ("Write a JUnit regression test for each bug report in a Maven project", "", "java_repro_test"),
+    ("JUnit tests for the bug reports of our Maven services", "writes_test", "java_repro_test"),
+    # No example of another target's is shown for it: a Python fixer is not a Maven one.
+    ("Fix a failing JUnit test in a Maven project", "", None),
+    ("Fix a failing JUnit test in a Maven project", "changes_code", None),
+    # The example builds with Maven only: a Gradle brief is not steered to it.
+    ("For our Gradle services,\nadd a failing JUnit test that reproduces the reported bug", "", "repro_test"),
+    # Briefs that name no such target are picked as before.
+    ("Add regression tests for the date parser", "", "repro_test"),
+    ("Fix the parser and summarize the errors", "writes_test", "repro_test"),
+    ("Write tests for the javascript parser", "", "repro_test"),
+    ("Fix the crash in the parser and write a regression test for it", "changes_code", "fix_repro"),
 ])
-def test_a_test_writer_for_a_jvm_target_is_shown_the_java_example(brief, name, extra):
-    picked = examples.select(brief)
-    assert (picked.example.name, picked.extra.name if picked.extra else None) == (name, extra), picked
-    assert examples.select(brief, kind="writes_test").example.name == "repro_test"
+def test_a_brief_for_a_maven_target_is_shown_the_example_for_one_or_none(brief, kind, name):
+    """Mutation: pick a declared kind's example without looking at the brief's target →
+    the Maven brief of kind writes_test gets the Python test writer."""
+    picked = examples.select(brief, kind=kind)
+    assert (picked.example.name if picked.example else None) == name, picked
+    assert picked.extra is None or not picked.extra.target
 
 
 def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_path, project, installed,

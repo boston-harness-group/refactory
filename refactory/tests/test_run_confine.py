@@ -3255,23 +3255,40 @@ def _jvm_options(env: dict) -> list[str]:
     return shlex.split(env["JAVA_TOOL_OPTIONS"])
 
 
-def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, monkeypatch):
+def _with(env: dict) -> dict:
+    """This process's environment with a confined run's (its None values are removals)."""
+    merged = {**os.environ, **{name: value for name, value in env.items() if value is not None}}
+    return {name: value for name, value in merged.items() if env.get(name, "") is not None}
+
+
+@pytest.fixture
+def persons_home(tmp_path, monkeypatch) -> Path:
+    """A stand-in for the account's home (a JVM's own ``user.home``), with no heap cap on
+    this process and no JVM options of the person's."""
+    from refactory_dsh import sandbox
+
+    home = tmp_path / "users" / "fakehome"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(run_confine, "_homes", lambda: [home])
+    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
+    monkeypatch.delenv("JAVA_TOOL_OPTIONS", raising=False)
+    return home
+
+
+def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, monkeypatch, persons_home):
     """A JVM takes neither its home nor its temporary folder from the environment: Maven
     wrote ``~/.m2`` and the JVM ``/tmp`` whatever HOME and TMPDIR said, and behind the
     shield both are refused. An agent's command and a step of package code get the same.
 
     Mutation: drop `_jvm_environment` from `Confinement.environment` → no JAVA_TOOL_OPTIONS."""
-    from refactory_dsh import sandbox
-
-    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
-    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dthe.persons=own")
     confinement = _confined(tmp_path)
     cache = confinement.run / run_confine.AGENT / "cache"
     env = confinement.environment()
-    assert _jvm_options(env) == [f"-Djava.io.tmpdir={confinement.tmp()}",
+    assert _jvm_options(env) == [f"-Djava.io.tmpdir={confinement.tmp()}", f"-Duser.home={cache / 'jvm-home'}",
                                  f"-Dmaven.repo.local={cache / 'm2' / 'repository'}"]
     assert env["MAVEN_USER_HOME"] == str(cache / "m2") and env["GRADLE_USER_HOME"] == str(cache / "gradle")
-    assert confinement.tmp().is_dir()
+    assert confinement.tmp().is_dir() and (cache / "jvm-home").is_dir() and "MAVEN_ARGS" not in env
     # An agent's command (`apply`): HOME stays the person's, read only.
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
@@ -3292,27 +3309,50 @@ def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, m
             assert step[name] == env[name], (kind, name)
 
 
-def test_a_jvm_is_told_its_folders_in_a_run_whose_path_has_a_space(tmp_path, monkeypatch):
-    """The JVM splits JAVA_TOOL_OPTIONS on spaces and honours quotes; where there is a
-    JVM, it reads the folder back whole."""
-    from refactory_dsh import sandbox
+def test_the_persons_own_jvm_options_are_kept_before_the_runs(tmp_path, monkeypatch, persons_home, capsys):
+    """Theirs stay (a proxy, a trust store) and ours come after, so ours win; a process the
+    run starts, which already has ours, gets them once. Options that look like they carry
+    a credential are left out, and the run says so in one line.
 
-    monkeypatch.setattr(sandbox, "_data_limit_mb", lambda: 0)
+    Mutation: return only ours from `_jvm_environment` → the person's proxy is gone."""
+    confinement = _confined(tmp_path)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dhttps.proxyHost=proxy.example -Djava.io.tmpdir=/elsewhere")
+    env = confinement.environment()
+    options = _jvm_options(env)
+    assert options[:2] == ["-Dhttps.proxyHost=proxy.example", "-Djava.io.tmpdir=/elsewhere"]
+    assert options[2] == f"-Djava.io.tmpdir={confinement.tmp()}", "ours is the later one: it wins"
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", env["JAVA_TOOL_OPTIONS"])
+    assert confinement.environment()["JAVA_TOOL_OPTIONS"] == env["JAVA_TOOL_OPTIONS"]
+    assert capsys.readouterr().err == ""
+    for value in ("-Dhttps.proxyPassword=hunter2", "-Dregistry.TOKEN=abc", "-Dmy.secret=1"):
+        monkeypatch.setenv("JAVA_TOOL_OPTIONS", value)
+        options = _jvm_options(confinement.environment())
+        assert value not in options and options[0] == f"-Djava.io.tmpdir={confinement.tmp()}"
+        said = capsys.readouterr().err
+        assert said.count("\n") == 1 and "JAVA_TOOL_OPTIONS" in said and "hunter2" not in said, said
+
+
+def test_a_jvm_is_told_its_folders_in_a_run_whose_path_has_a_space(tmp_path, persons_home):
+    """The JVM splits JAVA_TOOL_OPTIONS on spaces and honours quotes; where there is a
+    JVM, it reads the folders back whole."""
     run = tmp_path / "my runs" / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
     env = run_confine.find(run).environment()
-    assert _jvm_options(env)[0] == f"-Djava.io.tmpdir={run / run_confine.AGENT / 'tmp'}"
+    cache = run / run_confine.AGENT / "cache"
+    assert _jvm_options(env)[:2] == [f"-Djava.io.tmpdir={run / run_confine.AGENT / 'tmp'}",
+                                     f"-Duser.home={cache / 'jvm-home'}"]
     java = shutil.which("java")
     if java is None:
         pytest.skip("this machine has no JVM")
     shown = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True,
                            env={**os.environ, "JAVA_TOOL_OPTIONS": env["JAVA_TOOL_OPTIONS"]}, timeout=120)
     said = shown.stdout + shown.stderr
-    assert f"java.io.tmpdir = {run / run_confine.AGENT / 'tmp'}\n" in said, said[-2000:]
-    assert f"maven.repo.local = {run / run_confine.AGENT / 'cache' / 'm2' / 'repository'}\n" in said
+    for name, value in (("java.io.tmpdir", run / run_confine.AGENT / "tmp"), ("user.home", cache / "jvm-home"),
+                        ("maven.repo.local", cache / "m2" / "repository")):
+        assert f"{name} = {value}\n" in said, (name, said[-2000:])
 
 
-def test_a_jvm_under_a_heap_cap_is_told_the_heap_that_fits_it(tmp_path, monkeypatch):
+def test_a_jvm_under_a_heap_cap_is_told_the_heap_that_fits_it(tmp_path, monkeypatch, persons_home):
     """A JVM sizes its heap from the machine's memory: under a smoke's heap cap it died
     committing memory. In a process under a cap, what it starts is told half of it.
 
@@ -3326,28 +3366,118 @@ def test_a_jvm_under_a_heap_cap_is_told_the_heap_that_fits_it(tmp_path, monkeypa
     assert not any(option.startswith("-Xmx") for option in _jvm_options(confinement.environment()))
 
 
-def test_maven_and_gradle_settings_are_covered_and_their_caches_are_not(tmp_path, monkeypatch):
-    """``~/.m2/settings.xml``, ``settings-security.xml`` and ``~/.gradle/gradle.properties``
-    hold repository passwords and tokens: covered for every confined command, and left
-    out of what Landlock may read. The artifact caches beside them stay readable.
+_SETTINGS = """<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+  <servers>
+    <server><id>internal</id><username>deploy</username><password>s3cret-server</password></server>
+  </servers>
+  <mirrors>
+    <mirror><id>internal</id><mirrorOf>*</mirrorOf><url>https://repo.example/maven</url></mirror>
+  </mirrors>
+  <proxies>
+    <proxy><id>p</id><active>true</active><protocol>https</protocol><host>proxy.example</host>
+      <port>8080</port><username>proxyuser</username><password>s3cret-proxy</password></proxy>
+  </proxies>
+</settings>
+"""
+_POM = ("<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId>"
+        "<version>1</version><packaging>pom</packaging></project>\n")
 
-    Mutation: take the three out of `CREDENTIALS` → they are not covered."""
-    home = tmp_path / "users" / "fakehome"
-    home.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(run_confine, "_homes", lambda: [home])
-    settings = [".m2/settings.xml", ".m2/settings-security.xml", ".gradle/gradle.properties"]
-    caches = [".m2/repository/junit/junit.jar", ".gradle/caches/modules-2/files.bin"]
+
+def test_maven_reads_a_copy_of_the_persons_settings_without_their_credentials(tmp_path, persons_home):
+    """Maven reads ``settings.xml`` under the JVM's home, which is the account's whatever
+    HOME says; that file is covered, and Maven stops on a settings file it cannot read
+    ("Non-readable settings"). The run's JVM has a home of its own, holding a copy with no
+    server and no proxy credentials; mirrors and proxy hosts stay.
+
+    Mutation: drop ``user.home`` from `_jvm_environment` → Maven reads the person's file."""
+    (persons_home / ".m2").mkdir()
+    (persons_home / ".m2" / "settings.xml").write_text(_SETTINGS)
+    confinement = _confined(tmp_path)
+    env = confinement.environment()
+    copy = confinement.run / run_confine.AGENT / "cache" / "jvm-home" / ".m2" / "settings.xml"
+    text = copy.read_text()
+    for gone in ("s3cret", "deploy", "proxyuser", "<servers", "<password", "<username"):
+        assert gone not in text, gone
+    for kept in ("https://repo.example/maven", "<host>proxy.example</host>", "<port>8080</port>",
+                 'xmlns="http://maven.apache.org/SETTINGS/1.0.0"'):
+        assert kept in text, kept
+    # Written once: a process the run starts sees the covered original, and keeps the copy.
+    (persons_home / ".m2" / "settings.xml").write_text("")
+    assert confinement.environment() == env and copy.read_text() == text
+    if shutil.which("mvn") is None:
+        pytest.skip("this machine has no Maven")
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "pom.xml").write_text(_POM)
+    # Maven's own account of what it read, with the person's settings unreadable (covered).
+    done = subprocess.run(["mvn", "-X", "-o", "-B", "validate"], cwd=tmp_path / "project", capture_output=True,
+                          text=True, timeout=300, env=_with(env))
+    assert done.returncode == 0, done.stdout[-3000:]
+    assert f"Reading user settings from {copy}" in done.stdout, done.stdout[-3000:]
+    assert "Using mirror internal (https://repo.example/maven)" in done.stdout or "repo.example" in done.stdout
+    # Not XML at all: empty settings, not a refusal to start.
+    other = tmp_path / "other"
+    run_confine.mark(other, package="pkg", by=run_confine.ORIGIN)
+    (persons_home / ".m2" / "settings.xml").write_text("not xml")
+    done = subprocess.run(["mvn", "-o", "-B", "validate"], cwd=tmp_path / "project", capture_output=True,
+                          text=True, timeout=300, env=_with(run_confine.find(other).environment()))
+    assert done.returncode == 0, done.stdout[-3000:]
+
+
+def test_the_persons_maven_repository_is_read_after_the_runs_and_never_written(tmp_path, persons_home):
+    """What the person already has is used, read only (``maven.repo.local.tail``), so a
+    build whose dependencies are all there needs no network; what is missing is fetched
+    into the run's own repository.
+
+    Mutation: drop the tail from `_jvm_environment` → the offline build finds nothing."""
+    confinement = _confined(tmp_path)
+    assert not any("tail" in option for option in _jvm_options(confinement.environment()))
+    warm = persons_home / ".m2" / "repository"
+    warm.mkdir(parents=True)
+    env = confinement.environment()
+    cache = confinement.run / run_confine.AGENT / "cache"
+    assert _jvm_options(env)[2:] == [f"-Dmaven.repo.local={cache / 'm2' / 'repository'}",
+                                     f"-Dmaven.repo.local.tail={warm}"]
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    if ops.toolchain_problem():
+        pytest.skip("this machine cannot build a Maven project")
+    sample = Path(ops.__file__).parent / "fixtures" / "already_fixed"
+    shutil.copytree(sample, tmp_path / "project")
+    first = subprocess.run(["mvn", "-B", f"-Dmaven.repo.local={warm}", "test-compile"], cwd=tmp_path / "project",
+                           capture_output=True, text=True, timeout=600,
+                           env={**os.environ, "JAVA_TOOL_OPTIONS": f"-Djava.io.tmpdir={confinement.tmp()}"})
+    if first.returncode != 0:
+        pytest.skip("no network to fill a Maven repository with")
+    had = sorted(str(path) for path in warm.rglob("*"))
+    shutil.rmtree(tmp_path / "project" / "target")
+    offline = subprocess.run(["mvn", "-o", "-B", "test-compile"], cwd=tmp_path / "project", capture_output=True,
+                             text=True, timeout=600, env=_with(env))
+    assert offline.returncode == 0, offline.stdout[-3000:]
+    assert sorted(str(path) for path in warm.rglob("*")) == had, "the person's repository is as it was"
+
+
+def test_jvm_build_tools_settings_are_covered_and_their_caches_are_not(tmp_path, monkeypatch, persons_home):
+    """Maven's, Gradle's, Ivy's, sbt's and Coursier's own settings hold repository
+    passwords and tokens: covered for every confined command, and left out of what
+    Landlock may read. The artifact caches beside them stay readable.
+
+    Mutation: take them out of `CREDENTIALS` → they are not covered."""
+    home = persons_home
+    settings = [".m2/settings.xml", ".m2/settings-security.xml", ".m2/settings-security4.xml",
+                ".gradle/gradle.properties", ".gradle/init.gradle", ".gradle/init.d/corp.gradle",
+                ".ivy2/.credentials", ".sbt/1.0/credentials.sbt", ".config/coursier/credentials.properties"]
+    caches = [".m2/repository/junit/junit.jar", ".gradle/caches/modules-2/files.bin", ".ivy2/cache/a.jar"]
     for name in (*settings, *caches):
         (home / name).parent.mkdir(parents=True, exist_ok=True)
         (home / name).write_text("x\n")
-    covered = run_confine._credential_paths()
+    covered = [Path(path) for path in run_confine._credential_paths()]
     for name in settings:
-        assert str(home / name) in covered, name
-    assert not any(Path(path) in (home / ".m2", home / ".gradle") or "repository" in path
-                   or "caches" in path for path in covered), covered
+        assert any(path == home / name or path in (home / name).parents for path in covered), name
+    for name in caches:
+        assert not any(path == home / name or path in (home / name).parents for path in covered), name
     monkeypatch.setattr("refactory_dsh.shield_grants.GRANT_ENTRIES", 10**9)
-    grants = [Path(grant) for grant in run_confine._read_grants(covered)]
+    grants = [Path(grant) for grant in run_confine._read_grants([str(path) for path in covered])]
     for name in settings:
         assert not any(grant == home / name or grant in (home / name).parents for grant in grants), name
     for name in caches:
