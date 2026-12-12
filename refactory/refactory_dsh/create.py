@@ -110,6 +110,7 @@ QA_RUN_RULE = (
 #: Checks the QA director must run on the built tool when they apply.
 QA_CODING_TOOL_RULE = (
     "Checks to run on the built tool (each that applies):\n"
+    "- Show that the check FAILS on a deliberately wrong answer.\n"
     "- Show that model-written code never receives the person's real path; "
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
     "- A rule said only in a prompt (\"do not edit tests\"), or a guard that "
@@ -364,14 +365,14 @@ BUILT_TOOL_RULES = (
 #: the judge must account for it. A verdict written any other way is still a finding
 #: (`design_ops.verdict_findings`).
 REVIEW_FORMAT = (
-    "Write each NOT MET as `BLOCKING: <path>: <description>`. "
-    "A NOT VERIFIED is not BLOCKING: list it under `## Probes` as "
+    "Write each NOT MET as BLOCKING: <path>: <description>. "
+    "A NOT VERIFIED is not a blocking finding: list it under `## Probes` as "
     "`- FAIL: NOT VERIFIED: <the ask>: <what would verify it>`.\n"
 )
 ASK_VERDICTS = (
     "\n## A verdict on each ask\n"
     "Judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with evidence: what "
-    "the design's `## Tests` and `## Success check` sections name, as you or the check "
+    "the design's `## Tests` and `## Success check` name, as you or the check "
     "ran it. An ask nothing ran is NOT VERIFIED, never MET. "
     + REVIEW_FORMAT
 )

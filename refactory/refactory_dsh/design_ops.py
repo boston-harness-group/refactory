@@ -4966,33 +4966,54 @@ def _probe_findings(text: str) -> list[str]:
     return fails
 
 
-_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b", _re.IGNORECASE)
+#: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
+_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
+#: A count or a denial of verdicts, not one: "none NOT MET", "NOT MET: 0 asks".
+_NO_VERDICT = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b"
+                          r"|\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)\b", _re.IGNORECASE)
+
+
+def _asks(line: str) -> set[str]:
+    """What a verdict line says its ask is, normalised: the words after the verdict and
+    the words before it (a table row names the ask first)."""
+    sides = _VERDICT.split(line, maxsplit=1)
+    words = (_re.sub(r"[\W_]+", " ", _re.sub(r"(?i)\b(?:blocking|fail)\b", "", side)).strip().lower()
+             for side in (sides[0], sides[-1]) if len(sides) > 1)
+    return {side for side in words if side}
 
 
 def verdict_findings(text: str) -> list[str]:
     """Every line of a package review that gives an ask's verdict as NOT MET or NOT
     VERIFIED, however it is written (a bullet, a table row, bold, any section), outside
-    quotations: fenced blocks, block quotes and code spans. A line naming both verdicts is
-    a legend, and one with nothing but the verdict (a heading, ``NOT MET: none``) names no
-    ask."""
+    quotations (fenced blocks, block quotes, code spans), passed probes and earlier
+    reports appended to this one. A line naming both verdicts is a legend, and one that
+    counts or denies them (``NOT MET: 0``, ``none NOT MET``) or holds nothing else names
+    no ask."""
+    from refactory_dsh.create_ops import in_old_report
+
     found: list[str] = []
     fence = ""
+    old = False
     for line in text.splitlines():
         stripped = line.strip()
         opened = _re.match(r"^(`{3,}|~{3,})", stripped)
         if opened:
             fence = "" if fence and opened[1][0] == fence else (fence or opened[1][0])
             continue
-        if fence or stripped.startswith(">"):
+        heading = _re.match(r"^#{1,6}\s+(.*)$", stripped)
+        if heading and not fence:
+            old = in_old_report(heading[1], old)
+        if fence or old or stripped.startswith(">"):
             continue
         plain = _re.sub(r"`[^`]*`", "", stripped)
-        if len({match[1].upper() for match in _VERDICT.finditer(plain)}) != 1:
+        cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ").replace("*", "")
+        if len({match[1] for match in _VERDICT.finditer(plain)}) != 1:
             continue
-        rest = _re.sub(r"[\W_]+", " ", _VERDICT.sub("", plain)).strip().lower()
-        if rest in ("", "none", "0", "no asks", "nothing"):
+        if cleaned.upper().startswith("PASS") or _NO_VERDICT.search(plain):
             continue
-        cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ")
-        found.append(cleaned.replace("*", ""))
+        if not _re.sub(r"[\W_]+", "", _VERDICT.sub("", plain)):
+            continue
+        found.append(cleaned)
     return found
 
 
@@ -5020,10 +5041,15 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
         if _package(ctx):
+            # One finding an ask: a verdict a blocking line or a failed probe already
+            # holds, or that names an ask another verdict line named, is not listed twice.
+            asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
             for verdict in verdict_findings(text):
-                # Already a finding: a blocking line or a failed probe holding it.
-                if not any(verdict in item or item.splitlines()[0] in verdict for item in core):
-                    core.append(verdict)
+                if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
+                        or _asks(verdict) & asked:
+                    continue
+                core.append(verdict)
+                asked |= _asks(verdict)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
     return found + _receipt_findings(ctx) + _dispute_findings(ctx)

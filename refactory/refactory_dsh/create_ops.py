@@ -5271,6 +5271,18 @@ def marks(line: str, marker: str) -> bool:
 PASS_MARK = "VERDICT: PASS"
 
 
+def in_old_report(title: str, was: bool) -> bool:
+    """Whether the lines under a heading titled ``title`` belong to an earlier report
+    appended to this one (``Previous review``, ``Superseded``), given whether the lines
+    before it did: a ``Current review`` heading ends one."""
+    title = title.strip(" *_`")
+    if re.match(r"^(?:current|latest) (?:review|findings|verdict|result|revision)\b", title, re.I):
+        return False
+    if re.match(r"^(?:previous (?:review|run|attack)|superseded|historical (?:review|findings)|archived review)\b", title, re.I) or re.search(r"\(superseded\)", title, re.I):
+        return True
+    return was
+
+
 def blocking_findings(text: str) -> list[str]:
     """Current marked findings, without empty verdicts or appended old reports."""
     findings: list[str] = []
@@ -5290,11 +5302,7 @@ def blocking_findings(text: str) -> list[str]:
             continue
         heading = re.match(r"^#{1,6}\s+(.*)$", stripped)
         if heading:
-            title = heading[1].strip(" *_`")
-            if re.match(r"^(?:current|latest) (?:review|findings|verdict|result|revision)\b", title, re.I):
-                historical = False
-            elif re.match(r"^(?:previous (?:review|run|attack)|superseded|historical (?:review|findings)|archived review)\b", title, re.I) or re.search(r"\(superseded\)", title, re.I):
-                historical = True
+            historical = in_old_report(heading[1], historical)
         if historical:
             continue
         if stripped.startswith(">"):
