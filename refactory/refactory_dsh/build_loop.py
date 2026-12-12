@@ -1032,10 +1032,9 @@ def wire_build_loop(
             # An artifact's input parsing (f622c6beef); a repository change has its own
             # review instructions (`authoring_evidence.REPO_CHANGE_REVIEW_INSTRUCTIONS`).
             "{% if deliverable_kind != 'repository_change' %}Trace input values through "
-            "parsing to the delivered artifact: count/role binding, signs, units, and "
-            "unsupported input must preserve the request or explicitly reject it. "
-            "A matching number elsewhere in prose is not evidence for the requested "
-            "field.\n\n{% endif %}"
+            "parsing to the delivered artifact: each must reach it as requested or be "
+            "explicitly rejected. A matching value elsewhere is not evidence for the "
+            "requested field.\n\n{% endif %}"
             + (PACKAGE_HEALTH_DUTIES if acceptance == "package" else HEALTH_DUTIES) +
             "Record findings, and every command with its exact output, in "
             "`reviews/code-review.md`. A defect that would stop the artifact working, or "
@@ -1071,9 +1070,7 @@ def wire_build_loop(
             + "You are the QA director. Design adversarial checks on the artifact — "
             "the cases a friendly reviewer would not try — and run them. Vary one "
             "semantic property at a time and inspect the actual output, not just "
-            "the exit code. {% if deliverable_kind != 'repository_change' %}Include "
-            "conflicting nearby numbers, unsupported counts, and alternative sign/unit "
-            "encodings when the interface parses them. {% endif %}"
+            "the exit code. "
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
             "Coverage rule: every core requirement in the brief, and every runtime when the "
