@@ -72,19 +72,39 @@ CASES: dict[str, dict] = {
 }
 
 
-def _builds_java() -> bool:
-    """Whether this machine can build the Java example's Maven project: Maven, and a JDK
-    with its compiler (the example's own check). Its first build also needs the network,
-    which a shield gives a package's commands through pasta."""
+#: Where a Maven build fetches the plugins and libraries it does not have yet.
+MAVEN_CENTRAL = ("repo.maven.apache.org", 443)
+
+
+def _java_unbuildable() -> str:
+    """Why this machine cannot run the Java example's Maven project, or '': no Maven or no
+    JDK with its compiler (the example's own check); on Linux no pasta, through which a
+    shield gives a package's commands the network it declares; or no way from here to
+    the repository a build fetches its plugins from (a runner without the network). A
+    machine that reaches it runs the example: a shield whose commands then cannot is a
+    failure, not a skip."""
+    import socket
+
     from refactory_dsh.data.examples.java_repro_test import ops
 
-    return not ops.toolchain_problem() and (sys.platform != "linux" or shutil.which("pasta") is not None)
+    problem = ops.toolchain_problem()
+    if problem:
+        return problem
+    if sys.platform == "linux" and shutil.which("pasta") is None:
+        return "pasta is not installed, so a shielded command gets no network"
+    try:
+        socket.create_connection(MAVEN_CENTRAL, timeout=5).close()
+    except OSError as error:
+        return f"this machine does not reach Maven's repository ({MAVEN_CENTRAL[0]}): {error}"
+    return ""
 
 
+JAVA_UNBUILDABLE = _java_unbuildable()
 #: The examples as test cases; the one whose target is a Maven project runs only where
 #: this machine can build one (the others need nothing but Python).
 RUNNABLE = [pytest.param(name, marks=pytest.mark.skipif(
-    name == "java_repro_test" and not _builds_java(), reason="needs Maven, a JDK and the network"))
+    name == "java_repro_test" and bool(JAVA_UNBUILDABLE),
+    reason=f"the Java example needs Maven, a JDK and the network: {JAVA_UNBUILDABLE}"))
     for name in sorted(CASES)]
 
 

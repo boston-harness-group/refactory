@@ -936,6 +936,10 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ' | sort | tr '\\n' ' '",
         f"ls -A {home}/.claude 2>&1 || true",
         'echo db=${DATABASE_URL:-unset} redis=${REDIS_URL:-unset} mongo=${MONGODB_URI:-unset} safe=${SAFE_URL:-unset}',
+        "grep -E '^[[:space:]]*nameserver' /etc/resolv.conf; echo x >> /etc/resolv.conf",
+        # Taking a cover off again: the command has no capability to unmount with.
+        f"grep CapEff /proc/self/status; id -u; umount {home}/.ssh 2>&1; umount {home}/.netrc 2>&1; "
+        f"umount /etc/resolv.conf 2>&1; cat {home}/.ssh/id_ed25519 {home}/.netrc 2>&1",
     ]
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(runner),
@@ -978,6 +982,20 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
         assert "redis=unset" in url_env, f"REDIS_URL with password should be dropped: {url_env}"
         assert "mongo=unset" in url_env, f"MONGODB_URI with password should be dropped: {url_env}"
         assert "safe=https://example.com/no-creds" in url_env, f"URL without password should stay: {url_env}"
+        # With the network, a resolver on the host's loopback (systemd-resolved's 127.0.0.53)
+        # is out of reach like the rest of it: the command's resolv.conf names the address
+        # whose name queries pasta forwards to it instead, and the command cannot change it.
+        resolvers = results[18]["stdout"]
+        hosts = [line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                 if line.split()[:1] == ["nameserver"] and len(line.split()) > 1]
+        if network and any(address.startswith("127.") for address in hosts):
+            assert "nameserver 127." not in resolvers and "nameserver 169.254.1.1" in resolvers, results[18]
+        else:
+            assert [line.split()[1] for line in resolvers.splitlines()] == hosts, results[18]
+        assert results[18]["status"] != 0, "the command cannot rewrite its resolv.conf"
+        uncovered = results[19]["stdout"]
+        assert int(uncovered.split()[1], 16) == 0 and uncovered.split()[2] == str(os.getuid()), results[19]
+        assert "PRIVATE KEY" not in uncovered and "password" not in uncovered, results[19]
     finally:
         shared.unlink(missing_ok=True)
         for server in servers:

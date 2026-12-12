@@ -187,6 +187,13 @@ GO_ON = json.dumps({"action": "resume", "corrections": [], "question": "", "conf
                     "mixed": False, "understood": "carry on"})
 
 
+#: How long a build that the person's words are to stop takes when nothing stops it. The
+#: words take two `refactory steer` calls to land; on a loaded machine those outlasted a
+#: 60 s build, which then finished and was checked before the stop arrived. Only a stop
+#: ends it sooner, so the length costs a passing test nothing.
+STOPPED_BUILD_S = 600
+
+
 def _pause_world(base: Path) -> World:
     """A run whose builder writes the package and then takes a while: the pause lands
     with its work in its workspace. Started again, it is told so and only reports."""
@@ -195,7 +202,7 @@ def _pause_world(base: Path) -> World:
 
     world = World(base)
     script = {**SCRIPT, "read_reply": [STOP, GO_ON],
-              "emit": [{"text": render(FILES), "hold_s": 60}, "Carried on: the package was already written."]}
+              "emit": [{"text": render(FILES), "hold_s": STOPPED_BUILD_S}, "Carried on: the package was already written."]}
     (world.dsh / "scenario.json").write_text(json.dumps(script))
     (world.dsh / "owner-script.json").write_text(json.dumps({"answers": ["proceed"]}))
     return world
@@ -287,7 +294,7 @@ def test_on_the_spine_a_send_back_while_building_redoes_the_design_and_builds_it
     world = World(tmp_path / "spine")
     (world.dsh / "scenario.json").write_text(json.dumps({
         **SCRIPT, "read_reply": [SEND_BACK_READING],
-        "emit": [{"text": render(FILES), "hold_s": 60}, render(FILES)],
+        "emit": [{"text": render(FILES), "hold_s": STOPPED_BUILD_S}, render(FILES)],
         "classify_reloop": ['{"scope": "document", "reason": "the counting"}'],
         "design": [SCRIPT["design"][0], SCRIPT["design"][0]],
         # The send-back's words are the person's correction: the scripted build cannot be
@@ -311,7 +318,11 @@ def test_on_the_spine_a_send_back_while_building_redoes_the_design_and_builds_it
     [classify] = [call for call in calls if call["node"] == "classify_reloop"]
     assert "PROBE count with a queue" in classify["prompt"]
     assert [call["node"] for call in calls].count("design") == 2
-    assert [call["node"] for call in calls].count("emit") == 2
+    # One build stopped by the send-back and one of the redone design; any more is a
+    # build sent back for a fix, shown here with what it was asked to fix.
+    builds = [call["prompt"] for call in calls if call["node"] == "emit"]
+    assert len(builds) == 2, ([call["node"] for call in calls],
+                              [prompt.partition("## What to fix")[2][:1500] for prompt in builds[2:]])
     assert json.loads((world.run / "create.json").read_text())["installed"] is True
     ledger = (world.run / "intent-ledger.md").read_text()
     assert "verdict: reloop" in ledger and "consumed: used" in ledger.split("verdict: reloop", 1)[1][:200]
