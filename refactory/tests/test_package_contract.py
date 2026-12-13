@@ -308,7 +308,9 @@ TASKS = (
     "    def instances(self, **kw):\n"
     "        return [TaskInstance(id='a', metadata={'question': 'q', 'answer': '1'})]\n"
 )
-OWN_DRAFT = {"modes": [{"mode": "chore", "takes": [], "gives": []}]}
+OWN_DRAFT = {"modes": [{"mode": "chore",
+    "takes": [{"name": "min_items", "what": "minimum items to run", "format": ""}],
+    "gives": []}]}
 
 
 def _task_package() -> dict[str, str]:

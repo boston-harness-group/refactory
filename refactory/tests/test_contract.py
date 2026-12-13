@@ -115,6 +115,49 @@ class _ModeWithTools(Mode):
         return g
 
 
+class _ModeWithRequiredKnobs(Mode):
+    """A mode shaped like a create-built package: required knobs, no reads."""
+    name = "write_test"
+    description = "write a test from a repo and a bug report"
+    writes_outside_workdir = "repo"
+
+    @classmethod
+    def declare(cls):
+        return {
+            "target": Knob("", "str", required=True, description="the repository"),
+            "bug": Knob("", "str", required=True, description="the bug report file"),
+        }
+
+    def build(self) -> Graph:
+        g = Graph()
+        g.add(Node("solve", "agent", prompt_template="fix {{target}} for {{bug}}",
+                    knobs=("target", "bug"), writes=("patch.diff",)))
+        return g
+
+
+class _ModeWithMixedKnobs(Mode):
+    """A mode with required, optional, and frozen knobs."""
+    name = "mixed"
+    description = "mixed knobs"
+    unscored_reason = "testing"
+
+    @classmethod
+    def declare(cls):
+        return {
+            "repo": Knob("", "str", required=True, description="the target repo"),
+            "style": Knob("concise", "str", description="output style"),
+            "retries": Knob(3, "int", lo=1, hi=10, description="how many retries"),
+            "locked": Knob("fixed", "str", frozen=True, description="internal"),
+        }
+
+    def build(self) -> Graph:
+        g = Graph()
+        g.add(Node("step", "op", call="some:fn",
+                    knobs=("repo", "style", "retries", "locked"),
+                    writes=("out.txt",)))
+        return g
+
+
 # ── card generation tests ────────────────────────────────────────────────
 
 class TestContractGeneration:
@@ -200,6 +243,58 @@ class TestContractGeneration:
         assert d["mode"] == "test_pkg/scored"
         assert d["scored"] is True
         assert d["version"]["contract"] == 1
+
+    def test_takes_includes_required_knobs(self):
+        c = Contract.from_mode(_ModeWithRequiredKnobs, "test_pkg")
+        take_names = {t.name for t in c.takes}
+        assert "target" in take_names
+        assert "bug" in take_names
+
+    def test_required_knobs_are_required_takes(self):
+        c = Contract.from_mode(_ModeWithRequiredKnobs, "test_pkg")
+        target = next(t for t in c.takes if t.name == "target")
+        assert target.required is True
+        assert target.kind == "fact"
+        bug = next(t for t in c.takes if t.name == "bug")
+        assert bug.required is True
+
+    def test_optional_knobs_are_optional_takes(self):
+        c = Contract.from_mode(_ModeWithMixedKnobs, "test_pkg")
+        style = next(t for t in c.takes if t.name == "style")
+        assert style.required is False
+        retries = next(t for t in c.takes if t.name == "retries")
+        assert retries.required is False
+
+    def test_frozen_knobs_are_not_takes(self):
+        c = Contract.from_mode(_ModeWithMixedKnobs, "test_pkg")
+        take_names = {t.name for t in c.takes}
+        assert "locked" not in take_names
+
+    def test_takes_json_includes_knobs(self):
+        c = Contract.from_mode(_ModeWithRequiredKnobs, "test_pkg")
+        d = json.loads(c.to_json())
+        take_names = [t["name"] for t in d["takes"]]
+        assert "target" in take_names
+        assert "bug" in take_names
+
+    def test_knobs_as_inputs_get_file_kind(self, tmp_path):
+        """When INPUTS declares a knob, its take has kind 'file'."""
+        pkg_dir = tmp_path / "my_pkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(
+            "INPUTS = ('target', 'bug')\n"
+        )
+        c = Contract.from_mode(_ModeWithRequiredKnobs, "test_pkg",
+                               package_root=pkg_dir)
+        target = next(t for t in c.takes if t.name == "target")
+        assert target.kind == "file"
+        bug = next(t for t in c.takes if t.name == "bug")
+        assert bug.kind == "file"
+
+    def test_mode_without_knobs_unchanged(self):
+        c = Contract.from_mode(_ScoredMode, "test_pkg")
+        take_names = [t.name for t in c.takes]
+        assert take_names == ["input.json"]
 
 
 # ── real mode cards ──────────────────────────────────────────────────────

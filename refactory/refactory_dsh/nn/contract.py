@@ -112,7 +112,16 @@ class Contract:
         graph = mode.graph()
         mode_id = f"{package_name}/{mode_cls.name}"
 
-        takes = _derive_takes(graph, mode)
+        declared_knobs = mode_cls.declare()
+        input_knobs: tuple[str, ...] | None = None
+        if package_root is not None:
+            from refactory_dsh import run_inputs
+            try:
+                input_knobs = run_inputs.read(package_root / "__init__.py")
+            except (ValueError, OSError):
+                pass
+
+        takes = _derive_takes(graph, mode, declared_knobs, input_knobs)
         gives = _derive_gives(graph, mode)
         item = _derive_item(graph, mode_cls)
         needs = _derive_needs(graph, mode, mode_cls, package_root)
@@ -231,13 +240,19 @@ _BOOKKEEPING_FILES = frozenset({
 })
 
 
-def _derive_takes(graph: Graph, mode: Mode) -> tuple[Take, ...]:
+def _derive_takes(
+    graph: Graph,
+    mode: Mode,
+    declared_knobs: Mapping[str, Any] | None = None,
+    input_knobs: tuple[str, ...] | None = None,
+) -> tuple[Take, ...]:
     """Files and facts the mode needs from outside it.
 
     takes = (a) every file a data node writes for the item (excluding
     framework bookkeeping), marked ``source="item"``, plus (b) any read
     no node writes, plus (c) facts ops take as inputs that no node
-    produces.  Required = data-node writes and required_reads.
+    produces, plus (d) declared knobs the mode exposes as parameters.
+    Required = data-node writes, required_reads, and required knobs.
     """
     non_data_writes: set[str] = set()
     data_writes: set[str] = set()
@@ -278,6 +293,29 @@ def _derive_takes(graph: Graph, mode: Mode) -> tuple[Take, ...]:
     external_inputs = sorted(all_inputs - all_produces)
     for name in external_inputs:
         takes.append(Take(name=name, kind="fact", required=True, format=""))
+
+    # (d) Declared knobs: parameters the mode exposes that are not already
+    #     covered by (a)–(c).  INPUTS knobs name files or folders; others
+    #     are textual values.
+    if declared_knobs:
+        from .knob import Knob
+
+        existing_names = {t.name for t in takes}
+        input_set = frozenset(input_knobs) if input_knobs else frozenset()
+        for name in sorted(declared_knobs):
+            if name in existing_names:
+                continue
+            knob = declared_knobs[name]
+            if not isinstance(knob, Knob):
+                continue
+            if knob.frozen:
+                continue
+            takes.append(Take(
+                name=name,
+                kind="file" if name in input_set else "fact",
+                required=knob.required,
+                format="",
+            ))
 
     return tuple(takes)
 
