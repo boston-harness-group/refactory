@@ -775,24 +775,65 @@ def test_an_unwired_task_is_a_finding(tmp_path):
     assert not problems_other, f"Task from other module must not be flagged: {problems_other}"
 
 
-def test_unwired_task_exempt_with_task_flag(tmp_path):
-    """When --task is given (requires_task_ref set), the unwired-task check is skipped.
+def test_unwired_task_exempt_with_task_flag(tmp_path, project, plates, monkeypatch):
+    """J2 through check_package: with --task (requires_task_ref set) no finding;
+    without it, the unwired Task is flagged.
 
-    Mutation: remove the requires_task_ref guard → the check would fire."""
-    root = tmp_path / NAME
-    root.mkdir(parents=True)
-    (root / "__init__.py").write_text(
-        'from refactory_dsh.nn import Package\n'
-        'INPUTS = ()\n'
-        'PACKAGE = Package(name="plate_pkg", modes=[])\n')
-    (root / "tasks.py").write_text(
-        'from refactory_dsh.tasks import Task\n'
-        'class PlateTask(Task):\n'
-        '    pass\n')
-    # Without the exemption it would fire:
-    problems = create_ops._unwired_task_problems(root, NAME, has_data_node=False)
-    assert problems, "without exemption the check must fire"
-    assert "PlateTask" in problems[0]
+    Mutation: replace the requires_task_ref guard with ``if True:`` → finding
+    appears even with --task."""
+    from test_empty_input_check import REFUSES as OPS
+    files = plate_files(NAME, OPS)
+    files["__init__.py"] = files["__init__.py"].replace('INPUTS = ("input_dir",)\n', "")
+    files["tasks.py"] = (
+        "from refactory_dsh.tasks import Task\n"
+        "class PlateTask(Task):\n"
+        "    pass\n")
+    task_ref = f"refactory_packages.{NAME}.tasks:PlateTask"
+
+    # With --task: no unwired finding.
+    ctx = _run(tmp_path, monkeypatch, files, plates, declared=())
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"),
+                                  "task_refs": [task_ref], "data_node": True})
+    result = package_check.check(ctx, attempt="a1")
+    unwired = [p for p in (result.stdout or "").splitlines() if "bind no Task" in p]
+    assert not unwired, f"--task exempt must skip unwired check: {unwired}"
+
+    # Without --task: the finding fires.
+    ctx2 = _run(tmp_path / "r2", monkeypatch, files, plates, declared=())
+    result2 = package_check.check(ctx2, attempt="a1")
+    assert "bind no Task" in (result2.stdout or ""), result2.stdout
+
+
+def test_annotated_inputs_suppresses_unwired_task(tmp_path, project, plates, monkeypatch):
+    """Annotated INPUTS (``INPUTS: tuple[str, ...] = ("repo",)``) must suppress the
+    unwired-Task finding, same as a bare assignment."""
+    from test_empty_input_check import REFUSES as OPS
+    files = plate_files(NAME, OPS)
+    files["__init__.py"] = files["__init__.py"].replace(
+        'INPUTS = ("input_dir",)',
+        'INPUTS: tuple[str, ...] = ("input_dir",)')
+    files["tasks.py"] = (
+        "from refactory_dsh.tasks import Task\n"
+        "class PlateTask(Task):\n"
+        "    pass\n")
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    result = package_check.check(ctx, attempt="a1")
+    unwired = [p for p in (result.stdout or "").splitlines() if "bind no Task" in p]
+    assert not unwired, f"annotated INPUTS must suppress: {unwired}"
+
+
+def test_unwired_task_detects_aliased_import(tmp_path, project, plates, monkeypatch):
+    """Task imported as an alias or via module attribute is still detected."""
+    from test_empty_input_check import REFUSES as OPS
+    files = plate_files(NAME, OPS)
+    files["__init__.py"] = files["__init__.py"].replace('INPUTS = ("input_dir",)\n', "")
+    files["tasks.py"] = (
+        "from refactory_dsh import tasks as t\n"
+        "class PlateTask(t.Task):\n"
+        "    pass\n")
+    ctx = _run(tmp_path, monkeypatch, files, plates, declared=())
+    result = package_check.check(ctx, attempt="a1")
+    assert "bind no Task" in (result.stdout or ""), result.stdout
 
 
 def _readme(root: Path, usage: str) -> Path:

@@ -2957,37 +2957,45 @@ def _unwired_task_problems(root: Path, name: str, *,
         tree = ast.parse(tasks_path.read_text(), filename=str(tasks_path))
     except (OSError, SyntaxError):
         return []
-    imports_task = any(
-        isinstance(node, ast.ImportFrom)
-        and node.module == "refactory_dsh.tasks"
-        and any(alias.name == "Task" for alias in node.names)
-        for node in ast.walk(tree)
-    )
-    if not imports_task:
+    task_names: set[str] = set()
+    module_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh.tasks":
+            for alias in node.names:
+                if alias.name == "Task":
+                    task_names.add(alias.asname or "Task")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "refactory_dsh.tasks":
+                    module_names.add(alias.asname or "refactory_dsh.tasks")
+        if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh":
+            for alias in node.names:
+                if alias.name == "tasks":
+                    module_names.add(alias.asname or "tasks")
+    if not task_names and not module_names:
         return []
+
+    def _is_task_base(base: ast.expr) -> bool:
+        if isinstance(base, ast.Name) and base.id in task_names:
+            return True
+        if isinstance(base, ast.Attribute) and base.attr == "Task":
+            if isinstance(base.value, ast.Name) and base.value.id in module_names:
+                return True
+        return False
+
     task_classes = [
         node.name for node in ast.walk(tree)
         if isinstance(node, ast.ClassDef)
-        and any(isinstance(base, ast.Name) and base.id == "Task"
-                for base in node.bases)
+        and any(_is_task_base(base) for base in node.bases)
     ]
     if not task_classes:
         return []
     if has_data_node:
         return []
-    init_path = root / "__init__.py"
-    if init_path.is_file():
-        try:
-            init_tree = ast.parse(init_path.read_text(), filename=str(init_path))
-        except (OSError, SyntaxError):
-            pass
-        else:
-            for node in ast.walk(init_tree):
-                if isinstance(node, ast.Assign):
-                    for target in node.targets:
-                        if isinstance(target, ast.Name) and target.id == "INPUTS":
-                            if isinstance(node.value, (ast.Tuple, ast.List)) and node.value.elts:
-                                return []
+    from refactory_dsh import run_inputs
+    declared = run_inputs.read(root / "__init__.py")
+    if declared:
+        return []
     pkg = f"refactory_packages.{name}"
     return [
         f"the package defines Task {cls} but its modes take no input and bind no "
