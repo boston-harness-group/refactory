@@ -822,6 +822,17 @@ def test_annotated_inputs_suppresses_unwired_task(tmp_path, project, plates, mon
     assert not unwired, f"annotated INPUTS must suppress: {unwired}"
 
 
+def test_unwired_task_check_survives_a_non_literal_inputs(tmp_path):
+    """A non-literal INPUTS (``INPUTS = _I``) must not crash the unwired-Task check."""
+    from refactory_dsh import create_ops
+    root = tmp_path / "pkg"
+    root.mkdir()
+    (root / "__init__.py").write_text('_I = ("repo",)\nINPUTS = _I\n')
+    (root / "tasks.py").write_text(
+        "from refactory_dsh.tasks import Task\nclass PlateTask(Task):\n    pass\n")
+    assert create_ops._unwired_task_problems(root, "pkg", has_data_node=False) == []
+
+
 def test_unwired_task_detects_aliased_import(tmp_path, project, plates, monkeypatch):
     """Task imported as an alias or via module attribute is still detected."""
     from test_empty_input_check import REFUSES as OPS

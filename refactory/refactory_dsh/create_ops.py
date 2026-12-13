@@ -2993,7 +2993,10 @@ def _unwired_task_problems(root: Path, name: str, *,
     if has_data_node:
         return []
     from refactory_dsh import run_inputs
-    declared = run_inputs.read(root / "__init__.py")
+    try:
+        declared = run_inputs.read(root / "__init__.py")
+    except ValueError:
+        return []  # an unreadable INPUTS is reported by run_inputs.problems
     if declared:
         return []
     pkg = f"refactory_packages.{name}"
