@@ -1640,6 +1640,24 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     merged[GRANTED_ENV] = ":".join(existing_granted)
     in_run = cwd is None
     where = Path(workdir) if cwd is None else Path(cwd)
+    if not in_run:
+        # The agent works in a workspace whose sandbox policy makes it the only
+        # writable root.  The run's shared cache and tmp (confinement.run / .agent)
+        # are outside that root and read-only to the agent.  Point every cache and
+        # temporary-file variable at a folder inside the workspace instead.
+        ws_tmp = where / AGENT / "tmp"
+        ws_cache = where / AGENT / "cache"
+        for folder in (ws_tmp, ws_cache):
+            folder.mkdir(parents=True, exist_ok=True)
+        merged.update({
+            "TMPDIR": str(ws_tmp), "TMP": str(ws_tmp), "TEMP": str(ws_tmp),
+            "XDG_CACHE_HOME": str(ws_cache),
+            "UV_CACHE_DIR": str(ws_cache / "uv"),
+            "PIP_CACHE_DIR": str(ws_cache / "pip"),
+            "npm_config_cache": str(ws_cache / "npm"),
+            "npm_config_store_dir": str(ws_cache / "pnpm-store"),
+            **_jvm_environment(ws_tmp, ws_cache),
+        })
     kind, why = runner_for(route, runtime_root)
     if in_run:
         confine = bool(kind)

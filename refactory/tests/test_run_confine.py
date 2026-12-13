@@ -278,7 +278,11 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
                              workdir=confinement.run, cwd=place, confine=True,
                              env={"HOME": str(place)})
     assert call.cwd == place and call.confine and not call.in_run
-    assert call.env["HOME"] == str(place) and call.env["TMPDIR"] == str(confinement.tmp())
+    assert call.env["HOME"] == str(place)
+    # Caches and tmp are inside the workspace, not the run's shared folder.
+    for name in ("TMPDIR", "XDG_CACHE_HOME", "PIP_CACHE_DIR", "npm_config_cache",
+                 "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
+        assert Path(call.env[name]).is_relative_to(place), f"{name} outside workspace"
     capsys.readouterr()
     monkeypatch.setattr(run_confine, "shield",
                         lambda kind, root, conf, where, **kw: (None, "can't shield"))
@@ -290,6 +294,47 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
     with pytest.raises(run_confine.ConfinementRefused, match="its workspace could not be confined"):
         run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                           workdir=confinement.run, cwd=place, confine=False, env=None)
+
+
+def test_an_agent_in_a_workspace_gets_caches_inside_the_workspace(tmp_path, monkeypatch):
+    """An agent in a per-item subgraph has its workspace-write sandbox rooted at the
+    pass directory (e.g. <run>/passes/items/h1_0).  The run's shared cache at
+    <run>/.agent/cache is outside that root and read-only to the agent.  Every cache
+    and temporary-file variable must point inside the workspace, so a Maven/Gradle/pip/npm
+    build can write its cache there.
+
+    Mutation: revert the workspace redirect in apply() → MAVEN_USER_HOME points outside."""
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
+    # An item subgraph's pass directory, outside any .refactory/workspaces.
+    item_pass = confinement.run / "passes" / "items" / "h1_0"
+    item_pass.mkdir(parents=True)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=item_pass, confine=True, env=None)
+    assert not call.in_run
+    # Every cache and tmp variable must be inside the workspace (the pass directory),
+    # never under the run's shared .agent folder.
+    for name in ("TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "UV_CACHE_DIR",
+                 "PIP_CACHE_DIR", "npm_config_cache", "npm_config_store_dir",
+                 "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
+        value = call.env.get(name)
+        assert value is not None, f"{name} missing"
+        assert Path(value).is_relative_to(item_pass), (
+            f"{name}={value} is outside the workspace {item_pass}")
+        assert not Path(value).is_relative_to(confinement.run / ".agent"), (
+            f"{name}={value} is in the run's shared cache, which is read-only")
+    # The JVM's user.home and maven.repo.local must also be inside.
+    jto = call.env.get("JAVA_TOOL_OPTIONS", "")
+    assert str(item_pass) in jto, "JAVA_TOOL_OPTIONS paths not in workspace"
+    assert str(confinement.run / ".agent") not in jto, (
+        "JAVA_TOOL_OPTIONS still points at the run's shared cache")
+    # The directories were created.
+    assert (item_pass / ".agent" / "cache").is_dir()
+    assert (item_pass / ".agent" / "tmp").is_dir()
 
 
 def test_the_worker_patch_confines_and_fences_and_never_approves(tmp_path):
