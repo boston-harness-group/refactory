@@ -715,3 +715,67 @@ def test_a_check_run_again_keeps_a_jvm_s_files_in_its_own_folder(tmp_path):
         assert "AS -1" in again["output"], again["output"]
         capped = claim_check._rerun(invocation, tmp_path / "claim-rerun" / "python")
         assert f"AS {sandbox.DEFAULT_MEMORY_MB * 1024 * 1024}" in capped["output"], capped["output"]
+
+
+# ── given reproduction scoped to claim input ──────────────────────────────────────
+
+def test_given_reproduction_scoped_to_claim_input(tmp_path):
+    """A runner inside another input (e.g. target) is not the given reproduction: only
+    files in the brief's claim input count. A reproduction inside the claim input still
+    counts.
+
+    Mutation: remove ``claim`` filtering in given_reproduction → the runner in target
+    is wrongly flagged as given."""
+    import hashlib
+
+    copies = tmp_path / "input-copies"
+    # Set up two inputs: bug_report (the claim) and target (another input).
+    claim_dir = copies / "knob-bug_report"
+    claim_dir.mkdir(parents=True)
+    (claim_dir / "report.txt").write_text("the bug is here\n")
+
+    target_dir = copies / "knob-target"
+    target_dir.mkdir(parents=True)
+    runner = target_dir / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 0\n")
+    runner.chmod(0o755)
+
+    def sha(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    snapshot = {
+        "knob-bug_report/report.txt": f"{sha('the bug is here\n')}:644",
+        "knob-target/build.sh": f"{sha('#!/bin/bash\nexit 0\n')}:755",
+    }
+
+    # An invocation that ran build.sh from the target input.
+    invocation_runner = {
+        "kind": "script",
+        "cmd": ["bash", str(runner)],
+        "cwd": str(target_dir),
+    }
+    # With claim scoping: the runner is NOT in the claim input → not given.
+    result = claim_check.given_reproduction(
+        [invocation_runner], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run", claim="bug_report")
+    assert result == [], f"runner in target must not be given, got {result}"
+
+    # Without claim scoping (legacy): the runner IS in the copies → given.
+    result_legacy = claim_check.given_reproduction(
+        [invocation_runner], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run")
+    assert result_legacy, "without claim scoping, runner in copies should be given"
+
+    # An invocation that ran a file from the claim input → still given.
+    repro = claim_dir / "repro.sh"
+    repro.write_text("#!/bin/bash\nexit 1\n")
+    snapshot["knob-bug_report/repro.sh"] = f"{sha('#!/bin/bash\nexit 1\n')}:755"
+    invocation_claim = {
+        "kind": "script",
+        "cmd": ["bash", str(repro)],
+        "cwd": str(claim_dir),
+    }
+    result_claim = claim_check.given_reproduction(
+        [invocation_claim], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run", claim="bug_report")
+    assert result_claim, "reproduction in claim input must still be given"
