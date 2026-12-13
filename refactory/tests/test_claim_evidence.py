@@ -297,6 +297,34 @@ def test_one_holding_before_run_among_a_runs_passes_and_a_crashed_one_does_not(t
         claim_check.check_before(ctx, key="k")
 
 
+def test_a_before_run_with_nothing_behind_it_goes_back(tmp_path, monkeypatch):
+    """A before-run that holds=True but has no invocation, no output, and no detail is
+    rejected: it ran nothing and kept no evidence. A model-judged claim (one with
+    detail) passes through as advice.
+
+    Mutation: remove the ran_nothing+no-detail branch in check_before → the empty
+    ClaimRun passes instead of raising Finding."""
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "input_dir"})
+    smoke = tmp_path / "smoke-empty"
+    ctx.write_json("smoke.json", {"workdir": str(smoke)})
+    # A before-run with holds=True but nothing behind it.
+    _signed_before(smoke, monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True))
+    with pytest.raises(claim_check.Finding, match="no evidence"):
+        claim_check.check_before(ctx, key="k")
+
+    # A model-judged claim: holds=True, has detail but no invocation → passes (advice).
+    smoke2 = tmp_path / "smoke-model"
+    ctx.write_json("smoke.json", {"workdir": str(smoke2)})
+    _signed_before(smoke2, monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True, detail="model says the bug is there"))
+    advice = claim_check.check_before(ctx, key="k")
+    assert advice  # returns advice, not a Finding
+
+
 def test_not_reproducible_needs_a_before_check_that_did_not_hold(tmp_path):
     for before in (None, outcomes.ClaimRun(holds=True),
                    outcomes.ClaimRun(holds=False, crashed=True)):

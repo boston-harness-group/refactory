@@ -246,6 +246,11 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
             reason = (f"the mode's before-run on the brief's sample does not show the claim "
                       f"in `{knob}` holding ({why}); the sample's claim must reproduce before "
                       f"a change is evidence of anything")
+        elif all(ran_nothing(run) and not run.detail.strip() for run in holding):
+            reason = (f"the mode's before-run says the claim in `{knob}` holds having run "
+                      "nothing and kept no evidence (no invocation, no output, no detail): "
+                      "check the claim with a test or a script and record BEFORE with "
+                      "`outcomes.record_claim`")
         elif all(ran_nothing(run) for run in holding) and any(
                 run is not None and run.deterministic
                 for run in (outcomes.read_claim(path.parent.parent, outcomes.AFTER)
