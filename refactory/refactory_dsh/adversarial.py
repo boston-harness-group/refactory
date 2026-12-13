@@ -215,6 +215,19 @@ def _platform_failure(error: str, returncode: int | None) -> str:
     return next((kind for kind, words in _PLATFORM if any(w in lowered for w in words)), "")
 
 
+_COULD_NOT_START = ("could not start", "not found", "permission denied",
+                    "no such file", "errno 2", "errno 13")
+
+
+def _never_started(error: str, returncode: int | None) -> bool:
+    """A failed case whose command never started: returncode is None (no process
+    exited) and the error says so."""
+    if returncode is not None:
+        return False
+    lowered = error.lower()
+    return "exited none" in lowered or any(phrase in lowered for phrase in _COULD_NOT_START)
+
+
 def _has_fixture(case: dict[str, Any]) -> bool:
     """Whether any of the case's knob values names a fixture inside the package."""
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
@@ -332,6 +345,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
         platform = _platform_failure(error, returncode)
         if platform:
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
+        if _never_started(error, returncode):
+            return "inconclusive", f"the case {name!r} could not start: {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
     fix = _case_fix(case, crashed=crashed)

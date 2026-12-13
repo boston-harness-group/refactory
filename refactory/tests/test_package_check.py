@@ -606,6 +606,28 @@ def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
                                smoke_score=3.0, returncode=1)[0] == "pass"
 
 
+@pytest.mark.parametrize("error", [
+    "FileNotFoundError: [Errno 2] No such file or directory: './build.sh'",
+    "PermissionError: [Errno 13] Permission denied: './gradlew'",
+    "the command could not start: exited None",
+    "OSError: exited None, command not found",
+])
+def test_a_case_that_could_not_start_is_inconclusive(error):
+    """A case whose command never started (returncode None, error says so) is
+    inconclusive, not pass. The mode's own failure (returncode 1) is still a pass.
+
+    Mutation: remove _never_started check in verdict → these return 'pass'."""
+    status, reason = adversarial.verdict(
+        _CASE, ok=False, timed_out=False, error=error, score=None,
+        smoke_score=3.0, returncode=None)
+    assert status == "inconclusive", f"expected inconclusive for {error!r}, got {status}: {reason}"
+    assert "could not start" in reason
+    # The same error with a real returncode is the mode's own failure → pass.
+    assert adversarial.verdict(
+        _CASE, ok=False, timed_out=False, error=error, score=None,
+        smoke_score=3.0, returncode=1)[0] == "pass"
+
+
 def test_an_adversarial_finding_names_the_cases_folder_and_what_it_holds():
     """Every finding names the case's run folder and what is in it (as the smoke's failure
     names smoke/<id>); a pass does not."""
