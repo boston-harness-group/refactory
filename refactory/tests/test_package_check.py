@@ -753,6 +753,32 @@ def test_task_bound_verdict_passes_any_case():
     assert "Task" in reason
 
 
+def test_an_unwired_task_is_a_finding(tmp_path):
+    """A package that defines a Task class in tasks.py but no mode binds it gets a
+    finding. When a mode references the Task via task_ref, no finding.
+
+    Mutation: remove _unwired_task_problems call in check_package → no finding."""
+    root = tmp_path / NAME
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(
+        'from refactory_dsh.nn import Package\n'
+        'INPUTS = ()\n'
+        'PACKAGE = Package(name="plate_pkg", modes=[])\n')
+    (root / "tasks.py").write_text(
+        'from refactory_dsh.tasks import Task\n'
+        'class PlateTask(Task):\n'
+        '    pass\n')
+    problems = create_ops._unwired_task_problems(root, NAME)
+    assert any("PlateTask" in p and "no mode uses it" in p for p in problems), problems
+    assert f"refactory_packages.{NAME}.tasks:PlateTask" in problems[0]
+
+    # When mode.py references the Task, no finding.
+    (root / "mode.py").write_text(
+        f'task_ref = "refactory_packages.{NAME}.tasks:PlateTask"\n')
+    problems_bound = create_ops._unwired_task_problems(root, NAME)
+    assert not problems_bound, f"bound Task must not be flagged: {problems_bound}"
+
+
 def _readme(root: Path, usage: str) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "README.md").write_text(f"# {NAME}\n\nSummarises plates.\n\n## Usage\n{usage}\n")
