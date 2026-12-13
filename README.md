@@ -188,7 +188,7 @@ uv run --project ~/refactory refactory create \
   --task tickets.toml --name tickets_pack --headless --approve gate_strategy=proceed
 ```
 
-It ends `refactory: Done. Package tickets_pack installed (…)`, and the package lives in `~/refactory-projects/tickets_pack`. The model names the mode: in our run it was `tickets_pack/route`; if yours differs, use the name `refactory list` shows.
+It ends `refactory: Done. Package tickets_pack installed (…)`, and the package lives in `~/refactory-projects/tickets_pack`. The model names the mode: in our run it was `tickets_pack/route`; if yours differs, use the name `refactory list` shows. For a mode create built, the inputs you pass with `--knob` (for example `target` or `bug`) are listed in its README; its contract card does not list them yet.
 
 **3. Score it** (under a minute):
 

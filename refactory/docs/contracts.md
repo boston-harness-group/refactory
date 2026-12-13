@@ -84,6 +84,8 @@ in this checkout. A name that does not resolve exits with code 2 and says to run
 | **scored** | `yes` when the mode has its own `score()`, so the outer loop can optimize it. Authoring modes such as create are not scored. |
 | **version** | The card format (`contract 1`) and a hash of everything above. Two cards with the same hash say the same thing. |
 
+For a mode create built, the inputs you pass with `--knob` (for example `target` or `bug`) are listed in its README; its contract card does not list them yet.
+
 A *fact* is a named value a step returns (such as `answer` above). A *file* is
 written in the run folder. A format comes from a file's extension (`.json`,
 `.md`, `.csv`, ...) or from the media type of the mode's port for it.
