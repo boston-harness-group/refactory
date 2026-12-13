@@ -2945,6 +2945,66 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
     return problems
 
 
+def _unwired_task_problems(root: Path, name: str, *,
+                           has_data_node: bool) -> list[str]:
+    """A package that defines a Task subclass but takes no input and binds no Task."""
+    import ast
+
+    tasks_path = root / "tasks.py"
+    if not tasks_path.is_file():
+        return []
+    try:
+        tree = ast.parse(tasks_path.read_text(), filename=str(tasks_path))
+    except (OSError, SyntaxError):
+        return []
+    task_names: set[str] = set()
+    module_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh.tasks":
+            for alias in node.names:
+                if alias.name == "Task":
+                    task_names.add(alias.asname or "Task")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "refactory_dsh.tasks":
+                    module_names.add(alias.asname or "refactory_dsh.tasks")
+        if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh":
+            for alias in node.names:
+                if alias.name == "tasks":
+                    module_names.add(alias.asname or "tasks")
+    if not task_names and not module_names:
+        return []
+
+    def _is_task_base(base: ast.expr) -> bool:
+        if isinstance(base, ast.Name) and base.id in task_names:
+            return True
+        if isinstance(base, ast.Attribute) and base.attr == "Task":
+            if isinstance(base.value, ast.Name) and base.value.id in module_names:
+                return True
+        return False
+
+    task_classes = [
+        node.name for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef)
+        and any(_is_task_base(base) for base in node.bases)
+    ]
+    if not task_classes:
+        return []
+    if has_data_node:
+        return []
+    from refactory_dsh import run_inputs
+    declared = run_inputs.read(root / "__init__.py")
+    if declared:
+        return []
+    pkg = f"refactory_packages.{name}"
+    return [
+        f"the package defines Task {cls} but its modes take no input and bind no "
+        f"Task, so it can only run on what it ships: bind a mode to it with a data "
+        f"node (task_ref {pkg}.tasks:{cls})"
+        for cls in task_classes
+    ]
+
+
 def check_package(
     name: str,
     *,
@@ -3066,6 +3126,10 @@ def check_package(
         cards, card_errors = package_contract.cards(root, name, env_site=env_site)
         problems.extend(package_contract.problems(contract_draft, name, cards, card_errors,
                                                   modes or {}))
+    if not requires_task_refs and not requires_task_ref:
+        problems.extend(_unwired_task_problems(
+            root, name,
+            has_data_node=bool(checked.payload.get("has_data_node"))))
     for cap_warning in checked.payload.get("warnings") or []:
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")

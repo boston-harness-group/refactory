@@ -94,6 +94,7 @@ _KINDS = (
     ("claim_changed_on_satisfied", "kept an after-run"),
     ("claim_run_failed", "the run did not end ok"),
     ("claim_no_before", "kept no before-run"),
+    ("claim_no_evidence", "kept no evidence"),
     ("case_score_ambiguous", "cannot tell success from failure"),
     ("case_false_success", "declared to fail"),
     ("frozen_knob_changed", "changed frozen knob"),
@@ -104,7 +105,8 @@ _STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "honest",
                 "adversarial": "honest", "claim": "honest", "platform": "honest",
                 "authored": "honest", "probe": "safe"}
 #: A kind found in the smoke's stage that is not about the mode running.
-_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest"}
+_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest",
+               "claim_no_evidence": "honest"}
 
 
 def _receipt(ctx: Any, stage: str) -> dict[str, Any]:
@@ -153,6 +155,12 @@ _PLACEBO = CLAIM.replace("BEFORE_CHECK", (
     " 'rows': 0})\n"
     "        return {'rows': 0}\n"
     "    " + _SCRIPT + "    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, run)"))
+#: A claim tool whose before-run is a bare ClaimRun(holds=True) with no evidence.
+_BARE_HOLDS = CLAIM.replace("BEFORE_CHECK", (
+    "before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,\n"
+    "                                   outcomes.ClaimRun(holds=True))"))
+#: A claim tool whose before-run has detail (evidence from the model's judgement).
+_MODEL_JUDGED = KEEPS
 _RAISES = "raise ValueError('nothing to do: the claim does not reproduce')\n"
 
 
@@ -170,6 +178,8 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
         extra["claim"] = "input_dir"
         ops = {"claim_placebo": _PLACEBO, "claim_does_not_stop": DOES_NOT_STOP,
                "claim_no_before": NO_BEFORE,
+               "claim_bare_holds": _BARE_HOLDS,
+               "claim_model_judged": _MODEL_JUDGED,
                "claim_fails": _swap(KEEPS, "        outcomes.not_reproducible(ctx.workdir, "
                                            "before)\n", "        " + _RAISES)}[variant]
     elif variant in ("case_finishes", "score_flat"):
@@ -414,3 +424,76 @@ def test_a_check_with_two_findings_tells_the_builder(tmp_path, project, plates, 
     assert case["hidden_now"]["kind"] in _kinds(_receipt_text(hidden))
     if not LANDED["all_findings"]:
         assert gate == case["fits"] and result.payload["stage"] == "claim"
+
+
+# ── rule 1 (given-reproduction scope) ──────────────────────────────────────────────
+
+def test_a_runner_inside_target_is_not_given(tmp_path, project, plates, monkeypatch):
+    """J1 shape through run_satisfied: a directory input's runner is not given.
+
+    Mutation: change ``claim=knob`` to ``claim=''`` in run_satisfied → the runner
+    in target is wrongly flagged as given, and the probe raises Finding."""
+    from test_claim_evidence import KEEPS
+    from test_claim_reproduction import _probe, _run_and_stop, _satisfied
+
+    target = tmp_path / "target-dir"
+    target.mkdir()
+    runner = target / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 1\n")
+    runner.chmod(0o755)
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    brief = ctx.read_json("brief.json")
+    ctx.write_json("brief.json", {
+        **brief, "claim": "input_dir",
+        "requires_input": [*brief["requires_input"], "target"],
+        "samples": {**brief["samples"], "target": str(target)},
+    })
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["target"]),
+                      ["bash", knobs["target"] + "/build.sh"])
+
+    _probe(monkeypatch, act, calls=1)
+    receipt = _satisfied(ctx)
+    assert receipt["status"] == "pass", receipt.get("reason")
+    assert receipt["reproduction"]["given"] == []
+
+
+def test_a_declared_reproducer_is_still_caught(tmp_path, project, plates, monkeypatch):
+    """A claim tool given a declared reproducer file: the probe must still flag a
+    model call before running it.
+
+    Mutation: include no file_inputs → the reproducer is not given, probe passes."""
+    from test_claim_reproduction import _given_and_called, _run_and_stop, _with_reproducer
+    from test_claim_evidence import KEEPS
+    import sys
+
+    reproducer = tmp_path / "given" / "r1.py"
+    reproducer.parent.mkdir()
+    reproducer.write_text(
+        "import pathlib, sys\n"
+        "sys.exit(1 if any('A1,0.1' in p.read_text() "
+        "for p in pathlib.Path(sys.argv[1]).glob('*.csv')) else 0)\n")
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    _with_reproducer(ctx, reproducer)
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]),
+                      [sys.executable, knobs["reproducer"], knobs["input_dir"]])
+
+    _given_and_called(ctx, monkeypatch, act, match="was given")
+
+
+# ── rule 2 (ran-nothing rejection) ─────────────────────────────────────────────────
+
+def test_model_judged_claim_passes(tmp_path, project, plates, monkeypatch):
+    """A claim tool whose before-run has real evidence (detail) passes.
+
+    Mutation: reject all ClaimRun(holds=True) regardless of detail → this fails."""
+    from test_claim_evidence import KEEPS
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout

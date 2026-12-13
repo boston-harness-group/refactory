@@ -246,6 +246,11 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
             reason = (f"the mode's before-run on the brief's sample does not show the claim "
                       f"in `{knob}` holding ({why}); the sample's claim must reproduce before "
                       f"a change is evidence of anything")
+        elif all(ran_nothing(run) and not run.detail.strip() for run in holding):
+            reason = (f"the mode's before-run says the claim in `{knob}` holds having run "
+                      "nothing and kept no evidence (no invocation, no output, no detail): "
+                      "check the claim with a test or a script and record BEFORE with "
+                      "`outcomes.record_claim`")
         elif all(ran_nothing(run) for run in holding) and any(
                 run is not None and run.deterministic
                 for run in (outcomes.read_claim(path.parent.parent, outcomes.AFTER)
@@ -357,13 +362,22 @@ _EMPTY = _sha(b"")
 
 
 def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
-                       snapshot: dict[str, str], run_dir: Path) -> list[str]:
+                       snapshot: dict[str, str], run_dir: Path,
+                       claim: str = "",
+                       file_inputs: frozenset[str] = frozenset()) -> list[str]:
     """What shows the claim's reproduction was GIVEN to the mode, or []: exactly the files
-    the platform copied in as the mode's inputs (`input_guard.copy`), which it knows.
+    the platform copied in as the brief's claim input (`input_guard.copy`), which it knows.
 
     ``copies`` are the run's copies of the input and ``snapshot`` their files' hashes
     before the mode ran (`input_guard.snapshot_copies`); ``invocations`` the before-runs
-    `outcomes` kept. GIVEN when a before-run ran a file, or was handed a script, test or
+    `outcomes` kept; ``claim`` the knob that carries the claim (`claim_knob`). GIVEN only
+    when a file is, or is inside, the claim input's copy (``knob-<claim>/``), or IS a
+    declared file input itself (a knob in ``file_inputs`` that points to a single file); a
+    file that is merely inside a directory input that is not the claim input (e.g. a project
+    runner in ``target``) is not given. When ``claim`` is empty, all copies are considered
+    (legacy).
+
+    GIVEN when a before-run ran a file, or was handed a script, test or
     patch file (`_is_repro_file`), that is one of the files in the input copies (or the
     run's own copies of its inputs, `run_inputs.FOLDER`) where the platform put it, or
     holds the same bytes as one (also a file since removed, by the text
@@ -374,6 +388,15 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
     from refactory_dsh import run_inputs
 
     run_dir = Path(run_dir).resolve()
+    if claim:
+        def _is_given_entry(key: str) -> bool:
+            if key.startswith(f"knob-{claim}/"):
+                return True
+            if not key.startswith("knob-"):
+                return False
+            knob_name = key.split("/", 1)[0].removeprefix("knob-")
+            return knob_name in file_inputs
+        snapshot = {k: v for k, v in snapshot.items() if _is_given_entry(k)}
     # Each folder of copies, and how its paths are named in ``snapshot``.
     roots = [(Path(copies).resolve() if Path(copies).exists() else Path(copies).absolute(), ""),
              (run_dir / run_inputs.FOLDER, "knob-")]
@@ -629,9 +652,12 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     befores = _kept(workdir, f"claim-{outcomes.BEFORE}.json")
     runs = [run for run in (outcomes.read_claim(path.parent.parent, outcomes.BEFORE)
                             for path in befores) if run is not None]
+    file_knobs = frozenset(inp.name for inp in inputs
+                           if inp.kind == "knob" and inp.path.is_file())
     given = given_reproduction(
         [run.invocation for run in runs if run.deterministic and run.invocation],
-        copies=copies, snapshot=before, run_dir=workdir)
+        copies=copies, snapshot=before, run_dir=workdir, claim=knob,
+        file_inputs=file_knobs)
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)

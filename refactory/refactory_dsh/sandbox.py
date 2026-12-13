@@ -1917,6 +1917,7 @@ def verify_sandboxed(
         "warnings = []\n"
         "modes = {}\n"
         "knob_use = {}\n"
+        "_any_data_node = False\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
@@ -1961,6 +1962,8 @@ def verify_sandboxed(
         "        import re as _re\n"
         "        from refactory_dsh.nn.loops import loop_edges as _loop_edges\n"
         "        _graph = mode.graph()\n"
+        "        if any(n.kind == 'data' for n in _graph.nodes.values()):\n"
+        "            _any_data_node = True\n"
         "        _bound = set()\n"
         "        for _node in _graph.nodes.values():\n"
         "            _bound.update(_knob for _field, _knob in _node.field_bindings)\n"
@@ -2096,7 +2099,7 @@ def verify_sandboxed(
         "            else:\n"
         "                warnings.append(msg)\n"
         "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
-        " 'knob_use': knob_use}))\n"
+        " 'knob_use': knob_use, 'has_data_node': _any_data_node}))\n"
     )
     return _inspect(name, project, code, kwargs, (shared_project, env_site_packages))
 

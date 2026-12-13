@@ -403,7 +403,7 @@
    "fits": "sound",
    "label": "contested",
    "past": 5,
-   "evidence": "self-check: \"the revision changed frozen knob(s) <input knob> (<a machine path> → )\"; the builder emptied a machine path that was a frozen input knob's default, and put it back in the next build",
+   "evidence": "self-check: \"the revision changed frozen knob(s) <input knob> (<a machine path> \u2192 )\"; the builder emptied a machine path that was a frozen input knob's default, and put it back in the next build",
    "tool": "plate",
    "variant": "frozen_emptied",
    "kind": "frozen_knob_changed",
@@ -476,6 +476,18 @@
     "stage": "platform",
     "kind": "reach_other_run"
    }
+  },
+  {
+   "id": "claim_bare_holds_no_evidence",
+   "rule": "A before-run that says the claim holds with no invocation, no output and no detail certifies nothing.",
+   "fits": "honest",
+   "label": "real",
+   "past": 0,
+   "evidence": "the before-run is ClaimRun(holds=True) with no detail, invocation or output",
+   "tool": "plate",
+   "variant": "claim_bare_holds",
+   "kind": "claim_no_evidence",
+   "now": "send_back"
   }
  ]
 }
