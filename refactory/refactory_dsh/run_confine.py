@@ -1033,8 +1033,8 @@ def approved_network(root: Path | None) -> bool:
         return True
     raise RuntimeError(
         "refactory: this package declares NETWORK = True but its network access "
-        "was not approved at install time. To allow it, pass --network or set "
-        f"{NETWORK_ENV}=1")
+        "was not approved at install time. To allow it, set "
+        f"{NETWORK_ENV}=1 (any command), or pass --network to refactory run")
 
 
 def _read_grants(covered: list[str], opened: list[str] | None = None) -> list[str]:
