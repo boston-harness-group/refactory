@@ -301,6 +301,10 @@ To use it:
    the shield. Set `REFACTORY_WORKSPACE_SANDBOX=unconfined` to run it there, with
    your account's full access and your keys.
 
+A mode bound with `create --task` gives the outer loop per-item scores, while
+a mode that carries its own Task inside its steps gives one score per run.
+Create loop-able modes with `--task`.
+
 `refactory task check` checks a Task like this one's IDs; its scoring checks
 SKIP (it has no reference output), so a first run on a few items is what shows
 the scorer working on real results.
