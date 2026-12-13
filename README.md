@@ -180,7 +180,7 @@ uv run --project ~/refactory refactory task check tickets.toml
 
 It takes `message` as the input and `label` as the answer, splits the items 12/4/4 into training, validation and test (each team in every part), and writes `tickets.toml`. Every check reads PASS or SKIP. The warnings that the validation and test parts have fewer than 10 items are expected on a set this small. `answer_match` also accepts a reply such as "The answer is billing"; without `--scorer`, a card with labels gets exact matching, and `task check` warns that it is fragile. For anything custom, subclass `tasks.Dataset` ([Tasks →](refactory/docs/tasks.md)).
 
-**2. Create a harness for it** (TIME_CREATE). Create researches the task, writes the harness, runs it on the items and reviews it ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
+**2. Create a harness for it** (about 1.5 hours with DeepSeek V4.1 Flash, most of it design and review). Create researches the task, writes the harness, runs it on the items and reviews it ([authoring guide](refactory/docs/tutorials/03-author-with-a-model.md)):
 
 ```bash
 uv run --project ~/refactory refactory create \
@@ -198,9 +198,9 @@ uv run --project ~/refactory refactory list
 uv run --project ~/refactory refactory run tickets_pack/route --headless
 ```
 
-SCORE_LINE
+It ends `refactory: Done. tickets_pack/route finished.` and prints the score, here `Mean item score 1 on 20 items (20 passed)`. Create reads the items while it researches, so its harness may already follow the house rule: ours wrote the rule into its instruction. An earlier build that did not scored 0.85, missing the three plan changes.
 
-**4. Try to improve it** (TIME_OPT), with a deliberately tiny search: one round of two candidates. Then keep the result as a new package and run it.
+**4. Try to improve it** (about 20 minutes), with a deliberately tiny search: one round of two candidates. Then keep the result as a new package and run it.
 
 By default `optimize` refuses a package a model wrote. The loop runs the harness's code, its scorer and its Task in its own process, outside the wall that keeps model-written code away from your keys, so it goes on only when you opt out with `REFACTORY_WORKSPACE_SANDBOX=unconfined`. For that one command, the package's code and agents run with your account's full access and could read your keys. Read the package first (`.factory/packages/tickets_pack/`), or run this on a machine or account that holds no keys you care about ([Safe by default →](refactory/docs/getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)). The adopted copy is a package a model wrote too, so the same holds for searching it.
 
@@ -211,7 +211,6 @@ uv run --project ~/refactory refactory adopt --run .factory/loop/tickets --as ti
 uv run --project ~/refactory refactory run tickets_tuned/route --headless
 ```
 
-OPT_RESULT
 
 Read this step as the machinery at work, not a promise: the loop runs the harness on the training items, reads which ones failed and why, proposes changes to the harness's code and settings, checks each candidate, and keeps one only if it does better on the validation items. With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off (see Results below; [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)).
 
