@@ -701,6 +701,13 @@ class _ReportMixin:
             parts_audit = self.audit_parts(best)
             if parts_audit is not None:
                 audit = parts_audit
+                self._progress(
+                    "holdout",
+                    val=parts_audit.get("val"),
+                    test=parts_audit.get("test"),
+                    gap=parts_audit.get("gap"),
+                    overfit=parts_audit.get("overfit"),
+                )
                 if gated:
                     # Adopting reads holdout.json: it checks the audit the report shows.
                     self.holdout_audit = parts_audit

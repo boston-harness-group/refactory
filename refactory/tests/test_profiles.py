@@ -351,6 +351,91 @@ def test_graded_artifact_check_is_load_bearing(tmp_path, evaluator_name, part, m
     assert "seen.json" in result.error
 
 
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+def test_card_task_graded_artifact_skipped(tmp_path, evaluator_name):
+    """A card Task (task from) does not declare graded_files resolvable by
+    graded_files(state), so the fallback reads the graph's per-item writes."""
+    from refactory_dsh import nn
+
+    card_dir = tmp_path / "card"
+    card_dir.mkdir()
+    data = card_dir / "data.jsonl"
+    data.write_text(
+        '{"id": "q1", "question": "1+1?", "answer": "2"}\n'
+        '{"id": "q2", "question": "2+2?", "answer": "4"}\n'
+    )
+    card = card_dir / "task.toml"
+    card.write_text(
+        f'source = "{data}"\n'
+        'inputs = ["question"]\n'
+        'answer = "answer"\n'
+    )
+
+    card_path = str(card)
+
+    class CardProbe(nn.Mode):
+        name = "card_probe"
+
+        def build(self):
+            graph = nn.Graph()
+            graph.add(nn.Node(
+                "data", "data", subgraph_entry="work", subgraph_exit="work",
+                task_ref=card_path,
+                writes=("current_item.json",), produces=("item_scores",),
+            ))
+            graph.add(nn.Node(
+                "work", "op", call="loop_ops:record_item",
+                reads=("current_item.json",), writes=("answer.txt",),
+                produces=("seen",),
+            ))
+            graph.add(nn.Node(
+                "finish", "op", call="loop_ops:write_best",
+                writes=("best.json",), produces=("best",),
+            ))
+            graph.connect("data", "finish")
+            return graph
+
+        def score(self, run):
+            scores = [e["score"] for e in run.facts.get("item_scores", [])]
+            return sum(scores) / len(scores) if scores else 0.0
+
+    config = LoopConfig(
+        runs_root=tmp_path / "run", optimizer="random", integrity_judge="off",
+        resolved_profile={"contract": {"required_artifacts": ["answer.txt"]}},
+    )
+    with _patch_mode(CardProbe):
+        loop = Loop("holdout_probe/probe", config, project=Path("."))
+    state = CardProbe().state_dict()
+    loop.population = [Candidate.from_state(state)]
+    expected, _ = loop._expected_item_ids(state, task_module.TRAIN)
+    scores = [{"id": eid, "passed": True, "score": 1.0} for eid in expected]
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(facts={"item_scores": scores}, score=1.0, exit_ok=True))
+    result, _ = loop._measure(
+        Candidate.from_state(state), tmp_path / "trial", task_module.TRAIN)
+    assert result.exit_ok, (
+        f"card Task seed must score when answer.txt is a per-item write: {result.error}"
+    )
+
+
+def test_candidate_json_ports_mark_graded_per_item(tmp_path):
+    """candidate.json marks a port whose path the Task grades as 'graded per item'."""
+    from refactory_dsh.nn.declarations import Port
+
+    class PortedGradedProbe(_GradedProbe):
+        def ports(self):
+            return (Port(name="seen", path="seen.json", media_type="application/json"),)
+
+    loop, _ = _graded_loop(tmp_path)
+    mode = PortedGradedProbe()
+    state = mode.state_dict()
+    candidate = Candidate.from_state(state)
+    workdir = tmp_path / "ports_trial"
+    loop._write_candidate(candidate, workdir, mode=mode)
+    written = json.loads((workdir / "candidate.json").read_text())
+    assert written["ports"]["seen"] == "graded per item"
+
+
 @pytest.mark.parametrize("score", [None, float("nan"), float("inf"), "bad"])
 def test_adoption_rejects_unmeasured_scores_even_with_success_flag(score):
     assert _score_by_id([{"event": "score", "id": "broken", "exit_ok": True, "score": score}]) == {}

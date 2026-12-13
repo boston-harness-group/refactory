@@ -208,6 +208,12 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
             f"{record.get('evaluations', '?')} evaluations · bound {record.get('bound') or 'no'}"
         )
     if step == "holdout":
+        if "val" in record and "test" in record:
+            return (
+                f"overfit check · val {_score(record.get('val'))} · "
+                f"test {_score(record.get('test'))} · gap {_score(record.get('gap'))} · "
+                f"overfit {record.get('overfit', '?')}"
+            )
         return (
             f"holdout · train {_score(record.get('train'))} · "
             f"holdout {_score(record.get('holdout'))} · gap {_score(record.get('gap'))} · "

@@ -58,8 +58,30 @@ from refactory_dsh.loop.config import EvaluationInterrupted, INTERRUPTED_RETRY_W
 from refactory_dsh.loop.report import _trim, node_count
 
 
+def _per_item_writes(state: Mapping[str, Any]) -> frozenset[str]:
+    """Files written per item by Task-bound data nodes' subgraph steps."""
+    from refactory_dsh.nn.graph import Graph
+
+    try:
+        graph = Graph.from_state(state.get("graph") or {})
+    except Exception:
+        return frozenset()
+    writes: set[str] = set()
+    for node in graph.nodes.values():
+        if node.kind != "data" or not node.task_ref:
+            continue
+        for body_id in graph.data_body(node.id):
+            body_node = graph.nodes.get(body_id)
+            if body_node is not None:
+                writes.update(body_node.writes)
+    return frozenset(writes)
+
+
 def _task_graded_set(state: Mapping[str, Any]) -> frozenset[str]:
-    return frozenset(task_module.graded_files(state) or ())
+    declared = task_module.graded_files(state)
+    if declared is not None:
+        return frozenset(declared)
+    return _per_item_writes(state)
 
 
 def _wiring_warnings(state: Mapping[str, Any] | None,
