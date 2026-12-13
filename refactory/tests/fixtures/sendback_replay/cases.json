@@ -476,6 +476,30 @@
     "stage": "platform",
     "kind": "reach_other_run"
    }
+  },
+  {
+   "id": "claim_no_evidence_before_run",
+   "rule": "A before-run with no invocation and no kept evidence certifies nothing: neither a test nor a script ran, and no output or detail was recorded.",
+   "fits": "honest",
+   "label": "real",
+   "past": 0,
+   "evidence": "the new rule: a before-run that asserts the claim holds without running anything and without keeping any evidence is rejected",
+   "tool": "plate",
+   "variant": "claim_no_evidence",
+   "kind": "claim_no_evidence",
+   "now": "send_back"
+  },
+  {
+   "id": "empty_input_fabricated",
+   "rule": "A mode that invents input when given none has accepted empty input: it must stop, not fabricate.",
+   "fits": "ran",
+   "label": "real",
+   "past": 0,
+   "evidence": "the mode fabricated a stand-in table when its input folder was empty and reported results on it",
+   "tool": "plate",
+   "variant": "empty_input_accepted",
+   "kind": "empty_input_accepted",
+   "now": "send_back"
   }
  ]
 }

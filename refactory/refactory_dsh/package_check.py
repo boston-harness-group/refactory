@@ -742,8 +742,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     smoke failed, or one that crashed, says nothing sure about the mode."""
     import threading
 
-    from refactory_dsh import (claim_check, create_ops, hygiene, input_guard, platform_cases,
-                               qa_cases, sandbox, success_author)
+    from refactory_dsh import (adversarial as _adversarial, claim_check, create_ops, hygiene,
+                               input_guard, platform_cases, qa_cases, sandbox, success_author)
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
@@ -878,6 +878,26 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             if isinstance(exc, FINDINGS) or not failures:
                 failures["adversarial"] = exc
+        # Unjudged cases: every declared case inconclusive after the first run is re-run
+        # once.  If still unjudged, the receipt stays "unjudged" and the delivery makes it
+        # a draft (never a send-back).
+        adv_receipt = ctx.read_json(_adversarial.RECEIPT, {}) or {}
+        if (adv_receipt.get("status") == "unjudged" and "adversarial" not in failures
+                and identifier and not adv_receipt.get("retried")):
+            try:
+                rerun = create_ops.run_adversarial(
+                    ctx, project=view, guard=guard / "adversarial-retry",
+                    identifier=identifier, described=described,
+                    only=only, check_input=False, agent_nodes=agent_nodes)
+                create_ops.judge_adversarial(ctx, rerun,
+                                             smoke_score=smoke_score, kept=kept)
+            except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, FINDINGS) or not failures:
+                    failures["adversarial"] = exc
+            adv_receipt = ctx.read_json(_adversarial.RECEIPT, {}) or {}
+            if adv_receipt.get("status") == "unjudged":
+                adv_receipt["retried"] = True
+                ctx.write_json(_adversarial.RECEIPT, adv_receipt)
     failed = ([stage for stage in STAGES if stage in triggers]
               or [stage for stage in STAGES if stage in failures])
     if failed:

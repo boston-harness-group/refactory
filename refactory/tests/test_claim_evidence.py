@@ -286,7 +286,8 @@ def test_one_holding_before_run_among_a_runs_passes_and_a_crashed_one_does_not(t
     smoke = tmp_path / "smoke"
     ctx.write_json("smoke.json", {"workdir": str(smoke)})
     _signed_before(smoke / "item-1", monkeypatch, "k", outcomes.ClaimRun(holds=False))
-    _signed_before(smoke / "item-2", monkeypatch, "k", outcomes.ClaimRun(holds=True))
+    _signed_before(smoke / "item-2", monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True, output="bug present"))
     _signed_before(smoke / "input-copies" / "x", monkeypatch, "k",
                    outcomes.ClaimRun(holds=False, crashed=True))
     assert claim_check.check_before(ctx, key="k")      # advice: it cannot be run again

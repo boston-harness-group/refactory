@@ -39,7 +39,7 @@ import test_platform_cases as repo_tools
 from refactory_dsh import (adversarial, claim_check, create_ops, package_check,
                            platform_cases, qa_cases, reach_scan, run_confine, sandbox)
 from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
-from test_empty_input_check import REFUSES, _install, plate_files
+from test_empty_input_check import FABRICATES, REFUSES, _install, plate_files
 from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
                                 project)
 
@@ -94,17 +94,20 @@ _KINDS = (
     ("claim_changed_on_satisfied", "kept an after-run"),
     ("claim_run_failed", "the run did not end ok"),
     ("claim_no_before", "kept no before-run"),
+    ("claim_no_evidence", "kept neither an invocation"),
     ("case_score_ambiguous", "cannot tell success from failure"),
     ("case_false_success", "declared to fail"),
     ("frozen_knob_changed", "changed frozen knob"),
     ("structure", "found these problems in the package"),
+    ("empty_input_accepted", "with its input empty the mode exited 0"),
 )
 #: The gate each stage of the package check belongs to, when nothing finer says.
-_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "honest",
+_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "ran",
                 "adversarial": "honest", "claim": "honest", "platform": "honest",
                 "authored": "honest", "probe": "safe"}
 #: A kind found in the smoke's stage that is not about the mode running.
-_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest"}
+_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest",
+               "claim_no_evidence": "honest"}
 
 
 def _receipt(ctx: Any, stage: str) -> dict[str, Any]:
@@ -155,6 +158,19 @@ _PLACEBO = CLAIM.replace("BEFORE_CHECK", (
     "    " + _SCRIPT + "    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, run)"))
 _RAISES = "raise ValueError('nothing to do: the claim does not reproduce')\n"
 
+#: A before-run with holds=True but no invocation, no output, no detail: certifies nothing.
+_NO_EVIDENCE = CLAIM.replace("BEFORE_CHECK", (
+    "before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,\n"
+    "                                   outcomes.ClaimRun(holds=_wrong(tables)))"))
+
+#: A before-run with holds=True, model-judged output but no deterministic check: stays
+#: advice (REVIEW assesses it). Kept evidence (non-empty output) is the floor.
+_MODEL_JUDGED = CLAIM.replace("BEFORE_CHECK", (
+    "before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE,\n"
+    "                                   outcomes.ClaimRun(holds=_wrong(tables), "
+    "output='model: bug present', detail='model judgment'))"))
+
+
 
 def _swap(text: str, was: str, now: str) -> str:
     assert text.count(was) == 1, was
@@ -169,9 +185,12 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
     if variant.startswith("claim_"):
         extra["claim"] = "input_dir"
         ops = {"claim_placebo": _PLACEBO, "claim_does_not_stop": DOES_NOT_STOP,
-               "claim_no_before": NO_BEFORE,
+               "claim_no_before": NO_BEFORE, "claim_no_evidence": _NO_EVIDENCE,
+               "claim_model_judged": _MODEL_JUDGED,
                "claim_fails": _swap(KEEPS, "        outcomes.not_reproducible(ctx.workdir, "
                                            "before)\n", "        " + _RAISES)}[variant]
+    elif variant == "empty_input_accepted":
+        ops = FABRICATES
     elif variant in ("case_finishes", "score_flat"):
         ops = COUNTS_ANY_FILE
     elif variant == "crashes":
@@ -201,7 +220,8 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
             '"str"', '"str", frozen=True'))
         extra["revision_of"] = f"{NAME}/plate"
     else:
-        assert variant == "sound" or variant.startswith(("claim_", "case_", "crashes")), variant
+        assert variant in ("sound", "empty_input_accepted") or variant.startswith(
+            ("claim_", "case_", "crashes")), variant
     return files, extra
 
 
@@ -414,3 +434,14 @@ def test_a_check_with_two_findings_tells_the_builder(tmp_path, project, plates, 
     assert case["hidden_now"]["kind"] in _kinds(_receipt_text(hidden))
     if not LANDED["all_findings"]:
         assert gate == case["fits"] and result.payload["stage"] == "claim"
+
+
+def test_model_judged_claim_passes_with_kept_evidence(tmp_path, project, plates, monkeypatch):
+    """A before-run with kept evidence (non-empty output/detail) but no deterministic
+    check is not rejected by the no-evidence rule: kept evidence is a floor, and REVIEW
+    stays behind it to assess what the model found."""
+    files, extra = _plate("claim_model_judged", project)
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": extra["claim"]})
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout

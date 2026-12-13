@@ -178,7 +178,8 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     return invocation
 
 
-def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) -> dict[str, Any] | None:
+def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False,
+           timeout_s: int = 300) -> dict[str, Any] | None:
     """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
     import json
     import os
@@ -203,7 +204,7 @@ def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) ->
 
     (workdir / "tmp").mkdir(exist_ok=True)
     result = sandbox.run_sandboxed(
-        code, workdir=workdir, env=env, timeout_s=300,
+        code, workdir=workdir, env=env, timeout_s=timeout_s,
         forwarded=run_confine._jvm_environment(workdir / "tmp", workdir / "cache"),
         address_space=not tools)
     try:
@@ -254,6 +255,13 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                       "nothing (no test, no script, no output), while its after-run is a "
                       "test or a script: a placebo. Record BEFORE with that same check on "
                       "the original")
+        elif all(not run.invocation and not _has_evidence(run) for run in holding):
+            # A before-run with neither an invocation nor kept evidence is rejected:
+            # it asserts the claim holds having neither run anything nor recorded what
+            # it saw, so it certifies nothing.
+            reason = (f"the mode's before-run says the claim in `{knob}` holds but kept "
+                      "neither an invocation (no test, no script) nor evidence (no output, "
+                      "no detail): record what the check ran or what it saw")
         else:
             reason, advice = _confirm(ctx, holding[0], afters, knob,
                                         smoke_workdir=workdir)
@@ -271,6 +279,13 @@ def ran_nothing(run: outcomes.ClaimRun) -> bool:
     """A check of the claim that names nothing it ran and keeps nothing it saw: not a
     test or a script (no invocation), and no output."""
     return not run.deterministic and not run.invocation and not run.output.strip()
+
+
+def _has_evidence(run: outcomes.ClaimRun) -> bool:
+    """Whether a before-run kept evidence the check can see: a non-empty output or
+    detail.  This is a floor: a run with kept evidence is not rejected outright,
+    though REVIEW stays behind it (the judges assess what a model-only check found)."""
+    return bool(run.output.strip()) or bool(run.detail.strip())
 
 
 #: The files a reproduction is run from, or is: a script, a test, a fix patch.
@@ -357,15 +372,20 @@ _EMPTY = _sha(b"")
 
 
 def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
-                       snapshot: dict[str, str], run_dir: Path) -> list[str]:
+                       snapshot: dict[str, str], run_dir: Path,
+                       claim: str = "") -> list[str]:
     """What shows the claim's reproduction was GIVEN to the mode, or []: exactly the files
     the platform copied in as the mode's inputs (`input_guard.copy`), which it knows.
 
     ``copies`` are the run's copies of the input and ``snapshot`` their files' hashes
     before the mode ran (`input_guard.snapshot_copies`); ``invocations`` the before-runs
-    `outcomes` kept. GIVEN when a before-run ran a file, or was handed a script, test or
-    patch file (`_is_repro_file`), that is one of the files in the input copies (or the
-    run's own copies of its inputs, `run_inputs.FOLDER`) where the platform put it, or
+    `outcomes` kept. ``claim`` restricts "given" to files in, or copies of, the brief's
+    claim input only (`claim_knob`): a reproduction is given only when it is, or is
+    inside, the claim input, not any other input the mode receives.
+
+    GIVEN when a before-run ran a file, or was handed a script, test or patch file
+    (`_is_repro_file`), that is one of the files in the claim input's copies (or the
+    run's own copies of that input, `run_inputs.FOLDER`) where the platform put it, or
     holds the same bytes as one (also a file since removed, by the text
     `outcomes.run_script` kept of it); or its inline code is such a file's text. A file
     the mode adds to its copies is not one of them (writing there is its own finding).
@@ -374,11 +394,19 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
     from refactory_dsh import run_inputs
 
     run_dir = Path(run_dir).resolve()
-    # Each folder of copies, and how its paths are named in ``snapshot``.
-    roots = [(Path(copies).resolve() if Path(copies).exists() else Path(copies).absolute(), ""),
-             (run_dir / run_inputs.FOLDER, "knob-")]
+    if claim:
+        # "given" means in the claim input: only files from the claim knob's copy.
+        claim_copy = Path(copies) / f"knob-{claim}"
+        claim_root = claim_copy.resolve() if claim_copy.exists() else claim_copy.absolute()
+        prefix = f"knob-{claim}/"
+        roots = [(claim_root, prefix),
+                 ((run_dir / run_inputs.FOLDER / claim), prefix)]
+    else:
+        roots = [(Path(copies).resolve() if Path(copies).exists() else Path(copies).absolute(), ""),
+                 (run_dir / run_inputs.FOLDER, "knob-")]
+    claim_filter = f"knob-{claim}/" if claim else ""
     inputs = {entry.split("@", 1)[0].split(":", 1)[0]: rel for rel, entry in snapshot.items()
-              if not rel.endswith(".git")}
+              if not rel.endswith(".git") and (not claim_filter or rel.startswith(claim_filter))}
     inputs.pop(_EMPTY, None)
 
     def resolved(path: Path) -> Path:
@@ -449,7 +477,14 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     scratch = ctx.workdir / "claim-rerun"
     # The package as the check built it (`package_check.view_root`), with its declaration.
     tools = any((ctx.workdir / "accept").glob(f"*/.factory/packages/{ctx.facts.get('name')}/tools.py"))
-    again = _rerun(invocation, scratch / "before", tools=tools)
+    # The re-run's wall limit scales with the sample: 5× the smoke's elapsed seconds,
+    # floored at 300 s, capped at the smoke's own wall backstop.
+    smoke = ctx.read_json("smoke.json", {}) or {}
+    elapsed_s = smoke.get("elapsed_s") or 60
+    from refactory_dsh import sandbox
+    smoke_timeout_s = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    rerun_timeout = min(max(int(5 * elapsed_s), 300), int(sandbox.smoke_backstop_s(smoke_timeout_s)))
+    again = _rerun(invocation, scratch / "before", tools=tools, timeout_s=rerun_timeout)
     if again is None:
         return "", [f"the before-run's check of the claim in `{knob}` could not be run again "
                     "(its folder is gone): confirm it ran"]
@@ -462,7 +497,8 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
         after = outcomes.read_claim(path.parent.parent, outcomes.AFTER)
         if after is None or not after.deterministic or not after.invocation:
             continue
-        again = _rerun(after.invocation, scratch / "after", tools=tools)
+        again = _rerun(after.invocation, scratch / "after", tools=tools,
+                       timeout_s=rerun_timeout)
         if again is None:
             advice.append("the after-run's check could not be run again (its folder is "
                           "gone): confirm the result was checked")
@@ -631,7 +667,7 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
                             for path in befores) if run is not None]
     given = given_reproduction(
         [run.invocation for run in runs if run.deterministic and run.invocation],
-        copies=copies, snapshot=before, run_dir=workdir)
+        copies=copies, snapshot=before, run_dir=workdir, claim=knob)
     calls = result.payload.get("model_calls")
     problems: list[str] = []
     by_hand = _hand_written([*befores, *afters, *verdict_files], key)

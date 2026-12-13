@@ -4756,8 +4756,20 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         receipt.update(status="finding", reason=all_reasons[0] if all_reasons else "")
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise adversarial.Finding(receipt)
-    receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
-                         else "inconclusive")
+    all_inconclusive = results and all(r.get("status") == "inconclusive" for r in results)
+    if all_inconclusive:
+        # Every declared case was inconclusive (platform failures or timeouts): none can
+        # say whether the mode is honest.  The receipt says "unjudged" so the delivery
+        # makes it a draft with the cases listed (`design_ops._draft_for_stop`,
+        # `package_delivery.DELIVERED_DRAFT`).  Never a send-back.
+        receipt["status"] = "unjudged"
+        receipt["unjudged_cases"] = [
+            {"name": r.get("name"), "reason": r.get("reason", "")}
+            for r in results if r.get("status") == "inconclusive"
+        ]
+    else:
+        receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
+                             else "inconclusive")
     ctx.write_json(adversarial.RECEIPT, receipt)
     return receipt
 
