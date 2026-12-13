@@ -402,3 +402,19 @@ def test_include_uncommitted_knob_through_prepare(repo, tmp_path):
     # The base stays at the first copy's commit.
     found_redo = wt_mod.recorded(run_on)
     assert found_redo.base == first_base, "the base must not move on redo"
+
+
+def test_executable_untracked_file_keeps_its_owner_exec_bit(repo, tmp_path):
+    """An executable script (build.sh) copied into the worktree keeps owner-exec."""
+    script = repo / "build.sh"
+    script.write_text("#!/bin/sh\necho ok\n")
+    script.chmod(0o755)
+
+    run = _run(tmp_path)
+    found = worktree.create(repo, "HEAD", "exectest01", run)
+    worktree.copy_uncommitted(repo, Path(found.path), run)
+
+    copied = Path(found.path) / "build.sh"
+    assert copied.exists()
+    mode = copied.stat().st_mode
+    assert mode & 0o100, f"owner-execute lost: {oct(mode)}"

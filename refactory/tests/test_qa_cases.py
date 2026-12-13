@@ -381,6 +381,18 @@ def test_snapshot_does_not_add_setuid_or_setgid(tmp_path):
     assert not copied.stat().st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
 
 
+def test_snapshot_masks_group_and_other_to_read_only(tmp_path):
+    """A 0o755 file in a case gets 0o744 in the copy: group/other lose write and exec."""
+    folder = _case(tmp_path / "run", "mask",
+                   knobs={"input_dir": "input/repo"},
+                   files={"input/repo/build.sh": "#!/bin/sh\necho ok\n"})
+    (folder / "input" / "repo" / "build.sh").chmod(0o755)
+    [case] = _loaded(tmp_path / "run")
+    copied = Path(case["knobs"]["input_dir"]) / "build.sh"
+    mode = copied.stat().st_mode & 0o7777
+    assert mode == 0o744, f"expected 0o744, got {oct(mode)}"
+
+
 def test_cases_over_the_size_cap_are_refused(tmp_path, monkeypatch):
     _case(tmp_path / "run", "big", files={"input/plates/p1.csv": "x" * 4096})
     monkeypatch.setattr(qa_cases, "SNAPSHOT_MAX_BYTES", 1024)

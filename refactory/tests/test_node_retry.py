@@ -1441,3 +1441,43 @@ def test_a_split_copy_keeps_its_replies_and_the_new_reviewer_refuses():
     graph = Graph.from_state(nn_edits.apply({"op": "split", "step": "review"}, state)["graph"])
     assert graph.nodes["review_a"].tool_policy == "none" and graph.nodes["review_a"].keeps_tool_markup
     assert not graph.nodes["review_b"].keeps_tool_markup
+
+
+def test_snapshot_and_restore_preserve_the_owner_execute_bit(tmp_path):
+    """An executable file's owner-exec survives snapshot_outputs → restore_outputs."""
+    from refactory_dsh.node_retry import snapshot_outputs, restore_outputs
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    script = workdir / "build.sh"
+    script.write_text("#!/bin/sh\necho ok\n")
+    script.chmod(0o755)
+
+    snap = snapshot_outputs(workdir, ["build.sh"])
+    script.write_text("overwritten")
+    script.chmod(0o644)
+    restore_outputs(workdir, snap)
+
+    mode = script.stat().st_mode
+    assert mode & 0o100, f"owner-execute lost: {oct(mode)}"
+
+
+def test_snapshot_and_restore_preserve_exec_in_directory(tmp_path):
+    """An executable file inside a directory output survives the round-trip."""
+    from refactory_dsh.node_retry import snapshot_outputs, restore_outputs
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    out = workdir / "output"
+    out.mkdir()
+    script = out / "run.sh"
+    script.write_text("#!/bin/sh\necho ok\n")
+    script.chmod(0o755)
+
+    snap = snapshot_outputs(workdir, ["output"])
+    script.write_text("overwritten")
+    script.chmod(0o644)
+    restore_outputs(workdir, snap)
+
+    mode = (out / "run.sh").stat().st_mode
+    assert mode & 0o100, f"owner-execute lost: {oct(mode)}"

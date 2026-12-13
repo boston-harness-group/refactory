@@ -1705,9 +1705,12 @@ def _open_beneath(root: int, parts: tuple[str, ...]) -> int | None:
 
 
 def _copy_file(source: int, destination: Path) -> None:
+    src_mode = os.fstat(source).st_mode
     with open(destination, "wb") as copy:
         while chunk := os.read(source, 1 << 20):
             copy.write(chunk)
+    if stat.S_IMODE(src_mode) & 0o100:
+        os.chmod(destination, destination.stat().st_mode | 0o100)
 
 
 def _copy_dir_beneath(source: int, destination: Path, *,

@@ -1159,3 +1159,19 @@ def test_the_contract_tells_the_builder_which_files_it_must_not_edit():
     assert "You may run the generate command to test" in said, (
         "running it is how a builder tests docs; only its output is not carried")
     assert "not carried" in said
+
+
+def test_copy_file_preserves_the_owner_execute_bit(tmp_path):
+    """workspace._copy_file preserves owner-exec from the source descriptor."""
+    import os
+    source = tmp_path / "build.sh"
+    source.write_text("#!/bin/sh\necho ok\n")
+    source.chmod(0o755)
+    fd = os.open(str(source), os.O_RDONLY)
+    dest = tmp_path / "copy" / "build.sh"
+    dest.parent.mkdir()
+    try:
+        workspace._copy_file(fd, dest)
+    finally:
+        os.close(fd)
+    assert dest.stat().st_mode & 0o100, f"owner-execute lost: {oct(dest.stat().st_mode)}"
