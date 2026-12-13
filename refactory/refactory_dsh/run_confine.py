@@ -1613,7 +1613,31 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     from refactory_dsh import target_guard
     from refactory_dsh.workspace import confinement as runner_for
 
-    merged: dict[str, str | None] = {**confinement.environment(), **(env or {})}
+    in_run = cwd is None
+    where = Path(workdir) if cwd is None else Path(cwd)
+    # An item-pass agent's sandbox roots writable access at the pass directory.
+    # The run's shared cache (<run>/.agent/cache) is outside that root and
+    # read-only.  Redirect caches into the pass so builds can write them.
+    # Clone/workspace agents already set their own caches (clones.agent_environment),
+    # so this is strictly for item passes; the caller's env overlays it last.
+    from refactory_dsh.items import PASS_MARKER
+
+    pass_redirect: dict[str, str | None] = {}
+    if not in_run and (where / PASS_MARKER).exists():
+        ws_tmp = where / AGENT / "tmp"
+        ws_cache = where / AGENT / "cache"
+        for folder in (ws_tmp, ws_cache):
+            folder.mkdir(parents=True, exist_ok=True)
+        pass_redirect = {
+            "TMPDIR": str(ws_tmp), "TMP": str(ws_tmp), "TEMP": str(ws_tmp),
+            "XDG_CACHE_HOME": str(ws_cache),
+            "UV_CACHE_DIR": str(ws_cache / "uv"),
+            "PIP_CACHE_DIR": str(ws_cache / "pip"),
+            "npm_config_cache": str(ws_cache / "npm"),
+            "npm_config_store_dir": str(ws_cache / "pnpm-store"),
+            **_jvm_environment(ws_tmp, ws_cache),
+        }
+    merged: dict[str, str | None] = {**confinement.environment(), **pass_redirect, **(env or {})}
     # A sanitized DSH home so confined commands can find profiles and the model
     # choice without reaching the person's credentials or sessions.
     dsh_local, model_local = prepare_dsh_home(confinement.run, dsh_home=dsh_home)
@@ -1638,8 +1662,6 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         from refactory_dsh.secrets import add_masked
         add_masked(key_name, key_value)
     merged[GRANTED_ENV] = ":".join(existing_granted)
-    in_run = cwd is None
-    where = Path(workdir) if cwd is None else Path(cwd)
     kind, why = runner_for(route, runtime_root)
     if in_run:
         confine = bool(kind)

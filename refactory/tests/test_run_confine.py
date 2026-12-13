@@ -292,6 +292,93 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
                           workdir=confinement.run, cwd=place, confine=False, env=None)
 
 
+def test_an_item_pass_agent_gets_caches_inside_the_pass(tmp_path, monkeypatch):
+    """An agent in a per-item subgraph has its workspace-write sandbox rooted at the
+    pass directory (e.g. <run>/passes/items/h1_0).  The run's shared cache at
+    <run>/.agent/cache is outside that root and read-only to the agent.  Every cache
+    and temporary-file variable must point inside the pass, so a build can write there.
+
+    Mutation: remove the pass redirect in apply() → MAVEN_USER_HOME points outside."""
+    from refactory_dsh.items import PASS_MARKER
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
+    item_pass = confinement.run / "passes" / "items" / "h1_0"
+    item_pass.mkdir(parents=True)
+    marker = item_pass / PASS_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=item_pass, confine=True, env=None)
+    assert not call.in_run
+    for name in ("TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "UV_CACHE_DIR",
+                 "PIP_CACHE_DIR", "npm_config_cache", "npm_config_store_dir",
+                 "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
+        value = call.env.get(name)
+        assert value is not None, f"{name} missing"
+        assert Path(value).is_relative_to(item_pass), (
+            f"{name}={value} is outside the pass {item_pass}")
+        assert not Path(value).is_relative_to(confinement.run / ".agent"), (
+            f"{name}={value} is in the run's shared cache, which is read-only")
+    jto = call.env.get("JAVA_TOOL_OPTIONS", "")
+    assert str(item_pass) in jto, "JAVA_TOOL_OPTIONS paths not in pass"
+    assert str(confinement.run / ".agent") not in jto, (
+        "JAVA_TOOL_OPTIONS still points at the run's shared cache")
+    assert (item_pass / ".agent" / "cache").is_dir()
+    assert (item_pass / ".agent" / "tmp").is_dir()
+
+
+def test_a_clone_workspace_agent_keeps_base_cache_env(tmp_path, monkeypatch):
+    """A clone/workspace agent (no PASS_MARKER) must keep today's cache behaviour
+    exactly: the redirect must not fire.
+
+    Mutation: widen the redirect to all non-run agents → TMPDIR changes."""
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
+    place = confinement.run / ".refactory" / "workspaces" / "emit" / "scratch-1"
+    place.mkdir(parents=True)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=place, confine=True,
+                             env={"HOME": str(place)})
+    assert not call.in_run
+    assert call.env["TMPDIR"] == str(confinement.tmp()), (
+        "clone/workspace agent should use the run's shared tmp, not a local redirect")
+    from refactory_dsh.run_confine import AGENT
+    assert call.env["XDG_CACHE_HOME"] == str(confinement.run / AGENT / "cache"), (
+        "clone/workspace agent should use the run's shared cache")
+
+
+def test_caller_env_overrides_pass_redirect(tmp_path, monkeypatch):
+    """When the caller passes env, its values must win over the pass redirect."""
+    from refactory_dsh.items import PASS_MARKER
+
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    fake_runner = ("/bin/bash", "shield")
+    monkeypatch.setattr(run_confine, "shield",
+                        lambda kind, root, conf, where, **kw: (fake_runner, ""))
+    item_pass = confinement.run / "passes" / "items" / "h1_0"
+    item_pass.mkdir(parents=True)
+    marker = item_pass / PASS_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}")
+    caller_cache = str(tmp_path / "my-cache")
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
+                             workdir=confinement.run, cwd=item_pass, confine=True,
+                             env={"XDG_CACHE_HOME": caller_cache})
+    assert call.env["XDG_CACHE_HOME"] == caller_cache, (
+        "caller's env must override the pass redirect")
+
+
 def test_the_worker_patch_confines_and_fences_and_never_approves(tmp_path):
     run = tmp_path / "run"
     patch = tmp_path / "patch.json"
