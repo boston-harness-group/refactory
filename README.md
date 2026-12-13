@@ -167,6 +167,8 @@ Edit mode is a preview in this release. `CONTRACT.md` in the package folder show
 
 One whole cycle on a tiny example: make a Task from your data, have create build a harness for it, score the harness, then let the outer loop try to improve it. Every command runs unattended.
 
+Every command uses the model you chose with `refactory model set` in [Install](#install) above; set it first.
+
 The data is 20 support messages, each labelled with the team that should handle it: `billing`, `technical`, `account` or `other`. The labels follow a house rule that the brief below does not mention: changing or cancelling a plan goes to `account`, and anything broken goes to `technical`, even on a payment page.
 
 **1. Make a Task** (seconds). A Task is a set of items plus a scorer. `task from` reads a data file, infers the fields, writes a card and checks it; `task check` runs the same checks again, for example after you edit the card:
@@ -198,7 +200,7 @@ uv run --project ~/refactory refactory list
 uv run --project ~/refactory refactory run tickets_pack/route --headless
 ```
 
-It ends `refactory: Done. tickets_pack/route finished.` and prints the score, here `Mean item score 1 on 20 items (20 passed)`. Create reads the items while it researches, so its harness may already follow the house rule: ours wrote the rule into its instruction. An earlier build that did not scored 0.85, missing the three plan changes.
+It ends `refactory: Done. tickets_pack/route finished.` and prints the score: `Mean item score 1 on 20 items (20 passed)` in one of our runs, `0.8 on 20 items (16 passed)` in another. Create reads the items while it researches, so its harness may already follow the house rule, or may miss parts of it.
 
 **4. Try to improve it** (from a minute to about 20 minutes, depending on how much the model proposes), with a deliberately tiny search: one round of two candidates. Then keep the result as a new package and run it.
 
@@ -212,6 +214,8 @@ uv run --project ~/refactory refactory run tickets_tuned/route --headless
 ```
 
 In our run the starting harness already scored 1 on the training, validation and test items, so the model proposed no change. The search ends `Best score 1.0 (started at 1.0) after 1 evaluations. … The best is the mode as it was, so there is nothing to adopt.` `adopt` still copies it as `tickets_tuned` (`Adopted as tickets_tuned: score 1.0 vs 1.0`), and that package's run ends `Mean item score 1 on 20 items (20 passed)`, after a warning that `tickets_tuned declares no INPUTS`. When the search does change the mode, its ending prints the `adopt` command to keep the winner.
+
+In another run the starting harness scored 0.75 on the validation items; the model proposed two changes and one reached 1.0, but it scored 0.75 on the four test items, so the search ended with `the winner overfit (…)` and exit 1, and `adopt` refused it (`pass --allow-overfit to adopt it anyway`). That is the overfit guard working: with four test items, one item is 25 points.
 
 Read this step as the machinery at work, not a promise: the loop runs the harness on the training items, reads which ones failed and why, proposes changes to the harness's code and settings, checks each candidate, and keeps one only if it does better on the validation items. With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off (see Results below; [Optimization tutorial →](refactory/docs/tutorials/02-optimize-it.md)).
 

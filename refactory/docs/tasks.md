@@ -301,6 +301,30 @@ To use it:
    the shield. Set `REFACTORY_WORKSPACE_SANDBOX=unconfined` to run it there, with
    your account's full access and your keys.
 
+A mode bound with `create --task` gives the outer loop per-item scores, while
+a mode that carries its own Task inside its steps gives one score per run.
+Create loop-able modes with `--task`.
+
+### Fixing a weak Task
+
+A mode only names its Task (`module:Class`), so you improve the Task by editing
+its file; the mode needs no re-create. Signs a Task is weak: every item passes,
+or the scorer gives credit when tests were skipped, no report was written, or the
+answer is empty.
+
+1. Edit the Task file yourself or with your coding agent: add harder items in the
+   existing format, or make `score()` give 0 in those cases. Keep item IDs, the
+   class name and method signatures.
+2. `refactory task check <module:Class>` from your project.
+3. `refactory run <package>/<mode>` for a new baseline; it uses the edited Task.
+   Then `refactory optimize` if you want.
+
+A project folder you have not used before needs `refactory trust <folder>` once.
+Design mode can propose the change (`refactory design "<what to change in the
+Task>" --target <project>`): review its branch, merge it into your project, then
+run steps 2 and 3 there. A `--check` that loads the project's package code fails
+inside design's own worktree, which is not trusted.
+
 `refactory task check` checks a Task like this one's IDs; its scoring checks
 SKIP (it has no reference output), so a first run on a few items is what shows
 the scorer working on real results.
