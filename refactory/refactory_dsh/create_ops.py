@@ -3070,7 +3070,10 @@ def check_package(
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
     if not checked.ok and not problems:
-        tail = "\n".join(checked.stderr.strip().splitlines()[-15:]) if checked.stderr.strip() else ""
+        raw = checked.stderr.strip().splitlines()[-15:] if checked.stderr.strip() else []
+        if any("errors.pydantic.dev" in ln for ln in raw):
+            raw = [ln for ln in raw if "For further information visit" not in ln]
+        tail = "\n".join(raw)
         return [tail or checked.problem() or "the structural check could not be run"]
     return problems
 
@@ -4196,6 +4199,17 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
     raise reach_scan.ReachedOutside(found, run=workdir)
 
 
+def _enrich_shield_refusal(detail: str) -> str:
+    if ("a package a model wrote" in detail
+            and "behind the shield" in detail):
+        detail += (
+            ". While create builds the package, its own Task cannot be loaded by "
+            "create's checks; keep the examples as a data file the mode reads "
+            "(a data node's source_path) and leave the Task for the person to "
+            "bind with `create --task`")
+    return detail
+
+
 def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                   who: str = "") -> tuple[str, str]:
     """What a failed `smoke` or `check_empty_input` means for the build: ``("repair",
@@ -4268,7 +4282,7 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                               "smoke": ctx.read_json("smoke.json", {}),
                               "revision": ctx.read_json("revision.json", None)})
         return "repair", detail
-    detail = f"{type(exc).__name__}: {exc}"
+    detail = _enrich_shield_refusal(f"{type(exc).__name__}: {exc}")
     receipt: dict[str, Any] = {}
     try:
         receipt = ctx.read_json("smoke.json", {}) or {}

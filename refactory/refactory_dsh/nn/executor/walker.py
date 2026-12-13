@@ -397,7 +397,8 @@ class Executor:
                             if _is_key in node.produces:
                                 self.ctx.set_fact("item_scores", scores)
                             if failed_count == len(items):
-                                error = f"{node.id}: all {len(items)} items failed"
+                                from refactory_dsh.items import _all_failed_detail
+                                error = _all_failed_detail(node.id, len(items), scores)
                                 break
                         self.record.complete(node)
                         out = self.graph.out_edges(node.id)
@@ -650,7 +651,8 @@ class Executor:
                         if _ck in node.produces:
                             self.ctx.set_fact(_ck, _cs)
                     if failed_count == len(items):
-                        error = f"{node.id}: all {len(items)} items failed"
+                        from refactory_dsh.items import _all_failed_detail
+                        error = _all_failed_detail(node.id, len(items), scores)
                         break
                 self.record.complete(node)
                 out = self.graph.out_edges(node.id)

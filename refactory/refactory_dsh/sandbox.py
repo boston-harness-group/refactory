@@ -285,6 +285,22 @@ class ModelKeyMissing(SandboxError):
     finding about the package, and never sent back to its builder."""
 
 
+def _strip_pydantic_urls(lines: list[str]) -> str:
+    start = -1
+    for i, ln in enumerate(lines):
+        if "validation error" in ln.lower() and "pydantic" in ln.lower():
+            start = i
+            break
+        if "ValidationError:" in ln:
+            start = i
+            break
+    if start < 0:
+        start = 0
+    kept = [ln for ln in lines[start:]
+            if "For further information visit" not in ln]
+    return "; ".join(ln.strip() for ln in kept if ln.strip())[:400]
+
+
 @dataclass
 class SandboxResult:
     """What a sandboxed run produced."""
@@ -332,7 +348,12 @@ class SandboxResult:
             return f"the run exceeded its time limit{limit}; partial artifacts remain in the workdir"
         if self.returncode != 0:
             tail = self.stderr.strip().splitlines()
-            return tail[-1] if tail else f"exit {self.returncode}"
+            if not tail:
+                return f"exit {self.returncode}"
+            last = tail[-1]
+            if "errors.pydantic.dev" in last:
+                last = _strip_pydantic_urls(tail)
+            return last
         return ""
 
 

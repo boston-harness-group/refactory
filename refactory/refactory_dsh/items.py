@@ -1093,6 +1093,32 @@ class AllItemsFailedError(ItemsError):
     """Raised when every item in a data pass failed (the all-fail rule)."""
 
 
+def _all_failed_detail(node_id: str, count: int,
+                       records: list[dict[str, Any]]) -> str:
+    base = f"{node_id}: all {count} items failed"
+    failed = [(str(r.get("id") or i), str(r.get("error_text") or ""))
+              for i, r in enumerate(records) if r.get("error_text")]
+    if not failed:
+        return base
+    shown = failed[:3]
+    parts = []
+    for item_id, text in shown:
+        last = ""
+        for line in reversed(text.splitlines()):
+            stripped = line.strip()
+            if stripped:
+                last = stripped
+                break
+        if last:
+            parts.append(f"{item_id}: {last[:200]}")
+    if not parts:
+        return base
+    tail = "; ".join(parts)
+    if len(failed) > 3:
+        tail += f"; and {len(failed) - 3} more"
+    return f"{base}; {tail}"
+
+
 def _declarations(workdir: Path) -> dict[str, Any]:
     from refactory_dsh.lowering import read_declarations
 
@@ -1315,7 +1341,7 @@ def command_finish(node: Node, workdir: Path, *, partial: bool = False) -> dict[
         return {"records": records}
     failed = sum(1 for record in records if record.get("error_text") is not None)
     if items and failed == len(items):
-        raise AllItemsFailedError(f"{node.id}: all {len(items)} items failed")
+        raise AllItemsFailedError(_all_failed_detail(node.id, len(items), records))
     return {"records": records}
 
 
@@ -1623,7 +1649,14 @@ def _check_all_items_failed(
     processed = ps.get("processed", 0)
     failed = ps.get("failed", 0)
     if processed > 0 and failed == processed:
-        raise AllItemsFailedError(f"{node.id}: all {processed} items failed")
+        records = []
+        for i, item in enumerate(items):
+            rec = finished_pass_record(
+                pass_dir_of(workdir, node.id, str(item.get("id") or i), i))
+            if rec is not None:
+                records.append(rec)
+        raise AllItemsFailedError(
+            _all_failed_detail(node.id, processed, records))
 
 
 def command_reset(workdir: Path, request: dict[str, Any]) -> dict[str, Any]:
