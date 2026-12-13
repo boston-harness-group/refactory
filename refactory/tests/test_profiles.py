@@ -238,6 +238,34 @@ def test_required_artifact_is_enforced_and_reported(tmp_path):
     assert report["failed_candidates"][0]["measurements"]["trials"][0]["required_contract"]["missing_artifacts"] == ["required.txt"]
 
 
+def test_per_item_port_satisfies_required_artifact_check(tmp_path):
+    """A port written per item (in pass directories) passes required_artifacts:
+    the loop does not demand it at the trial root."""
+    from refactory_dsh.nn.declarations import Port
+
+    class PortedProbe(Probe):
+        def ports(self):
+            return (Port(name="seen", path="seen.json", media_type="application/json"),)
+
+    config = LoopConfig(
+        epochs=1, batch_size=1, optimizer="random", seed=1,
+        runs_root=tmp_path / "run", integrity_judge="off",
+        resolved_profile={"contract": {"required_artifacts": ["seen.json"]}},
+    )
+    with _patch_mode(PortedProbe):
+        loop = Loop("holdout_probe/probe", config, project=Path("."))
+        report = loop.run()
+
+    assert report["best"] is not None, (
+        f"seed should score when its per-item port exists in pass directories: "
+        f"{report.get('failed_candidates', [{}])[0].get('error')}"
+    )
+    for row in report["leaderboard"]:
+        for trial in (row.get("measurements") or {}).get("trials", []):
+            assert trial["required_contract"]["passed"], trial["required_contract"]
+            assert "seen.json" not in trial["required_contract"]["missing_artifacts"]
+
+
 @pytest.mark.parametrize("score", [None, float("nan"), float("inf"), "bad"])
 def test_adoption_rejects_unmeasured_scores_even_with_success_flag(score):
     assert _score_by_id([{"event": "score", "id": "broken", "exit_ok": True, "score": score}]) == {}

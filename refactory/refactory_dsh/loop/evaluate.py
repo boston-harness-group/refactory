@@ -504,7 +504,15 @@ class _EvaluateMixin:
             finally:
                 beside = self._trial_ended(running)
             tokens, cost = self._trial_usage(before, after, trial_dir, beside)
-            missing = [path for path in required if not (trial_dir / path).exists()]
+            passes_dir = trial_dir / "passes"
+            has_passes = passes_dir.is_dir()
+            missing = []
+            for path in required:
+                if (trial_dir / path).exists():
+                    continue
+                if has_passes and any(passes_dir.glob(f"*/*/{path}")):
+                    continue
+                missing.append(path)
             valid_score = isinstance(result.score, (int, float)) and math.isfinite(result.score)
             if missing or not valid_score:
                 result.exit_ok = False
@@ -939,7 +947,11 @@ class _EvaluateMixin:
                     # every candidate whichever evaluator ran it, because a reader
                     # comparing two runs should not have to know how they were run.
                     "ports": {
-                        port.name: (workdir / port.path).exists()
+                        port.name: (
+                            (workdir / port.path).exists()
+                            or (workdir / "passes").is_dir()
+                            and any((workdir / "passes").glob(f"*/*/{port.path}"))
+                        )
                         for port in (mode.port_declarations() if mode is not None else ())
                     },
                 },
