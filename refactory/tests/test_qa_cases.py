@@ -336,6 +336,51 @@ def test_the_platforms_copy_is_its_own_users_alone(tmp_path):
     assert copy.stat().st_mode & 0o777 == 0o700
 
 
+def test_snapshot_preserves_the_owner_execute_bit(tmp_path):
+    """An executable script (build.sh, gradlew, mvnw) in a case's input keeps its
+    execute bit in the platform's copy: without it, ``./build.sh compile`` fails."""
+    folder = _case(tmp_path / "run", "java",
+                   knobs={"input_dir": "input/project"},
+                   files={"input/project/build.sh": "#!/bin/sh\necho ok\n"})
+    script = folder / "input" / "project" / "build.sh"
+    script.chmod(0o755)
+    [case] = _loaded(tmp_path / "run")
+    copied = Path(case["knobs"]["input_dir"]) / "build.sh"
+    assert copied.exists()
+    mode = copied.stat().st_mode
+    assert mode & 0o100, f"owner-execute lost: {oct(mode)}"
+    assert mode & 0o200, f"owner-write lost: {oct(mode)}"
+
+
+def test_copy_own_preserves_the_owner_execute_bit(tmp_path):
+    """The run's own copy of QA's input (``copy_own``) keeps the execute bit too."""
+    folder = _case(tmp_path / "run", "mvn",
+                   knobs={"input_dir": "input/repo"},
+                   files={"input/repo/mvnw": "#!/bin/sh\necho ok\n"})
+    (folder / "input" / "repo" / "mvnw").chmod(0o755)
+    [case] = _loaded(tmp_path / "run")
+    dest = tmp_path / "run-copy"
+    qa_cases.copy_own(Path(case["knobs"]["input_dir"]), dest)
+    copied = dest / "mvnw"
+    assert copied.exists()
+    mode = copied.stat().st_mode
+    assert mode & 0o100, f"owner-execute lost: {oct(mode)}"
+    assert mode & 0o200, f"owner-write lost: {oct(mode)}"
+
+
+def test_snapshot_does_not_add_setuid_or_setgid(tmp_path):
+    """A setuid or setgid bit on the original must not reach the copy."""
+    import stat
+    folder = _case(tmp_path / "run", "suid",
+                   knobs={"input_dir": "input/tool"},
+                   files={"input/tool/run.sh": "#!/bin/sh\n"})
+    script = folder / "input" / "tool" / "run.sh"
+    script.chmod(0o4755)
+    [case] = _loaded(tmp_path / "run")
+    copied = Path(case["knobs"]["input_dir"]) / "run.sh"
+    assert not copied.stat().st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+
+
 def test_cases_over_the_size_cap_are_refused(tmp_path, monkeypatch):
     _case(tmp_path / "run", "big", files={"input/plates/p1.csv": "x" * 4096})
     monkeypatch.setattr(qa_cases, "SNAPSHOT_MAX_BYTES", 1024)

@@ -152,6 +152,8 @@ def _copy_file(dir_fd: int, name: str, dest: Path, path: str, budget: list[int])
                     raise CaseError(f"the cases in {FOLDER}/ hold more than "
                                     f"{SNAPSHOT_MAX_BYTES >> 20} MB")
                 target.write(chunk)
+        mode = stat.S_IMODE(listed.st_mode) & 0o0777 | stat.S_IWUSR
+        os.chmod(dest, mode)
 
 
 def _copy_dir(parent_fd: int, name: str, dest: Path, where: str, budget: list[int]) -> None:
