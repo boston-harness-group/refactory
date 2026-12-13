@@ -732,8 +732,8 @@ def test_task_bound_verdict_passes_any_case():
 
 
 def test_an_unwired_task_is_a_finding(tmp_path):
-    """A package that defines a Task class in tasks.py but no mode binds it gets a
-    finding. When a mode references the Task via task_ref, no finding.
+    """A package that defines a Task subclass (INPUTS empty, no data node) gets a
+    finding. With a data node, no finding. With non-empty INPUTS, no finding.
 
     Mutation: remove _unwired_task_problems call in check_package → no finding."""
     root = tmp_path / NAME
@@ -746,15 +746,53 @@ def test_an_unwired_task_is_a_finding(tmp_path):
         'from refactory_dsh.tasks import Task\n'
         'class PlateTask(Task):\n'
         '    pass\n')
-    problems = create_ops._unwired_task_problems(root, NAME)
-    assert any("PlateTask" in p and "no mode uses it" in p for p in problems), problems
+    problems = create_ops._unwired_task_problems(root, NAME, has_data_node=False)
+    assert any("PlateTask" in p and "bind no Task" in p for p in problems), problems
     assert f"refactory_packages.{NAME}.tasks:PlateTask" in problems[0]
 
-    # When mode.py references the Task, no finding.
-    (root / "mode.py").write_text(
-        f'task_ref = "refactory_packages.{NAME}.tasks:PlateTask"\n')
-    problems_bound = create_ops._unwired_task_problems(root, NAME)
-    assert not problems_bound, f"bound Task must not be flagged: {problems_bound}"
+    # With a data node in the modes, no finding.
+    problems_data = create_ops._unwired_task_problems(root, NAME, has_data_node=True)
+    assert not problems_data, f"data-node mode must not be flagged: {problems_data}"
+
+    # With non-empty INPUTS, no finding.
+    (root / "__init__.py").write_text(
+        'from refactory_dsh.nn import Package\n'
+        'INPUTS = ("data_dir",)\n'
+        'PACKAGE = Package(name="plate_pkg", modes=[])\n')
+    problems_inputs = create_ops._unwired_task_problems(root, NAME, has_data_node=False)
+    assert not problems_inputs, f"non-empty INPUTS must not be flagged: {problems_inputs}"
+
+    # Task not imported from refactory_dsh.tasks → no finding.
+    (root / "__init__.py").write_text(
+        'from refactory_dsh.nn import Package\n'
+        'INPUTS = ()\n'
+        'PACKAGE = Package(name="plate_pkg", modes=[])\n')
+    (root / "tasks.py").write_text(
+        'from somewhere_else import Task\n'
+        'class PlateTask(Task):\n'
+        '    pass\n')
+    problems_other = create_ops._unwired_task_problems(root, NAME, has_data_node=False)
+    assert not problems_other, f"Task from other module must not be flagged: {problems_other}"
+
+
+def test_unwired_task_exempt_with_task_flag(tmp_path):
+    """When --task is given (requires_task_ref set), the unwired-task check is skipped.
+
+    Mutation: remove the requires_task_ref guard → the check would fire."""
+    root = tmp_path / NAME
+    root.mkdir(parents=True)
+    (root / "__init__.py").write_text(
+        'from refactory_dsh.nn import Package\n'
+        'INPUTS = ()\n'
+        'PACKAGE = Package(name="plate_pkg", modes=[])\n')
+    (root / "tasks.py").write_text(
+        'from refactory_dsh.tasks import Task\n'
+        'class PlateTask(Task):\n'
+        '    pass\n')
+    # Without the exemption it would fire:
+    problems = create_ops._unwired_task_problems(root, NAME, has_data_node=False)
+    assert problems, "without exemption the check must fire"
+    assert "PlateTask" in problems[0]
 
 
 def _readme(root: Path, usage: str) -> Path:
