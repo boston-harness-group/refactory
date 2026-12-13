@@ -429,15 +429,35 @@ def test_a_check_with_two_findings_tells_the_builder(tmp_path, project, plates, 
 # ── rule 1 (given-reproduction scope) ──────────────────────────────────────────────
 
 def test_a_runner_inside_target_is_not_given(tmp_path, project, plates, monkeypatch):
-    """J1 shape: a claim tool whose before-run runs build.sh from target (a directory
-    input that is not the claim input) is not flagged as given reproduction.
+    """J1 shape through run_satisfied: a directory input's runner is not given.
 
-    Mutation: drop file_inputs filtering in given_reproduction → the probe fires."""
+    Mutation: change ``claim=knob`` to ``claim=''`` in run_satisfied → the runner
+    in target is wrongly flagged as given, and the probe raises Finding."""
     from test_claim_evidence import KEEPS
+    from test_claim_reproduction import _probe, _run_and_stop, _satisfied
+
+    target = tmp_path / "target-dir"
+    target.mkdir()
+    runner = target / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 1\n")
+    runner.chmod(0o755)
+
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
-    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
-    result = package_check.check(ctx, attempt="a1")
-    assert result.ok, result.stdout
+    brief = ctx.read_json("brief.json")
+    ctx.write_json("brief.json", {
+        **brief, "claim": "input_dir",
+        "requires_input": [*brief["requires_input"], "target"],
+        "samples": {**brief["samples"], "target": str(target)},
+    })
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["target"]),
+                      ["bash", knobs["target"] + "/build.sh"])
+
+    _probe(monkeypatch, act, calls=1)
+    receipt = _satisfied(ctx)
+    assert receipt["status"] == "pass", receipt.get("reason")
+    assert receipt["reproduction"]["given"] == []
 
 
 def test_a_declared_reproducer_is_still_caught(tmp_path, project, plates, monkeypatch):

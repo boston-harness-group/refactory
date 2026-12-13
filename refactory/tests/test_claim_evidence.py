@@ -808,3 +808,61 @@ def test_given_reproduction_scoped_to_claim_input(tmp_path):
         [invocation_claim], copies=copies, snapshot=snapshot,
         run_dir=tmp_path / "run", claim="bug_report")
     assert result_claim, "reproduction in claim input must still be given"
+
+
+def test_claim_scoping_through_the_probe(tmp_path, project, plates, monkeypatch):
+    """J1 through run_satisfied: a directory input's runner is not given; the same
+    file as its own declared input is.
+
+    Mutation: change ``claim=knob`` to ``claim=''`` in run_satisfied → the runner
+    in target is wrongly flagged as given, and the probe raises Finding."""
+    import sys
+    from unittest import mock
+
+    from test_claim_reproduction import _probe, _run_and_stop, _satisfied
+
+    target = tmp_path / "target-dir"
+    target.mkdir()
+    runner = target / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 1\n")
+    runner.chmod(0o755)
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    brief = ctx.read_json("brief.json")
+    ctx.write_json("brief.json", {
+        **brief,
+        "claim": "input_dir",
+        "requires_input": [*brief["requires_input"], "target"],
+        "samples": {**brief["samples"], "target": str(target)},
+    })
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["target"]),
+                      ["bash", knobs["target"] + "/build.sh"])
+
+    _probe(monkeypatch, act, calls=1)
+    receipt = _satisfied(ctx)
+    assert receipt["status"] == "pass", receipt.get("reason")
+    assert receipt["reproduction"]["given"] == []
+
+    # The same file as its own declared (file) input → still given.
+    runner2 = tmp_path / "given-runner" / "build.sh"
+    runner2.parent.mkdir()
+    runner2.write_text("#!/bin/bash\nexit 1\n")
+    runner2.chmod(0o755)
+    ctx2 = _run(tmp_path / "r2", monkeypatch, plate_files(NAME, KEEPS), plates)
+    brief2 = ctx2.read_json("brief.json")
+    ctx2.write_json("brief.json", {
+        **brief2,
+        "claim": "input_dir",
+        "requires_input": [*brief2["requires_input"], "runner"],
+        "samples": {**brief2["samples"], "runner": str(runner2)},
+    })
+
+    def act2(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]),
+                      ["bash", knobs["runner"]])
+
+    _probe(monkeypatch, act2, calls=1)
+    with pytest.raises(claim_check.Finding, match="was given"):
+        _satisfied(ctx2)
