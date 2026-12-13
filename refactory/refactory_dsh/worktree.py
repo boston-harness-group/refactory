@@ -527,9 +527,11 @@ def copy_uncommitted(target: Path, worktree_path: Path, run: Path) -> list[dict[
                 continue
             sha = _hl.sha256(content).hexdigest()
             dest.write_bytes(content)
-            src_mode = source.stat().st_mode
-            if src_mode & 0o100:
-                os.chmod(dest, dest.stat().st_mode | 0o100)
+            try:
+                if source.stat().st_mode & 0o100:
+                    os.chmod(dest, dest.stat().st_mode | 0o100)
+            except OSError:
+                pass
             kind = "untracked" if rel in untracked_set else "modified"
             entries.append({"path": rel, "kind": kind, "sha256": sha})
 

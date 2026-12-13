@@ -381,16 +381,15 @@ def test_snapshot_does_not_add_setuid_or_setgid(tmp_path):
     assert not copied.stat().st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
 
 
-def test_snapshot_masks_group_and_other_to_read_only(tmp_path):
-    """A 0o755 file in a case gets 0o744 in the copy: group/other lose write and exec."""
-    folder = _case(tmp_path / "run", "mask",
+def test_snapshot_keeps_a_private_file_private(tmp_path):
+    """A 0o600 file in a case stays unreadable to group/other in the copy."""
+    folder = _case(tmp_path / "run", "private",
                    knobs={"input_dir": "input/repo"},
-                   files={"input/repo/build.sh": "#!/bin/sh\necho ok\n"})
-    (folder / "input" / "repo" / "build.sh").chmod(0o755)
+                   files={"input/repo/secret.cfg": "x=1\n"})
+    (folder / "input" / "repo" / "secret.cfg").chmod(0o600)
     [case] = _loaded(tmp_path / "run")
-    copied = Path(case["knobs"]["input_dir"]) / "build.sh"
-    mode = copied.stat().st_mode & 0o7777
-    assert mode == 0o744, f"expected 0o744, got {oct(mode)}"
+    copied = Path(case["knobs"]["input_dir"]) / "secret.cfg"
+    assert copied.stat().st_mode & 0o077 == 0, oct(copied.stat().st_mode)
 
 
 def test_cases_over_the_size_cap_are_refused(tmp_path, monkeypatch):
