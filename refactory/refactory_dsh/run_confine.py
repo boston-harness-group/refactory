@@ -1661,6 +1661,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
             existing_granted.append(key_name)
         from refactory_dsh.secrets import add_masked
         add_masked(key_name, key_value)
+    merged[GRANTED_ENV] = ":".join(existing_granted)
     kind, why = runner_for(route, runtime_root)
     if in_run:
         confine = bool(kind)
