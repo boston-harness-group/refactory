@@ -6,13 +6,15 @@ from types import SimpleNamespace
 import pytest
 
 from refactory_dsh import console, profiles
+from refactory_dsh import task as task_module
 from refactory_dsh.adopt import _score_by_id
 from refactory_dsh.loop import Loop, LoopConfig, LoopError
 from refactory_dsh.nn.mode import RunResult
-from refactory_dsh.optim import Proposal
+from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.outerloop import Run
+from test_item_ownership import _FakeDshEvaluator, _FakeEvaluator
 from test_loop import _BoundedInt, _patch_mode
-from test_loop_holdout import _run, Probe
+from test_loop_holdout import Counting, Probe, _probe_graph, _run
 
 
 @pytest.mark.usefixtures("no_model_choice")
@@ -238,32 +240,115 @@ def test_required_artifact_is_enforced_and_reported(tmp_path):
     assert report["failed_candidates"][0]["measurements"]["trials"][0]["required_contract"]["missing_artifacts"] == ["required.txt"]
 
 
-def test_per_item_port_satisfies_required_artifact_check(tmp_path):
-    """A port written per item (in pass directories) passes required_artifacts:
-    the loop does not demand it at the trial root."""
-    from refactory_dsh.nn.declarations import Port
+_GRADED_TASK = "graded_counting_profiles"
 
-    class PortedProbe(Probe):
-        def ports(self):
-            return (Port(name="seen", path="seen.json", media_type="application/json"),)
 
+class _GradedCounting(Counting):
+    """Counting with declared graded_files so the loop can skip the root check."""
+
+    name = _GRADED_TASK
+    graded_files = ("seen.json",)
+
+
+task_module.register_task(_GRADED_TASK, _GradedCounting)
+
+
+class _GradedProbe(Probe):
+    """Probe whose Task declares graded_files = ("seen.json",)."""
+
+    def build(self):
+        return _probe_graph(_GRADED_TASK)
+
+
+def _graded_loop(tmp_path):
+    """A Loop for _GradedProbe with seen.json in required_artifacts."""
     config = LoopConfig(
-        epochs=1, batch_size=1, optimizer="random", seed=1,
-        runs_root=tmp_path / "run", integrity_judge="off",
+        runs_root=tmp_path / "run", optimizer="random", integrity_judge="off",
         resolved_profile={"contract": {"required_artifacts": ["seen.json"]}},
     )
-    with _patch_mode(PortedProbe):
+    with _patch_mode(_GradedProbe):
         loop = Loop("holdout_probe/probe", config, project=Path("."))
-        report = loop.run()
+    state = _GradedProbe().state_dict()
+    loop.population = [Candidate.from_state(state)]
+    return loop, state
 
-    assert report["best"] is not None, (
-        f"seed should score when its per-item port exists in pass directories: "
-        f"{report.get('failed_candidates', [{}])[0].get('error')}"
+
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+def test_graded_artifact_all_items_scored(tmp_path, evaluator_name):
+    """(a) All items write the graded file — candidate scored, not failed."""
+    loop, state = _graded_loop(tmp_path)
+    expected, _ = loop._expected_item_ids(state, task_module.TRAIN)
+    scores = [{"id": eid, "passed": True, "score": 1.0} for eid in expected]
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(facts={"item_scores": scores}, score=1.0, exit_ok=True))
+    result, _ = loop._measure(Candidate.from_state(state), tmp_path / "trial", task_module.TRAIN)
+    assert result.exit_ok
+    assert result.score == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+def test_graded_artifact_half_items_write(tmp_path, evaluator_name):
+    """(b) Half the items write the graded file — score ~0.5, run not failed."""
+    loop, state = _graded_loop(tmp_path)
+    expected, _ = loop._expected_item_ids(state, task_module.TRAIN)
+    ids = sorted(expected)
+    half = len(ids) // 2
+    scores = [
+        {"id": eid, "passed": i < half, "score": 1.0 if i < half else 0.0}
+        for i, eid in enumerate(ids)
+    ]
+    overall = sum(s["score"] for s in scores) / len(scores)
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(facts={"item_scores": scores}, score=overall, exit_ok=True))
+    result, _ = loop._measure(Candidate.from_state(state), tmp_path / "trial", task_module.TRAIN)
+    assert result.exit_ok, f"run should not fail when graded file is missing per item: {result.error}"
+    assert result.score == pytest.approx(overall)
+
+
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+def test_graded_artifact_no_holdout_writes(tmp_path, evaluator_name):
+    """(c) No holdout item writes the graded file — holdout scores 0, not failed."""
+    loop, state = _graded_loop(tmp_path)
+    expected, _ = loop._expected_item_ids(state, task_module.HOLDOUT)
+    scores = [{"id": eid, "passed": False, "score": 0.0} for eid in expected]
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(facts={"item_scores": scores}, score=0.0, exit_ok=True))
+    result, _ = loop._measure(Candidate.from_state(state), tmp_path / "trial", task_module.HOLDOUT)
+    assert result.exit_ok, f"holdout scoring 0 must not fail the run: {result.error}"
+    assert result.score == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+def test_graded_artifact_no_data_node_root_check(tmp_path, evaluator_name):
+    """(d) No data node — root check still fails without the file."""
+    config = LoopConfig(
+        runs_root=tmp_path / "run", optimizer="random",
+        resolved_profile={"contract": {"required_artifacts": ["seen.json"]}},
     )
-    for row in report["leaderboard"]:
-        for trial in (row.get("measurements") or {}).get("trials", []):
-            assert trial["required_contract"]["passed"], trial["required_contract"]
-            assert "seen.json" not in trial["required_contract"]["missing_artifacts"]
+    loop = Loop("circle_packing/adaptive", config, project=Path("."))
+    state = loop.mode.state_dict()
+    loop.population = [Candidate.from_state(state)]
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(score=1.0, exit_ok=True))
+    result, _ = loop._measure(Candidate.from_state(state), tmp_path / "trial", task_module.TRAIN)
+    assert not result.exit_ok
+    assert "seen.json" in result.error
+
+
+@pytest.mark.parametrize("evaluator_name", ["walker", "dsh"])
+@pytest.mark.parametrize("part", [task_module.TRAIN, task_module.HOLDOUT])
+def test_graded_artifact_check_is_load_bearing(tmp_path, evaluator_name, part, monkeypatch):
+    """Mutation: re-enabling the root check for graded files fails the trial."""
+    from refactory_dsh.loop import evaluate as eval_module
+    monkeypatch.setattr(eval_module, "_task_graded_set", lambda state: frozenset())
+    loop, state = _graded_loop(tmp_path)
+    expected, _ = loop._expected_item_ids(state, part)
+    scores = [{"id": eid, "passed": True, "score": 1.0} for eid in expected]
+    cls = _FakeDshEvaluator if evaluator_name == "dsh" else _FakeEvaluator
+    loop.evaluator = cls(RunResult(facts={"item_scores": scores}, score=0.5, exit_ok=True))
+    result, _ = loop._measure(Candidate.from_state(state), tmp_path / "trial", part)
+    assert not result.exit_ok, "re-enabling the root check for graded files should fail"
+    assert "seen.json" in result.error
 
 
 @pytest.mark.parametrize("score", [None, float("nan"), float("inf"), "bad"])

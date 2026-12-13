@@ -193,7 +193,7 @@ def _holdout_line(audit: dict[str, Any]) -> str:
     if "val" in audit and "test" in audit:
         # ``audit_parts``: the winner's latest val score against its latest test score.
         if audit["val"] is None or audit["test"] is None:
-            return f"holdout: {audit.get('note') or 'no val or test score'} (val and test parts)"
+            return f"overfit check: {audit.get('note') or 'no val or test score'} (val vs test)"
         verdict = ("unmeasured" if audit.get("status") == "unmeasured"
                    else "overfit" if audit.get("overfit") else "holds up")
         added = audit.get("added_gap")
@@ -201,10 +201,10 @@ def _holdout_line(audit: dict[str, Any]) -> str:
                       else "")
         se = audit.get("standard_error")
         return (
-            f"holdout: val {audit['val']:.4f}, test {audit['test']:.4f}, "
+            f"overfit check: val {audit['val']:.4f}, test {audit['test']:.4f}, "
             f"gap {audit.get('gap'):.4f}{added_text} against threshold {audit.get('threshold')}"
             + (f" (SE {se})" if se is not None else "")
-            + f" — {verdict} (val and test parts)"
+            + f" — {verdict} (val vs test)"
             + (f"; {audit['note']}" if audit.get("note") else "")
         )
     instances = audit.get("instances") or {}
