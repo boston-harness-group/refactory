@@ -107,7 +107,8 @@ from the brief, in the shape they all share.
   `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`.
 - Refuse a missing or empty input with a `ValueError` that names it.
 - Take the language, layout and test runner from the target itself (its build or project
-  file, its CI, its README); assume none.
+  file, its CI, its README); assume none. Prefer wrapper scripts (`./mvnw`, `./gradlew`)
+  when present; tool paths come from the target or PATH, never constants in the code.
 - Check the claim (the bug, the defect, what the brief says is there) and keep that check:
   `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=..., output=<what it saw>))`
   (or `outcomes.claim_from_tests(run_tests(...))`): before any model call when the
