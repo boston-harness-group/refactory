@@ -38,12 +38,11 @@ permissions:
 
 jobs:
   # ── docs-only detection ────────────────────────────────────────────────────────
-  # A push or PR that changes only documentation files (READMEs, CHANGELOG,
-  # refactory/docs/**, *.md, docs assets, and the two generated-docs files) skips the
-  # Python shards, macOS, install+TS and the shard-aggregate jobs — only fast-checks
-  # (which includes docs:check) runs.  Any non-docs file changed → everything runs
-  # exactly as before.  Skipped jobs report as "skipped" to GitHub, which satisfies
-  # required-check rules (a skipped job is not "pending").
+  # Pull requests that change only documentation skip the Python shards, macOS,
+  # install+TS and the shard-aggregate jobs — only fast-checks runs (plus the
+  # doc-content tests).  Push to main and workflow_dispatch always run the full
+  # suite.  Fail-closed: any error in detection → docs_only stays unset → every
+  # downstream job runs.
   changes:
     name: Detect docs-only changes
     runs-on: ubuntu-latest
@@ -56,41 +55,37 @@ jobs:
           fetch-depth: 0
       - id: filter
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          set -euo pipefail
+
+          # Only pull_request events can be docs-only.
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-            HEAD="${{ github.event.pull_request.head.sha }}"
-          else
-            BASE="${{ github.event.before }}"
-            HEAD="${{ github.sha }}"
-          fi
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          git fetch origin "$BASE" "$HEAD"
 
-          # First push to a new branch: compare against the merge base with the
-          # default branch so the diff covers every commit the branch adds.
-          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
-            BASE="$(git merge-base origin/${{ github.event.repository.default_branch }} "$HEAD")"
-          fi
-
-          # Every changed file must match a docs-only pattern.  One non-docs file
-          # sets docs_only=false and the full suite runs.
-          NON_DOCS=$(git diff --name-only "$BASE" "$HEAD" -- | grep -v \
-            -e '^README\.md$' \
-            -e '^CHANGELOG\.md$' \
-            -e '^refactory/docs/' \
-            -e '\.md$' \
-            -e '^packages/refactory/tool-refactory/src/generated-help\.ts$' \
-            -e '^refactory/refactory_dsh/data/documentation\.json$' \
-          || true)
-
-          if [ -z "$NON_DOCS" ]; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-          else
+          CHANGED=$(git diff --name-only "$BASE" "$HEAD")
+          if [ -z "$CHANGED" ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          docs_only=true
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              README.md|CHANGELOG.md) ;;
+              refactory/docs/*) ;;
+              refactory/refactory_dsh/data/documentation.json) ;;
+              packages/refactory/tool-refactory/src/generated-help.ts) ;;
+              *) docs_only=false; break ;;
+            esac
+          done <<< "$CHANGED"
+
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
   # Seconds, not the half hour the suites take: the checks that catch most red runs
   # before they cost a suite. `install.sh` runs `docs:check` and `typecheck` (through
@@ -100,6 +95,7 @@ jobs:
   # nothing to the wall time.
   fast-checks:
     needs: changes
+    if: ${{ !cancelled() }}
     name: Fast checks (docs, typecheck, ruff, boundary)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -139,11 +135,19 @@ jobs:
           REFACTORY_REQUIRE_MIGRATION_TESTS: "1"
           REFACTORY_REQUIRE_CODE_SANDBOX: "1"
         run: uv run python scripts/check-shards.py 4
+      - name: Doc-content tests (docs-only path)
+        if: needs.changes.outputs.docs_only == 'true'
+        run: >-
+          uv run python -m pytest -q -rfEs -x --timeout=300
+          refactory/tests/test_first_run_docs.py
+          refactory/tests/test_docs_api.py
+          refactory/tests/test_ship_ready.py
+          refactory/tests/test_draft_ending.py -k exit_status
 
   # The TypeScript side and the harness pin, once, beside the Python shards.
   typescript:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: install.sh + TypeScript suite + web acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -226,7 +230,7 @@ jobs:
   # holding the job to its limit, and `-rfEs` lists failures and errors at the end.
   python:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: Python suite (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -326,7 +330,7 @@ jobs:
   # suite stays on Linux.
   macos:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: macOS (TypeScript suite + Python launch budget)
     runs-on: macos-latest
     timeout-minutes: 60
