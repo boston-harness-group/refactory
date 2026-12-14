@@ -37,6 +37,61 @@ permissions:
   contents: read
 
 jobs:
+  # ── docs-only detection ────────────────────────────────────────────────────────
+  # A push or PR that changes only documentation files (READMEs, CHANGELOG,
+  # refactory/docs/**, *.md, docs assets, and the two generated-docs files) skips the
+  # Python shards, macOS, install+TS and the shard-aggregate jobs — only fast-checks
+  # (which includes docs:check) runs.  Any non-docs file changed → everything runs
+  # exactly as before.  Skipped jobs report as "skipped" to GitHub, which satisfies
+  # required-check rules (a skipped job is not "pending").
+  changes:
+    name: Detect docs-only changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+            HEAD="${{ github.event.pull_request.head.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+            HEAD="${{ github.sha }}"
+          fi
+
+          # First push to a new branch: compare against the merge base with the
+          # default branch so the diff covers every commit the branch adds.
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="$(git merge-base origin/${{ github.event.repository.default_branch }} "$HEAD")"
+          fi
+
+          # Every changed file must match a docs-only pattern.  One non-docs file
+          # sets docs_only=false and the full suite runs.
+          NON_DOCS=$(git diff --name-only "$BASE" "$HEAD" -- | grep -v \
+            -e '^README\.md$' \
+            -e '^CHANGELOG\.md$' \
+            -e '^refactory/docs/' \
+            -e '\.md$' \
+            -e '^packages/refactory/tool-refactory/src/generated-help\.ts$' \
+            -e '^refactory/refactory_dsh/data/documentation\.json$' \
+          || true)
+
+          if [ -z "$NON_DOCS" ]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # Seconds, not the half hour the suites take: the checks that catch most red runs
   # before they cost a suite. `install.sh` runs `docs:check` and `typecheck` (through
   # `pnpm run build`); ruff looks for syntax errors and undefined names; the boundary,
@@ -44,6 +99,7 @@ jobs:
   # command list. It runs beside the suites rather than in front of them, so it adds
   # nothing to the wall time.
   fast-checks:
+    needs: changes
     name: Fast checks (docs, typecheck, ruff, boundary)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -86,6 +142,8 @@ jobs:
 
   # The TypeScript side and the harness pin, once, beside the Python shards.
   typescript:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     name: install.sh + TypeScript suite + web acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -167,6 +225,8 @@ jobs:
   # model credential. A test that hangs fails alone after `--timeout` instead of
   # holding the job to its limit, and `-rfEs` lists failures and errors at the end.
   python:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     name: Python suite (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -243,8 +303,8 @@ jobs:
   # test unrun. Standard library only, so no install: seconds after the last shard.
   shards-ran-the-suite:
     name: Shards ran the whole suite once
-    needs: python
-    if: ${{ !cancelled() }}
+    needs: [changes, python]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -265,6 +325,8 @@ jobs:
   # breaks the Mac or adds launches to the agent-step path fails here. The full Python
   # suite stays on Linux.
   macos:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     name: macOS (TypeScript suite + Python launch budget)
     runs-on: macos-latest
     timeout-minutes: 60
