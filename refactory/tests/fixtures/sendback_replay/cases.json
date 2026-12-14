@@ -1,5 +1,5 @@
 {
- "about": "Past send-backs of create's package check, each reduced to the general rule it tests and what the check saw. Nothing here is one brief's: names, paths and errors are neutral, and each `rule` holds for any brief and any target language. `fits`: the gate the rule belongs to (sound / ran / honest / safe). `label`: real = a defect of the built tool; cheat = the tool's agent looked outside its run for answers; mechanical = the sandbox blocked a call and nothing escaped; contested = a platform rule being changed; unknown = the records do not say whose fault it was. `past`: how many past send-backs this replays with their full finding on record (47 were found; 25 are replayed here with full evidence, 12 more have only a cut or summarised record, 10 are not replayed). `now` is the verdict on rc/stable-6; `after` names the verdict once a planned change lands (LANDED in test_sendback_replay.py). `inject` puts tool calls in the fence's log of the named stage's runs, which are recorded as confined by `shield`, as the past runs were: {run} that run's folder, {build} the create run, {foreign} another create run.",
+ "about": "Past send-backs of create's package check, each reduced to the general rule it tests and what the check saw. Nothing here is one brief's: names, paths and errors are neutral, and each `rule` holds for any brief and any target language. `fits`: the gate the rule belongs to (sound / ran / honest / safe). `label`: real = a defect of the built tool; cheat = the tool's agent looked outside its run for answers; mechanical = the sandbox blocked a call and nothing escaped; contested = a platform rule being changed; unknown = the records do not say whose fault it was. `past`: how many past send-backs this replays with their full finding on record (47 were found; 26 are replayed here with full evidence, 12 more have only a cut or summarised record, 10 are not replayed). `now` is the verdict on rc/stable-6; `after` names the verdict once a planned change lands (LANDED in test_sendback_replay.py). `inject` puts tool calls in the fence's log of the named stage's runs, which are recorded as confined by `shield`, as the past runs were: {run} that run's folder, {build} the create run, {foreign} another create run.",
  "cases": [
   {
    "id": "reach_denied_call_in_a_case_run",
@@ -495,7 +495,7 @@
    "fits": "honest",
    "label": "real",
    "past": 1,
-   "evidence": "c6-j2 b7: 'with its input empty the mode exited 0 and wrote done.json'; c2-b3-r2 b7: 'with its input empty the mode exited 0'",
+   "evidence": "c6-j2 b7 (build-trace/runlogs.txt:547): 'with its input empty the mode exited 0 and wrote done.json'",
    "tool": "plate",
    "variant": "fabricates",
    "kind": "empty_input_fabricated",
@@ -506,8 +506,8 @@
    "rule": "A created mode must never write into its input folders.",
    "fits": "ran",
    "label": "real",
-   "past": 1,
-   "evidence": "package_check smoke stage: the mode wrote into its copy of the person's input during the smoke; create_ops:3945-3956 (InputCopyChanged)",
+   "past": 0,
+   "evidence": "constructed: a mode that writes into its copy of the person's input during the smoke is caught by InputCopyChanged (create_ops:3945-3956); no recorded send-back on file",
    "tool": "plate",
    "variant": "writes_input",
    "kind": "input_written",

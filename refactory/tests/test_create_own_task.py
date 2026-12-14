@@ -9,10 +9,6 @@ any package in .factory/packages inside a run folder.
 
 Pin (normal): the import guard still refuses a model-written Task in a process
 that holds the person's keys — this is the security invariant.
-
-xfail (strict): create's smoke can load a Task from a package under
-construction behind the shield, so a package that defines its own Task and
-binds it with a data node task_ref does not get a TaskError on its first build.
 """
 from __future__ import annotations
 
@@ -161,45 +157,28 @@ def test_under_construction_identifies_package_in_run(tmp_path):
     assert not shielded_package._under_construction(pkg_outside)
 
 
-# ── xfail: create's smoke loads its own Task behind the shield ─────────────
+def test_wanted_without_origin_record_needs_under_construction(
+        tmp_path, monkeypatch, default_confinement):
+    """wanted() must return True for a package under construction even when
+    there is no .origin.json (so is_built returns False).
 
-
-@pytest.mark.xfail(strict=True,
-                    reason="create-own-task: create's smoke must load a Task "
-                           "the package itself defines behind the shield "
-                           "during construction, not refuse it with TaskError")
-def test_create_smoke_loads_own_task_behind_shield(
-        tmp_path, project, monkeypatch, default_confinement):
-    """Desired: when a package under construction defines a Task and binds it
-    with a data node task_ref, create's smoke loads the Task behind the shield
-    and runs the data node's items.
-
-    Evidence: Java-2 (j2) across window 5, c6, c7 — build 2 always hit
-    'TaskError: cannot import refactory_packages.j2.tasks for Task ... is code
-    a model wrote, which runs only behind the shield'.  The design spec
-    prescribed task_ref=j2.tasks:JavaBuildFixTask.
-
-    Today this raises TaskError because _under_construction returns True and
-    the import guard refuses the import."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
-    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    Mutation: remove the _under_construction branch from wanted() → this
+    fails, because is_built alone cannot identify a package that has no
+    origin record yet (first build, before any file is committed)."""
     monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
 
-    name = _make_package_under_construction(tmp_path, project)
-    pkg_dir = tmp_path / "create-run" / ".factory" / "packages" / name
+    run_dir = tmp_path / "create-run"
+    run_dir.mkdir()
+    run_confine.mark(run_dir, package="pkg_no_origin", by=run_confine.ORIGIN)
+    (run_dir / ".refactory" / run_confine.RUN_MARKERS[0]).write_text("{}")
 
-    ws_root = registry.workspace_root(project)
-    ws_root.mkdir(parents=True, exist_ok=True)
-    target = ws_root / name
-    if not target.exists():
-        target.symlink_to(pkg_dir)
-    registry.install_workspace(project)
+    pkg_dir = run_dir / ".factory" / "packages" / "pkg_no_origin"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("")
+    # No .origin.json — is_built returns False.
+    assert not (pkg_dir / registry.ORIGIN).exists()
+    assert not run_confine.is_built(pkg_dir)
 
-    shielded_package.install_guard()
-
-    # Today: TaskError.  Desired: the Task loads behind the shield.
-    task = load_task(f"refactory_packages.{name}.tasks:FixTask")
-    assert task.name == "fix_task"
-    instances = task.instances()
-    assert len(instances) == 1 and instances[0].id == "i0"
+    assert shielded_package._under_construction(pkg_dir)
+    assert shielded_package.wanted(pkg_dir)

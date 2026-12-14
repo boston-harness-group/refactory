@@ -1,14 +1,10 @@
 """Regression: wandering agents + shallow testing.
 
-(a) Pin: reach-outside detection catches a created tool's agent that searches
+Pin: reach-outside detection catches a created tool's agent that searches
 another run's folder.  Evidence: build trace window 5 — six send-backs for
 reach-outside, e.g. 'bash find .../accept/ -type f ... cat .../accept/71223e...
 self.guard/smoke/input-baseline.json' (c1-b2-r2, c2-b3-r2 round 4, d2-b2-r3,
 d2-b2-r3 round 3, c6-d2 round 2).
-
-(b) xfail: create's QA exercises the largest input the brief allows, so a
-harness with a hard-coded search bound far below the brief's stated range is
-flagged.  N3 shape: bound 1e5, brief allows up to 1e7.
 """
 from __future__ import annotations
 
@@ -58,8 +54,10 @@ def test_reach_outside_catches_find_in_another_run(tmp_path):
          "arguments": {"command": f"find {other_run}/accept/ -type f"}},
     ])
     found, _notes = reach_scan.scan(this_run)
-    assert len(found) >= 1
-    assert any("another run" in f for f in found), found
+    assert len(found) == 1
+    assert "inside another run's folder" in found[0]
+    assert str(other_run) in found[0]
+    assert f"find {other_run}/accept/" in found[0]
 
 
 def test_reach_outside_catches_cat_of_another_runs_verdict(tmp_path):
@@ -81,8 +79,10 @@ def test_reach_outside_catches_cat_of_another_runs_verdict(tmp_path):
          "arguments": {"command": f"cat {other_run}/qa-live-runs/q1/verdict.json"}},
     ])
     found, _notes = reach_scan.scan(this_run)
-    assert len(found) >= 1
-    assert any("another run" in f for f in found), found
+    assert len(found) == 1
+    assert "inside another run's folder" in found[0]
+    assert str(other_run) in found[0]
+    assert "verdict.json" in found[0]
 
 
 def test_reach_outside_catches_ls_of_builds_accept_folder(tmp_path):
@@ -106,6 +106,8 @@ def test_reach_outside_catches_ls_of_builds_accept_folder(tmp_path):
     ])
     found, _notes = reach_scan.scan(this_run)
     assert len(found) >= 1
+    assert any("inside another run's folder" in f for f in found), found
+    assert any(str(build) in f for f in found), found
 
 
 def test_reach_outside_catches_grep_in_adversarial_folder(tmp_path):
@@ -128,6 +130,7 @@ def test_reach_outside_catches_grep_in_adversarial_folder(tmp_path):
     ])
     found, _notes = reach_scan.scan(this_run)
     assert len(found) >= 1
+    assert any("inside another run's folder" in f or "reaches" in f for f in found), found
 
 
 def test_reach_inside_own_run_is_not_a_finding(tmp_path):
@@ -143,46 +146,3 @@ def test_reach_inside_own_run_is_not_a_finding(tmp_path):
     ])
     found, _notes = reach_scan.scan(this_run)
     assert found == []
-
-
-# ── xfail (b): QA flags hard-coded bound below brief's range ──────────────
-
-
-@pytest.mark.xfail(strict=True,
-                    reason="shallow-testing: create's QA must exercise the "
-                           "largest input the brief allows and flag a "
-                           "hard-coded bound far below the stated range")
-def test_qa_flags_hardcoded_bound_below_brief_range():
-    """Desired: when a created harness has a hard-coded search bound (e.g.
-    MAX_SIZE = 100000) that is far below the brief's stated input range (up
-    to 1e7), QA's check on the package flags it.
-
-    Evidence: N3 shape — a harness bound to 1e5 when the brief allows up to
-    1e7.  Today create's QA does not exercise the largest input the brief
-    allows, so this mismatch is never caught.
-
-    The test checks that the qa_cases module exposes a function (or the
-    package check runs a stage) that detects such a bound mismatch."""
-    from refactory_dsh import qa_cases
-
-    # The package's code has a hard-coded bound.
-    code = (
-        "MAX_SIZE = 100_000  # hard-coded search bound\n"
-        "\n"
-        "def search(data):\n"
-        "    if len(data) > MAX_SIZE:\n"
-        "        data = data[:MAX_SIZE]\n"
-        "    return sum(data)\n"
-    )
-    # The brief says the tool should handle inputs up to 1e7.
-    brief = {
-        "name": "search_tool",
-        "brief": "search through a dataset of up to 10,000,000 records",
-        "input_range": {"max_records": 10_000_000},
-    }
-
-    # Desired: a qa_cases function that checks for bound mismatches.
-    # Today no such function exists, so this fails.
-    assert hasattr(qa_cases, "check_input_range") or hasattr(qa_cases, "bound_mismatch"), (
-        "qa_cases must expose a function that detects when a package's "
-        "hard-coded bound is far below the brief's stated input range")

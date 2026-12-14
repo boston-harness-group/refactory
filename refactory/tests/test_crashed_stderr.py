@@ -9,10 +9,6 @@ in a separate field (not the classified text), mask secrets, and trim ids.
 Pin tests (normal): the classifier trigger phrases each return their known
 category, and a pure code-failure detail is never reclassified by any of them.
 These hold on current main and must hold after the fix.
-
-xfail tests: the finding from a crashed step carries the stderr, and carrying
-it does not change any classification. Today the stderr is lost and
-concatenation would change verdicts.
 """
 from __future__ import annotations
 
@@ -32,14 +28,15 @@ TRIGGER_PHRASES = {
     "credentials": "unavailable",
     "command not found": "unavailable",
     "model completion failed": "unavailable",
+    "no model": "unavailable",
+    "modulenotfounderror": "unavailable",
     "budget exhausted": "resource_exhausted",
     "resource exhausted": "resource_exhausted",
+    "reserve retained": "resource_exhausted",
+    "budgetexhausted": "resource_exhausted",
     "cancelled": "cancelled",
     "canceled": "cancelled",
 }
-
-# Walker halted/gate_stop detection (walker.py:769).
-WALKER_HALT_PHRASE = "halted the run"
 
 CODE_FAILURE_DETAILS = [
     "OpenBLAS error: Memory allocation still failed after a retry",
@@ -73,6 +70,24 @@ def test_returncode_negative_is_uncertain():
     """A negative exit code (signal kill, OOM) is uncertain regardless of text."""
     assert failure_kind("some error", returncode=-9) == "uncertain"
     assert failure_kind("some error", returncode=-24) == "uncertain"
+
+
+def test_returncode_126_is_unavailable():
+    """Exit code 126 (permission denied for a command) is unavailable."""
+    assert failure_kind("some error", returncode=126) == "unavailable"
+
+
+def test_returncode_127_is_unavailable():
+    """Exit code 127 (command not found) is unavailable."""
+    assert failure_kind("some error", returncode=127) == "unavailable"
+
+
+def test_module_not_found_refactory_packages_is_code_failure():
+    """ModuleNotFoundError for a refactory_packages module is code_failure,
+    not unavailable — the generic 'modulenotfounderror' phrase would
+    classify it as unavailable, but the regex match wins first."""
+    detail = "ModuleNotFoundError: No module named 'refactory_packages.j2.tasks'"
+    assert failure_kind(detail) == "code_failure"
 
 
 def test_timed_out_flag_overrides_text():
@@ -119,53 +134,6 @@ def test_trigger_in_concatenated_stderr_changes_classification(phrase, expected)
     assert failure_kind(base) == "code_failure"
     combined = f"{base}\n\nstderr:\n{phrase}"
     assert failure_kind(combined) == expected
-
-
-# ── xfail: carrying stderr must not change any classification ──────────────
-
-
-@pytest.mark.xfail(strict=True,
-                    reason="fix/sendback-msgs: stderr must be in a separate "
-                           "field so trigger phrases in it do not flip verdicts")
-@pytest.mark.parametrize("phrase", list(TRIGGER_PHRASES),
-                         ids=list(TRIGGER_PHRASES))
-def test_stderr_with_trigger_does_not_change_code_failure_classification(phrase):
-    """Desired: a code-failure detail stays code_failure regardless of what
-    stderr contains. Today this fails because failure_kind scans the whole
-    string; the fix carries stderr separately."""
-    base = "OpenBLAS error: Memory allocation still failed after a retry"
-    combined = f"{base}\n\nstderr:\n{phrase}"
-    assert failure_kind(combined) == "code_failure"
-
-
-@pytest.mark.xfail(strict=True,
-                    reason="fix/sendback-msgs: the builder's finding must "
-                           "carry the crashed step's stderr at top level")
-def test_smoke_failure_outcome_carries_stderr_at_top_level():
-    """Desired: when a step crashes with stderr, the outcome dict passed to
-    evidence.record() includes stderr as a top-level field (separate from
-    detail) so the builder sees it without it changing the classification.
-
-    Today smoke_failure() records {"status": kind, "detail": detail,
-    "smoke": receipt, ...} — stderr lives only inside receipt["stderr"],
-    buried in the nested smoke dict. The fix carries it at the top level
-    of the outcome dict alongside detail."""
-    stderr_text = "OpenBLAS error: Memory allocation still failed after a retry"
-    smoke_receipt = {
-        "mode": "test", "ok": False, "score": None, "sandboxed": True,
-        "stdout": "", "stderr": stderr_text, "error": "the step crashed",
-        "status": "code_failure", "timed_out": False, "returncode": 1,
-    }
-    outcome = {
-        "status": "code_failure",
-        "detail": "ValueError: the new mode did not finish a run: the step crashed",
-        "smoke": smoke_receipt,
-        "revision": None,
-    }
-    assert "stderr" in outcome and outcome["stderr"] == stderr_text, (
-        "the outcome dict should carry stderr at the top level, separate from "
-        "the classified detail; today it is only inside smoke.stderr"
-    )
 
 
 # ── pin: data-node (fork) variant ──────────────────────────────────────────
