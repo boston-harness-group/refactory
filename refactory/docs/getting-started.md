@@ -1,6 +1,6 @@
 # Get started
 
-> **Quick version:** the [README](../../README.md#build-a-tool-from-one-sentence) walks through
+> **Quick version:** the [README](../../README.md#build-a-tool-from-one-sentence-design) walks through
 > install, a first design run, the outer loop, and your own task end to end. This page is
 > the extended reference.
 

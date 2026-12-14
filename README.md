@@ -8,22 +8,6 @@ A harness is everything around the model: which agents run, in what order, what 
 
 [Get started](refactory/docs/getting-started.md) · [Command reference](refactory/docs/cli.md) · [Write a mode](refactory/docs/tutorials/01-write-a-mode.md) · [Tasks](refactory/docs/tasks.md)
 
-## How it works
-
-![A harness is a graph: a data node runs solve → check → gate over every puzzle, and the gate sends wrong answers back; the five node kinds below](refactory/docs/assets/refactory-graph.svg)
-
-| Node | What it does |
-|---|---|
-| `agent` | A model with tools does a piece of work in its own workspace |
-| `op` | A code step: Python that prepares inputs, runs a check or scores |
-| `gate` | Decides where work goes next: move on, or send it back. Code, a model, or you give the verdict |
-| `fork` / `join` | Run branches in parallel and wait for all of them |
-| `data` | Run the steps inside it over every item of a task |
-
-![The outer loop: propose a change to prompts, settings or the graph, validate it, score it on training items, keep it if it does better on validation; when the search ends, check the winner on held-out items and adopt it](refactory/docs/assets/refactory-outer-loop.svg)
-
-More: [Concepts](refactory/docs/concepts.md) · [Outer-loop reference](refactory/docs/outer-loop.md)
-
 ## Install
 
 Requires Git, [Node.js](https://nodejs.org/) `^22.19` or `>=24`, and [uv](https://docs.astral.sh/uv/).
@@ -81,7 +65,7 @@ uv run refactory doctor
 
 </details>
 
-## Build a tool from one sentence
+## Build a tool from one sentence (design)
 
 The quickest real result: describe a small tool and a check it must pass. Design researches, plans, builds it on its own branch and reviews it (30–60 minutes). The target must be a git repository with one commit.
 
@@ -95,7 +79,7 @@ uv run refactory run \
 
 With a GitHub remote and `gh auth login` it opens a pull request; otherwise the work stays on the run's branch and `delivery.json` lists the commands that publish it. It stops once at the design for your approval, then ends with a `Results:` line naming the branch and folder; `cd` there and run `python wordcount.py sample.txt`. Add `--approve gate_strategy=proceed` to run it unattended. On a machine where git has never been used, set `git config --global user.name` and `user.email` first. [More on design, create and edit →](refactory/docs/getting-started.md)
 
-## Build a harness from a description
+## Build a harness from a description (create)
 
 Create builds a whole harness: describe the job in a sentence, point it at a Task (the items and how each is scored), and it researches the task, plans the steps, writes the code, runs it on the items and reviews its own work (60–120 minutes). You get a package you can run, read, edit and improve with the outer loop.
 
@@ -107,7 +91,7 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
 
 It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
 
-## First search (no model key needed)
+## Improve a harness automatically (outer loop, no model key needed)
 
 Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best:
 
@@ -128,6 +112,17 @@ uv run refactory adopt --run .factory/loop/first-search --as first_tuned
 uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
+
+## How it works
+
+A harness is a graph of steps; the outer loop rewrites the graph and keeps what scores better.
+
+![A harness is a graph: a data node runs solve → check → gate over every puzzle, and the gate sends wrong answers back; the five node kinds below](refactory/docs/assets/refactory-graph.svg)
+
+
+![The outer loop: propose a change to prompts, settings or the graph, validate it, score it on training items, keep it if it does better on validation; when the search ends, check the winner on held-out items and adopt it](refactory/docs/assets/refactory-outer-loop.svg)
+
+More: [Concepts](refactory/docs/concepts.md) · [Outer-loop reference](refactory/docs/outer-loop.md)
 
 ## Your own task, end to end
 
