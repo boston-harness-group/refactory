@@ -10,7 +10,7 @@ A mode that ships, like this one, is searched as is. A package a model wrote (bu
 own process, outside the wall that keeps model-written code from your keys. Read its code,
 then opt out for that one command with `REFACTORY_WORKSPACE_SANDBOX=unconfined`, which
 gives it your account's full access ([Safe by default](../getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
-The README's [end-to-end example](../../../README.md#your-own-task-end-to-end) does this on a created package.
+The README's [end-to-end example](../../../README.md#4-your-own-task-end-to-end) does this on a created package.
 
 ## Run it
 

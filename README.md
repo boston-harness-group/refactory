@@ -93,7 +93,7 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
   --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
 ```
 
-It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
+It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#4-your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
 
 ## 3. Improve a harness automatically (outer loop)
 
@@ -125,7 +125,7 @@ uv run refactory package smoke first_tuned/adaptive
 
 More: [Outer-loop reference](refactory/docs/outer-loop.md)
 
-## Your own task, end to end
+## 4. Your own task, end to end
 
 Make a Task from your data, have create build a harness for it, score it, then let the outer loop try to improve it. Every command runs unattended. Set a model first ([Choose a model](#choose-a-model)).
 
