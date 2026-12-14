@@ -39,7 +39,7 @@ import test_platform_cases as repo_tools
 from refactory_dsh import (adversarial, claim_check, create_ops, package_check,
                            platform_cases, qa_cases, reach_scan, run_confine, sandbox)
 from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
-from test_empty_input_check import REFUSES, _install, plate_files
+from test_empty_input_check import FABRICATES, REFUSES, _install, plate_files
 from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
                                 project)
 
@@ -99,6 +99,8 @@ _KINDS = (
     ("case_false_success", "declared to fail"),
     ("frozen_knob_changed", "changed frozen knob"),
     ("structure", "found these problems in the package"),
+    ("empty_input_fabricated", "with its input empty the mode exited 0"),
+    ("input_written", "wrote into its copy of the input"),
 )
 #: The gate each stage of the package check belongs to, when nothing finer says.
 _STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "honest",
@@ -182,11 +184,19 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
                "claim_model_judged": _MODEL_JUDGED,
                "claim_fails": _swap(KEEPS, "        outcomes.not_reproducible(ctx.workdir, "
                                            "before)\n", "        " + _RAISES)}[variant]
+    elif variant == "fabricates":
+        ops = FABRICATES
     elif variant in ("case_finishes", "score_flat"):
         ops = COUNTS_ANY_FILE
     elif variant == "crashes":
         ops = _swap(REFUSES, "def summarise(ctx):\n", "def summarise(ctx):\n    raise "
                     "IsADirectoryError(21, 'Is a directory', str(ctx.workdir / 'result'))\n")
+    elif variant == "writes_input":
+        ops = REFUSES.replace(
+            '    ctx.write_json("summary.json"',
+            '    (Path(str(ctx.knob("input_dir"))) / "injected.csv").write_text('
+            '"well,value\\nX1,0.9\\n")\n'
+            '    ctx.write_json("summary.json"')
     files = plate_files(NAME, ops)
     knob = 'nn.Knob("", "str", description="folder of plate CSVs")'
     if variant == "score_flat":
@@ -211,7 +221,7 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
             '"str"', '"str", frozen=True'))
         extra["revision_of"] = f"{NAME}/plate"
     else:
-        assert variant == "sound" or variant.startswith(("claim_", "case_", "crashes")), variant
+        assert variant in ("sound", "writes_input") or variant.startswith(("claim_", "case_", "crashes", "fabricat")), variant
     return files, extra
 
 
