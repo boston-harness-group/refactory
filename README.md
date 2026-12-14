@@ -83,6 +83,10 @@ With a GitHub remote and `gh auth login` it opens a pull request; otherwise the 
 
 Create builds a whole harness: describe the job in a sentence, point it at a Task (the items and how each is scored), and it researches the task, plans the steps, writes the code, runs it on the items and reviews its own work (60–120 minutes). You get a package you can run, read, edit and improve with the outer loop.
 
+What create builds is a graph of steps like this one ([Concepts](refactory/docs/concepts.md)):
+
+![A harness is a graph: a data node runs solve → check → gate over every puzzle, and the gate sends wrong answers back; the five node kinds below](refactory/docs/assets/refactory-graph.svg)
+
 ```bash
 mkdir -p ~/my-harnesses && cd ~/my-harnesses
 uv run --project ~/refactory refactory run "A harness that solves Game of 24 puzzles" \
@@ -95,7 +99,11 @@ It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list`
 
 No model key needed for this one.
 
-Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best:
+Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best.
+
+![The outer loop: propose a change to prompts, settings or the graph, validate it, score it on training items, keep it if it does better on validation; when the search ends, check the winner on held-out items and adopt it](refactory/docs/assets/refactory-outer-loop.svg)
+
+Run it:
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -115,16 +123,7 @@ uv run refactory package verify first_tuned
 uv run refactory package smoke first_tuned/adaptive
 ```
 
-## How it works
-
-A harness is a graph of steps; the outer loop rewrites the graph and keeps what scores better.
-
-![A harness is a graph: a data node runs solve → check → gate over every puzzle, and the gate sends wrong answers back; the five node kinds below](refactory/docs/assets/refactory-graph.svg)
-
-
-![The outer loop: propose a change to prompts, settings or the graph, validate it, score it on training items, keep it if it does better on validation; when the search ends, check the winner on held-out items and adopt it](refactory/docs/assets/refactory-outer-loop.svg)
-
-More: [Concepts](refactory/docs/concepts.md) · [Outer-loop reference](refactory/docs/outer-loop.md)
+More: [Outer-loop reference](refactory/docs/outer-loop.md)
 
 ## Your own task, end to end
 
