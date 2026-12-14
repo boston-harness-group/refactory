@@ -825,6 +825,10 @@ def run_sandboxed(
             part for part in (child_env.get("JAVA_TOOL_OPTIONS", ""), _jvm_heap_option(capped)) if part)
         if not child_env["JAVA_TOOL_OPTIONS"]:
             del child_env["JAVA_TOOL_OPTIONS"]
+    if sys.platform != "win32" and address_space:
+        _threads = str(min(4, os.cpu_count() or 4))
+        for _tvar in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+            child_env.setdefault(_tvar, _threads)
     if worker_keys:
         from refactory_dsh.run_confine import WORKER_ONLY_ENV
 

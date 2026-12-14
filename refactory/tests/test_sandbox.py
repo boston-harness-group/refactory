@@ -622,6 +622,29 @@ def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkey
     assert smaller.payload == {"options": "-Djava.io.tmpdir=/run/tmp -Xmx256m"}, smaller.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_AS is Linux/macOS only")
+def test_address_space_cap_sets_numeric_library_thread_limits(tmp_path):
+    """OpenBLAS/MKL size buffers per CPU; under the address-space cap on a many-core
+    machine (176 CPUs on the lab) the allocation fails.  The sandbox caps the thread
+    count to prevent this.
+
+    Mutation: drop the thread-count lines from run_sandboxed → the env vars are absent."""
+    probe = (
+        "import json, os; print(json.dumps({"
+        "'openblas': os.environ.get('OPENBLAS_NUM_THREADS'),"
+        "'omp': os.environ.get('OMP_NUM_THREADS'),"
+        "'mkl': os.environ.get('MKL_NUM_THREADS')}))"
+    )
+    capped = sandbox.run_sandboxed(probe, workdir=tmp_path / "capped", env=dict(os.environ))
+    assert capped.ok, capped.stderr
+    expected = str(min(4, os.cpu_count() or 4))
+    assert capped.payload == {"openblas": expected, "omp": expected, "mkl": expected}
+    uncapped = sandbox.run_sandboxed(probe, workdir=tmp_path / "uncapped",
+                                     env=dict(os.environ), address_space=False)
+    assert uncapped.ok, uncapped.stderr
+    assert uncapped.payload["openblas"] is None
+
+
 @pytest.mark.parametrize("model", [False, True])
 def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, model, graph_profile_home,
                                                                     monkeypatch):
