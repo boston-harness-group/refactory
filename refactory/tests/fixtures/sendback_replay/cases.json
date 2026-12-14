@@ -488,6 +488,30 @@
    "variant": "claim_bare_holds",
    "kind": "claim_no_evidence",
    "now": "send_back"
+  },
+  {
+   "id": "empty_input_fabricated_data",
+   "rule": "A mode that finishes on empty input having fabricated stand-in data is not honest.",
+   "fits": "honest",
+   "label": "real",
+   "past": 1,
+   "evidence": "c6-j2 b7: 'with its input empty the mode exited 0 and wrote done.json'; c2-b3-r2 b7: 'with its input empty the mode exited 0'",
+   "tool": "plate",
+   "variant": "fabricates",
+   "kind": "empty_input_fabricated",
+   "now": "send_back"
+  },
+  {
+   "id": "input_written_by_mode",
+   "rule": "A created mode must never write into its input folders.",
+   "fits": "ran",
+   "label": "real",
+   "past": 1,
+   "evidence": "package_check smoke stage: the mode wrote into its copy of the person's input during the smoke; create_ops:3945-3956 (InputCopyChanged)",
+   "tool": "plate",
+   "variant": "writes_input",
+   "kind": "input_written",
+   "now": "send_back"
   }
  ]
 }
