@@ -22,3 +22,7 @@ def raise_branch(ctx):
 
 def raise_item(ctx):
     raise RuntimeError("item: " + MSG)
+
+
+def raise_optional(ctx):
+    raise RuntimeError("optional: " + MSG)

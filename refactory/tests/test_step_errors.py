@@ -810,6 +810,24 @@ def _graph_fork() -> Any:
     return g
 
 
+def _graph_optional_fork() -> Any:
+    from refactory_dsh import nn
+    g = nn.Graph()
+    g.add(nn.Node("start", "op", call="se_probe_ops:ok", writes=("ok.txt",)))
+    g.add(nn.Node("fork", "fork", targets=("a", "opt_b"),
+                  optional_targets=("opt_b",)))
+    g.add(nn.Node("a", "op", call="se_probe_ops:ok", writes=("ok.txt",)))
+    g.add(nn.Node("opt_b", "op", call="se_probe_ops:raise_optional"))
+    g.add(nn.Node("join", "join", sources=("a", "opt_b")))
+    g.add(nn.Node("end", "op", call="loop_ops:noop"))
+    g.connect("start", "fork")
+    g.connect("fork", "join")
+    g.connect("a", "join")
+    g.connect("opt_b", "join")
+    g.connect("join", "end")
+    return g
+
+
 def _graph_data() -> Any:
     from refactory_dsh import nn
     g = nn.Graph()
@@ -824,6 +842,7 @@ def _graph_data() -> Any:
 @pytest.mark.parametrize("graph_name,graph_fn", [
     ("top", _graph_top),
     ("fork", _graph_fork),
+    ("optional_fork", _graph_optional_fork),
     ("data", _graph_data),
 ])
 @pytest.mark.parametrize("runtime", ["walker", "spine"])
@@ -987,6 +1006,7 @@ def _assert_on_off_equal(run_on: Path, run_off: Path) -> None:
 @pytest.mark.parametrize("graph_name,graph_fn", [
     ("top", _graph_top),
     ("fork", _graph_fork),
+    ("optional_fork", _graph_optional_fork),
     ("data", _graph_data),
 ])
 @pytest.mark.parametrize("runtime", ["walker", "spine"])
@@ -995,7 +1015,7 @@ def _assert_on_off_equal(run_on: Path, run_off: Path) -> None:
 def test_feature_on_vs_off_same_non_step_error_files(tmp_path, graph_name, graph_fn, runtime):
     """With the feature on (keep writes) and off (sitecustomize disables), all run files
     except .refactory/step-errors are identical — proving the feature adds nothing else.
-    Covers both runtimes with top-level, fork, and data-item graphs."""
+    Covers both runtimes with top-level, fork, optional-fork, and data-item graphs."""
     graph = graph_fn()
     run_on, run_off = _run_on_off(tmp_path, graph, runtime, f"{graph_name}_{runtime}")
     _assert_on_off_equal(run_on, run_off)
@@ -1180,6 +1200,19 @@ def test_mutation_manifest_fallback_in_run():
         "step_errors.keep call missing from _run_and_report"
     assert "_manifest" in body, \
         "_manifest() fallback missing from _run_and_report's step-errors capture"
+
+
+def test_mutation_keep_in_optional_branch_path():
+    """run.py's optional-branch handler must call keep before returning {}."""
+    source = (SOURCE_ROOT / "refactory_dsh" / "run.py").read_text()
+    match = re.search(
+        r'if decl\.get\("optional"\) or fell:.*?return \{\}',
+        source, re.DOTALL,
+    )
+    assert match, "optional-branch handler not found in run.py"
+    body = match.group(0)
+    assert "keep" in body or "step_errors" in body, \
+        "keep call missing from optional-branch handler in run.py"
 
 
 def test_mutation_dead_child_keep_in_walker():
