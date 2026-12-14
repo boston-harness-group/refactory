@@ -110,8 +110,33 @@ RUNNABLE = [pytest.param(name, marks=pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def _jvm_home(tmp_path_factory) -> Path:
-    """One JVM home and Maven repository for this module's tests, outside the account's."""
-    return tmp_path_factory.mktemp("jvm")
+    """One JVM home and Maven repository for this module's tests, outside the account's.
+    When Maven is available, resolve the sample project's dependencies up front so that
+    network hiccups during a test run cannot exhaust the single fake-model emission."""
+    home = tmp_path_factory.mktemp("jvm")
+    if not JAVA_UNBUILDABLE:
+        _warm_maven_repo(home)
+    return home
+
+
+def _warm_maven_repo(jvm_home: Path) -> None:
+    """Download the sample project's Maven dependencies once into the module-scoped
+    local repository so individual test runs do not depend on the network."""
+    sample = examples.root() / "java_repro_test" / "fixtures" / "sample"
+    if not (sample / "pom.xml").is_file():
+        return
+    work = jvm_home / "warm"
+    shutil.copytree(sample, work, ignore=shutil.ignore_patterns("__pycache__"))
+    repo_local = jvm_home / "m2" / "repository"
+    repo_local.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("MAVEN_ARGS", "MAVEN_OPTS")}
+    env.update({"JAVA_TOOL_OPTIONS": (f"-Duser.home={jvm_home / 'home'} "
+                                      f"-Dmaven.repo.local={repo_local}"),
+                "MAVEN_USER_HOME": str(jvm_home / "m2")})
+    subprocess.run(
+        ["mvn", "--batch-mode", f"-Dmaven.repo.local={repo_local}", "test"],
+        cwd=work, env=env, capture_output=True, timeout=300)
+    shutil.rmtree(work, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
