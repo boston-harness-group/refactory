@@ -133,9 +133,17 @@ def _warm_maven_repo(jvm_home: Path) -> None:
     env.update({"JAVA_TOOL_OPTIONS": (f"-Duser.home={jvm_home / 'home'} "
                                       f"-Dmaven.repo.local={repo_local}"),
                 "MAVEN_USER_HOME": str(jvm_home / "m2")})
-    subprocess.run(
-        ["mvn", "--batch-mode", f"-Dmaven.repo.local={repo_local}", "test"],
-        cwd=work, env=env, capture_output=True, timeout=300)
+    result = None
+    for _attempt in range(3):
+        result = subprocess.run(
+            ["mvn", "--batch-mode", f"-Dmaven.repo.local={repo_local}", "test"],
+            cwd=work, env=env, capture_output=True, text=True, timeout=300)
+        if result.returncode == 0:
+            break
+    else:
+        raise RuntimeError(
+            f"Maven failed to resolve the Java example's dependencies after 3 attempts:\n"
+            f"{result.stderr[-1000:] if result else '(no output)'}")
     shutil.rmtree(work, ignore_errors=True)
 
 
