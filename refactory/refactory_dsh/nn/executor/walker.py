@@ -1224,6 +1224,12 @@ class Executor:
             # unknown outcome as an unrecorded retry.
             _finish_op_child(child)
             said = getattr(child, "stderr_tail", "")
+            if said:
+                try:
+                    from refactory_dsh.step_errors import keep as _keep_step_error
+                    _keep_step_error(self.ctx.workdir, node.id, said)
+                except Exception:
+                    pass
             raise OpOutcomeUnknown(
                 f"op {node.id!r} child exited before reporting its outcome"
                 + (f": {said}" if said else "")
