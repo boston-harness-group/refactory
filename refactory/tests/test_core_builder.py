@@ -842,6 +842,14 @@ def test_built_tool_rules_include_subprocess_cwd():
     assert "cwd" in BUILT_TOOL_RULES.lower()
 
 
+def test_created_agent_instructions_carry_run_folder_constraint():
+    """The compiled create-mode emit prompt tells agents to stay in the run folder."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT
+
+    assert "work only inside the run folder" in CREATE_EMIT_PROMPT
+    assert "never search other folders" in CREATE_EMIT_PROMPT
+
+
 def test_prompt_sizes_are_bounded():
     """Emit prompts stay within reasonable bounds."""
     from refactory_dsh.create import CREATE_EMIT_PROMPT
