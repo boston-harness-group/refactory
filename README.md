@@ -200,7 +200,7 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 - **Other workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`). `--permission-mode default` keeps the backend's own checks, but it does not hide your credentials. [Models](refactory/docs/models.md)
 - **Let a model drive the search:** the same circle-packing search with `--optimizer autoresearch` instead of `--optimizer random` (needs a model key); measured 0.875 → 1.080 on two seeds, against 0.955 for random. [Outer loop](refactory/docs/outer-loop.md)
 - **Write your own optimizer:** [How to add a strategy](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
-- **Scripts and CI:** `refactory run` exits 0 when finished, 4 for a draft, 5 for done but unverified; anything else did not finish. [Exit codes](refactory/docs/cli.md#exit-codes)
+- **Scripts and CI:** `refactory run` exits 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More](refactory/docs/getting-started.md#updating)
 
 ## Learn more
