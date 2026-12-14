@@ -28,8 +28,6 @@ class ExecutionError(RuntimeError):
 class OpOutcomeUnknown(ExecutionError):
     """A child exited after dispatch without reporting its side effects."""
 
-    child_stderr: str = ""
-
 
 class OpTimeoutError(RuntimeError):
     """An op or fn gate exceeded its per-node timeout."""

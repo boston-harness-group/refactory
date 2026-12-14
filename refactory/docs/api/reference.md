@@ -157,7 +157,7 @@ A mode: a Python class whose code is the definition of its architecture.
 | kind | name | signature |
 |---|---|---|
 | class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
-| class | `RunResult` | `(facts: 'dict[str, Any]' = <factory>, iterations: 'int' = 0, duration_s: 'float' = 0.0, exit_ok: 'bool' = True, error: 'str \| None' = None, workdir: 'Path \| None' = None, score: 'float' = 0.0, model_calls: 'int' = 0, gate_stop: 'str \| None' = None, halted: 'bool' = False, gate_verdicts: 'dict[str, str]' = <factory>, gate_exhausted: 'list[str]' = <factory>, item_records: 'list[dict[str, Any]]' = <factory>, timeout_kind: 'str \| None' = None, child_stderr: 'str \| None' = None, verified: 'bool \| None' = None) -> None` |
+| class | `RunResult` | `(facts: 'dict[str, Any]' = <factory>, iterations: 'int' = 0, duration_s: 'float' = 0.0, exit_ok: 'bool' = True, error: 'str \| None' = None, workdir: 'Path \| None' = None, score: 'float' = 0.0, model_calls: 'int' = 0, gate_stop: 'str \| None' = None, halted: 'bool' = False, gate_verdicts: 'dict[str, str]' = <factory>, gate_exhausted: 'list[str]' = <factory>, item_records: 'list[dict[str, Any]]' = <factory>, timeout_kind: 'str \| None' = None, verified: 'bool \| None' = None) -> None` |
 | class | `StateError` | `` |
 | function | `auto_system_prompt_knobs` | `(graph_state: 'dict[str, Any]', declared_knobs: 'set[str]') -> 'dict[str, str]'` |
 | function | `graph_identity` | `(state: 'dict') -> 'dict'` |

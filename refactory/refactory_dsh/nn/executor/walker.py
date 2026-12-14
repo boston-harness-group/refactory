@@ -94,7 +94,6 @@ class Executor:
     _status: str = field(default="", init=False, repr=False)
     #: The run-level work directory, captured before any pass isolation swap.
     _run_workdir: Path | None = field(default=None, init=False, repr=False)
-    _child_stderr: str = field(default="", init=False, repr=False)
     #: The node a resume starts at, until the walk has entered it: only that data
     #: node keeps the passes it finished before the stop.
     _resume_at: str | None = field(default=None, init=False, repr=False)
@@ -712,8 +711,6 @@ class Executor:
                          error=f"{type(exc).__name__}: {exc}")
                 )
                 error = f"{node.id}: {type(exc).__name__}: {exc}"
-                if isinstance(exc, OpOutcomeUnknown) and exc.child_stderr:
-                    self._child_stderr = exc.child_stderr
                 from refactory_dsh.budgets import BudgetExhausted
                 from concurrent.futures import CancelledError
                 import subprocess
@@ -785,7 +782,6 @@ class Executor:
             gate_exhausted=list(self.record.gate_exhausted),
             item_records=list(self._item_records),
             verified=_verified(self.ctx.workdir) if error is None else None,
-            child_stderr=self._child_stderr or None,
         )
 
     # ── one branch of a fork, or one pass of a data node ───────────────────
@@ -1228,10 +1224,10 @@ class Executor:
             # unknown outcome as an unrecorded retry.
             _finish_op_child(child)
             said = getattr(child, "stderr_tail", "")
-            exc = OpOutcomeUnknown(
-                f"op {node.id!r} child exited before reporting its outcome")
-            exc.child_stderr = said
-            raise exc from None
+            raise OpOutcomeUnknown(
+                f"op {node.id!r} child exited before reporting its outcome"
+                + (f": {said}" if said else "")
+            ) from None
         finally:
             parent_conn.close()
             if received:

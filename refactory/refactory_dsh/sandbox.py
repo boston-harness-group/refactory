@@ -1752,7 +1752,6 @@ def smoke(
         " 'changed_is_diff': changed_is_diff,"
         " 'output_scope': output_scope,"
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
-        " 'child_stderr': getattr(result, 'child_stderr', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
     # The package's code runs behind the shield, or the smoke is refused

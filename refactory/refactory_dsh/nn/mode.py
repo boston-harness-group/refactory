@@ -174,7 +174,6 @@ class RunResult:
     #: What stopped the run before it finished: ``'inactivity'`` or ``'backstop'``,
     #: or ``None`` when the run completed or was stopped for another reason.
     timeout_kind: str | None = None
-    child_stderr: str | None = None
     #: False when the run finished but its independent verifier did not pass the result
     #: (``reviews/verification-result.json``, C60); None when nothing says either way.
     verified: bool | None = None
