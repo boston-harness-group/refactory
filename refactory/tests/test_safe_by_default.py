@@ -878,7 +878,7 @@ def test_a_built_packages_own_failure_is_said_not_run_here(project, stand_in_shi
 
 
 def test_a_shield_that_cannot_start_the_op_is_said(project, tmp_path, stand_in_shield, monkeypatch):
-    """Mutation: drop stderr_tail from the walker's message → the shield's reason is lost."""
+    """Mutation: drop child_stderr from OpOutcomeUnknown → the shield's reason is lost."""
     _, mode = _built(project)
     instance = mode()
     monkeypatch.setattr(run_confine, "require_shield", lambda confinement: None)
@@ -886,7 +886,8 @@ def test_a_shield_that_cannot_start_the_op_is_said(project, tmp_path, stand_in_s
         ("/bin/sh", "-c", "echo 'refactory-shield: cannot cover /x' >&2; exit 97", "--"), {}))
     result = instance.evaluate(tmp_path / "run")
     assert not result.exit_ok
-    assert "refactory-shield: cannot cover /x" in str(result.error)
+    assert "child exited before reporting its outcome" in str(result.error)
+    assert "refactory-shield: cannot cover /x" in str(result.child_stderr or "")
 
 
 def test_the_spines_node_runner_runs_the_op_again_behind_the_shield(project, tmp_path, monkeypatch, capfd):
