@@ -534,7 +534,11 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
             end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
             text = text[:start] + section.rstrip("\n") + text[end:]
         else:
-            text = section + "\n" + text
+            lines_list = text.split("\n", 1)
+            if lines_list[0].startswith("#"):
+                text = lines_list[0] + "\n\n" + section + (lines_list[1] if len(lines_list) > 1 else "")
+            else:
+                text = section + "\n" + text
         readme.write_text(text)
     else:
         readme.write_text(section)

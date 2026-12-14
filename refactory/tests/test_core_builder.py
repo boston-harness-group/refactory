@@ -382,40 +382,6 @@ def test_draft_delivery_creates_readme_when_missing():
         assert "flaky score" in readme
 
 
-def test_dismissed_blocking_finding_appears_in_known_issues():
-    """A dismissed BLOCKING finding appears in the README's Known Issues with its reason."""
-    from refactory_dsh.package_delivery import _add_known_issues
-
-    import tempfile
-    with tempfile.TemporaryDirectory() as d:
-        pkg = Path(d) / "my_pkg"
-        pkg.mkdir()
-        (pkg / "README.md").write_text("# my_pkg\n")
-        dismissed = [{"finding": "output is silently truncated at 100 items",
-                      "why": "the limiter is intentional", "rerun": ""}]
-        _add_known_issues(pkg, "", [], dismissed=dismissed)
-        readme = (pkg / "README.md").read_text()
-        assert "## Known Issues" in readme
-        assert "output is silently truncated at 100 items" in readme
-        assert "the limiter is intentional" in readme
-        assert "Dismissed review findings" in readme
-        assert "delivered as a draft" not in readme
-
-
-def test_non_blocking_dismissal_not_in_known_issues():
-    """A demoted or not_a_finding dismissal does not appear as a known issue."""
-    from refactory_dsh.package_delivery import _add_known_issues
-
-    import tempfile
-    with tempfile.TemporaryDirectory() as d:
-        pkg = Path(d) / "my_pkg"
-        pkg.mkdir()
-        (pkg / "README.md").write_text("# my_pkg\n")
-        _add_known_issues(pkg, "", [], dismissed=[])
-        readme = (pkg / "README.md").read_text()
-        assert "Dismissed review findings" not in readme
-
-
 def test_has_safety_findings_detects_probe_failure():
     """Safety findings come from check records: a failing input probe, input damage,
     or reach outside (both runtimes)."""

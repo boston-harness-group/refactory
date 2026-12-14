@@ -1340,3 +1340,88 @@ def test_the_judge_is_told_to_re_run_before_it_dismisses():
     prompt = design.OVERWATCH_PROMPT
     assert build_loop.DISMISS_RULE in prompt
     assert '"rerun": "<the command you re-ran and what it showed>"' in prompt
+
+
+# ── dismissed blocking findings → Known Issues (create/edit delivery) ─────────
+
+def _dismissed_gate_ctx(tmp_path, dismissed_items, monkeypatch):
+    """gate_judges context with dismissed items in a passing verdict."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": dismissed_items})
+    ctx = _core_ctx(tmp_path, ow)
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    design_ops.read_overwatch(ctx)
+    return ctx
+
+
+def test_demoted_blocking_finding_recorded_in_dismissed_fact(tmp_path, monkeypatch):
+    """A demoted BLOCKING finding (demoted_to + rerun) is recorded in dismissed_blocking."""
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "demoted_to": "follow-up"}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+    assert "crashes on an empty list" in dismissed[0]["finding"]
+
+
+def test_not_a_finding_blocking_recorded_in_dismissed_fact(tmp_path, monkeypatch):
+    """A not_a_finding entry with a BLOCKING finding_id is recorded."""
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+
+
+def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
+    """A dismissed nit (finding_id not in the round's BLOCKING findings) is not recorded."""
+    nit = {"source": "code_reviewer", "finding": "style nit",
+           "why": "not important", "finding_id": "X99", "rerun": RERUN}
+    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    ctx = _dismissed_gate_ctx(tmp_path, [blocking, nit], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+    assert "crashes on an empty list" in dismissed[0]["finding"]
+
+
+def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
+    """End-to-end: gate_judges sets the fact, _deliver_draft writes it to the README."""
+    from refactory_dsh import package_delivery
+
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    assert ctx.facts.get("dismissed_blocking")
+
+    package = tmp_path / "delivered" / "pkg"
+    package.mkdir(parents=True)
+    (package / "README.md").write_text("# pkg\n\nA tool.\n")
+    draft = {"reason": "review limit", "unresolved": []}
+    result = package_delivery._deliver_draft(
+        ctx, draft, "pkg", tmp_path / "project",
+        found=None, commit="abc123", kept="kept",
+        shared=tmp_path / "shared")
+    readme = (package / "README.md").read_text()
+    assert "Dismissed review findings" in readme
+    assert "crashes on an empty list" in readme
+    assert "the list is never empty" in readme
+    assert readme.startswith("# pkg")
+
+
+def test_send_back_clears_dismissed_fact(tmp_path, monkeypatch):
+    """When gate_judges sends the builder back, the fact is cleared."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ow = json.dumps({"verdict": "redo", "corrections": [],
+                     "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
+                                   "what": "crashes on empty"}],
+                     "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]})
+    ctx = _core_ctx(tmp_path, ow)
+    ctx.set_fact("dismissed_blocking", [{"finding": "stale"}])
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    design_ops.read_overwatch(ctx)
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "reloop"
+    assert ctx.facts.get("dismissed_blocking") == []
