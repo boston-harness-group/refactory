@@ -215,7 +215,7 @@ def _dispute(run: Path) -> dict:
 
 ACCEPT = overwatch_judgment("pass", dismissed=[{
     "finding_id": "D1", "source": "builder", "finding": "the change to the case",
-    "why": "the case was wrong: a correct mode succeeds on it", "rerun": "refactory run --case contested -> exit 0"}])
+    "why": "the case was wrong: a correct mode succeeds on it", "rerun": "refactory run on the case"}])
 
 
 @pytest.mark.parametrize("first, change, case", [(C2_FIRST, C2_CHANGE, C2_CASE),
