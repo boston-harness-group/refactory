@@ -46,7 +46,7 @@ uv run refactory model set --provider deepseek-official --model deepseek-v4-pro
 uv run refactory doctor      # should end "local configuration ready (authentication not tested)"
 ```
 
-Every run uses that model. `doctor` checks that the key is set; the first run is what tests it. For one run, pass both `--provider` and `--model`. Anthropic, OpenAI and other providers: [Models](refactory/docs/models.md).
+Every run uses that model. `doctor` checks that the key is set; the first run is what tests it. CLI runs choose their model with `--provider` and `--model` for one run instead (pass both). `uv run refactory runtime` shows which model a run here would use. Anthropic, OpenAI and other providers: [Models](refactory/docs/models.md).
 
 <details>
 <summary>Any other provider that speaks the OpenAI or Anthropic API</summary>
@@ -81,9 +81,35 @@ uv run refactory doctor
 
 </details>
 
+## Build a tool from one sentence
+
+The quickest real result: describe a small tool and a check it must pass. Design researches, plans, builds it on its own branch and reviews it (30–60 minutes). The target must be a git repository with one commit.
+
+```bash
+(mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
+uv run refactory run \
+  "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt" \
+  --mode design --name wordcount --target ~/wordcount \
+  --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
+```
+
+With a GitHub remote and `gh auth login` it opens a pull request; otherwise the work stays on the run's branch and `delivery.json` lists the commands that publish it. It stops once at the design for your approval, then ends with a `Results:` line naming the branch and folder; `cd` there and run `python wordcount.py sample.txt`. Add `--approve gate_strategy=proceed` to run it unattended. On a machine where git has never been used, set `git config --global user.name` and `user.email` first. [More on design, create and edit →](refactory/docs/getting-started.md)
+
+## Build a harness from a description
+
+Create builds a whole harness: describe the job in a sentence, point it at a Task (the items and how each is scored), and it researches the task, plans the steps, writes the code, runs it on the items and reviews its own work (60–120 minutes). You get a package you can run, read, edit and improve with the outer loop.
+
+```bash
+mkdir -p ~/my-harnesses && cd ~/my-harnesses
+uv run --project ~/refactory refactory run "A harness that solves Game of 24 puzzles" \
+  --mode create --name game24_pack --task refactory_packages.game24.tasks:Game24Task
+```
+
+It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
+
 ## First search (no model key needed)
 
-A small search over the settings of a shipped circle-packing harness:
+Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best:
 
 ```bash
 uv run refactory optimize circle_packing/adaptive \
@@ -170,12 +196,13 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 ## More to try
 
 - **Build software that passes a check** with design mode, and **build or revise a harness from a description** with create and edit (edit is a preview): [Get started](refactory/docs/getting-started.md#4-choose-the-output-you-want) · [Create and Edit](refactory/docs/tutorials/03-author-with-a-model.md)
-- **Browser UI:** run the command below, then open the exact URL it prints, token and all.
+- **Browser UI:** run the command below, then open the exact URL it prints, token and all (`http://127.0.0.1:3081/?token=…`).
 
   ```bash
   uv run refactory ui --port 3081 --no-open
   ```
 - **Other workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`). `--permission-mode default` keeps the backend's own checks, but it does not hide your credentials. [Models](refactory/docs/models.md)
+- **Let a model drive the search:** the same circle-packing search with `--optimizer autoresearch` instead of `--optimizer random` (needs a model key); measured 0.875 → 1.080 on two seeds, against 0.955 for random. [Outer loop](refactory/docs/outer-loop.md)
 - **Write your own optimizer:** [How to add a strategy](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
 - **Scripts and CI:** `refactory run` exits 0 when finished, 4 for a draft, 5 for done but unverified; anything else did not finish. [Exit codes](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More](refactory/docs/getting-started.md#updating)
