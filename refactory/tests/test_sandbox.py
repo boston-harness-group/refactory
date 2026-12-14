@@ -623,10 +623,10 @@ def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkey
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_AS is Linux/macOS only")
-def test_address_space_cap_sets_numeric_library_thread_limits(tmp_path):
-    """OpenBLAS/MKL size buffers per CPU; under the address-space cap on a many-core
-    machine (176 CPUs on the lab) the allocation fails.  The sandbox caps the thread
-    count to prevent this.
+def test_numeric_library_thread_limits_under_any_memory_cap(tmp_path, monkeypatch):
+    """OpenBLAS/MKL size buffers per CPU; under any memory cap (RLIMIT_AS or RLIMIT_DATA)
+    on a many-core machine (176 CPUs on the lab) the allocation fails.  The sandbox caps
+    the thread count to prevent this.
 
     Mutation: drop the thread-count lines from run_sandboxed → the env vars are absent."""
     probe = (
@@ -635,14 +635,25 @@ def test_address_space_cap_sets_numeric_library_thread_limits(tmp_path):
         "'omp': os.environ.get('OMP_NUM_THREADS'),"
         "'mkl': os.environ.get('MKL_NUM_THREADS')}))"
     )
+    expected = str(min(4, os.cpu_count() or 4))
+
+    # With address_space=True (RLIMIT_AS + RLIMIT_DATA): thread vars set.
     capped = sandbox.run_sandboxed(probe, workdir=tmp_path / "capped", env=dict(os.environ))
     assert capped.ok, capped.stderr
-    expected = str(min(4, os.cpu_count() or 4))
     assert capped.payload == {"openblas": expected, "omp": expected, "mkl": expected}
-    uncapped = sandbox.run_sandboxed(probe, workdir=tmp_path / "uncapped",
-                                     env=dict(os.environ), address_space=False)
-    assert uncapped.ok, uncapped.stderr
-    assert uncapped.payload["openblas"] is None
+
+    # With address_space=False (RLIMIT_DATA only): thread vars still set.
+    data_only = sandbox.run_sandboxed(probe, workdir=tmp_path / "data_only",
+                                      env=dict(os.environ), address_space=False)
+    assert data_only.ok, data_only.stderr
+    assert data_only.payload == {"openblas": expected, "omp": expected, "mkl": expected}
+
+    # A caller-set value wins over the sandbox default.
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "2")
+    caller = sandbox.run_sandboxed(probe, workdir=tmp_path / "caller", env=dict(os.environ))
+    assert caller.ok, caller.stderr
+    assert caller.payload["openblas"] == "2"
+    assert caller.payload["omp"] == expected
 
 
 @pytest.mark.parametrize("model", [False, True])
