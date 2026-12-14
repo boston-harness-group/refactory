@@ -689,7 +689,8 @@ def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) ->
         raise AdoptionError(f"cannot adopt: {audit.get('note') or 'the required held-out audit is unavailable'}")
     if audit.get("overfit") and not allow_overfit:
         raise AdoptionError(
-            f"the winner's held-out gap {audit.get('gap')} exceeds {audit.get('threshold')}; "
+            f"the gap the search added between val and test, {audit.get('added_gap')}, "
+            f"exceeds {audit.get('threshold')}; "
             "pass --allow-overfit to adopt it anyway"
         )
 
