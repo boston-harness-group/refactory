@@ -115,10 +115,10 @@ def test_all_pass_probes_add_no_findings(tmp_path):
 
 @pytest.mark.parametrize("must_fix, dismissed, left", [
     ([_keep("R1"), _keep("R2"), _keep("Q1")], [], []),
-    ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit: passes"),
-                     _set_aside("Q1", rerun="re-ran: not real")], []),
+    ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit -> PASSED"),
+                     _set_aside("Q1", rerun="grep -n currency ops.py -> line 59: handled")], []),
     # not_a_finding alone does not account for a core finding: evidence required
-    ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit: passes"),
+    ([_keep("R1")], [_set_aside("R2", rerun="pytest -k limit -> PASSED"),
                      _set_aside("Q1", not_a_finding=True)], ["Q1"]),
     # set aside on reading alone, or demoted with no re-run: not accounted for
     ([_keep("R1")], [_set_aside("R2"), _set_aside("Q1", demoted_to="follow_up")], ["R2", "Q1"]),
@@ -150,7 +150,7 @@ def test_a_verdict_that_leaves_a_finding_out_asks_the_judge_alone_again(tmp_path
 def test_a_verdict_that_accounts_for_every_finding_goes_on(tmp_path):
     ctx = _ctx(tmp_path, json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
-        "dismissed": [_set_aside(key, rerun="re-ran the sample: fine") for key in ("R1", "R2", "Q1")]}))
+        "dismissed": [_set_aside(key, rerun="python tool.py --check -> exit 0") for key in ("R1", "R2", "Q1")]}))
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert not ctx.facts.get("overwatch_rereads")
     assert design_ops.gate_judges(ctx) == "proceed"
@@ -201,7 +201,7 @@ def _probe(ctx: nn.RunContext, *, confirmed: bool) -> None:
 
 def _all_set_aside(**why) -> str:
     return json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
-                       "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]
+                       "dismissed": [_set_aside(key, rerun="python tool.py --check -> exit 0") for key in ("R1", "R2", "Q1")]
                        + ([{"source": "verifier", "finding": "probe", "probe": "R1-1.py",
                             "why": "read-only fixture", **why}] if why is not None else [])})
 
@@ -210,7 +210,7 @@ def _all_set_aside(**why) -> str:
     (False, None),
     (False, {}),
     (True, {}),
-    (True, {"rerun": "ran it on the run copies: passes"}),
+    (True, {"rerun": "refactory run --case contested -> exit 0, passes"}),
 ])
 def test_probe_results_are_follow_ups_not_blocking(tmp_path, confirmed, why):
     """With the verifier and probe-rerun pipeline removed, probe results never block."""
@@ -220,7 +220,7 @@ def test_probe_results_are_follow_ups_not_blocking(tmp_path, confirmed, why):
     if why is None:
         ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
             **json.loads(ctx.read_text(judges.OVERWATCH_VERDICT)),
-            "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]}))
+            "dismissed": [_set_aside(key, rerun="python tool.py --check -> exit 0") for key in ("R1", "R2", "Q1")]}))
     _probe(ctx, confirmed=confirmed)
     assert probe_rerun.defects(probe_rerun.read_results(ctx)), "the probe fails"
     routed = design_ops.gate_judges(ctx)
@@ -276,14 +276,14 @@ def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
 
     ctx = _ctx(tmp_path, json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": ["minor"], "corrections": [],
-        "dismissed": [_set_aside("R1", rerun="re-ran: fine"),
-                      _set_aside("R2", rerun="checked limit: passes"),
-                      _set_aside("Q1", rerun="re-ran sample: works")]}))
+        "dismissed": [_set_aside("R1", rerun="python tool.py --check -> exit 0"),
+                      _set_aside("R2", rerun="pytest -k limit -> PASSED"),
+                      _set_aside("Q1", rerun="grep -n sample ops.py -> line 3: handled")]}))
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
     recorded = ctx.read_json(FOLLOW_UPS, {})
     combined = " ".join(recorded.get("judge", {}).values())
-    assert "dismissed" in combined and "re-ran" in combined
+    assert "dismissed" in combined
     assert "divides by zero" in combined, "PR must show the reviewer's finding text"
     assert "judge:" in combined, "PR must attribute the reason to the judge"
 

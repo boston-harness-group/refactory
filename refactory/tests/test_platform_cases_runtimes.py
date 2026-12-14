@@ -51,7 +51,7 @@ DESIGN = (runtimes.DESIGN_ANSWER + "\n## Success check\nCondition: a failing tes
 SET_ASIDE = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [], "dismissed": [{
     "finding_id": "P1", "source": "platform_cases", "finding": "crash",
     "why": "a detector reports a failing suite; a crashing suite fails",
-    "rerun": "the crash case on a copy of the sample"}]})
+    "rerun": "refactory run --case crash -> exit 1, mode stopped on the crash"}]})
 SCRIPT = {**runtimes.SCRIPT,
           "synthesize_strategy": [runtimes.strategy_answer(NAME)],
           "design": [DESIGN],

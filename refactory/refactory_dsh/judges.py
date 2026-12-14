@@ -116,6 +116,24 @@ DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_
                   "demoted_to", "not_a_finding")
 
 
+#: A rerun that accounts for a core finding must contain concrete evidence — a
+#: command and its output, or a file:line reference — not just prose reasoning.
+_EVIDENCE_RE = re.compile(
+    r"\S+\.\w+:\d+"
+    r"|`[^`]{2,}`"
+    r"|->|→"
+    r"|^\s*[$>]\s"
+    r"|--\w{2,}",
+    re.MULTILINE,
+)
+
+
+def has_evidence(rerun: str) -> bool:
+    """Whether a ``rerun`` field contains concrete evidence (a command/output or
+    file:line), not just prose reasoning."""
+    return bool(_EVIDENCE_RE.search(rerun))
+
+
 class Unreadable(ValueError):
     """The judge's file is missing, is not one JSON object, or is not a verdict."""
 
@@ -315,15 +333,23 @@ def unavailable(judgment: Judgment) -> str:
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
-    re-ran (``rerun``). ``not_a_finding`` alone does not account for a core finding: only
-    evidence from a re-run does. A dismissal or a demotion without a re-run does not
-    account for it, and a follow-up line never does: the judge may not dismiss or demote
+    and blocks (`blocks`), or a ``dismissed`` entry names it with a ``rerun`` that contains
+    concrete evidence (`has_evidence`: a command/output or file:line, not just prose).
+    A ``not_a_finding`` entry with any non-empty ``rerun`` still accounts for its id,
+    because it is not a real finding — the evidence bar applies to real findings only.
+    A dismissal or a demotion whose ``rerun`` is empty or prose-only does not account
+    for it, and a follow-up line never does: the judge may not dismiss or demote
     a reviewer's core finding on reading alone."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
-    set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if str(item.get("rerun") or "").strip()}
+    set_aside = set()
+    for item in judgment.dismissed:
+        rerun = str(item.get("rerun") or "").strip()
+        if not rerun:
+            continue
+        if not item.get("not_a_finding") and not has_evidence(rerun):
+            continue
+        set_aside.add(item.get("finding_id", "").strip())
     return [key for key in ids if key not in kept | set_aside]
 
 

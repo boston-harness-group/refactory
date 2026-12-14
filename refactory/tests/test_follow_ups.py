@@ -116,7 +116,7 @@ def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
         *_planning(), BUILT,
         *_round(code=f"code review: a defect.\n\n{untagged}"),
         overwatch_judgment("pass", dismissed=[
-            {"finding_id": "R1", "rerun": "checked: not a real finding"}])])
+            {"finding_id": "R1", "rerun": "python -c 'import tool; tool.run()' -> exit 0"}])])
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1

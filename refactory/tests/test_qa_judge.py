@@ -1095,7 +1095,7 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
                       "what": "no evidence for the ask"}],
         "dismissed": [{"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "rerun": "checked: not a real finding"}]}))
+                       "rerun": "python -c 'import tool; tool.check()' -> exit 0"}]}))
     code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
@@ -1113,10 +1113,10 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
         "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
         "dismissed": [{"finding_id": "R1", "source": "code_reviewer",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "rerun": "checked: not a real finding"},
+                       "rerun": "python -c 'import tool; tool.check()' -> exit 0"},
                       {"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
-                       "rerun": "checked: not a real finding"}]}))
+                       "rerun": "python -c 'import tool; tool.check()' -> exit 0"}]}))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
     assert out.split()[-1] == "proceed"
@@ -1296,6 +1296,21 @@ RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
     (json.dumps({"verdict": "pass", "corrections": [],
                  "dismissed": [{**DISMISSAL, "finding_id": "R1", "not_a_finding": True}]}),
      ["R1"]),
+    # Dismissed with prose-only rerun (no concrete evidence): NOT accounted for.
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1",
+                                "rerun": "checked the code and it is fine"}]}),
+     ["R1"]),
+    # not_a_finding with prose rerun: accounted for (the evidence bar is for real findings).
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1",
+                                "not_a_finding": True, "rerun": "checked: a tally"}]}),
+     []),
+    # Dismissed with file:line evidence: accounted for.
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1",
+                                "rerun": "ops.py:59 handles all pandas versions"}]}),
+     []),
 ])
 def test_a_core_finding_is_dismissed_only_with_a_re_run(judgment, unaccounted_ids):
     parsed = judges.parse(judgment, judges.OVERWATCH_VERDICTS, name=judges.OVERWATCH_VERDICT)
@@ -1317,6 +1332,20 @@ def test_a_dismissal_without_a_re_run_is_asked_again_then_sent_back(tmp_path, mo
     assert design_ops.read_overwatch(ctx) == "proceed"
 
 
+def test_a_dismissal_with_prose_only_rerun_does_not_stand(tmp_path, monkeypatch):
+    """A judge that writes prose reasoning in rerun, without a command/output or file:line,
+    does not account for the finding: the gate asks again, then sends it back."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    prose = [{**DISMISSAL, "finding_id": "R1",
+              "rerun": "I read the code and it handles pandas 3.x correctly",
+              "demoted_to": "follow_up"}]
+    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": prose})
+    ctx = _core_ctx(tmp_path, ow)
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    assert str(design_ops.read_overwatch(ctx)) == "reread"
+
+
 def test_a_dismissal_with_its_re_run_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]
@@ -1333,6 +1362,22 @@ def test_a_dismissal_with_its_re_run_stands(tmp_path, monkeypatch):
     ctx.facts["overwatch_rereads"] = 0
     first = design_ops.read_overwatch(ctx)
     assert str(first) == "reread"
+
+
+@pytest.mark.parametrize("rerun, expected", [
+    ("python -c 'import tool; tool.run([])' -> exit 0", True),
+    ("ops.py:59 handles all pandas versions", True),
+    ("`pytest test_x.py` showed PASSED", True),
+    ("$ python tool.py\nexit 0", True),
+    ("refactory run --case crash -> exit 1", True),
+    ("checked the code and it is fine", False),
+    ("I read the code and it handles pandas 3.x correctly", False),
+    ("not an issue", False),
+    ("re-ran: fine", False),
+    ("", False),
+])
+def test_has_evidence(rerun, expected):
+    assert judges.has_evidence(rerun) is expected
 
 
 def test_the_judge_is_told_to_re_run_before_it_dismisses():
