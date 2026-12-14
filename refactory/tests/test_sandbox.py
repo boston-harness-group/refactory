@@ -622,6 +622,40 @@ def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkey
     assert smaller.payload == {"options": "-Djava.io.tmpdir=/run/tmp -Xmx256m"}, smaller.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="RLIMIT_AS is Linux/macOS only")
+def test_numeric_library_thread_limits_under_any_memory_cap(tmp_path, monkeypatch):
+    """OpenBLAS/MKL size buffers per CPU; under any memory cap (RLIMIT_AS or RLIMIT_DATA)
+    on a many-core machine (176 CPUs on the lab) the allocation fails.  The sandbox caps
+    the thread count to prevent this.
+
+    Mutation: drop the thread-count lines from run_sandboxed → the env vars are absent."""
+    probe = (
+        "import json, os; print(json.dumps({"
+        "'openblas': os.environ.get('OPENBLAS_NUM_THREADS'),"
+        "'omp': os.environ.get('OMP_NUM_THREADS'),"
+        "'mkl': os.environ.get('MKL_NUM_THREADS')}))"
+    )
+    expected = str(min(4, os.cpu_count() or 4))
+
+    # With address_space=True (RLIMIT_AS + RLIMIT_DATA): thread vars set.
+    capped = sandbox.run_sandboxed(probe, workdir=tmp_path / "capped", env=dict(os.environ))
+    assert capped.ok, capped.stderr
+    assert capped.payload == {"openblas": expected, "omp": expected, "mkl": expected}
+
+    # With address_space=False (RLIMIT_DATA only): thread vars still set.
+    data_only = sandbox.run_sandboxed(probe, workdir=tmp_path / "data_only",
+                                      env=dict(os.environ), address_space=False)
+    assert data_only.ok, data_only.stderr
+    assert data_only.payload == {"openblas": expected, "omp": expected, "mkl": expected}
+
+    # A caller-set value wins over the sandbox default.
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "2")
+    caller = sandbox.run_sandboxed(probe, workdir=tmp_path / "caller", env=dict(os.environ))
+    assert caller.ok, caller.stderr
+    assert caller.payload["openblas"] == "2"
+    assert caller.payload["omp"] == expected
+
+
 @pytest.mark.parametrize("model", [False, True])
 def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, model, graph_profile_home,
                                                                     monkeypatch):

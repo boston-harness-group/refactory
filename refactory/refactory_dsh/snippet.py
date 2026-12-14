@@ -322,8 +322,11 @@ def _environment() -> dict[str, str]:
     """What the snippet's process sees, all fixed and nothing from the parent: the language
     settings (:data:`LOCALE`), a PATH, and a HOME and TMPDIR inside the empty /tmp (macOS
     puts them in its scratch directory). Never a knob, a node manifest or a credential."""
+    _threads = str(min(4, os.cpu_count() or 4))
     return {"LANG": LOCALE, "LC_ALL": LOCALE, "PATH": "/usr/bin:/bin", "HOME": "/tmp",
-            "TMPDIR": "/tmp"}
+            "TMPDIR": "/tmp",
+            "OPENBLAS_NUM_THREADS": _threads, "OMP_NUM_THREADS": _threads,
+            "MKL_NUM_THREADS": _threads}
 
 
 def _hidden(extra: tuple[str, ...] = ()) -> list[str]:

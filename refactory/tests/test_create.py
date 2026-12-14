@@ -4005,6 +4005,59 @@ def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
         create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
 
 
+def test_check_empty_required_inputs_uses_sample_knobs(monkeypatch, tmp_path):
+    """R2: a required knob whose default is empty but whose value is supplied by
+    sample_knobs (fuzzy-matched by knob name) passes the check."""
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["research_conjecture"], "values": {"research_conjecture": ""},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["conjecture"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    # With sample_knobs supplying the value, the check must pass.
+    create_ops._check_empty_required_inputs(
+        f"{NAME}/counter", {"research_conjecture": "hypothesis text"}, ctx)
+    # Without sample_knobs, the same knob with an empty default must still raise.
+    with pytest.raises(ValueError, match="required input knob"):
+        create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+
+def test_check_empty_required_inputs_sibling_knob_does_not_satisfy(monkeypatch, tmp_path):
+    """R2 sibling guard: sampling a different-named knob (e.g. input_format) must not
+    satisfy a required input whose alias is 'input'.  Only the knob whose name ends with
+    the alias (data_input) counts."""
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["input_format", "data_input"],
+            "values": {"input_format": "", "data_input": ""},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["input"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    # Only the sibling knob is sampled — the actual data_input is still empty.
+    with pytest.raises(ValueError, match="required input knob"):
+        create_ops._check_empty_required_inputs(
+            f"{NAME}/counter", {"input_format": "csv"}, ctx)
+    # Sampling the actual matching knob must pass.
+    create_ops._check_empty_required_inputs(
+        f"{NAME}/counter", {"data_input": "/path/to/data"}, ctx)
+
+
 # ── C18 round 7: incident re-run knobs, source-mode copies ──
 
 
