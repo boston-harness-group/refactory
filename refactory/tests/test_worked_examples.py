@@ -114,6 +114,56 @@ def _jvm_home(tmp_path_factory) -> Path:
     return tmp_path_factory.mktemp("jvm")
 
 
+@pytest.fixture(scope="module")
+def _maven_ready(_jvm_home):
+    """Pre-warm the Maven local repository so individual test runs do not depend on the
+    network.  Only used by Java tests — Python-only tests never trigger this."""
+    if not JAVA_UNBUILDABLE:
+        _warm_maven_repo(_jvm_home)
+
+
+def _warm_maven_repo(jvm_home: Path) -> None:
+    """Download the sample project's Maven dependencies once into the module-scoped
+    local repository so individual test runs do not depend on the network.  When the
+    account's ``~/.m2/repository`` already has the dependencies (the CI cache), Maven
+    reads them from the tail and writes nothing to the network."""
+    import pwd
+
+    sample = examples.root() / "java_repro_test" / "fixtures" / "sample"
+    if not (sample / "pom.xml").is_file():
+        return
+    work = jvm_home / "warm"
+    shutil.copytree(sample, work, ignore=shutil.ignore_patterns("__pycache__"))
+    repo_local = jvm_home / "m2" / "repository"
+    repo_local.mkdir(parents=True, exist_ok=True)
+    homes = [Path(pwd.getpwuid(os.getuid()).pw_dir)]
+    if os.environ.get("HOME") and Path(os.environ["HOME"]) not in homes:
+        homes.append(Path(os.environ["HOME"]))
+    tail = []
+    for home in homes:
+        m2 = home / ".m2" / "repository"
+        if m2.is_dir():
+            tail = [f"-Dmaven.repo.local.tail={m2}"]
+            break
+    env = {k: v for k, v in os.environ.items() if k not in ("MAVEN_ARGS", "MAVEN_OPTS")}
+    env.update({"JAVA_TOOL_OPTIONS": (f"-Duser.home={jvm_home / 'home'} "
+                                      f"-Dmaven.repo.local={repo_local}"),
+                "MAVEN_USER_HOME": str(jvm_home / "m2")})
+    result = None
+    for _attempt in range(3):
+        result = subprocess.run(
+            ["mvn", "--batch-mode", f"-Dmaven.repo.local={repo_local}", *tail, "test"],
+            cwd=work, env=env, capture_output=True, text=True, timeout=300)
+        if result.returncode == 0:
+            break
+    else:
+        stdout_tail = "\n".join((result.stdout or "").splitlines()[-40:]) if result else "(no output)"
+        raise RuntimeError(
+            f"Maven failed to resolve the Java example's dependencies after 3 attempts:\n"
+            f"{stdout_tail}")
+    shutil.rmtree(work, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def _no_build_writes_to_the_account(_jvm_home, monkeypatch):
     """A Maven build a test starts with no shield (the example on the walker, in this
@@ -201,7 +251,7 @@ def project(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.mark.parametrize("name", RUNNABLE)
-def test_each_example_passes_creates_package_check(tmp_path, project, monkeypatch, name):
+def test_each_example_passes_creates_package_check(tmp_path, project, monkeypatch, name, _maven_ready):
     """The structure, the smoke on its sample (its score measuring something, its change in
     its output scope), the empty-input run, its own adversarial cases (a crash among
     them), and the claim's evidence (C56): a before-run showing the claim held, and the
@@ -280,7 +330,7 @@ WHY = {"crashing_test": "the test crashes on today's code, so it shows nothing t
 
 
 @pytest.mark.parametrize("name", RUNNABLE)
-def test_each_example_runs_on_the_walker_too(tmp_path, project, installed, name):
+def test_each_example_runs_on_the_walker_too(tmp_path, project, installed, name, _maven_ready):
     """The walker: the sample succeeds (score 1) with its before-run kept and its result under
     `result/`, the person's folder as it was; an empty folder ends in an error; a `fail`
     case stops for its own reason; a `no_success` case ends honestly, "not reproducible",

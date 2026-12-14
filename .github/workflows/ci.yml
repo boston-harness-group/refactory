@@ -274,6 +274,36 @@ jobs:
           fi
           uv run python -c "from refactory_dsh import snippet; print('code-node sandbox:', snippet.available())"
 
+      # The Java example (java_repro_test) runs Maven, which downloads JUnit 5 and
+      # its plugins from Central.  Under the shield each run gets its own empty
+      # maven.repo.local and falls back to ~/.m2/repository (read-only tail).
+      # Pre-filling that tail eliminates the per-run network dependency that caused
+      # the "emission changed nothing" flake.
+      - name: Cache Maven dependencies for Java tests
+        id: maven-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/.m2/repository
+          key: maven-java-example-${{ hashFiles('refactory/refactory_dsh/data/examples/java_repro_test/fixtures/sample/pom.xml') }}
+
+      - name: Resolve Java example dependencies
+        if: steps.maven-cache.outputs.cache-hit != 'true'
+        run: |
+          WORK=$(mktemp -d)
+          cp -r refactory/refactory_dsh/data/examples/java_repro_test/fixtures/sample/* "$WORK/"
+          for attempt in 1 2 3; do
+            if mvn -B test -f "$WORK/pom.xml"; then
+              break
+            fi
+            echo "::warning::Maven dependency resolution attempt $attempt/3 failed"
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Maven dependency resolution failed after 3 attempts"
+              exit 1
+            fi
+            sleep 5
+          done
+          rm -rf "$WORK"
+
       # Four workers on this runner's four vCPUs. It is deliberately here and not in
       # pytest.ini, because some invocations must stay serial: --toolchain-gate reads
       # per-test reports in the controller, and the per-site base check runs one test
