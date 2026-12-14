@@ -1075,6 +1075,8 @@ def wire_build_loop(
             "or be rejected, never silently become a different valid request. {% endif %}"
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
+            "Try at least one input at the largest size or range the brief states and report "
+            "if the tool silently caps below it.\n\n"
             "Coverage rule: every core requirement in the brief, and every runtime when the "
             "brief names both, must be covered by at least one probe you actually run, "
             "reported with the exact command and its output. A requirement with no run "
