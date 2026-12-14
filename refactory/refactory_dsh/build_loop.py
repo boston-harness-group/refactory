@@ -802,7 +802,7 @@ def wire_judged_qa(
         writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
                 "reviews/follow-ups.md"),
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
-                  "overwatch_unresolved", "finish_rounds",
+                  "overwatch_unresolved", "finish_rounds", "dismissed_blocking",
                   OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
                   *fix_tier.FACTS, *delta_review.FACTS,
                   *delta_review.OVERWATCH_FACTS),

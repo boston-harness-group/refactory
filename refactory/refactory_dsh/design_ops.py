@@ -5497,6 +5497,7 @@ def gate_judges(ctx: Any) -> Any:
         fixed = list(ow.fixed_follow_ups) if ow is not None else []
         record_follow_ups(ctx, _JUDGE, follow, fixed_ids=fixed)
         ctx.set_fact("prior_follow_ups", prior_follow_ups_text(ctx, _JUDGE))
+        ctx.set_fact("dismissed_blocking", [])
         if isinstance(ctx.facts.get("draft_delivery"), dict):
             ctx.set_fact("draft_delivery", {**ctx.facts["draft_delivery"],
                                             "unresolved": _unresolved(ctx)})
@@ -5522,6 +5523,14 @@ def gate_judges(ctx: Any) -> Any:
                  for item in (ow.dismissed if ow is not None else ())]
     if dismissed:
         record_follow_ups(ctx, _JUDGE, [*follow, *dismissed], fixed_ids=fixed)
+    dismissed_items = [
+        {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
+         "why": item["why"],
+         "rerun": item.get("rerun") or ""}
+        for item in (ow.dismissed if ow is not None else ())
+        if item.get("finding_id", "").strip() in findings_by_id
+    ]
+    ctx.set_fact("dismissed_blocking", dismissed_items)
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
     # The advisory goes last: delivery reads the repository-question advisory to the end.

@@ -1340,3 +1340,175 @@ def test_the_judge_is_told_to_re_run_before_it_dismisses():
     prompt = design.OVERWATCH_PROMPT
     assert build_loop.DISMISS_RULE in prompt
     assert '"rerun": "<the command you re-ran and what it showed>"' in prompt
+
+
+# ── dismissed blocking findings → Known Issues (create/edit delivery) ─────────
+
+def _dismissed_gate_ctx(tmp_path, dismissed_items, monkeypatch):
+    """gate_judges context with dismissed items in a passing verdict."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": dismissed_items})
+    ctx = _core_ctx(tmp_path, ow)
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    design_ops.read_overwatch(ctx)
+    return ctx
+
+
+def test_demoted_blocking_finding_recorded_in_dismissed_fact(tmp_path, monkeypatch):
+    """A demoted BLOCKING finding (demoted_to + rerun) is recorded in dismissed_blocking."""
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "demoted_to": "follow-up"}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+    assert "crashes on an empty list" in dismissed[0]["finding"]
+
+
+def test_not_a_finding_blocking_recorded_in_dismissed_fact(tmp_path, monkeypatch):
+    """A not_a_finding entry with a BLOCKING finding_id is recorded."""
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+
+
+def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
+    """A dismissed nit (finding_id not in the round's BLOCKING findings) is not recorded."""
+    nit = {"source": "code_reviewer", "finding": "style nit",
+           "why": "not important", "finding_id": "X99", "rerun": RERUN}
+    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    ctx = _dismissed_gate_ctx(tmp_path, [blocking, nit], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 1
+    assert "crashes on an empty list" in dismissed[0]["finding"]
+
+
+def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
+    """End-to-end: gate_judges sets the fact, _deliver_draft writes it to the README."""
+    from refactory_dsh import package_delivery
+
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    assert ctx.facts.get("dismissed_blocking")
+
+    package = tmp_path / "delivered" / "pkg"
+    package.mkdir(parents=True)
+    (package / "README.md").write_text("# pkg\n\nA tool.\n")
+    draft = {"reason": "review limit", "unresolved": []}
+    result = package_delivery._deliver_draft(
+        ctx, draft, "pkg", tmp_path / "project",
+        found=None, commit="abc123", kept="kept",
+        shared=tmp_path / "shared")
+    readme = (package / "README.md").read_text()
+    assert "Dismissed review findings" in readme
+    assert "crashes on an empty list" in readme
+    assert "the list is never empty" in readme
+    assert readme.startswith("# pkg")
+
+
+def test_send_back_clears_dismissed_fact(tmp_path, monkeypatch):
+    """When gate_judges sends the builder back, the fact is cleared."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ow = json.dumps({"verdict": "redo", "corrections": [],
+                     "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
+                                   "what": "crashes on empty"}],
+                     "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]})
+    ctx = _core_ctx(tmp_path, ow)
+    ctx.set_fact("dismissed_blocking", [{"finding": "stale"}])
+    findings = design_ops.design_findings(ctx)
+    ctx.write_json(design_ops.FINDINGS_FILE, findings)
+    design_ops.read_overwatch(ctx)
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "reloop"
+    assert ctx.facts.get("dismissed_blocking") == []
+
+
+def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatch):
+    """End-to-end through install_package: a dismissed BLOCKING finding reaches
+    the installed package's README via the hook at package_delivery.py ~354-356."""
+    from types import SimpleNamespace
+    from refactory_dsh import package_delivery, package_contract, registry
+    from refactory_dsh import adversarial, graph_op
+
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
+    assert design_ops.gate_judges(ctx) == "proceed"
+    assert ctx.facts.get("dismissed_blocking")
+
+    project = tmp_path / "project"
+    project.mkdir()
+    shared = project / ".factory" / "packages" / "pkg"
+    shared.mkdir(parents=True)
+    (shared / "README.md").write_text("# pkg\n")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "__init__.py").write_text("")
+    wt = SimpleNamespace(path=str(repo))
+    ctx.set_fact("name", "pkg")
+    ctx.set_fact("install_result", "installed")
+    ctx.write_json("create.json", {})
+
+    monkeypatch.setattr(package_delivery, "_project", lambda c: project)
+    monkeypatch.setattr(package_delivery, "_kept", lambda c: (wt, "abc", "kept"))
+    monkeypatch.setattr(package_delivery, "destination", lambda p, n: shared)
+
+    from refactory_dsh import delivery as _del
+    monkeypatch.setattr(_del, "draft_fact", lambda c: None)
+    monkeypatch.setattr(_del, "_validate_design_after_corrections", lambda w: None)
+
+    from refactory_dsh import create_ops as _co
+    monkeypatch.setattr(_co, "_staging_lock", lambda s: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(_co, "install_conflict", lambda c, p, k: None)
+
+    captured_pkg = []
+    def fake_swap(src, dst):
+        import shutil
+        if src.exists():
+            readme = src / "README.md"
+            if readme.exists():
+                captured_pkg.append(readme.read_text())
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+    monkeypatch.setattr(_co, "swap_in", fake_swap)
+
+    def fake_archive(repo_path, commit, dest):
+        (dest / "__init__.py").write_text("")
+        (dest / "README.md").write_text("# pkg\n\nA tool.\n")
+    import refactory_dsh.package_check as _pc
+    monkeypatch.setattr(_pc, "_archive", fake_archive)
+
+    from refactory_dsh import package_env
+    monkeypatch.setattr(package_env, "ensure", lambda p, **kw: None)
+    monkeypatch.setattr(package_contract, "card", lambda p, **kw: ("", ""))
+    monkeypatch.setattr(package_contract, "delivery_section", lambda c, w: "")
+    monkeypatch.setattr(adversarial, "changed_section", lambda w: "")
+    monkeypatch.setattr(graph_op, "run_records", lambda w, p, n, o: (None, ""))
+    monkeypatch.setattr(package_delivery, "_origin", lambda c, s: {"trust": "generated"})
+
+    from refactory_dsh import secrets as _sec
+    monkeypatch.setattr(_sec, "declared", lambda p: [])
+    from refactory_dsh import run_confine as _rc
+    monkeypatch.setattr(_rc, "declares_network", lambda p: False)
+
+    monkeypatch.setattr(package_delivery, "release_worktree", lambda w: None)
+    from refactory_dsh import trust as _trust_mod
+    monkeypatch.setattr(_trust_mod, "trust", lambda p: None)
+    monkeypatch.setattr(registry, "install_workspace", lambda p: None)
+    monkeypatch.setattr(registry, "discover_names", lambda p: ["pkg"])
+
+    from refactory_dsh import sandbox
+    monkeypatch.setattr(sandbox, "describe_package",
+                        lambda n, **kw: SimpleNamespace(
+                            ok=True, payload={"describe": {}, "ids": ["pkg"],
+                                              "mode_contracts": {}}, problem=lambda: ""))
+
+    result = package_delivery.install_package(ctx)
+    assert result["install_result"] == package_delivery.INSTALLED
+    assert captured_pkg, "swap_in was never called"
+    readme = captured_pkg[0]
+    assert "Dismissed review findings" in readme, f"README:\n{readme}"
+    assert "crashes on an empty list" in readme
