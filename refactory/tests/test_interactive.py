@@ -211,6 +211,25 @@ def test_the_graph_argv_names_the_route_the_context_resolved(monkeypatch, tmp_pa
     assert argv[argv.index("--model") + 1] == "gateway-model"
 
 
+def test_the_ceo_is_started_at_the_run_s_effort(tmp_path):
+    """DSH fixes the CEO's effort when it is created (`agentOptions`); a request may
+    not change it, so the graph runner is told it on the command line."""
+    name, graphs = interactive.prepare(
+        WITH_A_GATE, workdir=tmp_path / "run", intent="review this", project=ROOT
+    )
+    plain = interactive.command(WITH_A_GATE, workdir=tmp_path / "run", graphs=graphs, name=name,
+                                provider="gateway", model="m", headless=True)
+    high = interactive.command(WITH_A_GATE, workdir=tmp_path / "run", graphs=graphs, name=name,
+                               provider="gateway", model="m", effort="high", headless=True)
+    assert "--effort" not in plain
+    assert high == [*plain, "--effort", "high"]
+    assert interactive.ceo_effort({"worker_backend": "dsh", "effort": "high"}) == "high"
+    assert interactive.ceo_effort({"worker_backend": "dsh", "effort": ""}) == ""
+    assert interactive.ceo_effort(None) == ""
+    # Another backend's effort is that product's setting, not a DSH reasoning level.
+    assert interactive.ceo_effort({"worker_backend": "claude_code", "effort": "max"}) == ""
+
+
 #: What `target_guard` prints when the run's target has changes the run leaves out.
 UNCOMMITTED = ("refactory: run warning: 2 uncommitted change(s) in /work/repo are not "
                "part of this run")

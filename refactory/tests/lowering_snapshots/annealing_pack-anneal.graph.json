@@ -50,6 +50,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.annealing_pack.ops:iterations_gate",
       "command_timeout_s": 3600,
       "gate_prompt": "loop while iterations remain, then proceed to the result",
+      "gate_ask": "",
       "max_iterations": 400,
       "_type": "GateNode"
     },

@@ -243,7 +243,9 @@ def secrets_project(tmp_path, monkeypatch):
         _SECRETS_MODE.format(name="secret_pkg"))
     (pkg / "ops.py").write_text(
         _SECRETS_OPS.format(secret_name="SLACK_TOKEN"))
-    (pkg / ".origin.json").write_text('{"confined": true}')
+    _approval = secrets.approval_hash(("SLACK_TOKEN",), True)
+    (pkg / ".origin.json").write_text(
+        json.dumps({"confined": True, secrets.APPROVAL_KEY: _approval}, indent=2))
     registry.install_workspace(project)
     return project
 
@@ -536,7 +538,9 @@ def test_cleanup_restores_env_after_run(tmp_path, monkeypatch):
         _SECRETS_INIT.format(name="secret_pkg2", secret_name="SLACK_TOKEN"))
     (pkg / "mode.py").write_text(_SECRETS_MODE.format(name="secret_pkg2"))
     (pkg / "ops.py").write_text(_SECRETS_OPS.format(secret_name="SLACK_TOKEN"))
-    (pkg / ".origin.json").write_text('{"confined": true}')
+    _approval = secrets.approval_hash(("SLACK_TOKEN",), True)
+    (pkg / ".origin.json").write_text(
+        json.dumps({"confined": True, secrets.APPROVAL_KEY: _approval}, indent=2))
     registry.install_workspace(secrets_proj)
     mode_cls = registry.resolve(secrets_proj, "secret_pkg2/secret_probe")[1]
     run1 = tmp_path / "run1"

@@ -13,6 +13,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.counting_pack.ops:check",
       "command_timeout_s": 3600,
       "gate_prompt": "retry while the count is below the target, then proceed to the result",
+      "gate_ask": "",
       "max_iterations": 32,
       "_type": "GateNode"
     },

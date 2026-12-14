@@ -203,6 +203,7 @@ FIX_PROMPT = (
     "clone of the last attempt; its path is in the execution block above). Brief, for "
     "context: {{brief}}\n\n"
     "## What to fix\n{{fix_now}}\n\n"
+    "{% if emission_warning %}## A note on your last emission\n{{emission_warning}}\n\n{% endif %}"
     "Change the files these name{% if fix_files %} ({{fix_files}}){% endif %}, and others "
     "only where a fix needs it. Do "
     "not rework the design or rewrite files: targeted edits only. `design.md` in the run "

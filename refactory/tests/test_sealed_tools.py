@@ -518,7 +518,8 @@ def test_a_sealed_step_of_a_claude_code_run_runs_sealed_on_dsh_with_the_run_s_mo
                   and called[index + 1] != str(NODE_PATCH)
                   for row in json.loads(Path(called[index + 1]).read_text())
                   if row.get("id") == "agent-default-model"]
-    assert selections == [{"provider": "vertex", "model": "claude-opus-4-6"}]
+    # The run's effort is selected with its model, before any request (DSH 0.2.2).
+    assert selections == [{"provider": "vertex", "model": "claude-opus-4-6", "reasoningEffort": "medium"}]
     assert "--provider" not in called and "--model" not in called
 
 

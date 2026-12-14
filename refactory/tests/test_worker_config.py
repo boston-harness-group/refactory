@@ -258,3 +258,23 @@ def test_a_run_without_claude_executable_keeps_its_evaluation_context(tmp_path, 
     before = profiles.defaults()
     monkeypatch.setattr(profiles, 'defaults', lambda: {k: v for k, v in before.items() if k != 'claude_executable'})
     assert profiles.resolve(tmp_path, 'counting_pack/fixed_step')['context_hash'] == current
+
+
+@pytest.mark.parametrize("variable, said", [
+    ("PATH", "refactory's own commands use"), ("HOME", "refactory's own commands use"),
+    ("REFACTORY_WORKER_CONTEXT", "refactory's own commands use"), ("SRF_ANYTHING", "refactory's own commands use"),
+    ("not a name", "must be the name of an environment variable"), (7, "must be the name"),
+    ("ANTHROPIC_API_KEY", "the key of anthropic"),
+])
+def test_a_provider_may_not_name_a_reserved_variable_as_its_key(variable, said):
+    """A run's commands are handed the variable a provider names as its key, so it cannot
+    be one their own environment is made of (``PATH`` would replace the commands' PATH), nor
+    a built-in provider's key under another provider's name. A built-in names its own.
+
+    Mutation: drop `_check_key_variable` from validate_provider_config → each is accepted."""
+    from refactory_dsh.worker_config import validate_provider_config
+
+    with pytest.raises(ValueError, match=said):
+        validate_provider_config({"gateway": {"apiKeyEnv": variable}})
+    validate_provider_config({"anthropic": {"apiKeyEnv": "ANTHROPIC_API_KEY"},
+                              "gateway": {"apiKeyEnv": "LITELLM_API_KEY"}, "local": {}})

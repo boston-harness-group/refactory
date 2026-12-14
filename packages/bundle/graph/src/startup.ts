@@ -77,6 +77,12 @@ export interface GraphStartupValues {
   provider: string | undefined
   /** The CEO model id; required with the provider, never taken from the profile's default. */
   model: string | undefined
+  /**
+   * The CEO's reasoning effort, or undefined for the provider's default. It is part of
+   * the CEO's model selection, fixed when the agent is created: DSH refuses an effort a
+   * request proposes after step preparation.
+   */
+  effort?: string
   /** The directory of the Python that has refactory_dsh installed. */
   pythonBin: string
   /** The command that selects a data node's items and opens and closes one pass. */
@@ -111,6 +117,7 @@ function graphCommand(): Command {
     .option('-b, --budget <n>', 'eval budget', '10')
     .option('-p, --provider <provider>', 'provider route for the CEO model (refactory passes the run\'s route; a CEO run without one is refused)')
     .option('--model <model>', 'model id for the CEO (required with --provider; never the profile default)')
+    .option('--effort <effort>', 'reasoning effort for the CEO (refactory passes the run\'s effort; default: the provider\'s)')
     .option('--graphs <dir>', 'directory of <mode>.graph.json', DEFAULT_GRAPHS_DIR)
     .option('--workdir <dir>', 'working directory for the run')
     .option('--python-bin <dir>', 'directory of the python with srf+factory installed', DEFAULT_VENV_BIN)
@@ -224,6 +231,20 @@ export function apply(ctx: Context): void {
       PATH: ambientPath === '' ? pythonBin : `${pythonBin}:${ambientPath}`,
       REFACTORY_PYTHON_BIN: `${pythonBin}/python`,
     }
+    // A provider that names its own key variable (`apiKeyEnv` in the run's provider_config,
+    // refactory.workers.json) authenticates each node's worker from that variable. DSH does
+    // not hand credential-shaped names on to the commands it starts, so a key the person
+    // only exported would never reach a worker: the declared variable is handed on by name.
+    // So does a key the trusted parent of a check found for the run's workers and named
+    // in REFACTORY_WORKER_ONLY (`run_confine.worker_keys`): a built-in provider's too.
+    const handed = [
+      ...declaredKeyVariables(process.env.REFACTORY_WORKER_CONTEXT, process.env.REFACTORY_MODEL_PROVIDER),
+      ...workerOnlyVariables(process.env.REFACTORY_WORKER_ONLY),
+    ]
+    for (const name of handed) {
+      const value = process.env[name]
+      if (value !== undefined && value !== '') commandEnv[name] = value
+    }
 
     ctx.provide(GRAPH_STARTUP_SERVICE, {
       task: 'Drive the workflow graph subject to the person\'s current steering. BEFORE the first wf_next, '
@@ -251,6 +272,7 @@ export function apply(ctx: Context): void {
       budget,
       provider: options.provider === undefined ? undefined : String(options.provider),
       model: options.model === undefined ? undefined : String(options.model),
+      ...options.effort === undefined || String(options.effort).trim() === '' ? {} : { effort: String(options.effort).trim() },
       pythonBin,
       dataCommand: `${pythonBin}/python -m refactory_dsh.items`,
       agentCommand: `${pythonBin}/python -m refactory_dsh.agent_delivery`,
@@ -261,6 +283,64 @@ export function apply(ctx: Context): void {
     } satisfies GraphStartupValues)
   })
   parseCmdline(ctx, program)
+}
+
+/**
+ * The key variables of the providers the run's routes use: the `apiKeyEnv` each such
+ * provider's entry in the worker context's `provider_config` names. A provider is used
+ * when the context's own route, one of its role or node routes, or
+ * `REFACTORY_MODEL_PROVIDER` names it; an entry no route names forwards nothing, nor does
+ * one that names a variable the commands' own environment is made of (`PATH`, `HOME`,
+ * `REFACTORY_*`). Names only; none when the context has no such declaration or cannot be read.
+ * @param context - the JSON of `REFACTORY_WORKER_CONTEXT`, when the run has one.
+ * @param override - `REFACTORY_MODEL_PROVIDER`, which replaces the context's provider.
+ * @returns the declared variable names, each once.
+ */
+export function declaredKeyVariables(context: string | undefined, override?: string): string[] {
+  if (!context) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(context)
+  } catch {
+    return []
+  }
+  if (parsed === null || typeof parsed !== 'object') return []
+  const settings = parsed as Record<string, unknown>
+  const providers = settings.provider_config
+  if (providers === null || typeof providers !== 'object') return []
+  const used = new Set<string>()
+  const use = (route: unknown): void => {
+    const provider = (route as { provider?: unknown } | null)?.provider
+    if (typeof provider === 'string' && provider) used.add(provider)
+  }
+  use(settings)
+  if (override) used.add(override)
+  for (const routes of [settings.role_routes, settings.node_routes]) {
+    if (routes !== null && typeof routes === 'object') Object.values(routes as object).forEach(use)
+  }
+  const names = new Set<string>()
+  for (const [provider, entry] of Object.entries(providers as Record<string, unknown>)) {
+    const name = (entry as { apiKeyEnv?: unknown } | null)?.apiKeyEnv
+    if (!used.has(provider) || typeof name !== 'string') continue
+    // Never a variable the node commands' own environment is made of.
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(PATH|HOME|PYTHONPATH|REFACTORY_.*|SRF_.*|DSH_.*)$/.test(name)) names.add(name)
+  }
+  return [...names]
+}
+
+/**
+ * The variables only a model worker may have, as the trusted parent of a check names
+ * them (`REFACTORY_WORKER_ONLY`, colon-separated): names only, and never one the
+ * commands' own environment is made of.
+ * @param names - the value of `REFACTORY_WORKER_ONLY`, when the run has one.
+ * @returns the variable names, each once.
+ */
+export function workerOnlyVariables(names: string | undefined): string[] {
+  const found = new Set<string>()
+  for (const name of (names ?? '').split(':')) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(PATH|HOME|PYTHONPATH|REFACTORY_.*|SRF_.*|DSH_.*)$/.test(name)) found.add(name)
+  }
+  return [...found]
 }
 
 export { STATE_FILES }

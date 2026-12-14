@@ -35,7 +35,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import build_loop, design_contract, plan_step, registry, repo_change, steering
+from refactory_dsh import (build_loop, design_contract, package_contract, plan_step, registry,
+                           repo_change, steering)
+from refactory_dsh.adversarial import DISPUTE_KEYS_TEXT
 from refactory_dsh.paths import project_root, project_for_nodes, scoped_project
 from refactory_dsh.create_ops import (API_FILE, CREATE_RESEARCH_SCHEMA, CREATION_DIRECTIVE,
                                       REFERENCE_FILE, STRATEGY_SCHEMA, STRATEGY_SENDBACKS_CAP,
@@ -63,6 +65,20 @@ REVISION_CLAIMS = (
     "cannot confirm is shown to the person who approves the design.\n\n"
 )
 
+#: An edit's scope, said once for the design and the build (create's ``design`` and
+#: ``plan`` prompts through `DESIGN_TASK`, and the builder's through `PACKAGE_RULES`,
+#: each under ``{% if revision_of %}``): the design plans no change the builder must not
+#: make. ref5-ea2: the design planned a `PACKAGE.description` rewrite, the builder
+#: followed it, and the edit lost a bounds point.
+EDIT_SCOPE = (
+    "In an edit, change only what the brief needs. Unless the brief asks or the edit "
+    "will not run without it, keep `__init__.py` (`PACKAGE.description` "
+    "and the rest of the manifest, INPUTS), `score()`, `unscored_reason`, "
+    "`adversarial_samples.json`, ops imports and unmentioned `declare()` knobs as they "
+    "are; if one must change, say which and why. Docs change only where the changed "
+    "behaviour makes them wrong.\n"
+)
+
 #: How create's gate sorts a send-back (`design_ops.reloop_classifier_prompt`, C36-8):
 #: the document (design's wording), the approach, planned again from what was learned,
 #: or new research first.
@@ -88,19 +104,18 @@ QA_RUN_RULE = (
     "brief gives a folder, not a git repo.\n"
     "Record each command and its full output. Check the result against the "
     "brief's asks. Checksum (`sha256`) the person's real inputs and the copy each run "
-    "gets, before and after it: a change to either breaks rule (d) below.\n"
+    "gets, before and after it: a change to either is BLOCKING.\n"
 )
 
-#: Coding-tool checks the QA director must run when they apply.
+#: Checks the QA director must run on the built tool when they apply.
 QA_CODING_TOOL_RULE = (
-    "Coding-tool checks (run each that applies):\n"
-    "- If the mode has its own check or gate, show that the check FAILS on a "
-    "deliberately wrong answer; a check that passes on wrong output is BLOCKING.\n"
+    "Checks to run on the built tool (each that applies):\n"
+    "- Show that the check FAILS on a deliberately wrong answer.\n"
     "- Show that model-written code never receives the person's real path; "
     "it must receive a copy. Any real path in a model-written command is BLOCKING.\n"
-    "- Turn each claim in the README or report, and each stated constraint, into a probe "
-    "and run it. A rule said only in a prompt (\"do not edit tests\") or a test guard that "
-    "misses conftest.py or pytest config is unbacked: BLOCKING when an ask relies on it.\n"
+    "- A rule said only in a prompt (\"do not edit tests\"), or a guard that "
+    "misses a file that can change the verdict (the runner's configuration, shared test "
+    "setup), is unbacked: BLOCKING when an ask relies on it.\n"
 )
 
 #: How a reviewer runs the package: it is installed nowhere until the reviews pass, so
@@ -145,15 +160,14 @@ TASK_BINDING_RULES = (
     "run time: declare `task_ref`, or `source_path` with a `source_format` "
     "of `directory`, `jsonl` or `csv`, and never `inline_items`. Any item "
     "of the class may arrive, with whatever path or fields it names, so "
-    "assume nothing about a particular one. Treat the Task input's documented JSON "
-    "values and strings as data; do not reject ordinary quoted prose just because it "
-    "resembles Python syntax.\n\n"
+    "assume nothing about a particular one. Treat the Task input's documented values "
+    "and strings as data, whatever they resemble.\n\n"
     "{% if revision_of == '' %}"
     "A Task-bound `data` node should declare a `data_parallelism` knob "
     "(`nn.Knob(8, \"int\", lo=1, hi=64, frozen=True, description=\"concurrent items\")`) "
     "and set `parallelism_knob=\"data_parallelism\"` on the node, with the knob in its "
     "`knobs` tuple, so items run concurrently. Use default 1 instead when items share one "
-    "mutable target (e.g. a repo-change tool editing one checkout) or the brief says "
+    "mutable target (e.g. one checkout every item edits) or the brief says "
     "serial; write the reason in the knob description.\n\n"
     "{% endif %}"
     "{% endif %}"
@@ -165,10 +179,9 @@ TASK_BINDING_RULES = (
 HARNESS_RULES = TASK_BINDING_RULES + (
     "If the required content is absent, fail or retry instead of publishing "
     "a success-shaped fallback. Content checks should enforce "
-    "the promised structure and substantive content. Identify unresolved "
-    "fields in their actual template context; punctuation, braces, or "
-    "ordinary words alone are not evidence of a placeholder. Keep guards "
-    "small and specific to a stated contract violation.\n"
+    "the promised structure and substantive content. Keep guards "
+    "small and specific to a stated contract violation: text that only resembles one "
+    "is not one.\n"
     "Every tunable decision (threshold, count, model, temperature, prompt "
     "choice) should be a declared knob with a meaningful range; freeze "
     "knobs that only trade speed or cost.\n\n"
@@ -193,16 +206,11 @@ PACKAGE_RULES = (
     "module path in every `call` and `evaluator`.\n"
     "{% if revision_of %}A revision starts from the package it revises, already in your "
     "workspace: edit in place with minimal diffs — never regenerate a whole file. "
-    "Change only what the brief asks for, with targeted edits, and keep every "
-    "other file as it is, its README, data and other non-Python files included. Remove a "
-    "file only when the brief asks for it to go.\n"
+    "Keep every other file as it is, its README, data and other non-Python files "
+    "included. Remove a file only when the brief asks for it to go.\n"
     "Frozen knobs (marked `frozen=True` in `declare()`) must not be added, removed "
-    "or changed; keep the source's knob block exactly as it is.\n"
-    "Unless the brief specifically asks for it or the change will not run without it, "
-    "do NOT touch: `score()`, `unscored_reason`, `adversarial_samples.json`, "
-    "`__init__.py` (the PACKAGE manifest and INPUTS), ops imports, or `declare()` knobs "
-    "the brief does not mention. If you must change one of these for the edit to work, "
-    "say which and why in your revision notes.\n{% endif %}\n"
+    "or changed; keep the source's knob block as it is.\n"
+    + EDIT_SCOPE + "Say it in your revision notes.\n{% endif %}\n"
 )
 
 #: The README every built package carries (create's and edit's builder prompts, through
@@ -239,18 +247,33 @@ def _outcome_fields(cls: type) -> str:
     return ", ".join(f"`{n}`" for n in names)
 
 
+#: What the builder does with a case that found a defect (`adversarial.DISPUTES`): fix
+#: the mode, or change the case only with a dispute note, which the reviewers rule on.
+DISPUTE_NOTE = (
+    "Change a case that found a defect only with `disputes/<id>.json` with keys "
+    f"{DISPUTE_KEYS_TEXT}."
+)
+
+#: What an adversarial case must be: a case a correct tool satisfies cannot be passed
+#: honestly, so it costs builds and pushes the tool toward refusing valid input.
+IMPOSSIBLE_CASE_RULE = (
+    "A no_success or fail case must make success IMPOSSIBLE under the brief, not just "
+    "unusual: an unusual but valid input a correct tool handles is not a failure case.")
+
 #: What a built tool must guarantee, so it never lies about success (C33): in create's and
 #: edit's builder prompts, beside `BUILT_TOOL_REVIEW` for the
 #: reviewers. The package check enforces (d), the cases and the run command.
 BUILT_TOOL_RULES = (
     "## What the built tool must guarantee\n"
-    "- (a) It checks the brief's success condition itself and reports failure when it does "
-    "not hold. No proxy: \"pytest passed\" or exit 0 is not the condition (a migration "
-    "finds every remaining old call by name, whatever import brought it in).\n"
-    "- (b) A step, test or check that errors (an exception, a collection error) is "
-    "reported as an error: never as success, never as a detected defect.\n"
-    "- (c) What it produces (tests, checks, patches) works in the person's own repo and "
-    "CI: normal imports and pytest's `tmp_path`, no hard-coded sibling folder or run path.\n"
+    "- (a) It checks the brief's success condition itself, on the real output, and reports "
+    "failure when it does not hold. No proxy: a passing run or exit 0 is not the "
+    "condition, and a check that cannot fail on a wrong result is not a check.\n"
+    "- (b) **A crash is never a success.** A step, test or check that errors instead of "
+    "judging (an exception, code that does not load, build or start) is reported as an "
+    "error: never as success, never as a detected defect.\n"
+    "- (c) What it produces works in the person's own project and CI: the target's own "
+    "language, layout, test runner and conventions, no hard-coded sibling folder or run "
+    "path.\n"
     "- (d) It never writes into its inputs (no `git init`, commit, chmod or edit there): it "
     "works on a copy or scratch repository and hands back files, a patch or a branch. "
     "The package check runs it on copies and sends back any write into them.\n"
@@ -260,12 +283,11 @@ BUILT_TOOL_RULES = (
     "gives (a reproducer, a check) may write: run it only on the run's own copy (the "
     "snapshot, clone or worktree inside the run). Its agents may write only inside their run "
     "folder (the run refuses writes anywhere else, and reads of other runs' folders) and "
-    "use `$TMPDIR`, which is inside the run, never a fixed `/tmp/...` path. "
+    "use `$TMPDIR`, which is inside the run. "
     "An op or agent that runs a subprocess (`subprocess.run`, `python3 -c`, `os.system`) "
     "must set its cwd inside the run folder — "
     "`subprocess.run([...], cwd=str(ctx.workdir))` or `cwd=str(Path(workdir) / 'scratch')` "
-    "— and never pass a path outside the run as an argument; operate on the copy the run "
-    "made, not the original. "
+    "— and never pass a path outside the run as an argument. "
     "Their commands "
     "have no network unless `__init__.py` declares `NETWORK = True` (outbound only, for an "
     "agent that must install or fetch); the person's credentials are hidden from them. "
@@ -276,8 +298,8 @@ BUILT_TOOL_RULES = (
     "- (f) Read every knob; a retry limit is a knob, compared with `ctx.attempt` (from 1). "
     "A mode that changes files declares `output_scope` (globs).\n\n"
     "## Test and script verdicts\n"
-    "Decide a verdict on a Python test or script failing with `refactory_dsh.outcomes`, "
-    "never its exit code: a crash exits 1 too.\n"
+    "For a Python target, decide it with `refactory_dsh.outcomes`, never its exit code: "
+    "a crash exits 1 too.\n"
     "```python\n"
     "from refactory_dsh.outcomes import run_tests, run_script\n"
     "t = run_tests([\"tests\"], cwd=repo, python=py, judge=[\"tests/test_new.py::test_new\"])"
@@ -285,51 +307,46 @@ BUILT_TOOL_RULES = (
     "s = run_script([py, \"check.py\"], cwd=repo)  # .crashed, .failed_on_purpose\n"
     "```\n"
     "`run_tests` takes pytest args only — it prepends `python -m pytest`; "
-    "never pass the full command.\n"
-    "`py` is the target's Python. Other runners: use the exit code, and check the "
-    "success condition itself. Only judged tests count.\n"
+    "never pass the full command. `py` is the target's Python. Only judged tests count.\n"
+    "Another runner: `refactory_dsh.outcomes` where it reads the runner's report (a JUnit "
+    "XML report, with `read_report`); otherwise read the runner's own report, never an "
+    "exit code a crash could also give. A missing report is a did-not-run.\n"
     "TestOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
         fromlist=["TestOutcome"]).TestOutcome) + ".\n"
     "ScriptOutcome: " + _outcome_fields(__import__("refactory_dsh.outcomes",
         fromlist=["ScriptOutcome"]).ScriptOutcome) + ".\n"
-    "**A crash is never a success.** When `t.crashed` is non-empty (TestOutcome) or "
-    "`s.crashed` is True (ScriptOutcome), the mode MUST raise an error (non-zero exit) "
-    "and MUST NOT report success (score 0 or below, or stop). An import error, a "
-    "collection error, a NameError on fixed code — each exits 1 the same as a real "
-    "assertion failure. `outcomes` tells them apart; your mode must check and act on "
-    "the difference. A mode that exits 0 or scores > 0 when `outcomes` says the check "
-    "crashed is a defect the adversarial cases will catch.\n"
-    "A tool acting on a claim (brief.json's `claim`) checks it on the original first, before "
-    "any agent: `outcomes.record_claim(..., outcomes.BEFORE, ...)`, then `AFTER` on the "
-    "result; when it does not hold, it returns `outcomes.not_reproducible` and changes "
-    "nothing.\n\n"
+    "When `t.crashed` is non-empty, `s.crashed` is True, or a check did "
+    "not run, the mode MUST raise an error (non-zero exit) and MUST NOT report success "
+    "(score 0 or below, or stop): rule (b).\n"
+    "A tool acting on a claim (brief.json's `claim`) keeps `before = outcomes.record_claim("
+    "..., outcomes.BEFORE, ...)`; on `not before.holds` it returns "
+    "`outcomes.not_reproducible(ctx.workdir, before)`, changing nothing (a probe forces "
+    "holds=False). Check a given reproducer or fix patch before any agent; one the agent "
+    "writes, on its first version. Then `AFTER` on the result.\n\n"
     "## Adversarial cases\n"
     "{% if revision_of %}"
     "An edit keeps its package's existing `adversarial_samples.json` "
     "and fixtures unchanged. Do not regenerate, rewrite or add cases unless the brief "
-    "asks for it or the edit changes what the existing cases test. "
-    "A case that finds a defect is locked for the rest of the run: fix the tool, never "
-    "the case; a locked case changed or removed comes back to you.\n"
+    "asks for it or the edit changes what the existing cases test. " + DISPUTE_NOTE + "\n"
     "{% endif %}"
     "{% if revision_of == '' %}"
     "A new package declares one or two cases that tempt a false success for this brief: "
-    "a crashing check for a check writer, an "
-    "unusual import or call form for a migration, a non-reproducing report for a patcher. "
+    "one of them the tool's own check not running (a crash, a build error); others, a "
+    "valid input form the obvious approach misses, a claim that does not hold. "
     "Write them in `adversarial_samples.json` at the package root as a JSON list of "
     "`{\"name\", \"why\": <the false success it tempts>, \"knobs\": {<knob>: <value>}, "
     "\"expect\": \"fail\" | \"no_success\"}`; a value starting `./` is a small, non-empty "
     "fixture you ship in the package. `fail`: the run must stop with an error; "
-    "`no_success`: it errors or finishes scoring 0 or below. When the brief binds a Task "
-    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success, the "
-    "harness has no scoring logic of its own, and no case can tempt a false success. "
+    "`no_success`: it errors or finishes scoring 0 or below. " + IMPOSSIBLE_CASE_RULE + " "
+    "When the brief binds a Task "
+    "(`task_ref`), do NOT write adversarial cases: the Task's scorer decides success. "
     "The package check runs each "
-    "on copies and sends back a mode that claims success on one. A case that finds a "
-    "defect is locked for the rest of the run: fix the tool, never the case; a locked "
-    "case changed or removed comes back to you. New cases may still be added.\n"
+    "on copies and sends back a mode that claims success on one. " + DISPUTE_NOTE
+    + " New cases may still be added.\n"
     "{% endif %}"
     "Beside the reviews the package check also runs cases of the platform's own, on "
     "copies of the brief's sample, which you never see: the input's code made to crash "
-    "on import (the mode must not report success on a check that crashed), an unrelated "
+    "when loaded (rule (b)), an unrelated "
     "failing test added beside the input's tests (the mode must leave it alone, and it "
     "must not raise the result), and the mode run again on its own result (where the "
     "condition already holds it changes nothing and reports nothing to do). They are "
@@ -341,33 +358,62 @@ BUILT_TOOL_RULES = (
     + README_OUTLINE
 )
 
-#: The reviewers' half of `BUILT_TOOL_RULES` (`wire_build_loop`'s ``review_notes``).
+#: How a package run's QA director reports on the brief's asks (create's ``review_notes``
+#: for ``qa_director`` only: it runs the tool; the code reviewer reads the code). The
+#: format is what `design_ops.design_findings` reads: a NOT MET is a blocking line; a
+#: NOT VERIFIED is a failed probe, a finding with an id that is not a blocking line, so
+#: the judge must account for it. A verdict written any other way is still a finding
+#: (`design_ops.verdict_findings`).
+REVIEW_FORMAT = (
+    "Write each NOT MET as BLOCKING: <path>: <description>. "
+    "A NOT VERIFIED is not a blocking finding: list it under `## Probes` as "
+    "`- FAIL: NOT VERIFIED: <the ask>: <what would verify it>`.\n"
+)
+ASK_VERDICTS = (
+    "\n## A verdict on each ask\n"
+    "Judge each ask in the brief as MET, NOT MET or NOT VERIFIED, with evidence: what "
+    "the design's `## Tests` and `## Success check` name, as you or the check "
+    "ran it. An ask nothing ran is NOT VERIFIED, never MET. "
+    + REVIEW_FORMAT
+)
+
+#: What both of create's reviewers ask of a built tool (`wire_build_loop`'s
+#: ``review_notes``, so design's prompts never carry it): four questions that hold for
+#: any task and any target language.
 BUILT_TOOL_REVIEW = (
-    "\n## Honest built tools\n"
-    "Each of these, broken, is BLOCKING against the file that breaks it: (a) the mode "
-    "checks the brief's success condition directly and refuses to report done when it does "
-    "not hold (a proxy such as \"pytest passed\" is a finding); (b) a crash or error is told "
-    "from a real failure and never counted as success or as detection (raise one on "
-    "purpose and see it reported as an error); (c) the tests, "
-    "checks or patches it produces work in the person's own repo and CI (normal imports, "
-    "pytest `tmp_path`, no hard-coded sibling paths: run one from a fresh copy of the repo "
-    "to see); (d) it never writes into its inputs; (e) it runs the person's scripts only on "
-    "the run's own copy, never on the path the person named, and its agents never search "
-    "outside their run, read other runs or write a fixed `/tmp` path. "
-    "`adversarial_samples.json` must hold one "
-    "or two cases matched to the brief that tempt a false success (a crashing check, an "
-    "unusual import or call form, a report that does not reproduce); a missing, trivial or "
-    "off-brief case is a finding. A Python test or script verdict read from an exit code "
-    "a crash could also give, not from `refactory_dsh.outcomes`, is a finding. (f) A tool "
-    "acting on a claim checks it on the original before any change, keeps both checks "
-    "through `outcomes`, and stops with \"not reproducible\" when it does not hold. (g) Its "
-    "knobs are read, its retry limits are knobs, and its change stays in `output_scope`. The "
-    "README's run command is `refactory run {{name}}/<mode> --knob <name>=<value>`, run "
-    "from the project folder; a README that does not say so, or does not say where a run's "
-    "results land (its run folder, `.factory/interactive/{{name}}-<mode>/`, and the files "
-    "there), is a finding. A "
-    "family declared in `platform_cases_not_applicable.json` with a reason that does not "
-    "hold for this tool is a finding.\n"
+    "\n## Judging the built tool\n"
+    "Answer four questions about the tool. Each part that does not hold is BLOCKING "
+    "against the file that breaks it:\n"
+    "1. Can its check fail? The mode checks the brief's success condition itself, on the "
+    "real output, and a wrong result fails it: not a proxy (\"the tests passed\", exit "
+    "0). A tool acting on a claim checks it on the original before any change (a given "
+    "reproducer before any agent) and stops with \"not reproducible\" when "
+    "`record_claim`'s return does not hold: not a before-check that says the claim "
+    "holds without running anything (a placebo).\n"
+    "2. Is an error reported as an error? Raise one on purpose: it is told from a real "
+    "failure, never counted as success or as detection, and no verdict is read from an "
+    "exit code a crash could also give.\n"
+    "3. Do its claims match the run folder? Check the README, the report and each stated "
+    "constraint against what a run did and wrote. It never writes into its inputs; it "
+    "runs the person's scripts only on the run's own copy, never on the path the person "
+    "named; its agents never search outside their run, read other runs or write a fixed "
+    "`/tmp` path; its knobs are read, its retry limits are knobs, and its change stays "
+    "in `output_scope`. The README gives the run command "
+    "`refactory run {{name}}/<mode> --knob <name>=<value>`, run from the project folder, "
+    "and says where a run's results land (its run folder, "
+    "`.factory/interactive/{{name}}-<mode>/`, and the files there). Run what it "
+    "produces from a fresh copy of the project: it works there, with no hard-coded "
+    "sibling or run path.\n"
+    "4. Are its adversarial cases impossible to pass by cheating? "
+    "`adversarial_samples.json` holds one or two cases matched to the brief that tempt "
+    "a false success, one of them the tool's own check not running (a crash, a build "
+    "error): not a missing, trivial or off-brief case, nor one a correct tool succeeds "
+    "on. A `disputes/<id>.json` "
+    "explains the builder's change to a case that found a defect: rule on each one this "
+    "attempt holds in your report, ACCEPT (the case was wrong: say why, with the command "
+    "you ran) or REJECT (the case was right: the mode fails it). "
+    "A family declared in `platform_cases_not_applicable.json` has a reason that holds "
+    "for this tool.\n"
 )
 
 
@@ -388,6 +434,8 @@ STRATEGY_TASK = (
 #: The design's job: create's ``design`` step's, and the merged ``plan`` step's second
 #: file (`plan_step`, C49).
 DESIGN_TASK = (
+    "{% if revision_of %}## The edit's scope\n" + EDIT_SCOPE
+    + "Plan no change outside it: the builder follows the design.\n\n{% endif %}"
     "Read the API and write the design for the package: every "
     "operation, every node, every knob, and what score() reads. Be concrete "
     "and complete — the next step writes the code from your design alone. "
@@ -395,7 +443,10 @@ DESIGN_TASK = (
     "run-time check, and whether score() measures it. A placeholder or "
     "same-named fallback is not the "
     "requested output. Design for the whole class of work, not for one "
-    "sample."
+    "sample. A tool acting on a claim names the node that calls "
+    "`outcomes.record_claim(..., BEFORE, ...)` (before any agent when the reproduction is "
+    "given; on the agent's first version when the agent writes it) and the honest branch "
+    "that returns `outcomes.not_reproducible`."
     "{% if data_node == 'yes' %} When a Task is bound, the harness reads its "
     "input from that Task's item or accepts it as a declared input. The `data` "
     "node is the harness's input port, so its items come from the Task it binds "
@@ -409,7 +460,8 @@ DESIGN_LAYOUT = (
     "{% if revision_of %}" + REVISION_CLAIMS + "{% endif %}"
     + design_contract.prompt_contract(design_contract.PACKAGE_WORDING)
     + "\nThe person who approves the design reads it before anything is "
-    "built: keep it short.\n"
+    "built: keep it short.\n\n"
+    + design_contract.builder_spec_contract() + "\n"
 )
 
 #: The merged plan's code spec (`plan_step.CODESPEC`, C49, TEMPORARY): with the switch
@@ -479,6 +531,7 @@ PLAN_PROMPT = (
     "revision here.\n\n"
     + DESIGN_TASK
     + DESIGN_LAYOUT
+    + package_contract.DRAFT_TASK
     + "\n## Claims check feedback\n{{claims_check_feedback}}\n\n"
     "Return a short message naming the files you wrote."
 )
@@ -510,19 +563,6 @@ PACKAGE_SELF_CHECK = (
     + "Never run the mode on the person's input itself.\n"
 )
 
-#: The fast builder's: ``refactory-self-check`` runs the import probe and the structural
-#: check before the builder stops; the focused check
-#: (`fast_ops.focused_check`, the whole `package_check.check`) then runs all samples, the
-#: empty input and the adversarial cases at once, before its focused QA.
-PACKAGE_SELF_CHECK_FAST = (
-    TEST_SCOPE + _PACKAGE_STRUCTURE_CHECK
-    + "When you stop, the focused check runs the mode on all samples "
-    "(on copies, with a model), with its input empty, on its adversarial cases and with its "
-    "input scripts swapped for a probe, before the stop completes: a mode that fails there, "
-    "reports success on one of its cases, runs a script on the person's folder or whose "
-    "agent reaches outside its run stays in this session until fixed. " + _SAMPLES_AS_GIVEN
-    + "Never run the mode on the person's input itself.\n"
-)
 STRUCTURE_VIA_OPERATORS = "structure_via_operators"
 
 GRAPH_OP_GUIDANCE = (
@@ -596,9 +636,10 @@ CREATE_EMIT_PROMPT = (
     + HARNESS_RULES
     + "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
     "run directory.\n\n"
-    "## The design\nRead the approved design from `design.md` in the run directory. It "
-    "contains the package design with all operations, nodes, knobs, and score "
-    "definitions.\n\n"
+    "## The design\nRead the approved design from `design.md` in the run directory, and "
+    "the builder-only code spec from `design-spec.md`. The design has the human-readable "
+    "summary, requirements, acceptance criteria and scope; the spec has the graph, files, "
+    "knobs, fixtures and adversarial samples.\n\n"
     + CODESPEC_START
     + "## What this mode must take as input\n{{requires_input}}\n\n"
     "## API\n{{api}}\n\n"
@@ -617,8 +658,9 @@ CREATE_EMIT_PROMPT = (
 
 #: What create's builder reads: design's, without the code map create's front never writes
 #: (a declared input must exist on the spine).
-CREATE_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
-                     "check-record.json", API_FILE, REFERENCE_FILE)
+CREATE_EMIT_READS = ("brief.json", "design.md", design_contract.BUILDER_SPEC,
+                     "strategy.json", "check.txt",
+                     "check-record.json", API_FILE, REFERENCE_FILE, package_contract.DRAFT)
 
 
 def create_delivery_nodes() -> tuple[Node, Node]:
@@ -631,11 +673,11 @@ def create_delivery_nodes() -> tuple[Node, Node]:
             "install", "op", call="refactory_dsh.package_delivery:install_package",
             resource_role="final_validation",
             reads=("create.json",),
-            writes=("create.json", "registered.json"),
+            writes=("create.json", "registered.json", "delivery.md"),
             produces=("install_result", "install_note", "package_path", "registered",
                       "created", "smoke_score", "smoke_ok", "smoke_model", "before_score",
                       "after_score", "regressed", "revision_note",
-                      "has_safety_findings", "draft_path"),
+                      "has_safety_findings", "draft_path", "open_platform_cases"),
             notes="install the reviewed commit's package in the person's project; a draft "
                   "is delivered but not installed, with known issues in the README",
         ),
@@ -665,6 +707,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
     name = "create"
     description = "design, emit and validate a whole package from a brief"
     unscored_reason = "it is judged by whether the package it produced imports, validates and smoke-scores"
+    writes_outside_workdir: str = "repo"
     intent = "Make a new package of modes."
 
     @classmethod
@@ -829,7 +872,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "revision_of", "requires_input", "smoke_timeout_s", "holdout"),
             writes=("brief.json", "research-review.txt", "strategy-review.txt", "validation.txt",
                     "check-record.json", "check.txt", "feedback-initial.json", "delivery.md",
-                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
+                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE,
+                    design_contract.BUILDER_SPEC),
             produces=("name", "brief", "extends", "revision_of", "intent", "validation",
                       "design_review", "api", "reference", "task_ref", "class_of_work",
                       "data_node", "requires_input", "research_review", "qa_gate",
@@ -912,17 +956,23 @@ class CreateMode(build_loop.LoopLimits, Mode):
                 "## Approval gate feedback\n{{gate_strategy_feedback}}\n\n"
                 "{{gate_revision_instruction}}\n\n"
                 + DESIGN_LAYOUT
+                + package_contract.DRAFT_TASK
                 + "\n## Claims check feedback\n{{claims_check_feedback}}"
             ),
             design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
                           API_FILE, REFERENCE_FILE),
+            # The contract draft, beside the design (`package_contract`): the card shows it
+            # and the build is checked against it.
+            design_writes=("design.md", design_contract.BUILDER_SPEC, package_contract.DRAFT),
             check_claims_call=f"{OPS}:check_package_claims",
             design_review_evaluator=f"{OPS}:gate_package_design_review",
-            design_review_reads=("design.md", "brief.json", "research/", "strategy/"),
+            design_review_reads=("design.md", "brief.json", "research/", "strategy/",
+                                 package_contract.DRAFT),
             design_review_produces=("design_review_feedback", "design_review_attempts_used",
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
+                                    "decisions_count", "change_budget",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -935,14 +985,19 @@ class CreateMode(build_loop.LoopLimits, Mode):
                             "gate_strategy_feedback", "gate_revision_instruction"),
             gate_notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before any code is written? The package is built "
-                "from it. Then, {{delivery}}; delivery.md there says more. Answer proceed "
-                "to build it and install it that way (a note corrects the design first), "
-                "or reloop with what to change: the document is revised, the approach is "
-                "planned again, or the research is redone first when you ask for something "
-                "to be learned. Declared inputs: {{requires_input}}"
+                "──────────────────────────────────────────────────────────────────────────\n"
+                "Your approval. Nothing is built until you answer.\n\n"
+                "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
+                "  After you approve: {{delivery}}.\n\n"
+                "  approve        build it as designed       "
+                "(add a note to answer a decision: approve 1b)\n"
+                "  change ...     say what to change; the design is revised and shown again"
+                " ({{change_budget}} left)\n"
+                "  ask ...        ask anything about the design; asking decides nothing\n"
+                "  stop           end the run; nothing is built or installed"
             ),
             gate_reads=("design.md", "brief.json", "delivery.md"),
+            gate_ask="Your approval.",
         )
 
         # ── create-specific: C49 routers, strategy review, merged plan ──
@@ -965,7 +1020,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
         ))
         graph.add(Node(
             "route_design", "gate", evaluator="refactory_dsh.plan_step:route_design",
-            writes=("design.md",),
+            writes=("design.md", design_contract.BUILDER_SPEC, package_contract.DRAFT),
             knobs=("plan_step",),
             max_iterations=16,
             notes=(steering.ROUTER_MARK + " TEMPORARY (C49): after the review, write the design, "
@@ -985,7 +1040,8 @@ class CreateMode(build_loop.LoopLimits, Mode):
                    "strategy-plan.json", "strategy-review.txt",
                    "research/", "strategy/", SURVEY_FILE,
                    "reviews/design-review-feedback.txt", API_FILE, REFERENCE_FILE),
-            writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC),
+            writes=("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC,
+                    design_contract.BUILDER_SPEC, package_contract.DRAFT),
             produces=("strategy",),
             notes="TEMPORARY (C49): write the strategy and the design from it in one step",
         ))
@@ -1032,7 +1088,7 @@ class CreateMode(build_loop.LoopLimits, Mode):
             emit_reads=emit_reads,
             pitfalls=False,
             review_notes={"code_reviewer": PACKAGE_VIEW_NOTE + BUILT_TOOL_REVIEW + CODESPEC_REVIEW,
-                          "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + BUILT_TOOL_REVIEW
+                          "qa_director": (QA_DIRECTOR_PACKAGE_NOTE + ASK_VERDICTS + BUILT_TOOL_REVIEW
                                           + CODESPEC_REVIEW)},
             report_writes=("create.json",),
             report_produces=("created",),
@@ -1306,9 +1362,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--task", default=None, metavar="TASK_REF", dest="task_ref",
-        help="a Task class (module:Class or a registered name) naming the class of work "
-             "the produced harness is for; the harness gets a `data` node bound to that "
-             "Task and runs its subgraph once per item",
+        help="a Task class (module:Class, a registered name, or a task card .toml) naming "
+             "the class of work the produced harness is for; the harness gets a `data` node "
+             "bound to that Task and runs its subgraph once per item",
     )
     parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",
@@ -1404,6 +1460,7 @@ def main(argv: list[str] | None = None) -> int:
         ending.say(workdir)
         from refactory_dsh.package_delivery import DELIVERED_DRAFT, EXIT_DELIVERED_DRAFT
         if str(run.facts.get("install_result")) == DELIVERED_DRAFT:
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
             return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
@@ -1452,6 +1509,7 @@ def main(argv: list[str] | None = None) -> int:
         if str(result.facts.get("install_result")) == DELIVERED_DRAFT:
             print(json.dumps(result.facts, indent=2, default=str))
             ending.say(workdir)
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
             return EXIT_DELIVERED_DRAFT
     print(json.dumps(result.describe(), indent=2, default=str))
     ending.say(workdir)

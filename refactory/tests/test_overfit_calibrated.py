@@ -143,5 +143,5 @@ def test_an_unmeasured_audit_has_its_own_line(tmp_path):
     loop._part_results[seed_c.id] = {"val": [{"score": 0.5}]}
     loop._part_results[child.id] = {"val": [{"score": 0.9}], "test": [{"score": 0.4}]}
     line = _holdout_line(loop.audit_parts(child))
-    assert "— unmeasured (val and test parts)" in line
+    assert "— unmeasured (val vs test)" in line
     assert "holds up" not in line and "overfit (" not in line

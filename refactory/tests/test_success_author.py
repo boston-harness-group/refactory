@@ -673,6 +673,31 @@ def test_blank_named_handles_leading_slash(tmp_path):
     assert result == {}, "path sample with leading / must be blanked"
 
 
+def test_run_cases_cleans_read_only_subjects_between_checks(tmp_path, monkeypatch, stub):
+    """Read-only files left by _copy_expected_answers (0o444/0o555) are removed between
+    checks: each check gets its own scratch folder, and force_remove handles read-only
+    entries so the second check never sees leftovers from the first.
+
+    Mutation guard: reverting force_remove to shutil.rmtree makes the second check fail
+    with PermissionError."""
+    sample = _folder(tmp_path / "person-repo", CALLS)
+    ctx = _run(tmp_path, monkeypatch, tool_files(MIGRATOR, case_repo=NOTHING), sample,
+               declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(sample)}})
+    folder = _authored(ctx, case_files("a", ALIASED, ALIASED_DONE))
+    stub.write_text(json.dumps([]))
+    # Simulate read-only subjects from a prior check by pre-creating them.
+    subjects = folder / "subjects" / "leftover" / "a" / "repo"
+    subjects.mkdir(parents=True)
+    (subjects / "app.py").write_text("hello")
+    (subjects / "app.py").chmod(0o444)
+    subjects.chmod(0o555)
+    # run_cases should clean these up and leave no folder behind.
+    package_check.check(ctx, attempt="ro1")
+    assert not (folder / "subjects").exists(), \
+        "subjects folder must be removed after the check"
+
+
 @pytest.mark.parametrize("acceptance, present", [("package", True), ("tests", False)])
 def test_the_author_starts_before_the_first_build_of_a_package_only(acceptance, present):
     from refactory_dsh.create import CreateMode
@@ -683,8 +708,8 @@ def test_the_author_starts_before_the_first_build_of_a_package_only(acceptance, 
     targets = {(e.source, e.target, e.condition) for e in graph.edges}
     if present:
         assert ("pick_corrections", "start_success_author", "skip") in targets
-        assert ("apply_corrections", "start_success_author", None) in targets or \
-            ("apply_corrections", "start_success_author", "") in targets
+        assert ("show_corrections", "start_success_author", None) in targets or \
+            ("show_corrections", "start_success_author", "") in targets
         assert any(s == "start_success_author" and t == "emit" for s, t, _c in targets)
     else:
         assert any(s == "pick_corrections" and t == "emit" for s, t, _c in targets)

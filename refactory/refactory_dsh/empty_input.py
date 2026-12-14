@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -61,12 +62,84 @@ _EMPTY_SOURCE = {"jsonl": "items.jsonl", "csv": "items.csv"}
 #: The longest describing the mode may take, within the smoke budget.
 DESCRIBE_TIMEOUT_S = 180
 
-#: The statuses a person is warned about: the check did not judge the mode.
-UNJUDGED = ("inconclusive", "not_applicable")
+#: The statuses a person is warned about: the check did not judge the mode, or (an edit)
+#: the revision reported on empty input as the mode it revises does (`against_original`).
+UNJUDGED = ("inconclusive", "not_applicable", "as_original", "original_unjudged",
+            "platform_error")
+
+#: What the import guard says when this process imports a module a model wrote, which
+#: runs only behind the shield (`shielded_package._Refusing`): our setup loaded the mode
+#: the wrong way, never the mode's own code failing.
+_SHIELD_REFUSAL = "runs only behind the shield (refactory_dsh.shielded_package)"
 
 #: System locations: a default pointing under one names a tool, not input.
 _SYSTEM_PREFIXES = ("/usr", "/bin", "/sbin", "/opt", "/etc", "/Library", "/System",
                     "/Applications")
+
+
+class PlatformError(RuntimeError):
+    """The mode could not be loaded for the check because of refactory's own setup (the
+    shield refused a load, or could not answer), not because of the mode's code. Never
+    advisory: the check did not run, and a person is told so (`warning`)."""
+
+
+def platform_failure(error: str) -> bool:
+    """Whether a load failure's words are the import guard refusing this process a module
+    a model wrote (`_SHIELD_REFUSAL`): our setup, not the mode's code."""
+    return _SHIELD_REFUSAL in error
+
+
+def import_ops(identifier: str, project: Path) -> bool:
+    """Import the ops of the mode's package the way its steps import them, before its
+    empty-input run (`run`'s ``load_ops``): True when done here, False when the package
+    loads in process and `describe` imports them in its sandbox.
+
+    A package a model wrote is never imported in this process (`shielded_package`): its
+    ops are imported behind the shield, in a child that loads the package as its steps
+    load it, with its own environment active (`ops_answer`). Raises `ValueError` when its
+    own code does not import (a library its environment never got), and `PlatformError`
+    when the shield refused or could not answer.
+    """
+    from refactory_dsh import registry, shielded_package
+
+    name = registry.split(identifier)[0]
+    registry.install_workspace(Path(project))
+    package_dir = registry.where(name, Path(project))
+    if not shielded_package.wanted(package_dir):
+        return False
+    try:
+        # Loads the package behind the shield, and builds its environment here first.
+        registry.load(name, Path(project))
+        shielded_package.ask(name, Path(project), Path(package_dir), {
+            "do": "load_ops", "answer_with": "refactory_dsh.empty_input:ops_answer"})
+    except shielded_package._Failed as exc:  # noqa: SLF001 - the package's own code raised
+        if platform_failure(str(exc)):
+            raise PlatformError(f"the shield refused its own child the package: {exc}") from None
+        raise ValueError(f"its ops do not import: {exc}") from None
+    except registry.PackageError as exc:
+        if platform_failure(str(exc)) or isinstance(exc, shielded_package._refused_type()):
+            raise PlatformError(str(exc)) from None
+        raise ValueError(str(exc)) from None
+    except Exception as exc:  # noqa: BLE001 - the shield itself did not answer
+        raise PlatformError(f"its ops could not be imported behind the shield: "
+                            f"{type(exc).__name__}: {exc}") from None
+    return True
+
+
+def ops_answer(request: dict[str, Any]) -> dict[str, Any]:
+    """Behind the shield (`shielded_package.child_main`): load the package and import each
+    of its ops modules as a step does (`run._run_op`: its own environment first on the
+    path). Whatever raises is the package's own failure, answered as data."""
+    import importlib
+
+    from refactory_dsh import package_env, registry
+
+    project = Path(request["project"]) if request.get("project") else None
+    package = registry.load(request["name"], project)
+    for module in package.ops:
+        package_env.activate_for(module)
+        importlib.import_module(module)
+    return {"ops": list(package.ops)}
 
 
 class Finding(ValueError):
@@ -82,11 +155,13 @@ class Finding(ValueError):
 
 
 def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOUT_S,
-             **kwargs: Any) -> dict[str, Any]:
+             load_ops: bool = False, **kwargs: Any) -> dict[str, Any]:
     """The mode's knobs and their values, data nodes and declared writes.
 
     Read in the sandbox, where loading the mode is safe. Raises `ValueError` when the
-    mode cannot be described in ``timeout_s``.
+    mode cannot be described in ``timeout_s``. ``load_ops`` also imports the package's
+    ops modules, so a mode whose code does not load (a library its environment never got)
+    is not described, rather than run to a stop that says nothing about its input.
     """
     from refactory_dsh import sandbox
 
@@ -96,6 +171,10 @@ def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOU
         "from refactory_dsh import registry\n"
         f"package, mode_class = registry.resolve(Path({str(project)!r}), {identifier!r})\n"
         "mode = mode_class()\n"
+        f"if {bool(load_ops)!r}:\n"
+        "    import importlib\n"
+        "    for _ops in getattr(package, 'ops', ()) or ():\n"
+        "        importlib.import_module(_ops)\n"
         "graph = mode.graph()\n"
         "knobs = mode.state_dict().get('knobs') or {}\n"
         "print(json.dumps({\n"
@@ -326,12 +405,42 @@ def produced_results(workdir: Path, writes: list[str] | tuple[str, ...]) -> list
     return sorted(found)
 
 
+#: Folders in/under the run that the platform made, not the mode's own code.
+_PLATFORM_RELATIVE = (".refactory", EMPTY_ROOT, "input-copies", "target-snapshot")
+
+
+def platform_traceback(error: str, *roots: Path | None) -> str:
+    """The traceback frame inside the run's own platform folders (``.refactory/``,
+    ``.empty-input/``, ``input-copies/``, ``target-snapshot/``), or ''.
+
+    Such a crash is our setup's (a copy that could not be made writable, a read-only
+    tree), not the mode's code stopping on empty input."""
+    folders = []
+    for root in roots:
+        if root is None:
+            continue
+        root = Path(root)
+        folders += [root / name for name in _PLATFORM_RELATIVE]
+    for raw in re.findall(r'File "([^"]+)"', error):
+        try:
+            path = Path(raw).resolve()
+        except OSError:
+            path = Path(raw)
+        if any(path == folder.resolve() or folder.resolve() in path.parents
+               for folder in folders):
+            return raw
+    return ""
+
+
 def verdict(*, ok: bool, timed_out: bool, error: str,
-            produced: list[str] | tuple[str, ...] = ()) -> tuple[str, str]:
+            produced: list[str] | tuple[str, ...] = (),
+            workdir: Path | None = None,
+            run_root: Path | None = None) -> tuple[str, str]:
     """``(status, reason)`` for one empty-input run; see the module docstring.
 
-    ``produced`` only names, in the reason, the declared files the run wrote.
-    """
+    ``produced`` only names, in the reason, the declared files the run wrote. ``workdir``
+    and ``run_root`` are where a crash's traceback is checked: one inside the run's own
+    platform folders is ``platform_error``, never "the mode stopped on empty input"."""
     from refactory_dsh.authoring_evidence import failure_kind
 
     if timed_out:
@@ -340,6 +449,11 @@ def verdict(*, ok: bool, timed_out: bool, error: str,
         kind = failure_kind(error)
         if kind != "code_failure":
             return "inconclusive", f"the empty-input run could not run ({kind}): {error}"
+        platform = platform_traceback(error, workdir, run_root)
+        if platform:
+            return "platform_error", (
+                "the empty-input run failed inside the run's own platform folder "
+                f"({platform}), not the mode's code, so it did not judge the mode: {error}")
         return "pass", f"the mode stopped on empty input: {error or '(no message)'}"
     wrote = f" and wrote {', '.join(produced)}" if produced else ""
     return "finding", (
@@ -355,9 +469,15 @@ def run(
     declared: tuple[str, ...] | list[str], model: bool, timeout_s: int,
     model_context: dict[str, str] | None = None, run_root: Path | None = None,
     smoke_items: int = 0, split: dict[str, Any] | None = None,
-    modes_from: Path | None = None,
+    modes_from: Path | None = None, load_ops: bool = False,
 ) -> dict[str, Any]:
     """Run the mode once with its inputs empty and return the receipt.
+
+    ``load_ops``: an edit's original has its ops imported before it is described, so
+    that one whose code does not load is unjudged, not "stopped" (`against_original`):
+    behind the shield, as its steps import them, for a package a model wrote
+    (`import_ops`), else in `describe`'s sandbox. A load that fails because of refactory's
+    own setup is ``platform_error``, never ``inconclusive`` (`PlatformError`).
 
     ``run_root`` is the run's folder, a scratch location for `plan` (default: the
     empty-input run's own ``workdir``).
@@ -386,9 +506,19 @@ def run(
     backstop = sandbox.smoke_backstop_s(int(timeout_s))
     started = time.monotonic()
     try:
+        # A model-written package's ops are imported behind the shield, as its steps
+        # import them; any other package's in `describe`'s sandbox, as before.
+        imported = load_ops and import_ops(identifier, modes_from or project)
         described = describe(identifier, modes_from or project,
-                             timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))))
+                             timeout_s=max(1, min(DESCRIBE_TIMEOUT_S, int(backstop))),
+                             **({"load_ops": True} if load_ops and not imported else {}))
     except Exception as exc:  # noqa: BLE001 - any failure to describe leaves it unjudged
+        if isinstance(exc, PlatformError) or platform_failure(str(exc)):
+            # Our setup, not the mode: never an advisory that quietly turns the check off.
+            return {**receipt, "status": "platform_error",
+                    "reason": "refactory could not load the mode for the empty-input check "
+                              "(a platform error, not the mode's code), so the empty-input "
+                              f"run did not start: {type(exc).__name__}: {exc}"}
         return {**receipt, "status": "inconclusive",
                 "reason": f"the mode could not be described, so the empty-input run did "
                           f"not start: {type(exc).__name__}: {exc}"}
@@ -413,7 +543,8 @@ def run(
                           "input (--input or required knob) is a knob of the mode, and "
                           "no data node reads a source_path"}
     if planned["undeclared"]:
-        return {**receipt, "status": "inconclusive",
+        # Unjudged for what the mode is, not for how the run went (`against_original`).
+        return {**receipt, "status": "inconclusive", "unjudged": "structural",
                 "reason": "not run: these knobs are not declared inputs but default to an "
                           f"existing path, so an empty-input run would still read it: "
                           f"{', '.join(planned['undeclared'])}. Declare each input with "
@@ -435,7 +566,8 @@ def run(
     error = result.problem() if not result.ok else str(result.payload.get("error") or "")
     produced = produced_results(workdir, described.get("writes") or ())
     status, reason = verdict(ok=ok, timed_out=result.timed_out, error=error,
-                             produced=produced)
+                             produced=produced, workdir=workdir,
+                             run_root=run_root or workdir)
     return {**receipt, "status": status, "reason": reason, "exit_ok": ok,
             "timed_out": result.timed_out, "returncode": result.returncode,
             "elapsed_s": result.elapsed_s, "run_backstop_s": remaining, "error": error,
@@ -444,9 +576,96 @@ def run(
             "knobs": planned["knobs"], "sources": planned["sources"]}
 
 
+def against_original(receipt: dict[str, Any], original: dict[str, Any],
+                     revision: str) -> dict[str, Any]:
+    """An edit's finding, judged against the mode it revises on the same empty input.
+
+    ``receipt`` is the revision's run, a finding; ``original`` the same run of
+    ``revision``. The edit is sent back only when it is worse than its original:
+
+    * the original stopped (``pass``): the finding stands -- the revision lost the stop;
+      unless what stopped it is that a step's code could not be resolved
+      (`resolution_failure`), which says nothing about empty input. Code that does not
+      load at all is caught before the run: the original is described with its ops
+      imported (`run`'s ``load_ops``), and one that fails is unjudged, below;
+    * the original exited 0 too (``finding``): ``as_original``, an advisory note and no
+      send-back -- the edit did not cause it, and fixing it is outside what was asked;
+    * the original could not be judged for what it is (`structural_unjudged`: no input the
+      check can empty, or a knob outside the declared inputs that defaults to an existing
+      path): the finding stands, as for a new mode -- the revision is judged alone;
+    * the original could not be judged for how its run went (a timeout, an unavailable
+      model or library, a mode whose own code could not be loaded or described):
+      ``original_unjudged``, advisory -- nothing shows the edit made it worse, and a
+      send-back would push the builder outside what was asked (ea2);
+    * refactory could not load the original (``platform_error``, `run`): the comparison
+      did not happen because of our setup, so ``platform_error``, a warning that says so
+      -- never ``original_unjudged``, which would turn the check off unseen (ref5-ea2:
+      the original was imported outside the shield), and never a send-back.
+
+    The original's run is kept under ``original`` either way.
+    """
+    kept = {key: original.get(key) for key in ("mode", "status", "reason", "workdir",
+                                                "exit_ok", "error", "produced")}
+    judged = {**receipt, "original": kept}
+    if original.get("status") == "platform_error":
+        return {**judged, "status": "platform_error", "reason": (
+            f"with its input empty the revision exited 0, and refactory could not run the "
+            f"mode it revises ({revision}) on the same input to compare: "
+            f"{original.get('reason')}. Not sent back (the builder did not cause it); "
+            f"the empty-input check did not judge this edit. {receipt.get('reason')}")}
+    if original.get("status") == "finding":
+        return {**judged, "status": "as_original", "reason": (
+            f"with its input empty the revision exited 0, as the mode it revises "
+            f"({revision}) does on the same empty input; not sent back, since the edit "
+            f"did not cause it. {receipt.get('reason')}")}
+    if (original.get("status") == "pass"
+            and not resolution_failure(str(original.get("error") or ""))):
+        return {**judged, "reason": (f"{receipt.get('reason')}. The mode it revises "
+                                     f"({revision}) stops on the same empty input")}
+    if structural_unjudged(original):
+        return {**judged, "reason": (f"{receipt.get('reason')}. (The mode it revises, "
+                                     f"{revision}, cannot be judged on the same input: "
+                                     f"{original.get('reason')})")}
+    return {**judged, "status": "original_unjudged", "reason": (
+        f"with its input empty the revision exited 0, and the mode it revises ({revision}) "
+        f"could not be judged on the same input ({original.get('reason')}); not sent back, "
+        f"since nothing shows the edit made it worse. {receipt.get('reason')}")}
+
+
+#: A step whose callable could not be resolved: the walker's own error, raised at import
+#: time (`nn.resolve`), as the run reports it (``<node>: ResolutionError: cannot import
+#: '<module>' for '<target>': …``). Only at the start: an op's own error that mentions an
+#: import, or an ImportError it raises to stop, is a stop.
+_RESOLUTION_FAILURE = re.compile(r"^(?:[\w.-]+: )?ResolutionError: cannot import ")
+
+
+def resolution_failure(error: str) -> bool:
+    """Whether a run's ``error`` is a step's code that could not be resolved, not a stop
+    the mode made (`_RESOLUTION_FAILURE`)."""
+    return bool(_RESOLUTION_FAILURE.match(error.strip()))
+
+
+def structural_unjudged(receipt: dict[str, Any]) -> bool:
+    """Whether an empty-input run went unjudged for what the mode is, not for how its run
+    went: it declares no input the check can empty (``not_applicable``), or a knob outside
+    its declared inputs defaults to an existing path (`run`'s ``unjudged``)."""
+    return (receipt.get("status") == "not_applicable"
+            or receipt.get("unjudged") == "structural")
+
+
 def warning(receipt: dict[str, Any] | None) -> str:
-    """The line a person reads when the check did not judge the mode; empty otherwise."""
+    """The line a person reads when the check did not judge the mode for a reason they can
+    act on; empty otherwise (a mode the check does not apply to included)."""
     if not receipt or receipt.get("status") not in UNJUDGED:
         return ""
+    if receipt["status"] == "platform_error":
+        return (f"PLATFORM ERROR: the empty-input check did not judge {receipt.get('mode')} "
+                f"(a refactory bug, not the mode's): {receipt.get('reason')}")
+    if receipt["status"] == "not_applicable":
+        # A mode with no input to empty: nothing for a person to do. The receipt keeps
+        # why (the run record's empty_input_check), and no line is printed.
+        return ""
+    if receipt["status"] in ("as_original", "original_unjudged"):
+        return f"the empty-input check (advisory) for {receipt.get('mode')}: {receipt.get('reason')}"
     status = str(receipt["status"]).replace("_", " ")
     return f"the empty-input check was {status} for {receipt.get('mode')}: {receipt.get('reason')}"

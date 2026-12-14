@@ -161,7 +161,18 @@ Credentials are never values here: name the native-store reference with
 
 `provider_config` follows the route-map replacement rule: an explicit empty object
 clears it, and a saved run or inherited child context keeps the map it was created
-with. The same field is accepted by CLI `open --provider-config`, and a GUI chat
+with.
+
+A run reads `provider_config` from more than one file, nearest first: the project's
+own `refactory.workers.json`, then the project `REFACTORY_PROJECT` names (which counts
+as trusted, so its providers apply) or the trusted project you stand in, then the
+refactory checkout's file, where the README has you declare a provider. Each provider
+name comes from the nearest file that declares it; a farther file's other providers
+still apply. When a nearer file declares a name differently, the run says once which
+file it uses, and `refactory workers` records it (`provenance.file.providers`). An
+explicit `"provider_config": {}` in a nearer file hides every farther file's providers.
+A folder you stand in and have not trusted contributes none. A file that cannot be read
+stops the run with its path, as an invalid project file does. The same field is accepted by CLI `open --provider-config`, and a GUI chat
 session passes its own selected provider/model to a run it opens, so the run's
 workers inherit the conversation's route instead of the nested runtime's default.
 

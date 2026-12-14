@@ -510,6 +510,34 @@ def _fingerprint(workdir: Path, name: str) -> dict[str, Any] | None:
             'inode': stat.st_ino}
 
 
+def _make_writable(path: Path) -> None:
+    """Best effort: give the owner write permission on ``path`` and everything in it.
+
+    A mode that made its output read-only (or copied a read-only tree) must not crash the
+    runner when the output is moved aside. Symlinks are never followed."""
+    import stat
+
+    def writable(target: Path) -> None:
+        try:
+            if target.is_symlink():
+                return
+            mode = os.lstat(target).st_mode
+            os.chmod(target, stat.S_IMODE(mode) | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    try:
+        if path.is_dir() and not path.is_symlink():
+            for dirpath, dirnames, filenames in os.walk(path):
+                writable(Path(dirpath))
+                for name in [*dirnames, *filenames]:
+                    writable(Path(dirpath) / name)
+        else:
+            writable(path)
+    except OSError:
+        pass
+
+
 def _set_aside(workdir: Path, record: dict[str, Any], names: list[str],
                subfolder: str = 'refused') -> str | None:
     """Move an attempt's outputs out of the run, kept beside its receipt.
@@ -533,7 +561,9 @@ def _set_aside(workdir: Path, record: dict[str, Any], names: list[str],
             continue
         destination = archive / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        _path(workdir, name).rename(destination)
+        source = _path(workdir, name)
+        _make_writable(source)
+        source.rename(destination)
         moved.append(relative)
     return str(archive.relative_to(workdir))
 
@@ -1005,11 +1035,20 @@ def main() -> int:
             from refactory_dsh.nn.executor import RunContext, render
             prompt = request['prompt']
             context = RunContext(workdir, knobs=_knobs(), facts=_read_facts(workdir))
+            from refactory_dsh.run import declarations
+            _decl = declarations(workdir, request['node'])
+            context.fact_renames = dict(_decl.get("fact_renames") or {})
+            context.knob_renames = dict(_decl.get("knob_renames") or {})
             # Re-fill feedback keys before rendering — a failure to re-derive
             # a declared key refuses the dispatch (dm-120).
-            values = {**context.knobs, **context.facts}
+            values = {**context.knobs_view(), **context.facts_view()}
             values, refilled_keys = fill_feedback(workdir, request['node'], values)
-            context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in (refilled_keys or [])}})
+            if refilled_keys:
+                _saved_fr = context.fact_renames
+                _saved_kr = context.knob_renames
+                context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
+                context.fact_renames = _saved_fr
+                context.knob_renames = _saved_kr
             rendered = render(prompt, context)
             # Detect unresolved template keys from the template itself (not
             # substituted values).  Record as a warning, not a refusal: the

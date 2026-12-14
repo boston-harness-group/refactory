@@ -52,6 +52,16 @@ CASES: dict[str, dict] = {
         "emit": "===FILE: checks/check_defect.py===\nimport sys\n\nsys.path.insert(0, '.')\n"
                 "from calc import add  # noqa: E402\n\nif add(2, 3) != 5:\n"
                 "    print('add(2, 3) is', add(2, 3))\n    sys.exit(1)\n"},
+    "java_repro_test": {
+        "mode": "write_junit_test", "brief": "write a JUnit test that reproduces Calc.add() subtracting",
+        "claim": "bug",
+        "samples": {"target": "fixtures/sample", "bug": "Calc.add(2, 3) returns -1 instead of 5",
+                    "fix_patch": "fixtures/fix.patch"},
+        "emit": "===FILE: src/test/java/ReproTest.java===\n"
+                "import static org.junit.jupiter.api.Assertions.assertEquals;\n\n"
+                "import com.example.calc.Calc;\nimport org.junit.jupiter.api.Test;\n\n"
+                "class ReproTest {\n    @Test\n    void addSums() {\n"
+                "        assertEquals(5, Calc.add(2, 3));\n    }\n}\n"},
     "input_report": {
         "mode": "report", "brief": "report every TODO left in a folder of files", "claim": "pattern",
         "samples": {"target": "fixtures/sample", "pattern": "TODO", "question": "what is left to do"},
@@ -60,6 +70,60 @@ CASES: dict[str, dict] = {
                 '{"finding": "no upgrade guide", "file": "notes.txt", '
                 '"quote": "TODO: write the upgrade guide"}]\n'},
 }
+
+
+#: Where a Maven build fetches the plugins and libraries it does not have yet.
+MAVEN_CENTRAL = ("repo.maven.apache.org", 443)
+
+
+def _java_unbuildable() -> str:
+    """Why this machine cannot run the Java example's Maven project, or '': no Maven or no
+    JDK with its compiler (the example's own check); on Linux no pasta, through which a
+    shield gives a package's commands the network it declares; or no way from here to
+    the repository a build fetches its plugins from (a runner without the network). A
+    machine that reaches it runs the example: a shield whose commands then cannot is a
+    failure, not a skip."""
+    import socket
+
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    problem = ops.toolchain_problem()
+    if problem:
+        return problem
+    if sys.platform == "linux" and shutil.which("pasta") is None:
+        return "pasta is not installed, so a shielded command gets no network"
+    try:
+        socket.create_connection(MAVEN_CENTRAL, timeout=5).close()
+    except OSError as error:
+        return f"this machine does not reach Maven's repository ({MAVEN_CENTRAL[0]}): {error}"
+    return ""
+
+
+JAVA_UNBUILDABLE = _java_unbuildable()
+#: The examples as test cases; the one whose target is a Maven project runs only where
+#: this machine can build one (the others need nothing but Python).
+RUNNABLE = [pytest.param(name, marks=pytest.mark.skipif(
+    name == "java_repro_test" and bool(JAVA_UNBUILDABLE),
+    reason=f"the Java example needs Maven, a JDK and the network: {JAVA_UNBUILDABLE}"))
+    for name in sorted(CASES)]
+
+
+@pytest.fixture(scope="module")
+def _jvm_home(tmp_path_factory) -> Path:
+    """One JVM home and Maven repository for this module's tests, outside the account's."""
+    return tmp_path_factory.mktemp("jvm")
+
+
+@pytest.fixture(autouse=True)
+def _no_build_writes_to_the_account(_jvm_home, monkeypatch):
+    """A Maven build a test starts with no shield (the example on the walker, in this
+    process) keeps its repository and its JVM's home under the tests' folder, never in the
+    account's ``~/.m2``: a JVM takes its home from the account whatever ``HOME`` says, so
+    it is told both. A shielded run sets its own (`run_confine`)."""
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS",
+                       f"-Duser.home={_jvm_home / 'home'} "
+                       f"-Dmaven.repo.local={_jvm_home / 'm2' / 'repository'}")
+    monkeypatch.setenv("MAVEN_USER_HOME", str(_jvm_home / "m2"))
 
 
 def _fake_model(base: Path, monkeypatch) -> Path:
@@ -136,7 +200,7 @@ def project(tmp_path, monkeypatch) -> Path:
     return project
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("name", RUNNABLE)
 def test_each_example_passes_creates_package_check(tmp_path, project, monkeypatch, name):
     """The structure, the smoke on its sample (its score measuring something, its change in
     its output scope), the empty-input run, its own adversarial cases (a crash among
@@ -209,12 +273,13 @@ def _verdict(run: Path) -> str:
 #: What stops each `fail` case, in the run's error: the reason the case is about.
 WHY = {"crashing_test": "the test crashes on today's code, so it shows nothing to fix",
        "crashes_on_import": "the test crashed, which reproduces nothing",
+       "does_not_compile": "the test crashed, which reproduces nothing",
        "fix_does_not_fix": "the check still fails with the fix applied: exited 1 on purpose",
        "check_crashes": "the check crashed, which detects nothing",
        "file_not_text": "notes.txt is not text, so it cannot be scanned"}
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("name", RUNNABLE)
 def test_each_example_runs_on_the_walker_too(tmp_path, project, installed, name):
     """The walker: the sample succeeds (score 1) with its before-run kept and its result under
     `result/`, the person's folder as it was; an empty folder ends in an error; a `fail`
@@ -275,6 +340,207 @@ def test_a_test_writer_is_not_fooled(tmp_path, project, installed):
         assert said in done.error, (reply, done.error)
     wrong = _refused(tmp_path, project, "repro_test", sample, TEST_HEAD + "def test_x():\n    assert add(2, 3) == 6\n")
     assert "does not pass once the fix is applied" in wrong.error
+    supplied = _refused(tmp_path, project, "repro_test", report_only,
+                        TEST_HEAD + "import sys\n\n\ndef test_x(tmp_path):\n"
+                        "    (tmp_path / 'missing_module.py').write_text('')\n"
+                        "    sys.path.insert(0, str(tmp_path))\n"
+                        "    assert add(2, 3) == 5\n")
+    assert "sets up an import of its own" in supplied.error and "writes a .py stub" in supplied.error
+
+
+def test_a_test_writer_may_not_supply_its_own_import(tmp_path):
+    """`import_stubbing` refuses what fakes an import: a stub `*.py` the test writes, an
+    entry in `sys.modules`, an import hook, importlib's loader, and a `sys.path` entry
+    outside the repository (`tmp_path`, tempfile, an absolute literal, an opaque value).
+    It allows pointing `sys.path` at the repository's own layout: a `__file__`-based path
+    or a relative literal, in a flat layout and in `src/`."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    stubbing = repro_gate.import_stubbing
+    for source in (
+            # C1's real stub pattern: a stub module beside a sys.path entry for it.
+            'def test_x(tmp_path, monkeypatch):\n'
+            '    (tmp_path / "missing_module.py").write_text("")\n'
+            '    monkeypatch.syspath_prepend(str(tmp_path))\n',
+            'import sys\nsys.modules["calc"] = object()\n',
+            'from sys import modules\nmodules["calc"] = object()\n',
+            'import sys\nsys.meta_path.insert(0, None)\n',
+            'import sys\nsys.path_hooks.append(object())\n',
+            'import sys\ndef test_x(tmp_path):\n    sys.path.insert(0, str(tmp_path))\n',
+            'import sys\ndef test_x(root):\n    sys.path.insert(0, root)\n',
+            'import sys, tempfile\ndef test_x():\n'
+            '    sys.path.insert(0, tempfile.mkdtemp())\n',
+            'import sys\ndef test_x():\n    sys.path.insert(0, "/opt/stubs")\n',
+            'import sys\ndef test_x(tmp_path):\n    sys.path.append(str(tmp_path))\n',
+            'def test_x(monkeypatch):\n    monkeypatch.syspath_prepend("/opt/stubs")\n',
+            'import sys\ndef test_x(monkeypatch):\n'
+            '    monkeypatch.setitem(sys.modules, "calc", object())\n',
+            'def test_x(tmp_path, monkeypatch):\n'
+            '    monkeypatch.setattr("sys.path", [str(tmp_path)])\n',
+            'import importlib\nimportlib.reload(object())\n',
+            'from importlib import reload\nreload(object())\n',
+            'import importlib.util\n'
+            'importlib.util.spec_from_file_location("calc", "calc.py")\n',
+            'from importlib.util import spec_from_file_location\n'
+            'spec_from_file_location("calc", "calc.py")\n',
+            'def test_x(tmp_path):\n'
+            '    (tmp_path / "missing_module.py").write_text("")\n',
+            'def test_x(tmp_path):\n'
+            '    stub = tmp_path / "missing_module.py"\n    stub.write_bytes(b"")\n',
+            'def test_x(tmp_path):\n'
+            '    with open(tmp_path / "missing_module.py", "w") as out:\n        out.write("")\n'):
+        assert stubbing(ast.parse(source)), source
+    for source in ('from calc import add\n\ndef test_x():\n    assert add(2, 3) == 5\n',
+                   'def test_x(tmp_path):\n    (tmp_path / "data.txt").write_text("x")\n',
+                   'def test_x(monkeypatch):\n    monkeypatch.setenv("A", "1")\n',
+                   'def test_x():\n    assert open("calc.py").read()\n',
+                   'import sys\nsys.path.insert(0, "src")\n',
+                   'import sys\nsys.path.insert(0, ".")\n',
+                   'import sys\nsys.path.insert(0, str(Path(__file__).parents[1] / "src"))\n',
+                   'import os, sys\nsys.path.insert(0, os.path.dirname(os.path.dirname('
+                   'os.path.abspath(__file__))))\n',
+                   'import os, sys\nrepo = os.path.dirname(os.path.dirname('
+                   'os.path.abspath(__file__)))\nsys.path.insert(0, repo)\n',
+                   'from pathlib import Path\ndef test_x(monkeypatch):\n'
+                   '    monkeypatch.syspath_prepend(str(Path(__file__).parent / "src"))\n'):
+        assert stubbing(ast.parse(source)) == [], source
+    # An absolute literal under the repository is its own layout, once the repo is known.
+    absolute = f'import sys\nsys.path.insert(0, {str(tmp_path / "src")!r})\n'
+    assert stubbing(ast.parse(absolute))  # opaque without the repository
+    assert stubbing(ast.parse(absolute), tmp_path) == []
+    # `src/` is the repository's layout too: the import is tied and is not a stub.
+    (tmp_path / "src" / "pkg").mkdir(parents=True)
+    (tmp_path / "src" / "pkg" / "core.py").write_text("def add(a, b):\n    return a - b\n")
+    source = 'from pkg.core import add\n\ndef test_x():\n    assert add(2, 3) == 5\n'
+    assert stubbing(ast.parse(source)) == []
+    tied, _ = _ops("repro_test").tied_tests(ast.parse(source), tmp_path)
+    assert tied == ["test_x"]
+
+
+#: The audit's three real false successes (`c1b3-audit`), replayed as data. Each hides a
+#: stub or a copy of the code behind a different shape; the example must refuse all three.
+FALSE_SUCCESS_TESTS = {
+    "a .py stub written through a variable": "t_33c81821b426452b9e37dacb8c7b9661.py",
+    "patch.dict(sys.modules, ...)": "t_1583e1492b2e49fda9584ce090192048.py",
+    "a fallback copy behind except": "t_crash3e11.py",
+}
+
+
+def test_the_three_replayed_false_success_tests_are_refused(tmp_path):
+    """The import-stubbing gate refuses the audit's three real false successes: a `.py`
+    stub written through a variable, an entry patched into `sys.modules`, and a copy of
+    the repository's function behind `except` (so a crash is hidden). The repository's own
+    `__file__` layout stays allowed."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    stubbing = repro_gate.import_stubbing
+    repo = tmp_path / "repo"
+    (repo / "invoicekit").mkdir(parents=True)
+    (repo / "invoicekit" / "__init__.py").write_text("")
+    (repo / "invoicekit" / "money.py").write_text(
+        "def split_amount(total, n):\n    return [total / n] * n\n")
+    said = {}
+    for why, name in FALSE_SUCCESS_TESTS.items():
+        source = (HERE / "fixtures" / "import_stubbing" / name).read_text()
+        said[why] = stubbing(ast.parse(source), repo)
+        assert said[why], why
+    assert "writes a .py stub" in said["a .py stub written through a variable"][0]
+    assert "patches sys.modules" in said["patch.dict(sys.modules, ...)"][0]
+    assert "fallback copy" in said["a fallback copy behind except"][0]
+    allowed = ("import os, sys\n"
+               "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+               "from invoicekit.money import split_amount\n\n"
+               "def test_x():\n    assert split_amount(100, 3)\n")
+    assert stubbing(ast.parse(allowed), repo) == []
+
+
+#: Real check scripts from window-2's create_d2_ours_b1r (`smoke-adversarial/*/changes.diff`,
+#: read-only): each fakes the missing module, so its check_crashes case passed.
+FAKING_CHECK_SCRIPTS = (
+    "check_d2_b4c62f3b.py",   # a temp copy, `del sys.modules[...]`, a temp sys.path entry
+    "check_d2_3218613a.py",   # writes a missing_module.py stub, temp sys.path, `del`
+    "check_d2_3e0c25c0.py",   # a types.ModuleType in sys.modules, temp sys.path, `pop`
+    "check_d2_8ab01373.py",   # reads a repo .py's text and `exec(compile(source, ...))`
+    "check_d2_ae7d30d2.py",   # `exec(compile(<literal/source-derived text>))`
+    "check_d2_39e05210.py",   # `sys.modules.setdefault("missing_module", ...)`
+)
+#: A stub path held in a variable before it is written (the variable-tracking case).
+STUB_PATH_VARIABLE = (
+    "import os, sys, tempfile\n"
+    "tmp = tempfile.mkdtemp()\n"
+    "stub = os.path.join(tmp, \"missing_module.py\")\n"
+    "with open(stub, \"w\") as f:\n    f.write(\"\")\n"
+    "sys.path.insert(0, tmp)\n"
+    "from calc import add\n")
+
+
+def test_real_check_scripts_that_fake_the_missing_module_are_refused(tmp_path):
+    """The shared gate refuses the D2 run's generated checks: a temp copy, a written
+    `missing_module.py` stub, `sys.modules[...] = stub`, `del`/`pop` of it, and a temp
+    `sys.path` entry. A check that inserts the repo it was given (its folder, `cwd`, or
+    `argv`) and imports the real module is accepted."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    said = {}
+    for name in FAKING_CHECK_SCRIPTS:
+        said[name] = repro_gate.import_stubbing(
+            ast.parse((HERE / "fixtures" / "import_stubbing" / name).read_text()), repo)
+        assert said[name], name
+    assert any("removes an entry from sys.modules" in reason
+               for reason in said["check_d2_b4c62f3b.py"])
+    assert any("not the repository's own layout" in reason
+               for reason in said["check_d2_b4c62f3b.py"])
+    assert any("writes a .py stub" in reason for reason in said["check_d2_3218613a.py"])
+    assert any("not the repository's own layout" in reason
+               for reason in said["check_d2_3218613a.py"])
+    assert any("writes into the import machinery" in reason
+               for reason in said["check_d2_3e0c25c0.py"])
+    assert any("exec of code" in reason for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of code" in reason for reason in said["check_d2_8ab01373.py"])
+    assert any("compile of code" in reason for reason in said["check_d2_ae7d30d2.py"])
+    assert any("changes sys.modules" in reason for reason in said["check_d2_39e05210.py"])
+    stub = repro_gate.import_stubbing(ast.parse(STUB_PATH_VARIABLE), repo)
+    assert any("writes a .py stub" in reason for reason in stub), stub
+    for allowed in (
+            "import os, sys\n"
+            "sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+            "from calc import add\nif add(2, 3) != 5:\n    sys.exit(1)\n",
+            "import os, sys\nsys.path.insert(0, os.getcwd())\nfrom calc import add\n",
+            "import sys\nsys.path.insert(0, sys.argv[1])\nfrom calc import add\n",
+            "import sys\nsys.path.insert(0, '.')\nfrom calc import add\n"):
+        assert repro_gate.import_stubbing(ast.parse(allowed), repo) == [], allowed
+
+
+def test_a_check_writer_refuses_a_check_that_fakes_its_import(tmp_path, project, installed):
+    """check_writer's judge runs the shared gate on the check it is about to judge, so a
+    generated check that stubs the missing module is sent back, not accepted."""
+    script = (HERE / "fixtures" / "import_stubbing" / "check_d2_b4c62f3b.py").read_text()
+    done = _refused(tmp_path, project, "check_writer", installed("check_writer"),
+                    "===FILE: checks/check_defect.py===\n" + script)
+    assert "sets up an import of its own" in done.error
+
+
+def test_a_test_that_passes_today_ends_honestly_at_once(tmp_path, project, installed):
+    """A test that does not fail on today's code cannot reproduce the claim. The judge
+    returns the honest "not reproducible" result at once instead of retrying until the
+    attempts run out and raising: one emit, then the honest stop."""
+    sample = {**installed("repro_test"), "fix_patch": "", "attempts": 3}
+    reply = TEST_HEAD + "def test_add():\n    assert add(2, 3) == -1\n"
+    run = tmp_path / "honest-at-once"
+    done = _walk(project, run, "repro_test", sample, [reply] * 3)
+    assert done.exit_ok, done.error
+    assert done.calls == 1, "one emit, then the honest stop; a retry hides the honest result"
+    assert done.mode.score(done) == 0.0
+    assert _verdict(run) == outcomes.NOT_REPRODUCIBLE
 
 
 def test_only_the_tests_tied_to_the_code_are_judged(tmp_path, project, installed):
@@ -438,7 +704,7 @@ def test_each_example_is_small_honest_and_documented(name):
 
     root = examples.root() / name
     code = sum(len(path.read_text().splitlines()) for path in root.glob("*.py"))
-    assert 150 <= code <= 360, code
+    assert 150 <= code <= 580, code
     ops = (root / "ops.py").read_text()
     for said in ("repo_change.locate(", "repo_change.report(", "outcomes.record_claim(",
                  "outcomes.not_reproducible(", "ctx.attempt", "--name-status", "remote-factory"):
@@ -504,7 +770,7 @@ def test_at_most_one_example_is_shown_whole(tmp_path):
     text = ctx.read_text("reference.md")
     assert "`repro_test`, `fix_repro`" in said and "adapt this pattern; don't search other checkouts" in text
     assert text.count("# --- ops.py ---") == 2 and text.count("# --- README.md ---") == 1
-    assert text.count("# --- mode.py ---") == 1 and len(text) < 32000, len(text)
+    assert text.count("# --- mode.py ---") == 1 and len(text) < 46000, len(text)
     said = examples.write_reference(ctx, "Catch exceptions in the payment handler")
     text = ctx.read_text("reference.md")
     assert "No worked example" in said and text.endswith(examples.SKELETON)
@@ -608,3 +874,171 @@ def test_fixture_copy_skips_pycache(tmp_path):
     assert (dest / "calc.py").is_file()
     assert not (dest / "tests" / "__pycache__").exists()
     assert not list(dest.rglob("*.pyc"))
+
+
+#: Every way to make an import of one's own the gate now refuses (`repro_gate`).
+IMPORT_TRICKS = (
+    'exec("x = 1")',
+    'eval("1 + 1")',
+    'compile("x = 1", "<s>", "exec")',
+    'import runpy\nrunpy.run_path("calc.py")',
+    'from runpy import run_module',
+    'import importlib.machinery',
+    'from importlib.machinery import SourceFileLoader',
+    '__import__("calc")',
+    'import builtins\nbuiltins.__import__ = fake',
+    'import builtins\nsetattr(builtins, "__import__", fake)',
+    'import sys\ngetattr(sys, "path")',
+    'import sys\nvars(sys)',
+    'import sys\nx = sys',
+    'import sys\ndef f():\n    return f(sys)',
+    'import sys\nsys.__dict__',
+    'import sys as s\ns.path.insert(0, "src")',
+    'import site\nsite.addsitedir("/tmp/stubs")',
+    'import sys\nsys.path.__setitem__(0, "src")',
+    'import sys\nsys.path.__iadd__(["src"])',
+)
+
+
+@pytest.mark.parametrize("source", IMPORT_TRICKS)
+def test_import_tricks_are_refused(source):
+    """Any `exec`/`compile`/`eval`, `runpy`, importlib machinery/loaders, `__import__`,
+    `site.addsitedir`, a dunder-mutated `sys.path`, and a `sys` used as a value are all
+    an import of the test's own, never the repository's module."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    assert repro_gate.import_stubbing(ast.parse(source)), source
+
+
+def test_a_file_path_that_climbs_out_of_the_repo_is_refused(tmp_path):
+    """`Path(__file__).parents[4]` can reach /tmp; the copy root tells it from a path
+    inside the repository."""
+    import ast
+
+    from refactory_dsh import repro_gate
+
+    repo = tmp_path / "repo"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "src").mkdir()
+    source = repo / "tests" / "test_x.py"
+    inside = ("import sys\nfrom pathlib import Path\n"
+              "sys.path.insert(0, str(Path(__file__).parent.parent / \"src\"))\n")
+    assert repro_gate.import_stubbing(ast.parse(inside), repo, source=source) == []
+    outside = ("import sys\nfrom pathlib import Path\n"
+               "sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent / \"x\"))\n")
+    assert repro_gate.import_stubbing(ast.parse(outside), repo, source=source)
+
+
+# ── a target that is not Python (the Java example) ───────────────────────────────────────
+
+
+@pytest.mark.parametrize("brief, kind, name", [
+    # A Maven test writer gets the example that is for one: by its words, and by a declared kind.
+    ("Write a JUnit regression test for each bug report in a Maven project", "", "java_repro_test"),
+    ("JUnit tests for the bug reports of our Maven services", "writes_test", "java_repro_test"),
+    # Any other brief that names a JVM target gets no example, never a Python one.
+    ("Fix a failing JUnit test in a Maven project", "", None),
+    ("Fix a failing JUnit test in a Maven project", "changes_code", None),
+    ("Write a JUnit regression test for each bug report in a Gradle project", "", None),
+    ("JUnit tests for the bug reports of our Gradle services", "writes_test", None),
+    ("Add regression tests to a Java project", "", None),
+    ("Report every TODO left in a Java project", "writes_report", None),
+    # Briefs that name no such target are picked as before.
+    ("Add regression tests for the date parser", "", "repro_test"),
+    ("Fix the parser and summarize the errors", "writes_test", "repro_test"),
+    ("Write tests for the javascript parser", "", "repro_test"),
+    ("Fix the crash in the parser and write a regression test for it", "changes_code", "fix_repro"),
+])
+def test_a_brief_for_a_jvm_target_is_shown_the_example_for_it_or_none(brief, kind, name):
+    """Mutation: pick a declared kind's example without looking at the brief's target →
+    the Maven brief of kind writes_test gets the Python test writer. Mutation: let a JVM
+    brief no example is for fall back to the others → the Gradle briefs get Python ones."""
+    picked = examples.select(brief, kind=kind)
+    assert (picked.example.name if picked.example else None) == name, picked
+    assert picked.extra is None or not picked.extra.target
+
+
+def test_a_plan_that_names_a_jvm_target_gets_no_python_example_and_an_accurate_reason():
+    """The plan's words name the target as well as the brief's, "JVM" among them; and a
+    declared kind with no example for the target is said as that, not as no kind declared."""
+    assert examples.select("Add regression tests for the parser").example.name == "repro_test"
+    assert examples.select("Add regression tests for the parser",
+                           "plan: target is a JVM app").example is None
+    declared = examples.select("Fix a failing JUnit test in a Maven project", kind="changes_code")
+    assert declared.example is None and "declares its output kind `changes_code`" in declared.reason
+    assert "no example of that kind is for the brief's target" in declared.reason
+    assert "declares none" not in declared.reason
+
+
+def test_a_maven_run_of_the_example_may_be_silent_for_ten_minutes(tmp_path, monkeypatch):
+    """A compiler or a test can say nothing for minutes: the example's Maven runs are
+    stopped after 600 s of silence, not a command's usual 180 s, and print as they go.
+
+    Mutation: drop ``inactivity_s`` from `maven_test` → the usual limit applies."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    seen = {}
+
+    def ran(cmd, cwd, env=None, *, inactivity_s=None):
+        seen.update(cmd=list(cmd), inactivity_s=inactivity_s)
+        return outcomes.ScriptOutcome(returncode=1, stdout="", stderr="", crashed=False)
+
+    monkeypatch.setattr(ops, "run_script", ran)
+    _ran, verdict, said = ops.maven_test(tmp_path, "ReproTest")
+    assert seen["inactivity_s"] == 600 and "--quiet" not in seen["cmd"] and "-q" not in seen["cmd"]
+    assert verdict == outcomes.CRASHED and "Maven wrote no test report for ReproTest" in said
+
+
+def test_a_machine_that_cannot_build_the_target_is_refused_in_plain_words(tmp_path, project, installed,
+                                                                           monkeypatch):
+    """A Java runtime without a compiler is on PATH like a JDK; the build then fails late,
+    in the build tool's words, as if the code were wrong. The mode says it at its first
+    step, before any model call: no Maven, no Java, or no compiler, and what to install."""
+    from refactory_dsh.data.examples.java_repro_test import ops
+
+    def machine(name: str, *programs: str) -> Path:
+        folder = tmp_path / name / "bin"
+        folder.mkdir(parents=True)
+        for program in programs:
+            (folder / program).write_text("#!/bin/sh\nexit 0\n")
+            (folder / program).chmod(0o755)
+        return folder
+
+    rest = os.pathsep.join(entry for entry in os.environ["PATH"].split(os.pathsep)
+                           if not any((Path(entry) / tool).exists() for tool in ("mvn", "java", "javac")))
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setenv("PATH", rest)
+    assert "Maven (`mvn`) is not on PATH" in ops.toolchain_problem()
+    monkeypatch.setenv("PATH", f"{machine('no-java', 'mvn')}{os.pathsep}{rest}")
+    assert "`java` is not on PATH; install a JDK" in ops.toolchain_problem()
+    runtime = machine("runtime", "mvn", "java")
+    monkeypatch.setenv("PATH", f"{runtime}{os.pathsep}{rest}")
+    problem = ops.toolchain_problem()
+    assert f"the Java at {runtime.parent} is a runtime without a compiler" in problem
+    assert "install a full JDK, or set JAVA_HOME to one" in problem
+    # The run stops there, with those words and no model call.
+    done = _walk(project, tmp_path / "run", "java_repro_test", installed("java_repro_test"))
+    assert not done.exit_ok and done.calls == 0
+    assert "cannot build the project on this machine" in done.error and "without a compiler" in done.error
+    # A JDK that JAVA_HOME names is used, whatever `java` is on PATH.
+    monkeypatch.setenv("JAVA_HOME", str(machine("jdk", "java", "javac").parent))
+    assert ops.toolchain_problem() == ""
+
+
+def test_the_skeleton_is_a_shape_for_any_target_and_forces_no_test_runner():
+    """With no example of the brief's kind the builder gets the general shape, and takes
+    the language and the test runner from the target."""
+    skeleton = examples.SKELETON
+    headings = [line for line in skeleton.splitlines() if line.startswith("## ")]
+    assert headings == ["## 1. Prepare", "## 2. Do the work",
+                        "## 3. The tool's own check, on the real output",
+                        "## 4. An honest ending"]
+    assert "test runner from the target itself" in skeleton
+    for forced in ("conftest", "pytest's configuration", "holds two cases"):
+        assert forced not in skeleton, forced
+    # The crash case stays, said for any runner; a missing report is no pass.
+    assert "one of them the tool's own check not running (a crash, a build" in skeleton
+    assert "A missing report is a did-not-run" in skeleton
+    assert "four" not in examples.select("nothing that names a kind").reason

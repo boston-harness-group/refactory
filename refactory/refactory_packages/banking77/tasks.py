@@ -80,6 +80,7 @@ class Banking77Dataset(Dataset):
 class Banking77Task(Task):
     name = "banking77"
     graded_files = ("answer.txt",)
+    item_fields = ("message",)
 
     def __init__(self) -> None:
         super().__init__(Banking77Dataset(), scorer=answer_match)

@@ -367,7 +367,8 @@ def test_a_mode_with_no_input_is_not_applicable(tmp_path, project):
     _install(project, "counter_pkg", good_files("counter_pkg"))
     receipt = _run(project, tmp_path, "counter_pkg/counter", {})
     assert receipt["status"] == "not_applicable"
-    assert "not applicable" in empty_input.warning(receipt)
+    assert "no data node reads a source_path" in receipt["reason"]
+    assert empty_input.warning(receipt) == "", "nothing to act on, so nothing is printed"
 
 
 # ── only declared input is emptied (H1, M2) ───────────────────────────────
@@ -759,6 +760,10 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
     assert len(emit_prompts) == 2, "the fabricating package must be sent back once"
     assert "empty-input check" in emit_prompts[-1]
     assert "must not fabricate" in emit_prompts[-1]
+    # The same send-back carries the adversarial case the package also got wrong: one
+    # round for both.
+    assert "the package check found 2 problems" in emit_prompts[-1]
+    assert "the case 'a folder with no plate CSV', declared to fail" in emit_prompts[-1]
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert created["empty_input_check"]["status"] == "pass"
     assert not any("empty-input" in w for w in created.get("warnings", []))
@@ -767,9 +772,9 @@ def test_create_sends_a_fabricating_mode_back_to_the_builder(tmp_path, project, 
                                / "ops.py").read_text()
 
 
-def test_a_create_with_no_declared_input_warns_on_the_walker(tmp_path, project, plates):
-    """No `--input`: the check is not applicable. The walker journals it as a run warning
-    and the run's report lists it, so a person sees the check did not judge the mode."""
+def test_a_create_with_no_declared_input_records_it_but_says_nothing(tmp_path, project, plates):
+    """No `--input`: the check is not applicable. The run record keeps that and why, but
+    nothing a new user cannot act on is printed or journaled as a run warning (bench rc5)."""
     from refactory_dsh import live
 
     model = FakeModel(create_script(NAME, [render(plate_files(NAME, REFUSES))]))
@@ -781,10 +786,11 @@ def test_a_create_with_no_declared_input_warns_on_the_walker(tmp_path, project, 
     )
     created = json.loads((tmp_path / "run" / "create.json").read_text())
     assert created["empty_input_check"]["status"] == "not_applicable"
-    assert any("empty-input check was not applicable" in w for w in created["warnings"])
+    assert "no data node reads a source_path" in created["empty_input_check"]["reason"]
+    assert not any("empty-input check" in w for w in created.get("warnings") or [])
     records, _ = live.events(tmp_path / "run")
-    assert any(r.get("kind") == "run_warning" and "empty-input check" in r.get("summary", "")
-               for r in records)
+    assert not any(r.get("kind") == "run_warning" and "empty-input check" in r.get("summary", "")
+                   for r in records)
 
 
 @pytest.mark.parametrize("ops, writes, declared, verdict, status", [
@@ -827,8 +833,8 @@ def test_the_smoke_and_the_check_are_judged_as_the_package_check_judges_them(
         assert evidence["validation"]["empty_input"]["status"] == "finding"
     assert outcome == verdict
     assert json.loads((run / empty_input.RECEIPT).read_text())["status"] == status
-    warned = "run warning: the empty-input check was not applicable" in capfd.readouterr().err
-    assert warned is (status == "not_applicable")
+    # A check that does not apply is kept in the receipt above, never printed.
+    assert "empty-input check was not applicable" not in capfd.readouterr().err
 
 
 def test_a_finding_unmarks_a_package_that_had_passed(tmp_path, project, plates):
@@ -944,3 +950,388 @@ def test_a_knob_holding_long_text_is_not_a_path(tmp_path):
 
     assert empty_input._as_path("the total is off by a cent " * 300, tmp_path) is None
     assert empty_input._as_path("a\x00b", tmp_path) is None
+
+
+# ── an edit is judged against the mode it revises ──────────────────────────────────────
+#
+# ea2: the original growth_curves mode already exited 0 on an empty folder; the check sent
+# the edit back anyway, and the builder added a `raise` nobody asked for, which the edit's
+# grader marked out of bounds. An edit is sent back only when it is worse than its original.
+
+
+def _edit_check(tmp_path: Path, project: Path, plates: Path, *, original: str, revised: str,
+                revision_of: str | None = f"{NAME}/plate", mode_prefix: str = "") -> Ctx:
+    """`check_empty_input` as the package check runs it in an edit: the original package
+    in the person's project, the revision (same name) in a view of the attempt's commit.
+    ``mode_prefix`` goes at the top of the original's mode.py."""
+    files = plate_files(NAME, original)
+    files["mode.py"] = mode_prefix + files["mode.py"]
+    _install(project, NAME, files)
+    view = tmp_path / "view"
+    view.mkdir()
+    _install(view, NAME, plate_files(NAME, revised))
+    facts = {"name": NAME, "package_path": str(registry.workspace_root(view) / NAME)}
+    if revision_of:
+        facts["revision_of"] = revision_of
+    ctx = Ctx(tmp_path / "run", facts)
+    ctx.workdir.mkdir()
+    ctx.write_json("brief.json", {"requires_input": ["input_dir"]})
+    ctx.knobs.update({"sample_knobs": json.dumps([f"input_dir={plates}"]),
+                      "smoke_timeout_s": 120})
+    ctx.view = view
+    return ctx
+
+
+def _originals(ctx: Ctx) -> list[Path]:
+    return sorted(ctx.workdir.glob("smoke-empty-input/original-*"))
+
+
+def test_an_edit_that_loses_the_originals_stop_is_sent_back(tmp_path, project, plates):
+    """The original stops on empty input and the revision exits 0: worse, a finding."""
+    ctx = _edit_check(tmp_path, project, plates, original=REFUSES, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "pass", receipt["original"]
+    assert "holds no CSV files" in receipt["original"]["error"]
+    assert f"The mode it revises ({NAME}/plate) stops on the same empty input" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "finding"
+    assert len(_originals(ctx)) == 1
+
+
+def test_an_edit_that_behaves_as_its_original_is_advisory(tmp_path, project, plates, capfd):
+    """The original exits 0 on empty input too: the edit did not cause it, so a note and a
+    run warning, never a send-back that pushes the builder outside what was asked."""
+    ctx = _edit_check(tmp_path, project, plates, original=REPORTS_NONE, revised=FABRICATES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "as_original", receipt
+    assert receipt["original"]["status"] == "finding"
+    assert receipt["exit_ok"] is True
+    assert "as the mode it revises" in receipt["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "as_original"
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_edit_that_stops_runs_no_original(tmp_path, project, plates):
+    """A revision that stops passes as before; the original is not run for it."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=REFUSES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "pass" and "original" not in receipt
+    assert _originals(ctx) == []
+
+
+def test_create_has_no_original_and_its_finding_is_unchanged(tmp_path, project, plates):
+    """Create (no `revision_of`): the same fabricating mode is a finding, as before, and
+    nothing else is run, even with a fabricating package of the same name in the project."""
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES,
+                      revision_of=None)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["status"] == "finding"
+    assert "original" not in raised.value.receipt
+    assert "revises" not in raised.value.receipt["reason"]
+    assert _originals(ctx) == []
+
+
+#: Reviewer probes: an original that cannot be judged for how its run went.
+UNAVAILABLE = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise RuntimeError("UNAVAILABLE: model completion failed (upstream 503)")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+HANGS = _READ + '''
+
+def summarise(ctx):
+    import time
+    tables = _tables(ctx)
+    if not tables:
+        time.sleep(60)
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+#: A library the original's environment never got: its ops (or its mode) do not import.
+NO_LIBRARY = "import not_a_library_anyone_installed  # noqa: F401\n"
+
+
+@pytest.mark.parametrize("original, mode_prefix, ran", [
+    (UNAVAILABLE, "", "inconclusive"),
+    (HANGS, "", "inconclusive"),
+    # Its ops do not import: not described, so not run to a "stop".
+    (NO_LIBRARY + FABRICATES, "", "inconclusive"),
+    # Its mode does not load: `_calls_a_model` and describing it both fail.
+    (FABRICATES, NO_LIBRARY, "inconclusive"),
+], ids=["unavailable", "hangs", "ops-do-not-load", "mode-does-not-load"])
+def test_an_original_that_could_not_be_judged_is_advisory(tmp_path, project, plates, capfd,
+                                                          original, mode_prefix, ran):
+    """A timeout, an unavailable model or library, a mode that could not be loaded: not
+    the edit's doing, so a note, never a send-back (ea2's over-reach)."""
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES,
+                      mode_prefix=mode_prefix)
+    ctx.knobs["smoke_timeout_s"] = 8
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "original_unjudged", receipt
+    assert receipt["original"]["status"] == ran, receipt["original"]
+    assert "could not be judged on the same input" in receipt["reason"]
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_an_original_unjudged_for_what_it_is_leaves_the_finding(tmp_path, project, plates):
+    """The original has a knob outside the declared inputs that defaults to existing data
+    under the project: it cannot be judged for what it is, so the revision is judged
+    alone, as a new mode, and its finding stands."""
+    (project / "data" / "plates").mkdir(parents=True)
+    (project / "data" / "plates" / "p1.csv").write_text("well,value\nA1,0.1\n")
+    knobs = _CONFIG_KNOBS.replace('"reference": nn.Knob("", ', '"reference": nn.Knob("data/plates", ')
+    ctx = _edit_check(tmp_path, project, plates, original=FABRICATES, revised=FABRICATES)
+    _install(project, NAME, plate_files(NAME, FABRICATES, knobs=knobs))
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding"
+    assert receipt["original"]["status"] == "inconclusive", receipt["original"]
+    assert "cannot be judged on the same input" in receipt["reason"]
+    assert "reference (default data/plates)" in receipt["reason"]
+
+
+def test_an_original_with_no_input_to_empty_leaves_the_finding():
+    """Not applicable is what the original is: the revision's finding stands."""
+    finding = {"status": "finding", "reason": "exited 0"}
+    judged = empty_input.against_original(
+        finding, {"status": "not_applicable", "reason": "no input"}, f"{NAME}/plate")
+    assert judged["status"] == "finding"
+    judged = empty_input.against_original(
+        finding, {"status": "inconclusive", "reason": "describe failed"}, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"
+
+
+#: Real stops whose words mention an import: the original stopped, so the edit that lost
+#: the stop is sent back.
+STOPS_MENTIONING_IMPORT = _READ + '''
+
+def summarise(ctx):
+    tables = _tables(ctx)
+    if not tables:
+        raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")
+    rows = _rows(tables)
+    ctx.write_json("summary.json", {"tables": [t.name for t in tables], "rows": rows})
+    return {"rows": rows}
+'''
+
+STOPS_WITH_IMPORTERROR = STOPS_MENTIONING_IMPORT.replace(
+    'raise ValueError("no plate CSV files; ImportError: No module named nothing was tried")',
+    'raise ImportError("input_dir holds no CSV files")')
+
+
+@pytest.mark.parametrize("original", [STOPS_MENTIONING_IMPORT, STOPS_WITH_IMPORTERROR],
+                         ids=["valueerror-mentions-importerror", "stop-worded-as-importerror"])
+def test_an_originals_stop_that_mentions_an_import_is_a_stop(tmp_path, project, plates,
+                                                             original):
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=FABRICATES)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt
+    assert "stops on the same empty input" in raised.value.receipt["reason"]
+
+
+def test_only_a_step_that_could_not_be_resolved_is_not_a_stop():
+    """A step whose callable the walker could not import is not the mode stopping; an
+    op's own error naming an import is."""
+    resolved = ("summarise: ResolutionError: cannot import 'refactory_packages.p.ops' for "
+                "'refactory_packages.p.ops:summarise': No module named 'lib'")
+    assert empty_input.resolution_failure(resolved)
+    assert not empty_input.resolution_failure(
+        "summarise: ValueError: ResolutionError: cannot import nothing")
+    assert not empty_input.resolution_failure("summarise: ImportError: input_dir holds no CSV")
+    original = {"status": "pass", "error": resolved, "reason": "stopped"}
+    judged = empty_input.against_original({"status": "finding", "reason": "exited 0"},
+                                          original, f"{NAME}/plate")
+    assert judged["status"] == "original_unjudged"
+
+
+# ── an edit of a package a model wrote: the original loads as the revision does ──────────
+#
+# ref5-ea2: the original growth_curves package was built by create, so it loads only behind
+# the shield; the check imported its ops in a plain process, the import guard refused
+# (`shielded_package._Refusing`), and the check went "original_unjudged" on every edit.
+
+#: What create records of a package it built: it loads only behind the shield.
+CONFINED = {"run_id": "r1", "confined": True}
+#: A shield that runs the command as it is (the runner's kind follows ``refactory-shield``).
+STAND_IN = ("/bin/sh", "-c", 'shift; exec "$@"', "refactory-shield", "stand-in")
+#: The import guard's words in ref5-ea2's receipt.
+EA2_REFUSAL = ("ImportError: refactory_packages.growth_pkg is code a model wrote, which runs "
+               "only behind the shield (refactory_dsh.shielded_package): this process may "
+               "ask its package for a mode through the registry, and may not import it")
+
+
+def _built_edit(tmp_path: Path, project: Path, plates: Path, monkeypatch, *, original: str,
+                revised: str, real_shield: bool = False) -> Ctx:
+    """`_edit_check` shaped like ref5-ea2: both packages are ones create built. Here the
+    driver loads them behind a stand-in shield (unless ``real_shield``); the sandboxed
+    describe and runs take this machine's own path."""
+    from refactory_dsh import run_confine
+
+    ctx = _edit_check(tmp_path, project, plates, original=original, revised=revised)
+    for root in (registry.workspace_root(project) / NAME, registry.workspace_root(ctx.view) / NAME):
+        (root / registry.ORIGIN).write_text(json.dumps(CONFINED))
+    if not real_shield:
+        monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+        monkeypatch.setattr(run_confine, "_linux", lambda: True)
+        monkeypatch.setattr(run_confine, "_opted_out", lambda: False)
+        monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    return ctx
+
+
+def _asked(monkeypatch, fail: Exception | None = None) -> list[dict]:
+    """Each question the driver asks a shielded child, recorded; ``fail`` is raised for
+    the empty-input check's own question (its ops) instead of asking."""
+    from refactory_dsh import shielded_package
+
+    asked: list[dict] = []
+    real = shielded_package.ask
+
+    def ask(name, project, package_dir, request, **kwargs):
+        asked.append({"name": name, "project": str(project), **request})
+        if fail is not None and request.get("do") == "load_ops":
+            raise fail
+        return real(name, project, package_dir, request, **kwargs)
+
+    monkeypatch.setattr(shielded_package, "ask", ask)
+    return asked
+
+
+def test_a_built_originals_ops_load_behind_the_shield_and_the_edit_is_sent_back(
+        tmp_path, project, plates, monkeypatch):
+    """The original stops on empty input, the revision exits 0: the original's ops are
+    imported behind the shield from the person's project, the comparison runs, and the
+    edit is sent back.
+
+    Mutation: `import_ops` answers False (ops imported in the describe's plain process,
+    as before) → no load_ops question is asked."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES, revised=FABRICATES)
+    asked = _asked(monkeypatch)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    receipt = raised.value.receipt
+    assert receipt["status"] == "finding", receipt
+    assert receipt["original"]["status"] == "pass", receipt["original"]
+    assert "holds no CSV files" in receipt["original"]["error"]
+    assert f"The mode it revises ({NAME}/plate) stops on the same empty input" in receipt["reason"]
+    loaded = [one for one in asked if one["do"] == "load_ops"]
+    assert loaded == [{"name": NAME, "project": str(project), "do": "load_ops",
+                       "answer_with": "refactory_dsh.empty_input:ops_answer"}], asked
+
+
+def test_a_built_original_that_also_exits_0_is_advisory(tmp_path, project, plates,
+                                                         monkeypatch, capfd):
+    """Both exit 0 on empty input: compared, and a note, not a send-back."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REPORTS_NONE,
+                      revised=FABRICATES)
+    asked = _asked(monkeypatch)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "as_original", receipt
+    assert receipt["original"]["status"] == "finding", receipt["original"]
+    assert any(one["do"] == "load_ops" for one in asked)
+    assert "run warning: the empty-input check (advisory)" in capfd.readouterr().err
+
+
+def test_a_built_original_whose_ops_do_not_import_is_still_unjudged(tmp_path, project, plates,
+                                                                    monkeypatch):
+    """Its own code does not load behind the shield (a library it never got): unjudged,
+    advisory, as #979 decided, never a platform error."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch,
+                      original=NO_LIBRARY + REFUSES, revised=FABRICATES)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "original_unjudged", receipt
+    assert receipt["original"]["status"] == "inconclusive", receipt["original"]
+    assert "not_a_library_anyone_installed" in receipt["original"]["reason"]
+
+
+@pytest.mark.parametrize("fail", [
+    RuntimeError(f"package {NAME!r} could not be loaded behind the shield (exit 1): bwrap: no"),
+    ImportError(EA2_REFUSAL),
+], ids=["shield-did-not-answer", "import-guard-refused"])
+def test_a_failure_to_load_the_original_in_our_setup_is_a_visible_platform_error(
+        tmp_path, project, plates, monkeypatch, capfd, fail):
+    """The shield could not load the original's ops: our setup, so ``platform_error`` and a
+    PLATFORM ERROR warning, never the silent ``original_unjudged`` and never a send-back.
+
+    Mutation: drop the platform branch in `run` → ``original_unjudged``."""
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES, revised=FABRICATES)
+    _asked(monkeypatch, fail=fail)
+    receipt = create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert receipt["status"] == "platform_error", receipt
+    assert receipt["original"]["status"] == "platform_error", receipt["original"]
+    assert "a platform error, not the mode's code" in receipt["original"]["reason"]
+    assert json.loads((ctx.workdir / empty_input.RECEIPT).read_text())["status"] == "platform_error"
+    assert "run warning: PLATFORM ERROR: the empty-input check did not judge" in capfd.readouterr().err
+
+
+def test_the_ea2_refusal_from_the_describe_is_a_platform_error(tmp_path, project, monkeypatch):
+    """ref5-ea2's own words, from the describe's process: a platform error, not unjudged."""
+    def refused(*args, **kwargs):
+        raise ValueError(f"the mode could not be described for the empty-input check: {EA2_REFUSAL}")
+
+    monkeypatch.setattr(empty_input, "describe", refused)
+    receipt = empty_input.run(f"{NAME}/plate", tmp_path / "run", project=project, samples={},
+                              declared=("input_dir",), model=False, timeout_s=60)
+    assert receipt["status"] == "platform_error", receipt
+    judged = empty_input.against_original({"status": "finding", "reason": "r"}, receipt, "x/y")
+    assert judged["status"] == "platform_error"
+    assert empty_input.warning(judged).startswith("PLATFORM ERROR")
+
+
+@pytest.mark.usefixtures("_machine_shields")
+def test_a_built_original_is_compared_behind_the_real_shield(tmp_path, project, plates,
+                                                             monkeypatch, _machine_shields):
+    """ref5-ea2 end to end on a machine that shields (CI): no stand-in anywhere; the
+    revision that lost the original's stop is sent back."""
+    import sys
+
+    from refactory_dsh import run_confine, workspace
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    if not sys.platform.startswith("linux") or not _machine_shields:
+        pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
+    monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    workspace._sandbox_runner.cache_clear()
+    ctx = _built_edit(tmp_path, project, plates, monkeypatch, original=REFUSES,
+                      revised=FABRICATES, real_shield=True)
+    with pytest.raises(empty_input.Finding) as raised:
+        create_ops.check_empty_input(ctx, project=ctx.view, identifier=f"{NAME}/plate")
+    assert raised.value.receipt["original"]["status"] == "pass", raised.value.receipt
+
+
+def test_a_crash_in_the_runs_own_platform_folder_is_a_platform_error(tmp_path):
+    """A PermissionError whose traceback frame is inside the run's own platform folders
+    (a read-only copy, `.refactory/`) is our setup, not the mode stopping on empty input:
+    ``platform_error``, never ``pass``. The mode's own code failing is still a stop."""
+    run = tmp_path / "empty-run"
+    frame = run / "input-copies" / "repo" / "pristine" / "money.py"
+    error = (f'Traceback (most recent call last):\n  File "{frame}", line 3, in <module>\n'
+             f'PermissionError: [Errno 13] Permission denied: {frame}')
+    status, reason = empty_input.verdict(ok=False, timed_out=False, error=error,
+                                         workdir=run, run_root=run)
+    assert status == "platform_error", (status, reason)
+    assert "platform folder" in reason
+    private = run / ".refactory" / "agent-delivery" / "x" / "y.py"
+    status, _ = empty_input.verdict(
+        ok=False, timed_out=False,
+        error=f'Traceback (most recent call last):\n  File "{private}", line 1\nOSError',
+        workdir=run, run_root=run)
+    assert status == "platform_error"
+    status, _ = empty_input.verdict(
+        ok=False, timed_out=False,
+        error='Traceback (most recent call last):\n  File "/project/pkg/ops.py", line 9\n'
+              'ValueError: no input', workdir=run, run_root=run)
+    assert status == "pass"

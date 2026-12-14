@@ -174,6 +174,18 @@ def _incident_lines(incidents: Sequence[dict[str, Any]]) -> list[str]:
             *(f"- {e.get('candidate')} {e.get('part')}: {', '.join(map(str, e['not_scored']))} "
               f"(rerun {e.get('reran', 0)} time(s))" for e in left)]
 
+def _next_step(payload: dict[str, Any], root: Path | str) -> str:
+    """How a search ended and what to do next, in one line a person reads without opening
+    anything: for `refactory optimize`'s last words and the top of ``report.md``. The
+    command to keep the winner is given only when the search changed the mode."""
+    root = Path(root).expanduser().resolve()  # the command works from any folder
+    line = (f"Best score {payload.get('best_score')} (started at {payload.get('seed_score')}) "
+            f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
+    if (payload.get("best") or {}).get("edits"):
+        return f"{line} To keep it: refactory adopt --run {root} --as <new-name>"
+    return f"{line} The best is the mode as it was, so there is nothing to adopt."
+
+
 def _holdout_line(audit: dict[str, Any]) -> str:
     """One line saying what the held-out audit found, for `refactory optimize`."""
     if not audit:
@@ -181,7 +193,7 @@ def _holdout_line(audit: dict[str, Any]) -> str:
     if "val" in audit and "test" in audit:
         # ``audit_parts``: the winner's latest val score against its latest test score.
         if audit["val"] is None or audit["test"] is None:
-            return f"holdout: {audit.get('note') or 'no val or test score'} (val and test parts)"
+            return f"overfit check: {audit.get('note') or 'no val or test score'} (val vs test)"
         verdict = ("unmeasured" if audit.get("status") == "unmeasured"
                    else "overfit" if audit.get("overfit") else "holds up")
         added = audit.get("added_gap")
@@ -189,10 +201,10 @@ def _holdout_line(audit: dict[str, Any]) -> str:
                       else "")
         se = audit.get("standard_error")
         return (
-            f"holdout: val {audit['val']:.4f}, test {audit['test']:.4f}, "
+            f"overfit check: val {audit['val']:.4f}, test {audit['test']:.4f}, "
             f"gap {audit.get('gap'):.4f}{added_text} against threshold {audit.get('threshold')}"
             + (f" (SE {se})" if se is not None else "")
-            + f" — {verdict} (val and test parts)"
+            + f" — {verdict} (val vs test)"
             + (f"; {audit['note']}" if audit.get("note") else "")
         )
     instances = audit.get("instances") or {}
@@ -689,6 +701,13 @@ class _ReportMixin:
             parts_audit = self.audit_parts(best)
             if parts_audit is not None:
                 audit = parts_audit
+                self._progress(
+                    "holdout",
+                    val=parts_audit.get("val"),
+                    test=parts_audit.get("test"),
+                    gap=parts_audit.get("gap"),
+                    overfit=parts_audit.get("overfit"),
+                )
                 if gated:
                     # Adopting reads holdout.json: it checks the audit the report shows.
                     self.holdout_audit = parts_audit
@@ -1090,6 +1109,8 @@ class _ReportMixin:
     def _render_report(self, payload: dict[str, Any]) -> str:
         lines = [
             f"# Outer loop — {payload['mode']}",
+            "",
+            _next_step(payload, self.root),
             "",
             f"Optimizer `{payload['optimizer']}`, {payload['epochs_completed']} epoch(s) "
             f"of {payload['epochs']}, batch {payload['batch_size']}, "

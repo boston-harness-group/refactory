@@ -89,7 +89,7 @@ def test_create_builds_in_its_workspace_checks_reviews_and_installs(tmp_path, pr
     # The rules for built tools, rendered with the package's name (C33).
     assert "(d) It never writes into its inputs" in _builder_prompts(model)[0]
     assert f"refactory run {NAME}/<mode> --knob" in _builder_prompts(model)[0]
-    assert "## Honest built tools" in next(p for p in model.prompts if "You are the QA director." in p)
+    assert "## Judging the built tool" in next(p for p in model.prompts if "You are the QA director." in p)
     run = tmp_path / "run"
     assert (run / package_delivery.PACKAGE_REPO / ".git").is_dir()
     # The scratch repository is the run's own, never listed as one of the person's projects.
@@ -357,7 +357,7 @@ def test_creates_design_has_designs_layout_in_a_packages_words(mode):
 
     prompt = mode().build().nodes["design"].prompt_template
     assert design_contract.prompt_contract(design_contract.PACKAGE_WORDING) in prompt
-    for section in ("`## Summary`", "`## What the tool needs`", "`## Changes`", "`## Tests`"):
+    for section in ("`## 1. Summary`", "`## 3. Requirements`", "`## Changes`", "`## Tests`"):
         assert section in prompt
     assert "relative to the package's root" in prompt
     assert "## Failure trace" not in prompt and "## Runtime coverage" not in prompt
@@ -568,7 +568,7 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     nodes = mode_class().build().nodes
     emit = nodes["emit"].prompt_template
     assert BUILT_TOOL_RULES in emit
-    for rule in ("(a) It checks the brief's success condition itself", "(b) A step, test or check that errors",
+    for rule in ("(a) It checks the brief's success condition itself", "(b) **A crash is never a success.**",
                  "(c) What it produces", "(d) It never writes into its inputs",
                  "adversarial_samples.json", "refactory run {{name}}/<mode> --knob"):
         assert rule in emit, rule
@@ -577,8 +577,31 @@ def test_the_built_tool_rules_reach_the_builder_and_every_reviewer(mode_class):
     # The QA director hears the crash rule and the input rule once, from the review half.
     qa = nodes["qa_director"].prompt_template
     assert "never reported as success" not in qa and "deliberate raise" not in qa
-    assert "a change to either breaks rule (d) below" in qa
+    assert "a change to either is BLOCKING" in qa
     assert qa.count("Checksum (`sha256`)") == 1
+
+_IMPOSSIBLE = ("A no_success or fail case must make success IMPOSSIBLE under the brief, not "
+               "just unusual: an unusual but valid input a correct tool handles is not a "
+               "failure case.")
+
+
+def test_a_new_packages_builder_is_told_a_case_must_make_success_impossible(tmp_path):
+    """rc5's C2 aliased_import and D2 check_crashes: builder-written cases a correct tool
+    satisfies cost 4 builds and pushed C2's tool to `verified = not aliases`. A new
+    package's builder hears that a case must make success impossible; its reviewers judge
+    a case a correct tool succeeds on as a finding."""
+    from refactory_dsh.create import BUILT_TOOL_REVIEW
+    from refactory_dsh.nn.executor import RunContext, render
+
+    emit = CreateMode().build().nodes["emit"].prompt_template
+    new = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": ""}))
+    assert new.count(_IMPOSSIBLE) == 1
+    assert ("`no_success`: it errors or finishes scoring 0 or below. " + _IMPOSSIBLE) in new
+    # An edit keeps its package's cases, so it is not told how to write new ones.
+    edit = render(emit, RunContext(tmp_path, facts={"name": NAME, "revision_of": "v1"}))
+    assert _IMPOSSIBLE not in edit
+    assert "off-brief case, nor one a correct tool succeeds on" in BUILT_TOOL_REVIEW
+
 
 @pytest.mark.parametrize("name", ["create", "edit"])
 def test_each_builder_is_told_when_its_adversarial_cases_run(name):
@@ -630,14 +653,46 @@ def test_a_false_success_on_an_adversarial_case_is_a_self_check_fix_up(tmp_path,
 # ── edit bounds: edits stay within the request's scope ──────────────────────────
 
 
-def test_edit_builder_prompt_carries_bounds_rule():
-    """The edit builder prompt tells the builder not to touch score(), unscored_reason,
-    adversarial_samples.json, __init__.py, or ops imports unless the brief requires it."""
-    for mode_class in (EditMode,):
-        emit = mode_class().build().nodes["emit"].prompt_template
-        assert "do NOT touch: `score()`" in emit, f"{mode_class.name} missing bounds rule"
-        assert "adversarial_samples.json" in emit
-        assert "__init__.py" in emit
+def _rendered(template, revision_of):
+    from refactory_dsh.nn.executor.context import _render_conditionals
+
+    return _render_conditionals(template, {"revision_of": revision_of, "data_node": "yes",
+                                           "codespec": "no"})
+
+
+@pytest.mark.parametrize("node", ["design", "plan", "emit"])
+def test_an_edits_design_and_builder_share_one_scope_rule(node):
+    """ref5-ea2: the approved design planned a `PACKAGE.description` rewrite the builder's
+    prompt forbade, the builder followed the design, and the edit lost a bounds point. An
+    edit's design steps (``design``, and the merged ``plan``) and its builder all carry
+    `create.EDIT_SCOPE`; a new package's do not."""
+    template = EditMode().build().nodes[node].prompt_template
+    assert create_module.EDIT_SCOPE in _rendered(template, "pkg/m"), node
+    assert "PACKAGE.description" in create_module.EDIT_SCOPE
+    created = CreateMode().build().nodes[node].prompt_template
+    assert create_module.EDIT_SCOPE not in _rendered(created, ""), node
+
+
+def test_the_edit_scope_rule_is_written_once_in_the_source():
+    """The scope rule is `create.EDIT_SCOPE` alone: no module restates it, or an old
+    wording of it, for the design or the builder to drift apart again."""
+    import re
+
+    source = Path(create_module.__file__).parent
+    phrases = ("change only what the brief needs", "will not run without it",
+               "do NOT touch", "and the rest of the manifest",
+               "makes them wrong")
+    found = {}
+    for path in sorted(source.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for phrase in phrases:
+            hits = len(re.findall(re.escape(phrase), text, re.I))
+            if hits:
+                found[(path.name, phrase)] = hits
+    assert found == {("create.py", "change only what the brief needs"): 1,
+                     ("create.py", "will not run without it"): 1,
+                     ("create.py", "and the rest of the manifest"): 1,
+                     ("create.py", "makes them wrong"): 1}
 
 
 def test_new_package_only_guidance_absent_from_edit_prompts():
@@ -654,7 +709,8 @@ def test_new_package_only_guidance_absent_from_edit_prompts():
 
     # But a NEW package's prompt still has them.
     rendered_new = _render_conditionals(emit, {"revision_of": "", "data_node": "yes"})
-    assert "A new package declares" in rendered_new or "do NOT touch" not in rendered_new
+    assert "A new package declares" in rendered_new
+    assert create_module.EDIT_SCOPE not in rendered_new
 
 
 def test_edit_adversarial_guidance_keeps_not_updates():

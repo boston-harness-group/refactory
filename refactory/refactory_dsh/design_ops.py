@@ -374,6 +374,45 @@ def pick_gate_corrections(ctx: Any) -> str:
     return "proceed"
 
 
+#: The fact `show_corrections` keeps the shown section's digest in, so one section is
+#: shown once even when the step runs again with nothing new.
+CORRECTIONS_SHOWN_FACT = "corrections_shown"
+
+
+def show_corrections(ctx: Any) -> dict[str, Any]:
+    """Op, right after ``apply_corrections``: put the design's ``## Corrections at
+    approval`` in the run output, so the person sees how their note was taken.
+
+    It records the section once as a `narration.CORRECTIONS_SHOWN` journal record, which
+    the narration prints (terminal and run log, both runtimes) and the GUI's activity
+    lists. A plain approval never reaches it
+    (``pick_corrections`` skips the agent), and a section already shown is not shown again.
+    """
+    import hashlib
+
+    from refactory_dsh import live
+    from refactory_dsh.design_contract import CORRECTIONS, section_body
+    from refactory_dsh.narration import CORRECTIONS_SHOWN
+
+    try:
+        text = (Path(ctx.workdir) / "design.md").read_text()
+    except OSError:
+        text = ""
+    body = section_body(text, CORRECTIONS)
+    digest = hashlib.sha256(body.encode()).hexdigest()[:16]
+    if ctx.facts.get(CORRECTIONS_SHOWN_FACT) == digest:
+        return {CORRECTIONS_SHOWN_FACT: digest}
+    if body:
+        bullets = [line.lstrip("-* ").strip() for line in body.splitlines()]
+        summary = " · ".join(bullet for bullet in bullets if bullet)
+    else:
+        summary = (f"your note at the approval was applied, but design.md has no "
+                   f"`## {CORRECTIONS}` section: read design.md to see how it was taken")
+    live.emit(Path(ctx.workdir), CORRECTIONS_SHOWN, node_id="apply_corrections",
+              state="how your note was taken", summary=summary, text=body)
+    return {CORRECTIONS_SHOWN_FACT: digest}
+
+
 def prepare_design(ctx: Any, *, deliver: bool = True, in_worktree: bool | None = None,
                    acceptance: str = TESTS) -> dict[str, Any]:
     """Read the brief, and what the brief says counts as done.
@@ -987,6 +1026,43 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
             advisories.append(
                 "the design's title is the run name; it must say what the change does"
             )
+        internals = _internals_in_gate_sections(design_text)
+        if internals:
+            advisories.append(
+                "sections 1-7 are for the person, not the builder — "
+                "remove internals: " + ", ".join(internals[:5])
+            )
+        budget_problems = _length_width_problems(design_text)
+        if budget_problems:
+            advisories.extend(budget_problems)
+        untested = _untested_claims(design_text)
+        if untested:
+            advisories.append(
+                "acceptance row claims a test the Tests section does not list: "
+                + "; ".join(untested[:3])
+            )
+        cell_width_problems = _acceptance_cell_width_problems(design_text)
+        if cell_width_problems:
+            advisories.extend(cell_width_problems)
+        if brief_text:
+            brief_cov = _brief_coverage_problems(design_text, brief_text)
+            if brief_cov:
+                advisories.extend(brief_cov)
+        from refactory_dsh import package_contract
+        contract_data, _ = package_contract.read(ctx.workdir)
+        if contract_data:
+            given = set()
+            for mode in contract_data.get("modes", []):
+                for take in mode.get("takes", []):
+                    if ctx.knob(take["name"], ""):
+                        given.add(take["name"])
+            opt_claims = _optional_input_claims(design_text, contract_data, given)
+            if opt_claims:
+                design_text = _rewrite_optional_untested(design_text, opt_claims)
+                advisories.append(
+                    f"{len(opt_claims)} acceptance row(s) depend on optional "
+                    f"input(s) not given; rewritten to NOT TESTED"
+                )
 
     # ── advisory 4: where the design cites each pitfall ──
     # Quoted, never judged (dm-262): whether a line answers its pitfall is the person's
@@ -1049,6 +1125,11 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
         ctx.set_fact("design_review_findings", "(none: nothing blocks the build)" + coverage_block)
         ctx.set_fact("design_review_status", design_review_status(ctx.facts))
         ctx.set_fact("design_card", design_card(ctx.facts, design_text))
+        n = _decisions_count(design_text)
+        ctx.set_fact("decisions_count",
+                     f"{n} (section 5)" if n else "none")
+        ctx.set_fact("change_budget", str(
+            _APPROVAL_MAX_ITERATIONS - int(ctx.facts.get("_gate_strategy_uses", 0) or 0)))
         finish.after_design_review(ctx, passed=True)
         return "proceed"
 
@@ -1070,6 +1151,11 @@ def gate_design_review(ctx: Any, *, max_rewrites: int | None = None) -> str:
     ctx.set_fact("design_review_findings", report + coverage_block)
     ctx.set_fact("design_review_status", design_review_status(ctx.facts))
     ctx.set_fact("design_card", design_card(ctx.facts, design_text))
+    n = _decisions_count(design_text)
+    ctx.set_fact("decisions_count",
+                 f"{n} (section 5)" if n else "none")
+    ctx.set_fact("change_budget", str(
+        _APPROVAL_MAX_ITERATIONS - int(ctx.facts.get("_gate_strategy_uses", 0) or 0)))
     finish.after_design_review(ctx, passed=False)
     return "proceed"
 
@@ -1459,7 +1545,306 @@ def advisory_lines(advisories: list[str], files: list[str] = ()) -> list[str]:
     return [f"Other advisories: {len(advisories)}", *shown]
 
 
+_CODE_NAME_RE = _re.compile(
+    r'`([^`]*(?:\.\w+\(|[a-z_]\w*\.[a-z_]\w*)[^`]*)`')
+
+_RULE_ID_RE = _re.compile(r'\b(?:PIT|FND|RUL|CHK|ADV)-[A-Za-z0-9_-]+')
+
+_FILE_LINE_RE = _re.compile(r'`[^`]*:\d+`|(?<!\w)[A-Za-z_][\w/.-]*\.[a-z]+:\d+')
+
+_BANNED_WORDS = frozenset({
+    "reloop", "gate_strategy", "emit", "materialise", "smoke",
+    "adversarial", "knob", "fact", "op", "spine", "walker", "dsh",
+})
+_BANNED_WORD_RE = _re.compile(
+    r'\b(?:' + '|'.join(_re.escape(w) for w in sorted(_BANNED_WORDS)) + r')\b',
+    _re.IGNORECASE,
+)
+
+def _internals_in_gate_sections(design_text: str) -> list[str]:
+    """Backticked code names, rule ids, file:line citations, and banned words
+    in sections 1-7 (the human-facing part)."""
+    from refactory_dsh import design_contract
+    gate_text = design_contract.gate_visible_text(design_text)
+    found: list[str] = []
+    in_code_block = False
+    for line in gate_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block:
+            continue
+        for m in _CODE_NAME_RE.finditer(line):
+            content = m.group(1)
+            if content.startswith("refactory ") or content == "refactory":
+                continue
+            if content.startswith("pytest ") or content.startswith("python "):
+                continue
+            found.append(f"`{content}`")
+        for m in _RULE_ID_RE.finditer(line):
+            found.append(m.group(0))
+        for m in _FILE_LINE_RE.finditer(line):
+            found.append(m.group(0))
+        for m in _BANNED_WORD_RE.finditer(line):
+            found.append(m.group(0))
+    return found
+
+
+def _untested_claims(design_text: str) -> list[str]:
+    """Acceptance rows that claim a specific test the Tests section doesn't list."""
+    from refactory_dsh import design_contract
+    tests_body = design_contract.section_body(design_text, "Tests")
+    tests_lower = tests_body.lower() if tests_body else ""
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body or not tests_lower:
+        return []
+    problems: list[str] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        # The "Tested by" column is the 4th (index 3 after split)
+        if len(cells) < 4:
+            continue
+        tested_cell = cells[3]
+        if not tested_cell or "NOT TESTED" in tested_cell.upper():
+            continue
+        # Look for test file references (test_*.py or *_test.py patterns)
+        test_refs = _re.findall(r'test_\w+\.py(?:::\w+)?|\w+_test\.py(?:::\w+)?', tested_cell)
+        for ref in test_refs:
+            if ref.lower() not in tests_lower:
+                problems.append(ref)
+    return problems
+
+
+def _optional_input_claims(design_text: str, contract: dict | None,
+                           given_inputs: set[str]) -> list[tuple[str, str]]:
+    """Acceptance rows whose test depends on an optional input not provided.
+
+    Returns (request_text, input_name) pairs.
+    """
+    if not contract:
+        return []
+    from refactory_dsh import design_contract
+    optional_inputs: set[str] = set()
+    for mode in contract.get("modes", []):
+        for take in mode.get("takes", []):
+            what = str(take.get("what", ""))
+            if "optional" in what.lower():
+                optional_inputs.add(take["name"])
+    missing_optional = optional_inputs - given_inputs
+    if not missing_optional:
+        return []
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    results: list[tuple[str, str]] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 5:
+            continue
+        request = cells[1]
+        met_by = cells[2]
+        tested_by = cells[3]
+        if not request or request.lower().startswith("you asked"):
+            continue
+        if "NOT TESTED" in tested_by.upper():
+            continue
+        combined = f"{met_by} {tested_by}".lower()
+        for input_name in missing_optional:
+            variants = {input_name.lower(), input_name.replace("_", " ").lower()}
+            if any(v in combined for v in variants):
+                results.append((request.strip('"').strip(), input_name))
+                break
+    return results
+
+
+def _rewrite_optional_untested(design_text: str,
+                               claims: list[tuple[str, str]]) -> str:
+    """Rewrite acceptance rows for optional-input claims to NOT TESTED and
+    append decisions to section 5."""
+    if not claims:
+        return design_text
+    request_set = {req for req, _ in claims}
+    lines = design_text.splitlines()
+    out: list[str] = []
+    for line in lines:
+        if "|" in line and not line.strip().startswith("|--") and not line.strip().startswith("|-"):
+            cells = [c.strip() for c in line.split("|")]
+            if len(cells) >= 5:
+                req = cells[1].strip('"').strip()
+                if req in request_set:
+                    cells[3] = "NOT TESTED"
+                    line = "| " + " | ".join(c for c in cells[1:-1]) + " |"
+        out.append(line)
+    decision_lines: list[str] = []
+    existing_decisions = _decisions_count("\n".join(out))
+    for i, (req, inp) in enumerate(claims, start=existing_decisions + 1):
+        decision_lines.append(
+            f"{i}. Should \"{req}\" be tested? "
+            f"It needs `{inp}`, which you didn't give."
+        )
+    result = "\n".join(out)
+    from refactory_dsh import design_contract
+    decisions_body = design_contract.section_body(result, "Decisions for you")
+    if decisions_body is not None:
+        insert_text = "\n".join(decision_lines)
+        if decisions_body.strip().lower().startswith("no") or \
+           decisions_body.strip().lower().startswith("none"):
+            result = result.replace(decisions_body.split("\n")[0],
+                                    insert_text, 1)
+        else:
+            last_line = decisions_body.rstrip().rsplit("\n", 1)[-1]
+            result = result.replace(last_line,
+                                    last_line + "\n" + insert_text, 1)
+    return result
+
+
+def _acceptance_cell_width_problems(design_text: str) -> list[str]:
+    """Check acceptance table cells are ≤ 40 characters."""
+    from refactory_dsh import design_contract
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    over = 0
+    longest = 0
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 4:
+            continue
+        if cells[1].lower().startswith("you asked"):
+            continue
+        for cell in cells[1:-1]:
+            if len(cell) > 40:
+                over += 1
+                longest = max(longest, len(cell))
+    if over:
+        return [f"acceptance table: {over} cells over 40 chars (longest: {longest})"]
+    return []
+
+
+def _brief_coverage_problems(design_text: str, brief_text: str) -> list[str]:
+    """Check that every request clause in the brief has an acceptance row."""
+    from refactory_dsh import design_contract
+    if not brief_text:
+        return []
+    acceptance_body = design_contract.section_body(
+        design_text, "Acceptance criteria and your requests")
+    if not acceptance_body:
+        acceptance_body = design_contract.section_body(
+            design_text, "Acceptance criteria")
+    if not acceptance_body:
+        return []
+    asked_texts: list[str] = []
+    for line in acceptance_body.splitlines():
+        if "|" not in line or line.strip().startswith("|--") or line.strip().startswith("|-"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) >= 2 and cells[1] and not cells[1].lower().startswith("you asked"):
+            asked_texts.append(_re.sub(r'\s+', ' ', cells[1].strip('"')).lower())
+    if not asked_texts:
+        return []
+    asked_words = set()
+    for text in asked_texts:
+        asked_words.update(text.split())
+    _STOP = {"a", "an", "the", "and", "or", "it", "its", "is", "to", "of",
+             "by", "in", "on", "i", "i'd", "like", "that", "this", "with"}
+    brief_collapsed = _re.sub(r'\s+', ' ', brief_text).strip()
+    clauses = [c.strip() for c in _re.split(r'[.;]\s+', brief_collapsed)]
+    sub_clauses: list[str] = []
+    for clause in clauses:
+        sub_clauses.extend(c.strip() for c in _re.split(r',\s+', clause)
+                           if len(c.strip()) > 10)
+    missing: list[str] = []
+    for clause in sub_clauses:
+        words = [w for w in clause.lower().split() if w not in _STOP]
+        if len(words) < 2:
+            continue
+        matched = sum(1 for w in words if w in asked_words)
+        if matched >= len(words) * 0.6:
+            continue
+        missing.append(clause.strip())
+    if missing:
+        return [f"brief request not in acceptance table: {missing[0]!r}"]
+    return []
+
+
+_GATE_LINE_BUDGET = 120
+_GATE_LINE_BUDGET_SMALL = 50
+_GATE_COL_BUDGET = 100
+
+
+def _is_small_change(design_text: str) -> bool:
+    """A small change edits one or a few lines in one file."""
+    from refactory_dsh import design_contract
+    changes = design_contract.section_body(design_text, "Changes")
+    if not changes:
+        return False
+    bullets = [ln for ln in changes.splitlines() if ln.strip().startswith("- ")]
+    if len(bullets) != 1:
+        return False
+    lower = changes.lower()
+    return any(phrase in lower for phrase in (
+        "one line", "one sentence", "single line", "append one",
+        "add one", "1 line",
+    ))
+
+
+def _rendered_line_count(lines: list[str], col_budget: int) -> int:
+    """Lines as a terminal would show them: each line wider than *col_budget* wraps."""
+    import math
+    return sum(max(1, math.ceil(len(line) / col_budget)) for line in lines)
+
+
+def _length_width_problems(design_text: str) -> list[str]:
+    """Advisory findings for sections 1-7 that exceed the length or width budgets."""
+    from refactory_dsh import design_contract
+    gate_text = design_contract.gate_visible_text(design_text)
+    lines = gate_text.splitlines()
+    body_lines = []
+    for line in lines:
+        s = line.strip()
+        if s.startswith("## 8.") or s == "## 8. Technical details":
+            break
+        body_lines.append(line)
+    problems: list[str] = []
+    budget = _GATE_LINE_BUDGET_SMALL if _is_small_change(design_text) else _GATE_LINE_BUDGET
+    rendered = _rendered_line_count(body_lines, _GATE_COL_BUDGET)
+    if rendered > budget:
+        problems.append(
+            f"sections 1-7 have {rendered} rendered lines "
+            f"(budget: {budget})"
+        )
+    over_width = [line for line in body_lines if len(line) > _GATE_COL_BUDGET]
+    if over_width:
+        longest = max(len(line) for line in over_width)
+        problems.append(
+            f"{len(over_width)} lines over {_GATE_COL_BUDGET} columns "
+            f"(longest: {longest})"
+        )
+    return problems
+
+
 _CARD_SECTION_MAX_LINES = 10
+
+_APPROVAL_MAX_ITERATIONS = 4
 
 
 def _card_line(line: str) -> str:
@@ -1490,72 +1875,123 @@ def _card_section(design_text: str, heading: str, label: str, lines: list[str]) 
         lines.extend(_card_line(line) for line in body_lines)
 
 
+def _decisions_count(design_text: str) -> int:
+    """Count numbered decisions in the ``## Decisions for you`` section."""
+    from refactory_dsh import design_contract
+    body = design_contract.section_body(design_text, "Decisions for you")
+    if not body:
+        return 0
+    return len(_re.findall(r'^\d+\.', body, _re.MULTILINE))
+
+
 def design_card(facts: dict, design_text: str = "") -> str:
-    """The approval gate's card: the design's substance, then review status (dm-163).
+    """The approval gate's card: design.md sections 1-7 as written, then one line
+    for section 8.
 
-    '' while `design_review_status` has not been set. Otherwise, in order:
-
-    1. What it will build — the Summary in full (trimmed only past 800 chars).
-    2. How it works — the ``## Changes`` section.
-    3. How success is checked — ``## Success check``.
-    4. Choices made for you — ``## Decisions made for you``.
-    5. What it won't do — ``## Non-goals``.
-    6. The review status, advisories, pitfalls and codespec card.
-    7. Full design: design.md in the run directory.
-
-    Each item and the ``- `` lines under it are one paragraph, set apart by a
-    blank line, so the question card, which renders it as text, keeps the lines
-    apart.
+    '' while `design_review_status` has not been set.  Otherwise the title,
+    status line and sections 1 through 7 of design.md are printed as-is
+    (markdown preserved, no truncation, no renaming).  Section 7 (Review
+    results) is filled from the actual reviews.  One line names design-spec.md.
     """
     status = design_review_status(facts)
     if not status:
         return ""
     from refactory_dsh import design_contract
 
-    lines: list[str] = []
-
-    # 1. What it will build: the full Summary.
-    summary = " ".join(design_contract.parse(design_text).summary.split()) if design_text else ""
-    if summary:
-        shown = summary if len(summary) <= 800 else summary[:797] + "..."
-        lines.append(f"What it will build: {shown}")
-
+    review_table = _review_results_table(facts)
     if design_text:
-        # 2. What the tool needs.
-        _card_section(design_text, "What the tool needs", "What it needs:", lines)
+        return design_contract.gate_visible_text(design_text, review_results=review_table)
+    return review_table
 
-        # 3+4. Inputs and outputs / How it works: the Changes bullets.
-        _card_section(design_text, "Changes", "How it works:", lines)
 
-        # 4. How success is checked.
-        _card_section(design_text, "Success check", "How success is checked:", lines)
+def _review_results_table(facts: dict) -> str:
+    """Section 7's review-results table, filled from the run's review facts.
 
-        # 5. Choices made for you.
-        _card_section(design_text, "Decisions made for you",
-                      "Choices made for you:", lines)
+    One row per review (Design review, Strategy review when present), plus a
+    single Notes row with the count and file pointer when there are advisory
+    notes.  No Scale row, no rule ids, no ``- `` prefixes.
+    """
+    status = design_review_status(facts)
+    if not status:
+        return ""
+    head = status.splitlines()[0]
+    if head == "Design review: PASS":
+        result, words = "passed", "nothing blocks the build"
+    elif head.startswith("Design review: FAIL"):
+        blocking: list[str] = []
+        for ln in status.splitlines()[1:]:
+            if ln.startswith("- "):
+                blocking.append(ln[2:].strip())
+            else:
+                break
+        words = "; ".join(blocking[:2]) if blocking else (
+            head.split(", ", 1)[1] if ", " in head else "see below")
+        result = "gaps"
+    else:
+        result, words = head.split(": ", 1) if ": " in head else ("—", head)
+    rows = [
+        "| Review | Result | In plain words |",
+        "|--------|--------|----------------|",
+        f"| Design review | {result} | {words} |",
+    ]
+    rest = status.splitlines()[1:]
+    for line in rest:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("Strategy review:"):
+            sr_head = line
+            if "PASS" in sr_head:
+                rows.append("| Approach review | passed | the plan covers every request |")
+            elif "FAIL" in sr_head:
+                sr_detail = _strategy_gap_plain(facts)
+                rows.append(f"| Approach review | gaps | {sr_detail} |")
+            else:
+                rows.append(f"| Approach review | — | {sr_head} |")
+    note_count = _advisory_note_count(facts)
+    if note_count > 0:
+        files = [f for k, f in ADVISORY_FILES.items() if facts.get(k)]
+        where = files[0] if len(files) == 1 else "strategy-review.txt"
+        rows.append(f"| Notes | {note_count} | "
+                    f"{'points' if note_count > 1 else 'point'} "
+                    f"the design did not use; none changes what you get |")
+    parts: list[str] = ["\n".join(rows)]
+    probe = str(facts.get("check_probe_warning") or "").strip()
+    if probe:
+        parts.append(probe)
+    codespec = str(facts.get("codespec_card") or "").strip()
+    if codespec:
+        parts.append(codespec)
+    return "\n\n".join(parts)
 
-        # 6. What it won't do.
-        _card_section(design_text, "Non-goals", "What it won't do:", lines)
 
-    # 7. Review status, advisories, pitfalls, codespec — unchanged.
-    head, *rest = status.splitlines()
-    lines.append(f"{head}, nothing blocks the build" if head == "Design review: PASS" else head)
-    lines.extend(rest)
-    lines.extend(line for line in str(facts.get("codespec_card") or "").splitlines() if line)
-    coverage = str(facts.get("pitfall_coverage") or "").strip()
-    if coverage and coverage != PITFALLS_SKIPPED:
-        first, *entries = coverage.splitlines()
-        if first.strip() == "Pitfall citations:":
-            entries = [entry.strip() for entry in entries if entry.strip()]
-            lines.append(f"Pitfalls: {len(entries)}")
-            lines.extend(f"- {entry}" for entry in entries)
-        else:
-            lines.append(f"Pitfalls: {coverage}")
+def _advisory_note_count(facts: dict) -> int:
+    """Total advisory notes across all review sources."""
+    count = 0
+    for key in ("design_review_advisory", "strategy_review_advisory",
+                "research_advisory", "pitfalls_advisory"):
+        text = str(facts.get(key) or "")
+        count += sum(1 for ln in text.splitlines() if ln.startswith("- "))
+    return count
 
-    # 8. Pointer to the full document.
-    lines.append("Full design: design.md in the run directory")
 
-    return card_text(lines)
+def _strategy_gap_plain(facts: dict) -> str:
+    """Plain-words summary of strategy review gaps, without rule ids."""
+    sr = str(facts.get("strategy_review_status") or "")
+    lines = [ln.strip() for ln in sr.splitlines() if ln.strip() and not ln.strip().startswith("Strategy")]
+    if not lines:
+        return "—"
+    cleaned = []
+    for ln in lines:
+        ln = ln.lstrip("- ").strip()
+        ln = _RULE_ID_RE.sub("", ln).strip()
+        ln = ln.strip(",").strip()
+        if ln:
+            cleaned.append(ln)
+    unresolved = len([ln for ln in sr.splitlines() if ln.strip().startswith("- ")])
+    if unresolved:
+        return f"{unresolved} gap{'s' if unresolved != 1 else ''}: {'; '.join(cleaned[:2])}"
+    return "; ".join(cleaned[:2]) if cleaned else "—"
 
 
 def card_text(lines: list[str]) -> str:
@@ -1805,7 +2241,7 @@ def _refused_verdict(ctx: Any) -> Verdict | None:
         attempt = _uuid.uuid4().hex
         _record_prepared(ctx, attempt, None)
         _record_check_verdict(ctx, attempt, Verdict("proceed", "evidence reused"))
-        ctx.set_fact("validation", "emission empty: evidence still valid, continuing")
+        _set_validation(ctx, "emission empty: evidence still valid, continuing")
         return Verdict("proceed")
 
     if decision.case == "stuck":
@@ -1820,7 +2256,7 @@ def _refused_verdict(ctx: Any) -> Verdict | None:
         f"{decision.detail}"
     )
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     refused_record: dict[str, Any] = {
         "status": "refused", "validation": detail,
         "attempt": int(ctx.facts.get("attempts_used", 0)),
@@ -1903,7 +2339,7 @@ def _early_stop(ctx: Any, prepass: Any, prev_record: dict[str, Any],
     # Stop early: the targeted test still fails.
     detail = prepass.digest_text or "(targeted check failed)"
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
 
     # R5: keep design-constraint lines in early-stop feedback.
     left_lines = _design_constraints(ctx)
@@ -2078,7 +2514,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         from refactory_dsh import package_check
 
         merged = []
-        result = package_check.check(ctx, attempt=check_attempt or "")
+        result = package_check.check(ctx, attempt=check_attempt or "",
+                                     beside_reviews=beside_reviews)
     else:
         merged = _mergeable_passes(ctx, command, check_timeout) if beside_reviews else []
         run_command, merged = base_check.with_deselected(command, merged)
@@ -2171,7 +2608,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
                 return Verdict("reloop", detail)
             return repair(ctx, [detail])
         validation_text = detail if package else "(the check passed)"
-        ctx.set_fact("validation", validation_text)
+        _set_validation(ctx, validation_text)
         _checked = worktree.recorded(ctx.workdir)
         if _checked is not None and not merged and not package:
             # Only a run of the whole suite may stand for delivery's merged-result check:
@@ -2200,7 +2637,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         reason = f"Check did not finish (stopped: {result.stop_reason()})"
         output_tail = sandbox.output_tail(result.stdout, result.stderr, 20)
         check_failure = f"{reason}\n\n```\n{output_tail}\n```" if output_tail else reason
-        ctx.set_fact("validation", check_failure)
+        _set_validation(ctx, check_failure)
         record_check_history(ctx, "full", reason, command)
         ctx.write_json("check-record.json", {
             "status": "check_timeout",
@@ -2237,7 +2674,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         check_failure = f"code repair was not attempted: {reason}"
         if _tail:
             check_failure += f"\n\n```\n{_tail}\n```"
-        ctx.set_fact("validation", check_failure)
+        _set_validation(ctx, check_failure)
         record_check_history(ctx, "full", reason, command)
         ctx.write_json("check-record.json", {
             "status": "prep_failure",
@@ -2305,7 +2742,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
             elif unbuilt_msg:
                 inherited_detail = unbuilt_msg
             validation_msg = f"(the check passed; {inherited_detail})"
-            ctx.set_fact("validation", validation_msg)
+            _set_validation(ctx, validation_msg)
             ctx.write_text("check.txt", validation_msg + "\n")
             # The receipt the reviews and the audit check is this one, which passed.
             outcome["status"] = "pass"
@@ -2534,6 +2971,14 @@ def _script_import_probe(ctx: Any) -> str | None:
     return probe_script_imports(root, changed)
 
 
+def _set_validation(ctx: Any, text: str) -> None:
+    """The send-back text, and the commit it was found on. The reviewers beside the check
+    get only diagnostics for the commit they judge, never an earlier build's
+    (``_prepare_attempt``)."""
+    ctx.set_fact("validation", text)
+    ctx.set_fact("validation_commit", str(ctx.facts.get("commit") or ""))
+
+
 def _prepare_attempt(ctx: Any) -> Any:
     """`prepare_check`'s work: prepare the attempt, then self-check it or check it whole."""
     import uuid
@@ -2548,9 +2993,19 @@ def _prepare_attempt(ctx: Any) -> Any:
     attempt = uuid.uuid4().hex
     # What sent the build back, for the reviewers: the check beside them rewrites
     # `validation` while they run. A self-check fix-up is not what they judge the
-    # attempt against, so it keeps what sent the attempt back before it.
+    # attempt against, so it keeps what sent the attempt back before it. A send-back is
+    # found on the previous commit and answered by this emission: it reaches the
+    # reviewers labelled as such, so they confirm the fix instead of re-raising it. Only
+    # a diagnostic found on the commit they judge is presented as current.
     if not _fixups_used(ctx):
-        ctx.set_fact("review_feedback", str(ctx.facts.get("validation") or ""))
+        text = str(ctx.facts.get("validation") or "")
+        current = str(ctx.facts.get("commit") or "")
+        found_on = str(ctx.facts.get("validation_commit") or "")
+        if text and found_on and current and found_on != current:
+            text = (f"From an earlier build (commit {found_on[:12]}); the build since then "
+                    "answered it. Check it is fixed, don't re-raise it unless it still "
+                    f"holds:\n{text}")
+        ctx.set_fact("review_feedback", text)
     ctx.set_fact("review_baseline", json.dumps(evidence.requirements(ctx), indent=1))
     prev_record = ctx.read_json("check-record.json", {})
     saved_base_unavailable = ctx.facts.get("base_unavailable") or ""
@@ -2587,7 +3042,7 @@ def _prepare_attempt(ctx: Any) -> Any:
                 detail = ("generate put back everything this attempt changed; "
                           "the attempt's tree equals its parent's")
                 ctx.write_text("check.txt", detail + "\n")
-                ctx.set_fact("validation", detail)
+                _set_validation(ctx, detail)
                 ctx.set_fact("self_check_fixup_count", used + 1)
                 ctx.set_fact("total_self_check_fixups_used", run_used + 1)
                 _record_self_check(ctx, {**entry, "outcome": "empty_diff_fixup"})
@@ -2612,7 +3067,7 @@ def _prepare_attempt(ctx: Any) -> Any:
         run_cap = allowed * int(ctx.knob("check_attempts", 3))
         if used < allowed and run_used < run_cap:
             ctx.write_text("check.txt", import_problem + "\n")
-            ctx.set_fact("validation", import_problem)
+            _set_validation(ctx, import_problem)
             ctx.set_fact("self_check_fixup_count", used + 1)
             ctx.set_fact("total_self_check_fixups_used", run_used + 1)
             entry = {
@@ -2817,7 +3272,8 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     if result.ok:
         unparsed = ""
     else:
-        unparsed = package_check.stage_says(ctx, stage)
+        # The check's own headline when the run passed and a check after it did not.
+        unparsed = str(payload.get("headline") or "") or package_check.stage_says(ctx, stage)
     return _settle_self_check(ctx, prepass, entry, base="", inherited=[], not_built=[],
                               unparsed=unparsed, prev_record=prev_record,
                               saved_base_unavailable=saved_base_unavailable, attempt=attempt,
@@ -2976,9 +3432,10 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
              **({"not_built": _not_built_lines(not_built)} if not_built else {})}
     is_structure = entry.get("stage") == "structure"
     if failing or unparsed or not_built:
-        if _package(ctx) and (failing or unparsed):
+        if _package(ctx) and (failing or unparsed) and run_used < run_cap:
             no_progress = _inline_no_progress(ctx, entry)
             if not no_progress:
+                ctx.set_fact("total_self_check_fixups_used", run_used + 1)
                 return _inline_self_check_fixup(ctx, prepass, entry, base=base,
                                                 not_built=not_built, unparsed=unparsed)
         if (used < allowed or is_structure) and run_used < run_cap:
@@ -3196,7 +3653,7 @@ def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, b
         parts += ["", f"The base comparison was {base}."]
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
         found_lines += ["", prepass.digest_text]
@@ -3254,7 +3711,7 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
         parts += ["", f"The base comparison was {base}."]
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     # The builder fixes only what failed, in its own resumed session (C51, `fix_tier`).
     found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
@@ -3534,7 +3991,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
         parts.append(block)
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
-    ctx.set_fact("validation", detail)
+    _set_validation(ctx, detail)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
@@ -4119,8 +4576,9 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
     )
     body += _not_built_section(ctx)
     body += _updated_tests_section(ctx)
-    # The platform's and the success author's cases, run beside the reviews: advice for
-    # the judges, never a send-back on their own (`platform_cases.advisory_section`).
+    # The platform's and the success author's cases, run beside the reviews: never a
+    # send-back on their own (`platform_cases.advisory_section`); a platform finding is
+    # also one of the round's findings below (`_platform_case_findings`).
     from refactory_dsh.platform_cases import advisory_section
 
     advice = advisory_section(ctx)
@@ -4430,9 +4888,9 @@ def _read_judge(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
         return judges.parse(text, verdicts, name=name), None, ""
     except judges.Unreadable as exc:
         problem = str(exc)
-    line = judges.UNAVAILABLE_LINE.search(text)
+    line = judges.stopping_unavailable(text)
     if line:
-        evidence.stop_unrepairable("unavailable", line[0].strip())
+        evidence.stop_unrepairable("unavailable", line)
     used = int(ctx.facts.get(count) or 0)
     allowed = int(ctx.knob("judge_rereads", 1))
     if used < allowed:
@@ -4509,11 +4967,83 @@ def _probe_findings(text: str) -> list[str]:
     return fails
 
 
+#: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
+_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
+#: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
+#: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
+#: an ask's verdict.
+_DENIED_AFTER = _re.compile(r"\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+                            _re.IGNORECASE)
+#: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
+#: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
+#: ("no output on empty input NOT MET").
+_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b",
+                             _re.IGNORECASE)
+_DENIAL_WORDS = 4
+
+
+def _denies(plain: str) -> bool:
+    """Whether a line that names one verdict counts or denies it rather than giving it."""
+    if _DENIED_AFTER.search(plain):
+        return True
+    return (_DENIED_BEFORE.search(plain) is not None
+            and len(_re.findall(r"\w+", _VERDICT.sub("", plain))) <= _DENIAL_WORDS)
+
+
+def _asks(line: str) -> set[str]:
+    """What a verdict line says its ask is, normalised: the words after the verdict and
+    the words before it (a table row names the ask first)."""
+    sides = _VERDICT.split(line, maxsplit=1)
+    words = (_re.sub(r"[\W_]+", " ", _re.sub(r"(?i)\b(?:blocking|fail)\b", "", side)).strip().lower()
+             for side in (sides[0], sides[-1]) if len(sides) > 1)
+    return {side for side in words if side}
+
+
+def verdict_findings(text: str) -> list[str]:
+    """Every line of a package review that gives an ask's verdict as NOT MET or NOT
+    VERIFIED, however it is written (a bullet, a table row, bold, any section), outside
+    quotations (fenced blocks, block quotes, code spans), passed probes and earlier
+    reports appended to this one. A line naming both verdicts is a legend, and one that
+    counts or denies them (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing
+    else names no ask."""
+    from refactory_dsh.create_ops import in_old_report
+
+    found: list[str] = []
+    fence = ""
+    old = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        opened = _re.match(r"^(`{3,}|~{3,})", stripped)
+        if opened:
+            fence = "" if fence and opened[1][0] == fence else (fence or opened[1][0])
+            continue
+        heading = _re.match(r"^#{1,6}\s+(.*)$", stripped)
+        if heading and not fence:
+            old = in_old_report(heading[1], old)
+        if fence or old or stripped.startswith(">"):
+            continue
+        plain = _re.sub(r"`[^`]*`", "", stripped)
+        cleaned = _re.sub(r"^\d+[.)]\s+", "", stripped.lstrip("*-+#|\t ")).strip("_| ").replace("*", "")
+        if len({match[1] for match in _VERDICT.finditer(plain)}) != 1:
+            continue
+        if cleaned.upper().startswith("PASS") or _denies(plain):
+            continue
+        if not _re.sub(r"[\W_]+", "", _VERDICT.sub("", plain)):
+            continue
+        found.append(cleaned)
+    return found
+
+
 def design_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's core findings, each with a stable id: every BLOCKING line not marked
     non-core in the code review (``R1``, ``R2``...) and the QA director's report (``Q1``...),
     plus every failed probe from either reviewer's ``## Probes`` section,
-    in the order they wrote them (`create_ops.blocking_findings`, `split_core`)."""
+    in the order they wrote them (`create_ops.blocking_findings`, `split_core`), then QA's
+    failed live runs (`_live_run_findings`) and the platform's cases' findings
+    (`_platform_case_findings`). In a package run a review's NOT MET and NOT VERIFIED
+    verdicts are findings too, wherever and however it wrote them (`verdict_findings`):
+    a NOT MET the review did not mark blocking, and a NOT VERIFIED outside its probes,
+    still reach the judge, which must account for each."""
     from refactory_dsh.create_ops import blocking_findings, split_core
 
     found: list[dict[str, str]] = []
@@ -4527,9 +5057,130 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
             if probe_fail not in core_set:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
+        if _package(ctx):
+            # One finding an ask: a verdict a blocking line or a failed probe already
+            # holds, or that names an ask another verdict line named, is not listed twice.
+            asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
+            for verdict in verdict_findings(text):
+                if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
+                        or _asks(verdict) & asked:
+                    continue
+                core.append(verdict)
+                asked |= _asks(verdict)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    return found
+    return found + _receipt_findings(ctx) + _dispute_findings(ctx)
+
+
+def _receipt_findings(ctx: Any) -> list[dict[str, str]]:
+    """The round's findings the platform's own receipts hold, whatever a review wrote."""
+    return _live_run_findings(ctx) + _platform_case_findings(ctx)
+
+
+def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each of the platform's cases that found the mode wrong on this attempt's commit,
+    in the check beside the reviews or in the self-check (`platform_cases.findings`), as a
+    core finding of the round (``P1``...): the judge accounts for it as for any other
+    (`_unaccounted`), so a false success on a platform case never passes on a judge's
+    silence (c1_rc5_1210_1246: crash failed in one check, passed in the other)."""
+    from refactory_dsh import platform_cases, qa_cases
+
+    receipt = (ctx.read_json(platform_cases.RECEIPT, {}) or {}) \
+        if ctx.exists(platform_cases.RECEIPT) else {}
+    rows = platform_cases.findings(receipt) if isinstance(receipt, dict) else []
+    return [{"id": f"P{number}", "source": "platform_cases",
+             "text": (f"BLOCKING: {platform_cases.RECEIPT}: the platform's "
+                      f"{str(row.get('family') or '?').replace('_', ' ')} case found the mode "
+                      f"wrong in {row['found_in']}: "
+                      f"{qa_cases.brief(row.get('reason') or 'no reason given', ctx.workdir)}")}
+            for number, row in enumerate(rows, 1)]
+
+
+def _dispute_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each change to an adversarial case that found a defect, explained by the builder's
+    dispute note and not yet ruled on (`adversarial.open_disputes`), as an open item of the
+    round (``D1``...) that the reviews rule on and the judge accounts for as for any
+    finding (`_rule_disputes`). Only a package run has them."""
+    from refactory_dsh import adversarial
+
+    if not _package(ctx):
+        return []
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        return []
+    disputed = adversarial.open_disputes(ctx.workdir, Path(found.path))
+    return [{"id": f"D{number}", "source": "builder", "case": name,
+             "changed": entry["changed"], "note": entry["why"],
+             "text": (f"BLOCKING: {entry['file']}: the builder {entry['changed']} the "
+                      f"adversarial case {name!r}, which found a defect: {entry['why']} "
+                      f"(evidence: {entry['evidence']}). ACCEPT the change by setting this "
+                      "aside with the check you re-ran (it stands); REJECT it by keeping it "
+                      "as must-fix (the builder puts the case back and fixes the mode)")}
+            for number, (name, entry) in enumerate(sorted(disputed.items()), 1)]
+
+
+def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Record the rulings on the round's disputes (`_dispute_findings`), as the reviews made
+    them and the judge's verdict accounts for them: one the judge sets aside with a re-run
+    is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is rejected. Returns
+    ``(rejected, unruled)``: the must-fix items of the rejected ones, which always go back to
+    the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
+    from refactory_dsh import adversarial, judges
+
+    disputes = [item for item in _round_findings(ctx) if item.get("case")]
+    if not disputes:
+        return [], []
+    kept = {str(item.get("finding_id") or "").strip(): item
+            for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
+    set_aside = {str(item.get("finding_id") or "").strip(): item
+                 for item in (ow.dismissed if ow is not None else ())
+                 if str(item.get("rerun") or "").strip()}
+    rejected: list[dict[str, str]] = []
+    unruled: list[dict[str, str]] = []
+    for item in disputes:
+        said = {"note": str(item.get("note") or ""), "changed": str(item.get("changed") or "")}
+        if item["id"] in kept:
+            adversarial.rule(ctx.workdir, item["case"], adversarial.REJECTED,
+                             str(kept[item["id"]].get("why") or ""), **said)
+            rejected.append({**kept[item["id"]], "what": (
+                f"{kept[item['id']].get('what') or ''}; the dispute of the case "
+                f"{item['case']!r} is rejected: put the case back as it was, its fixture "
+                "included, and fix the mode").lstrip("; ")})
+        elif item["id"] in set_aside:
+            adversarial.rule(ctx.workdir, item["case"], adversarial.ACCEPTED,
+                             str(set_aside[item["id"]].get("why") or ""), **said)
+        else:
+            unruled.append(item)
+    return rejected, unruled
+
+
+def _unruled_draft(ctx: Any, unruled: list[dict[str, str]]) -> None:
+    """A dispute no review ruled on goes to the person: the package is delivered as a
+    draft, not installed, the dispute among what it leaves unresolved."""
+    names = ", ".join(repr(item["case"]) for item in unruled)
+    entries = [{"text": item["text"].split("BLOCKING:", 1)[-1].strip(), "source": "builder",
+                "rounds": [int(ctx.facts.get("attempts_used") or 0) + 1]} for item in unruled]
+    ctx.set_fact("draft_delivery", {
+        "reason": (f"the builder changed the adversarial case(s) {names} with a dispute note "
+                   "and no review ruled on it: decide whether the change stands"),
+        "unresolved": [*_unresolved(ctx), *entries]})
+
+
+def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each of QA's live runs that ran and failed (``ok`` false in `qa_cases.RECEIPT`), as a
+    core finding of the round (``L1``...): the judge accounts for it as for any other
+    (`_unaccounted`), so a failed live run never passes on a judge's silence."""
+    from refactory_dsh import qa_cases
+
+    receipt = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    rows = [row for row in (receipt.get("cases") or []) if isinstance(row, dict)
+            and row.get("status") in ("ran", "timed_out") and row.get("ok") is False]
+    return [{"id": f"L{number}", "source": "qa_director",
+             "text": (f"BLOCKING: {qa_cases.brief(row.get('folder') or qa_cases.RUNS, ctx.workdir)}: "
+                      f"QA's live run {row.get('id')} failed ({row.get('status')}): "
+                      f"{qa_cases.brief(row.get('error') or 'no error given', ctx.workdir)}; "
+                      f"expected: {qa_cases.brief(row.get('expect'), ctx.workdir)}")}
+            for number, row in enumerate(rows, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -4546,11 +5197,13 @@ def _findings_section(findings: list[dict[str, str]]) -> str:
 
 def _round_findings(ctx: Any) -> list[dict[str, str]]:
     """The findings `synthesize_qa` listed this round (`FINDINGS_FILE`)."""
-    if not ctx.exists(FINDINGS_FILE):
-        return []
-    found = ctx.read_json(FINDINGS_FILE, [])
-    return [item for item in found if isinstance(item, dict) and item.get("id")] \
+    found = ctx.read_json(FINDINGS_FILE, []) if ctx.exists(FINDINGS_FILE) else []
+    listed = [item for item in found if isinstance(item, dict) and item.get("id")] \
         if isinstance(found, list) else []
+    # QA's failed live runs and the platform's cases' findings, from the platform's
+    # receipts, whatever the synthesis listed.
+    ids = {item["id"] for item in listed}
+    return listed + [item for item in _receipt_findings(ctx) if item["id"] not in ids]
 
 
 def _unaccounted(ctx: Any, judgment: Any) -> list[dict[str, str]]:
@@ -4619,9 +5272,9 @@ def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
         return judges.parse(text, verdicts, name=name), ""
     except judges.Unreadable as exc:
         problem = str(exc)
-    line = judges.UNAVAILABLE_LINE.search(text)
+    line = judges.stopping_unavailable(text)
     if line:
-        evidence.stop_unrepairable("unavailable", line[0].strip())
+        evidence.stop_unrepairable("unavailable", line)
     asked = int(ctx.facts.get(count) or 0)
     return None, (f"the {who}'s verdict could not be read ({problem})"
                   + (", also when it was asked again" if asked else ""))
@@ -4732,11 +5385,26 @@ def gate_judges(ctx: Any) -> Any:
 
     # ── structural, before the verdict is read ──
     damaged = _judging_input_damage(ctx)
+    # Refactory's own runner, unavailable in a reviewer's shell (X29), is never a stop:
+    # it is said on the pull request as QA's live run that did not happen.
+    runner = []
     for name, _ in DESIGN_QA_REVIEWS:
         if ctx.exists(name):
-            unavailable = judges.UNAVAILABLE_LINE.search(ctx.read_text(name))
+            text = ctx.read_text(name)
+            unavailable = judges.stopping_unavailable(text)
             if unavailable:
-                evidence.stop_unrepairable("unavailable", unavailable[0])
+                evidence.stop_unrepairable("unavailable", unavailable)
+            runner += [f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({name}: {line})"
+                       for line in judges.runner_unavailable_lines(text)]
+    # QA's live runs, from the platform's own receipt (C62, `qa_cases`): a full round
+    # whose runs did not happen says so on the pull request, never silently.
+    from refactory_dsh import qa_cases
+    live = ctx.read_json(qa_cases.RECEIPT, {}) if ctx.exists(qa_cases.RECEIPT) else {}
+    if live and live.get("status") != "ran" and not ctx.facts.get("fix_round"):
+        reason = qa_cases.brief(live.get("reason") or "no reason given", ctx.workdir,
+                                limit=3 * qa_cases.BRIEF_LIMIT)
+        runner.append(f"{judges.LIVE_RUN_DID_NOT_HAPPEN} ({qa_cases.RECEIPT}: "
+                      f"{live.get('status')}: {reason})")
     stale = evidence.current_problems(ctx, ("code_reviewer", "qa_director", "overwatch"))
     missing = [name for name, _ in DESIGN_QA_REVIEWS
                if not (ctx.exists(name) and ctx.read_text(name).strip())]
@@ -4751,8 +5419,16 @@ def gate_judges(ctx: Any) -> Any:
     stop = judges.unavailable(ow) if ow is not None else ""
     if stop:
         evidence.stop_unrepairable("unavailable", stop)
-    blocking = [*(ow.blocking if ow is not None and ow.verdict == "redo" else []),
-                *_kept_findings(_unaccounted(ctx, ow))]
+    # The builder's disputes (`_dispute_findings`): a rejected one always goes back, and one
+    # no review ruled on goes to the person, never to the builder.
+    rejected, unruled = _rule_disputes(ctx, ow)
+    disputed = {item["id"] for item in unruled}
+    rejected_ids = {item.get("finding_id") for item in rejected}
+    blocking = [*(item for item in (ow.blocking if ow is not None and ow.verdict == "redo" else [])
+                  if item.get("finding_id") not in rejected_ids),
+                *_kept_findings([item for item in _unaccounted(ctx, ow)
+                                 if item["id"] not in disputed]),
+                *rejected]
     unmet = list(ow.unmet) if ow is not None else []
     unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
@@ -4772,7 +5448,7 @@ def gate_judges(ctx: Any) -> Any:
                 for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *_unverified_follow_ups(ctx)]
+              *([unread] if unread else []), *_unverified_follow_ups(ctx), *runner]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -4809,6 +5485,8 @@ def gate_judges(ctx: Any) -> Any:
         return routed
 
     # ── nothing holds the change back ──
+    if unruled:
+        _unruled_draft(ctx, unruled)
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())
@@ -4842,7 +5520,7 @@ def gate_judges(ctx: Any) -> Any:
     ctx.set_fact("overwatch_review", f"({status})")
     verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
     ctx.write_text("validation.txt", verdict_text + "\n")
-    ctx.set_fact("validation", verdict_text)
+    _set_validation(ctx, verdict_text)
     return "proceed"
 
 

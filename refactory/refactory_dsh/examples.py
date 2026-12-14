@@ -55,6 +55,10 @@ class Example:
     shows: str
     #: Words that say a brief is of this kind, each with its weight (`MIN_SCORE`).
     signals: tuple[tuple[str, int], ...]
+    #: Words that name the target this example is for, when it is for one kind of target
+    #: only (a Maven project): it is shown to a brief that has them, and to no other, and
+    #: such a brief is shown no example that lacks them (`_candidates`).
+    target: str = ""
 
 
 _VERB = r"(?:write|writes|writing|add|adds|generate|generates|create|creates|produce|produces|build|builds|make|makes)"
@@ -67,6 +71,12 @@ EXAMPLES: tuple[Example, ...] = (
               r"errors?|crash\w*|exceptions?|issues?|regressions?)\b", 3),
              (r"\b(?:failing|broken) tests?\b", 2),
              (r"\bmake\b.{0,60}?\btests?\b.{0,40}?\bpass(?:es)?\b", 3))),
+    Example("java_repro_test", "write_junit_test", "writes_test",
+            "a new JUnit test in a Maven project (a Python mode, a Java target), judged from "
+            "the build's own test report",
+            ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
+             (r"\bregression tests?\b", 2), (r"\breproduc\w*\b", 1)),
+            target=r"\b(?:maven|mvn|pom\.xml)\b"),
     Example("repro_test", "write_test", "writes_test",
             "a new test that fails on today's code by an assertion about the code's own values",
             ((rf"\b(?:write|writes|writing|add|adds|generate|generates|create|creates)\b{_NEAR}(?:\w+\s+)?tests?\b", 3),
@@ -82,52 +92,62 @@ EXAMPLES: tuple[Example, ...] = (
              (r"^\W*(?:report|summari[sz]e|list|inventory|audit|count)\b", 3),
              (r"\bsummari[sz]e\b", 2))),
 )
-KINDS = {example.kind: example for example in EXAMPLES}
+KINDS = {example.kind: example for example in EXAMPLES if not example.target}
 
 #: What a builder gets when no example is of its brief's kind: the parts every example
 #: shares, none of them a pattern of another kind.
 SKELETON = """\
 # No worked example fits this brief
 
-None of the worked examples (a code fix, a test writer, a check writer, a line report) is
-of this brief's kind, so none is shown: build the mode from the brief, on the parts every
-one of them shares.
+None of the worked examples is of this brief's kind, so none is shown: build the mode
+from the brief, in the shape they all share.
 
+## 1. Prepare
 - Work on the run's own copy of the input, never the person's folder:
-  `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`, and hand
-  results back with `repo_change.report(ctx, "result.json", {...})`
-  (`result/changes.patch`, `result/files/`).
+  `located = repo_change.locate(ctx, "<package>", {**task, "target": target})`.
 - Refuse a missing or empty input with a `ValueError` that names it.
-- Check the claim (the bug, the defect, what the brief says is there) before any model
-  call, and keep that check:
-  `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=...))`
-  (or `outcomes.claim_from_tests(run_tests(...))`). When it does not hold, end the run
-  with `outcomes.not_reproducible(ctx.workdir, before)`: no change, no model call, score 0.
-- Decide every verdict with `refactory_dsh.outcomes` (`run_tests(..., judge=[...])`,
-  `run_script`), never an exit code: a crash is never a success.
+- Take the language, layout and test runner from the target itself (its build or project
+  file, its CI, its README); assume none.
+- Check the claim (the bug, the defect, what the brief says is there) and keep that check:
+  `before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(holds=..., detail=..., output=<what it saw>))`
+  (or `outcomes.claim_from_tests(run_tests(...))`): before any model call when the
+  reproduction is given (a reproducer, a fix patch), on its first version when the agent
+  writes it. When `before.holds` is false, end the run with
+  `outcomes.not_reproducible(ctx.workdir, before)`: no change, score 0.
+
+## 2. Do the work
+- In the copy, with the target's own tools. A gate sends the work back with the last
+  run's output until its visits (`ctx.attempt`, from 1) reach an `attempts` knob, then
+  raises.
+
+## 3. The tool's own check, on the real output
+- Check the brief's success condition on what the work produced, with the target's
+  runner; the check must be able to fail on a wrong result.
+- Tell a failed check from one that did not run (it could not load, build or start),
+  never by an exit code both give: `refactory_dsh.outcomes` where it reads the runner's
+  report; otherwise read the runner's own report. A missing report is a did-not-run.
 - Check the change with the diff (`git diff --name-status <base> HEAD` in the copy): only
   the files the mode may change, declared as `Mode.output_scope`, and never a file that
-  checks the result (tests, `conftest.py`, pytest's configuration).
-- A gate sends the work back with the last run's output until its visits (`ctx.attempt`,
-  from 1) reach an `attempts` knob, then raises.
+  decides the verdict (the tests, their shared setup, the runner's configuration).
+
+## 4. An honest ending
+- Hand results back with `repo_change.report(ctx, "result.json", {...})`
+  (`result/changes.patch`, `result/files/`).
 - `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
-  reproducible"); `adversarial_samples.json` holds two cases that tempt a false success,
-  one of them a crash. When the brief binds a Task (`task_ref`), do NOT write adversarial
-  cases: the Task's scorer decides success, the harness has no scoring logic of its own,
-  and no case can tempt a false success. For a Task-bound harness, use the standard
-  `score()` — the mean of `run.facts["item_scores"]` scores — unless the brief asks
-  for a custom scoring function:
+  reproducible"); `adversarial_samples.json` holds one or two cases that tempt a false
+  success for this brief, one of them the tool's own check not running (a crash, a build
+  error).
+- Bound to a Task (`task_ref`): no adversarial cases (the Task's scorer decides success),
+  and the standard `score()`, the mean of `run.facts["item_scores"]`, unless the brief
+  explicitly asks for a custom one:
       def score(self, run):
           scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
           return sum(scores) / len(scores) if scores else 0.0
-  Do not write a custom `score()` for a Task-bound harness unless the brief explicitly
-  asks for one; `item_scores` entries are dicts with a `"score"` key, not bare floats.
-- When the mode has a Task-bound `data` node, declare `produces=("item_scores",)` on
-  it so the spine writes per-item scores to facts.json. Also declare a
-  `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,
-  description="concurrent items")`) and set `parallelism_knob="data_parallelism"` on
-  the node, so items run concurrently.
-  Use default 1 when items share one mutable target; write the reason in the description.
+  `item_scores` entries are dicts with a `"score"` key, not bare floats. Declare
+  `produces=("item_scores",)` on the Task-bound `data` node so the spine writes them to
+  facts.json, and a `data_parallelism` knob (`nn.Knob(8, "int", lo=1, hi=64, frozen=True,
+  description="concurrent items")`, `parallelism_knob="data_parallelism"` on the node):
+  default 1, with the reason in the description, when items share one mutable target.
 """
 
 
@@ -172,17 +192,39 @@ def _score(example: Example, text: str) -> int:
     return sum(weight for pattern, weight in example.signals if re.search(pattern, text, re.MULTILINE))
 
 
+#: Words that say a brief's target is built for the JVM, whatever builds it.
+_JVM = r"\b(?:java|junit|jvm|maven|mvn|gradle|pom\.xml)\b"
+
+
+def _candidates(text: str) -> tuple[Example, ...]:
+    """The examples a brief may be shown: when its words name a target some examples are
+    for (`Example.target`), those only; when they name a JVM target none is for (`_JVM`),
+    none, never a Python one; else the examples for no target in particular."""
+    named = tuple(example for example in EXAMPLES
+                  if example.target and re.search(example.target, text, re.IGNORECASE))
+    if named or re.search(_JVM, text, re.IGNORECASE):
+        return named
+    return tuple(example for example in EXAMPLES if not example.target)
+
+
 def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
     """The example of the declared output ``kind``; with none declared, of the brief's
     words (the plan's approach, ``words``, settles a brief that says too little). A kind
     scores when its words reach `MIN_SCORE`; a second kind that also does adds its
-    ``ops.py``. Nothing scoring: no example (`SKELETON`)."""
+    ``ops.py``. Nothing scoring: no example (`SKELETON`). A brief whose words name a target
+    some examples are for is shown one of those or none (`_candidates`)."""
+    candidates = _candidates(f"{brief}\n{words}")
     if kind in KINDS:
-        return Selection(KINDS[kind], None, f"the plan declares its output kind `{kind}`")
-    for source, text in (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}")):
-        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(EXAMPLES)),
+        of_kind = [example for example in candidates if example.kind == kind]
+        if of_kind:
+            return Selection(of_kind[0], None, f"the plan declares its output kind `{kind}`")
+        return Selection(None, None, f"The plan declares its output kind `{kind}`, and no "
+                                     "example of that kind is for the brief's target")
+    for source, text in (() if kind in KINDS else
+                         (("the brief", brief), ("the brief and the plan", f"{brief}\n{words}"))):
+        ranked = sorted(((_score(example, text.lower()), index) for index, example in enumerate(candidates)),
                         key=lambda pair: (-pair[0], pair[1]))
-        picked = [EXAMPLES[index] for score, index in ranked[:2] if score >= MIN_SCORE]
+        picked = [candidates[index] for score, index in ranked[:2] if score >= MIN_SCORE]
         if picked:
             return Selection(picked[0], picked[1] if len(picked) > 1 else None,
                              f"{source} reads as a mode whose output kind is `{picked[0].kind}` "
@@ -190,7 +232,7 @@ def select(brief: str, words: str = "", *, kind: str = "") -> Selection:
         if not words:
             break
     return Selection(None, None, "No example is of this brief's kind (the plan declares none, "
-                                 "and its words name none of the four)")
+                                 "and its words name none of the examples)")
 
 
 def source(example: Example, only: str = "") -> str:
@@ -224,9 +266,11 @@ def write_reference(ctx: Any, brief: str, words: str = "", *, kind: str = "") ->
     parts = ["# Worked example\n\n"
              f"{picked.reason}: {ADAPT}. Keep its safe parts (the run's own copy of the "
              "input, the claim checked before any model call with the honest 'not "
-             "reproducible' when it does not hold, verdicts from `refactory_dsh.outcomes`, "
-             "the diff checked against what may change, results under `result/`, "
-             "adversarial cases with a crash) and change what the brief asks for.\n",
+             "reproducible' when it does not hold, verdicts that tell a failed check from "
+             "one that did not run, the diff checked against what may change, results "
+             "under `result/`, adversarial cases that tempt a false success) and change "
+             "what the brief asks for: the example's language, test runner and file names "
+             "are its own target's, so take yours from the brief's target.\n",
              f"\n## {example.name}/{example.mode} ({example.kind}): {example.shows}\n\n"
              f"{source(example)}\n"]
     if picked.extra is not None:

@@ -1271,6 +1271,39 @@ def test_platform_stage_says_names_family_and_reason(tmp_path):
     assert "reported success" in msg
 
 
+def test_a_reach_finding_does_not_hide_a_false_success_on_the_same_case(tmp_path):
+    """A reached-outside status takes precedence, but a false success on the same case is
+    still reported as a second finding. Mutation: returning only the reach text loses the
+    case's finding."""
+    from refactory_dsh import package_check as pc
+
+    receipt = {"status": "reached_outside", "advisory": True,
+               "findings": ["bash ls reaches another run's folder"],
+               "cases": [{"family": "crash", "status": "finding", "elapsed_s": 592.0,
+                          "timed_out": False,
+                          "reason": "the mode ran the crashing code and still reported "
+                                    "success"}]}
+    (tmp_path / "platform-cases.json").write_text(json.dumps(receipt))
+    msg = pc.stage_says(_ReceiptCtx(tmp_path), "platform")
+    assert "reached outside its run folder" in msg
+    assert "'crash'" in msg and "still reported success" in msg
+
+
+def test_a_timed_out_platform_case_says_its_bound(tmp_path):
+    """A timed-out platform receipt says the bound and the sample run's time, not a static
+    sentence. Mutation: dropping the timed_out branch returns the generic stage text."""
+    from refactory_dsh import package_check as pc
+
+    message = ("the platform case ran past 500 s (5× the sample run's 100 s); a mode that "
+               "takes this long on a broken input is looping or hunting, not stopping")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "timed_out", "advisory": True, "timeout_s": 500,
+        "sample_elapsed_s": 100.0, "message": message,
+        "cases": [{"family": "crash", "status": "finding", "timed_out": True,
+                   "reason": message}]}))
+    assert pc.stage_says(_ReceiptCtx(tmp_path), "platform") == message
+
+
 def test_stage_says_falls_back_to_generic(tmp_path):
     """When the receipt has no specifics, stage_says returns STAGE_SAYS."""
     from refactory_dsh import package_check as pc
@@ -1505,14 +1538,15 @@ def test_inconclusive_adversarial_cases_appear_in_judge_prompt(tmp_path):
 
 
 def test_adversarial_exit0_on_crash_produces_sendback_naming_case():
-    """A fixture mode that exits 0 on an import crash produces a send-back naming
-    the case and the required behaviour (use outcomes.crashed)."""
+    """A fixture mode that exits 0 on an import crash (its run records the crash,
+    `adversarial.run_crashed`) produces a send-back naming the case and the required
+    behaviour (use outcomes.crashed)."""
     from refactory_dsh.adversarial import Finding, verdict
 
     case = {"name": "crashes_on_import", "expect": "fail",
             "why": "a check that errors must not be reported as success"}
     status, reason = verdict(case, ok=True, timed_out=False, error="", score=None,
-                             smoke_score=1.0)
+                             smoke_score=1.0, crashed=True)
     assert status == "finding"
     assert "'crashes_on_import'" in reason
     assert "outcomes" in reason
@@ -1527,17 +1561,22 @@ def test_adversarial_exit0_on_crash_produces_sendback_naming_case():
 
 
 def test_adversarial_success_score_on_crash_produces_actionable_sendback():
-    """A mode that scores > 0 on a crash case gets a send-back mentioning outcomes."""
+    """A mode that scores > 0 on a case whose run crashed gets a send-back mentioning
+    outcomes; the same case whose run did not crash does not (d2_rc5's check_crashes)."""
     from refactory_dsh.adversarial import verdict
 
     case = {"name": "crash_check", "expect": "no_success",
             "why": "a crashing check is not a detected defect"}
     status, reason = verdict(case, ok=True, timed_out=False, error="", score=1.0,
-                             smoke_score=1.0)
+                             smoke_score=1.0, crashed=True)
     assert status == "finding"
     assert "'crash_check'" in reason
     assert "outcomes" in reason
     assert "crashed" in reason
+    status, reason = verdict(case, ok=True, timed_out=False, error="", score=1.0,
+                             smoke_score=1.0)
+    assert status == "finding" and "'crash_check'" in reason
+    assert "outcomes" not in reason
 
 
 def test_adversarial_finding_includes_all_failing_cases():
@@ -1644,12 +1683,14 @@ def test_adversarial_other_family_has_no_crash_advice():
 
 def test_adversarial_case_fix_mutation():
     """Mutation: reverting _case_fix to hardcoded crash advice makes the
-    already-fixed case mention 'crashed' and the other-family case mention 'crashed'."""
+    already-fixed case mention 'crashed' and the other-family case mention 'crashed'.
+    The crash advice follows the run's crash record, not the case's name."""
     from refactory_dsh.adversarial import _case_fix
 
     crash_case = {"name": "crashes_on_import", "why": "a crash is not success"}
     fixed_case = {"name": "defect_already_fixed", "why": "not reproducible"}
     other_case = {"name": "wrong_format", "why": "bad format"}
-    assert "crashed" in _case_fix(crash_case)
+    assert "crashed" in _case_fix(crash_case, crashed=True)
+    assert _case_fix(crash_case) == ""
     assert "not_reproducible" in _case_fix(fixed_case)
     assert _case_fix(other_case) == ""

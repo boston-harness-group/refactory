@@ -434,7 +434,7 @@ def tool_path(python: str, bin_dir: Path, *, workspace: Path, runs=(), hidden=()
                     tmp=str(tmp) if tmp is not None else "")
 
 
-def step_environment(workdir: Path) -> tuple[str, Any, str] | None:
+def step_environment(workdir: Path, *, node_id: str = "") -> tuple[str, Any, str] | None:
     """What a sealed step working for ``workdir`` (an item's pass, or the run) runs its
     commands with: the tool environment its Task declares (`task.pass_tool_environment`),
     which wins; else, where the run's package declares libraries, that package's own
@@ -442,14 +442,17 @@ def step_environment(workdir: Path) -> tuple[str, Any, str] | None:
     ``(who, the task.ToolEnvironment, the package environment's folder or "")``, or None
     when there is neither. The shared choice of sealed agent steps (`workspace._tool_path`)
     and sealed script steps (`snippet.sealed_execute`). Raises `task.TaskError`,
-    ``ImportError`` or `package_env.PackageEnvError` when the one that applies cannot be read."""
+    ``ImportError`` or `package_env.PackageEnvError` when the one that applies cannot be read.
+
+    When ``node_id`` is given, the per-node environment (from a chain's provenance) is
+    used if one was recorded."""
     from refactory_dsh import package_env
     from refactory_dsh.task import pass_tool_environment
 
     found = pass_tool_environment(workdir)
     if found is not None:
         return found[0], found[1], ""
-    env = package_env.for_run(workdir)
+    env = package_env.for_run(workdir, node_id=node_id)
     if env is None:
         return None
     return f"the package environment {env.name}", package_env.tool_environment(env), str(env)

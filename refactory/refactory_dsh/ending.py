@@ -67,6 +67,18 @@ def _fact(facts: dict[str, Any], key: str) -> Any:
     return value
 
 
+def _user_gate_approval_line(workdir: Path, status_record: dict[str, Any]) -> str:
+    """The approval line for a user gate the spine could not ask (§2.3)."""
+    import re
+    from refactory_dsh.narration import steer_command
+    error = str(status_record.get("error") or "")
+    m = re.search(r"gate (\S+) is answered by a person", error)
+    gate = m.group(1) if m else "the_gate"
+    cmd = steer_command(workdir, gate)
+    return (f"refactory: Waiting for your approval. "
+            f"Read: {workdir}/design.md · Approve: {cmd}")
+
+
 def launcher() -> str:
     """How a person types refactory: ``refactory`` when it is on PATH, else this
     checkout's own launcher by its full path, so the printed command runs as it is."""
@@ -88,9 +100,12 @@ def ending(workdir: Path) -> str:
     workdir = Path(workdir).resolve()
     status_record = _json(workdir / ".refactory" / "spine-status.json")
     status = str(status_record.get("status") or "")
+    error_text = str(status_record.get("error") or "")
     if status in ("waiting_user", "paused") or (
-            status == "refused" and "waiting for a person" in str(status_record.get("error") or "")):
+            status == "refused" and "waiting for a person" in error_text):
         return ""
+    if status == "refused" and "is answered by a person" in error_text:
+        return _user_gate_approval_line(workdir, status_record)
     facts = _json(workdir / "facts.json")
     config = _json(workdir / ".refactory" / "run-config.json")
     mode = str(config.get("mode") or "")
@@ -121,16 +136,19 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
         draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
         lines = [f"refactory: Draft — {reason}." if reason else "refactory: Draft delivered."]
         if draft_path:
-            lines.append(f"  Draft kept at: {draft_path}")
-        if draft_path and project and name:
-            lines.append(f"  Install as-is: {launcher()} package add"
-                         f" {shlex.quote(draft_path)}"
-                         f" --project {shlex.quote(str(project))}")
-        safety = facts.get("has_safety_findings") or created.get("has_safety_findings")
+            lines.append(f"  Draft kept at: {draft_path} (not installed at run end)")
+        install = install_draft_command(draft_path, project) if name else ""
+        if install:
+            lines.append(f"  Install as-is: {install}")
+        from refactory_dsh.package_delivery import safety_categories
+
+        safety = safety_categories(workdir)
         if safety:
-            lines.append("  WARNING: this draft has safety findings (the mode ran on the "
-                         "person's folder, an agent reached outside its run, or credential "
-                         "access). Install only after reviewing the known issues.")
+            # Only the categories actually found: a reach-only draft does not warn about
+            # a run on the person's folder or credential access.
+            lines.append("  WARNING: this draft has safety findings ("
+                         + ", ".join(safety) + "). Install only after reviewing the known "
+                         "issues.")
         lines.append("  Known issues are listed in the draft's README.md.")
         lines.append("  Choose: install as-is, give guidance (re-run with feedback), or discard.")
         return lines
@@ -155,6 +173,56 @@ def package_ending(workdir: Path, status: str, status_record: dict[str, Any],
     lines.append(f"  Work kept: the run folder {workdir}"
                  + (f"; the attempts are commits in {repo}" if (repo / ".git").exists() else ""))
     return lines
+
+
+def install_draft_command(draft_path: str, project: Path | None) -> str:
+    """The command that installs a delivered draft as it is, or '' without both paths."""
+    if not draft_path or project is None:
+        return ""
+    return (f"{launcher()} package add {shlex.quote(draft_path)}"
+            f" --project {shlex.quote(str(project))}")
+
+
+def delivered_draft(workdir: Path) -> bool:
+    """Whether the run at ``workdir`` finished by delivering a draft, not its product: a
+    create or edit whose package was kept aside uninstalled (``install_result``
+    ``delivered-draft``), or a design whose pull request is a draft (``draft_delivery``).
+    Such a run exits `package_delivery.EXIT_DELIVERED_DRAFT` on both runtimes."""
+    from refactory_dsh.package_delivery import DELIVERED_DRAFT
+
+    workdir = Path(workdir)
+    facts = _json(workdir / "facts.json")
+    created = _json(workdir / "create.json")
+    result = str(facts.get("install_result") or created.get("install_result") or "")
+    draft = facts.get("draft_delivery")
+    return result == DELIVERED_DRAFT or (isinstance(draft, dict) and bool(draft))
+
+
+def draft_summary(workdir: Path) -> str:
+    """The last line a run that delivered a draft prints: that it is a draft, where it is
+    and the command that takes it; never that anything was installed. '' for any other run."""
+    workdir = Path(workdir).resolve()
+    if not delivered_draft(workdir):
+        return ""
+    facts = _json(workdir / "facts.json")
+    config = _json(workdir / ".refactory" / "run-config.json")
+    draft = facts.get("draft_delivery")
+    if isinstance(draft, dict) and draft:
+        mode = str(config.get("mode") or "the run")
+        where = " ".join(results(workdir, facts)[:1]).removeprefix("Results: ")
+        return f"refactory: draft — {mode} delivered a draft, not a finished change" + (
+            f": {where}" if where else "")
+    created = _json(workdir / "create.json")
+    name = str(facts.get("name") or created.get("package") or "the package")
+    draft_path = str(facts.get("draft_path") or created.get("draft_path") or "")
+    project = _project(config, facts, created, name)
+    line = f"refactory: draft — {name} was not installed"
+    if draft_path:
+        line += f"; the draft is at {draft_path}"
+    install = install_draft_command(draft_path, project)
+    if install:
+        line += f"; install it as-is: {install}"
+    return line
 
 
 def _project(config: dict[str, Any], facts: dict[str, Any], created: dict[str, Any],
@@ -188,7 +256,7 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
         lines.append(f"  Installed at: {installed}")
     if modes and project is not None:
         lines.append(f"  Results: {results_line(installed, project, modes[0])}")
-    compared = comparison_line(facts, created)
+    compared = comparison_line(facts, created, workdir)
     if compared:
         lines.append(f"  Compared: {compared}")
     from refactory_dsh.secrets import declared
@@ -199,19 +267,52 @@ def _built(workdir: Path, name: str, project: Path | None, facts: dict[str, Any]
     return lines
 
 
-def comparison_line(facts: dict[str, Any], created: dict[str, Any]) -> str:
-    """An edit's comparison with the mode it revises: before and after scores, and
-    ``regressed`` when it did; '' for a run that compared nothing."""
+def plain_score(value: Any) -> str:
+    """A score as a person reads it: two decimals at most (0.6666… is ``0.67``, 3.0 is
+    ``3``), and ``not measured`` when there is none."""
+    if value is None or isinstance(value, bool):
+        return "not measured"
+    try:
+        return format(round(float(value), 2), "g")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _items_passed(workdir: Path | None) -> str:
+    """``(2 of 3)``: how many of the smoke's items passed, from the item records its run
+    folder kept; '' when they are not there."""
+    if workdir is None:
+        return ""
+    smoke_dir = _json(Path(workdir) / "smoke.json").get("workdir")
+    if not smoke_dir:
+        return ""
+    try:
+        records = json.loads((Path(smoke_dir) / "item_records.json").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(records, list) or not records:
+        return ""
+    passed = sum(1 for record in records if isinstance(record, dict) and record.get("passed"))
+    return f" ({passed} of {len(records)})"
+
+
+def comparison_line(facts: dict[str, Any], created: dict[str, Any],
+                    workdir: Path | None = None) -> str:
+    """An edit's comparison with the mode it revises, in plain words:
+    ``before: not measured · after: 0.67 (2 of 3)``, then ``regressed`` (with why the
+    revision was kept, when it says) when it did; '' for a run that compared nothing."""
     before = facts.get("before_score", created.get("before_score"))
     after = facts.get("after_score", created.get("after_score"))
     note = str(facts.get("revision_note") or created.get("revision_note") or "")
     if before is None and after is None and not note:
         return ""
     regressed = facts.get("regressed", created.get("regressed"))
-    line = f"score before {before}, after {after}"
+    line = f"before: {plain_score(before)} · after: {plain_score(after)}"
+    if after is not None:
+        line += _items_passed(workdir)
     if regressed:
-        line += " -- regressed"
-    return line + (f" ({note})" if note and note not in line else "")
+        line += " · regressed" + (f" ({note})" if note else "")
+    return line
 
 
 def _modes(facts: dict[str, Any], created: dict[str, Any], name: str) -> list[str]:
@@ -264,6 +365,12 @@ def _changes_a_repository(installed: Path) -> bool:
         return False
 
 
+def smoke_scored(workdir: Path) -> bool:
+    """Whether the run's smoke ran a scored mode: False only when ``smoke.json`` says
+    ``"scored": false`` (an unscored mode, whose smoke score is a placeholder)."""
+    return _json(Path(workdir) / "smoke.json").get("scored") is not False
+
+
 def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -> str:
     """The self-check, the check and the smoke, in one line."""
     from refactory_dsh.invocations import SELF_CHECK_RECORD
@@ -282,22 +389,38 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         pass
     if entries:
         last = entries[-1]
-        fixups = sum(1 for entry in entries if entry.get("outcome") == "fixup")
-        attempt = last.get("attempt")
+        # Each record is one build the self-check judged, but an emission that changed
+        # nothing (``empty_diff_fixup``) built nothing; every kind of fix-up counts
+        # (``fixup``, ``fixup_inline``, ``import_error_fixup``…): ea2 built 7 times, 6 of
+        # them fix-ups, and the line said "after 2 fix-ups".
+        builds = sum(1 for entry in entries if entry.get("outcome") != "empty_diff_fixup")
+        fixups = sum(1 for entry in entries if "fixup" in str(entry.get("outcome") or ""))
         parts.append(f"self-check {'passed' if last.get('outcome') == 'pass' else last.get('outcome')}"
-                     + (f" on attempt {attempt}" if attempt else "")
-                     + (f" after {fixups} fix-up{'s' if fixups != 1 else ''}" if fixups else ""))
+                     + f" after {builds} build{'s' if builds != 1 else ''}"
+                     + (f" ({fixups} fix-up{'s' if fixups != 1 else ''})" if fixups else ""))
     check = _json(workdir / "check-record.json")
     if check.get("status"):
         parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
     smoke = facts.get("smoke_score", created.get("smoke_score"))
-    if smoke is not None:
-        if smoke == 1.0 and facts.get("smoke_ok", True):
+    if smoke is not None and not smoke_scored(workdir):
+        # An unscored mode's smoke score is a placeholder 0.0, not a result.
+        parts.append("the smoke ran (not scored)" if facts.get("smoke_ok", True)
+                     else "the smoke failed")
+    elif smoke is not None:
+        from refactory_dsh import platform_cases
+
+        found = platform_cases.open_findings(workdir)
+        if found:
+            # A platform case the mode failed on this commit (`platform_cases.findings`),
+            # upheld or set aside by the judge: never "all checks passed".
+            parts.append(platform_cases.open_line(workdir, found)
+                         + (f" (checks scored {smoke})" if smoke != 1.0 else ""))
+        elif smoke == 1.0 and facts.get("smoke_ok", True):
             parts.append("all checks passed")
         elif facts.get("smoke_ok", True):
-            parts.append(f"checks scored {smoke}")
+            parts.append(f"checks scored {plain_score(smoke)}")
         else:
-            parts.append(f"checks scored {smoke} (failed)")
+            parts.append(f"checks scored {plain_score(smoke)} (failed)")
     return " · ".join(parts) if parts else "no check recorded"
 
 
@@ -328,7 +451,47 @@ def run_ending(workdir: Path, status: str, status_record: dict[str, Any],
             lines.append(f"  Unresolved: {'; '.join(unresolved[:5])}"
                          + (f" and {len(unresolved) - 5} more" if len(unresolved) > 5 else ""))
         return [*lines, *[f"  {line}" for line in results(workdir, facts)]]
-    return [f"refactory: Done. {mode} finished.", *[f"  {line}" for line in results(workdir, facts)]]
+    scored = score_line(workdir)
+    return [f"refactory: Done. {mode} finished.", *([f"  {scored}"] if scored else []),
+            *[f"  {line}" for line in results(workdir, facts)]]
+
+
+def score_line(workdir: Path) -> str:
+    """``Mean item score 0.33 on 3 items (1 passed, 2 errored)``: the mean of the finite
+    scores the run's Task gave its items (``item_records.json``, or the records the
+    spine's status kept when the run wrote none), each item counted once (its last
+    record); '' when no item has a score. An item with an error or no finite score is
+    "errored"."""
+    import math
+
+    try:
+        records = json.loads((Path(workdir) / "item_records.json").read_text())
+    except (OSError, ValueError):
+        records = _json(Path(workdir) / ".refactory" / "spine-status.json").get("item_records")
+    if not isinstance(records, list):
+        return ""
+    items: dict[str, dict[str, Any]] = {}
+    for index, record in enumerate(records):
+        if isinstance(record, dict):
+            items[str(record.get("id", f"#{index}"))] = record
+    scores: list[float] = []
+    passed = errored = 0
+    for record in items.values():
+        value = record.get("score")
+        finite = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and math.isfinite(float(value)))
+        if finite:
+            scores.append(float(value))
+        if record.get("error") or not finite:
+            errored += 1
+        elif record.get("passed"):
+            passed += 1
+    if not scores:
+        return ""
+    count = len(items)
+    return (f"Mean item score {plain_score(sum(scores) / len(scores))} on {count} "
+            f"item{'s' if count != 1 else ''} ({passed} passed"
+            + (f", {errored} errored" if errored else "") + ")")
 
 
 def _worktree_path(workdir: Path) -> Path | None:
@@ -482,8 +645,32 @@ def _provider_error(error: str) -> str | None:
     return None
 
 
+def _route_error(error: str) -> str | None:
+    """DSH's refusal of a route, in plain words: a provider no route serves
+    (``NO_ADAPTER``) or a key set nowhere (``MISSING_CREDENTIAL``); None otherwise."""
+    import re
+
+    adapter = re.search(r'NO_ADAPTER: no adapter registered for provider "([^"]+)"', error)
+    if adapter:
+        return (f"no provider {adapter.group(1)!r} is defined. Declare it under provider_config in "
+                "the refactory.workers.json the run reads (see Models), or choose a defined one "
+                "with `refactory model set`; `refactory doctor` checks the route; then continue "
+                "the run")
+    missing = re.search(r"MISSING_CREDENTIAL: .*?(?:store|export) ([A-Z][A-Z0-9_]*)", error)
+    if missing:
+        from refactory_dsh.dsh_profile import model_home
+
+        name = missing.group(1)
+        return (f"the key {name} is not set. Add {name}=<your key> to {model_home() / '.env'} "
+                "(or save it in Settings → Models), then continue the run")
+    return None
+
+
 def _plain_error(error: str) -> str:
     """Translate internal error phrasing to plain language."""
+    route = _route_error(error)
+    if route is not None:
+        return route
     provider = _provider_error(error)
     if provider is not None:
         return provider
@@ -497,6 +684,20 @@ def _plain_error(error: str) -> str:
     return error
 
 
+def unrecorded_stop(workdir: Path, code: int) -> str:
+    """The line a run that exited ``code`` without an ending of its own says, or ''. Such
+    a run stopped before it recorded any status -- DSH itself refused to start it, as with
+    ``NO_ADAPTER`` (no route serves the provider) -- so only DSH's own lines above say
+    what happened; this one says what checks a model route."""
+    status = str(_json(Path(workdir) / ".refactory" / "spine-status.json").get("status") or "")
+    # Only a run that recorded no status at all: one that is running, ready, refused at a
+    # gate or stopped says so itself, and an interrupt (130) is the person's own.
+    if code in (0, 130) or status:
+        return ""
+    return (f"refactory: The run stopped before recording why (exit {code}); see the lines "
+            "above. For a model-route error, run `refactory doctor`.")
+
+
 def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:
     """The one command that continues a stopped run: its own resume command
     (``run-config.json``), acknowledging a failure when the run failed."""
@@ -504,6 +705,43 @@ def continue_command(workdir: Path, status: str, config: dict[str, Any]) -> str:
     if status == "failed" and "graph-control resume" in command:
         command += " --acknowledge-failure"
     return command
+
+
+def say_draft(workdir: Path, *, stream: Any = None) -> bool:
+    """Print a run's draft line (`draft_summary`) on ``stream`` (stderr by default), as
+    the last line a walker's main says for a run that delivered a draft. Whether it did."""
+    import sys
+
+    line = draft_summary(workdir)
+    if line:
+        print(line, file=stream if stream is not None else sys.stderr, flush=True)
+    return bool(line)
+
+
+#: The markers around the outcome `stamp_report` puts first in the CEO's report.
+_OUTCOME_START = "<!-- run-outcome -->"
+_OUTCOME_END = "<!-- /run-outcome -->"
+
+
+def stamp_report(workdir: Path, said: str) -> None:
+    """Put the run's own ending first in the CEO's report (`FINAL_REPORT`) when the run
+    delivered a draft, so the report cannot say other than the ending does: a model's
+    summary may read a kept-aside draft as installed. ``said`` is the ending (`ending`);
+    a report stamped before is re-stamped, never stamped twice."""
+    report = Path(workdir) / FINAL_REPORT
+    if not said or not report.is_file() or not delivered_draft(workdir):
+        return
+    text = report.read_text()
+    if _OUTCOME_START in text and _OUTCOME_END in text:
+        text = text[text.index(_OUTCOME_END) + len(_OUTCOME_END):].lstrip("\n")
+    quoted = [f"> {line.strip()}" for line in said.splitlines()
+              if line.strip() and str(report) not in line]
+    if not quoted:
+        return
+    quoted[0] = quoted[0].replace("> refactory: ", "> ", 1)
+    block = "\n".join([_OUTCOME_START, "**How the run ended** (the run's own record; it "
+                        "decides where this report differs):", "", *quoted, _OUTCOME_END])
+    report.write_text(f"{block}\n\n{text}")
 
 
 def say(workdir: Path, *, stream: Any = None) -> bool:
@@ -517,6 +755,11 @@ def say(workdir: Path, *, stream: Any = None) -> bool:
         said = ending(workdir)
     except Exception as exc:  # noqa: BLE001 -- the ending is a report, not the run
         said = f"refactory: could not write the run's ending ({type(exc).__name__}: {exc}); see {workdir}"
+    else:
+        try:
+            stamp_report(workdir, said)
+        except OSError:
+            pass  # the report stays as the CEO wrote it; the ending is still said
     if said:
         print(said, file=out, flush=True)
     return bool(said)

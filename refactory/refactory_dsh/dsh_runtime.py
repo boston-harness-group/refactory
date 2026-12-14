@@ -263,11 +263,13 @@ def run_on_dsh(
                     _dsh_pin_checkout = Path(_pco)
     except Exception:
         pass
-    problem = dsh_profile.requirement(name=_dsh_profile_name, home=selected_home, checkout=_dsh_pin_checkout)
+    problem = dsh_profile.requirement(name=_dsh_profile_name, home=selected_home,
+                                      checkout=_dsh_pin_checkout, commands=False)
     if problem is not None:
         # Checked here rather than left to the child: DSH's own error is about a
         # missing profile, which reads as a packaging bug. The profile is machine
-        # state, and this is the one place that knows the command that creates it.
+        # state. No command here: a smoke's result is read by the run's agents, and the
+        # fix is the person's (`dsh_profile.NOT_A_RUNS_FIX`; `refactory doctor` has it).
         return DshRun(facts={}, workdir=workdir, returncode=2, stderr=problem)
 
     require_build(root=Path(context["runtime_root"]) if context else None, check_only=True)
@@ -603,7 +605,8 @@ def evaluate_on_dsh(
     _secret_names, _granted = _secrets.grant_at_start(_pkg_root, _pkg_name, dict(_os.environ))
     if _secret_names:
         _secrets.record_names(Path(workdir), _secret_names)
-    if mark_run(Path(workdir), mode, granted_secrets=_secret_names):
+    if mark_run(Path(workdir), mode, granted_secrets=_secret_names, graph=mode.graph(),
+                require=True):
         # Its inputs are copied into the run first, and its knobs name the copies.
         from refactory_dsh.run_confine import copy_inputs_state
         state = copy_inputs_state(Path(workdir), mode, state)

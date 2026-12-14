@@ -78,6 +78,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:has_case",
       "command_timeout_s": 3600,
       "gate_prompt": "an item with no test case skips the loop",
+      "gate_ask": "",
       "max_iterations": 1,
       "on_exhausted": "continue",
       "_type": "GateNode"
@@ -202,6 +203,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:turn_gate",
       "command_timeout_s": 3600,
       "gate_prompt": "another turn while turns and budget remain",
+      "gate_ask": "",
       "max_iterations": 29,
       "on_exhausted": "continue",
       "_type": "GateNode"

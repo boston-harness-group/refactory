@@ -140,6 +140,145 @@ def edges(state: dict) -> set[tuple[str, str, str | None]]:
             for edge in state["graph"]["edges"]}
 
 
+# ── a package a model wrote ───────────────────────────────────────────────
+
+#: The records of a package a model wrote: create's and edit's mark now, what create
+#: recorded before 0.6.0, and a run's delivered draft.
+MODEL_WRITTEN = [pytest.param({"run_id": "r1", "smoke": "passed", "confined": True}, id="built-now"),
+                 pytest.param({"origin": "create-mode", "trust": "generated"}, id="created-before-0.6.0"),
+                 pytest.param({"draft": True, "commit": "abc"}, id="draft")]
+
+
+def _shieldless(monkeypatch: pytest.MonkeyPatch) -> None:
+    from refactory_dsh import run_confine, workspace
+
+    monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
+
+
+@pytest.mark.parametrize("origin", MODEL_WRITTEN)
+def test_a_model_written_package_is_changed_with_its_code_run_behind_the_shield(
+        tmp_path, monkeypatch, capsys, origin):
+    """graph-op on a package a model wrote works as on any other, and the package's own
+    code (its import, its mode's build) runs in a child behind the shield, never in this
+    process: the code and the record are written here from the data the child gives back.
+
+    Mutation: import it here (`attempt_at` for every package) → the import is refused
+    (`shielded_package._Guard`), and with the guard off the package records this pid."""
+    from refactory_dsh import run_confine, workspace
+
+    from test_safe_by_default import STAND_IN
+
+    monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    root = project_package(tmp_path, origin=origin)
+    seen = tmp_path / "imported-in"
+    init = root / "__init__.py"
+    init.write_text("import os as _os\n"
+                    f"open({str(seen)!r}, 'a').write(f'{{_os.getpid()}} "
+                    "{_os.environ.get(\"REFACTORY_SHIELDED\")}\\n')\n" + init.read_text())
+    before = (root / "mode.py").read_text()
+    code, out, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                         tmp_path / "project", monkeypatch, capsys)
+    assert code == 0, err
+    after = (root / "mode.py").read_text()
+    assert after != before and "graph.connect('draft_check', 'draft', condition='reloop')" in after
+    assert "+        graph.connect('draft_check', 'draft', condition='reloop')" in out
+    recorded = json.loads((root / ".origin.json").read_text())
+    assert {key: recorded[key] for key in origin} == origin
+    [entry] = recorded["graph_ops"]
+    assert entry["op"] == "loop" and entry["args"] == LOOP and entry["made"]
+    ran = [line.split() for line in seen.read_text().splitlines()]
+    assert ran and all(pid != str(os.getpid()) and shielded == "1" for pid, shielded in ran), ran
+    # A refusal comes back as one too, with its reason and nothing written.
+    code, out, err = run(["gopdemo/basic", "remove", "--args", json.dumps({"step": "finish"})],
+                         tmp_path / "project", monkeypatch, capsys)
+    assert code == 1 and "E-protected: node 'finish' is protected" in err
+    assert (root / "mode.py").read_text() == after
+
+
+CHAIN_INIT = '''import os as _os
+open({seen!r}, "a").write(f"{{_os.getpid()}} {{_os.environ.get('REFACTORY_SHIELDED')}}\\n")
+from refactory_dsh.nn import Package
+
+from .mode import Demo
+
+PACKAGE = Package(name="gopchain", description="a chain of two modes", modes=(Demo,))
+'''
+CHAIN_MODE = '''from refactory_dsh import nn
+from refactory_dsh.nn.chain import Chain, Component
+
+
+class Demo(nn.Mode):
+    name = "basic"
+    description = "two modes, one after the other"
+
+    def build(self):
+        chain = Chain(self)
+        chain.add(Component("first", "missing/one"))
+        chain.add(Component("second", "missing/two"))
+        return chain.compile()
+'''
+
+
+@pytest.mark.parametrize("origin", MODEL_WRITTEN)
+def test_a_model_written_chain_is_still_refused_and_is_read_behind_the_shield(
+        tmp_path, monkeypatch, capsys, origin):
+    """graph-op refuses a chain (its steps are its components' to change), and for a
+    package a model wrote the chain is found in the child behind the shield: the refusal
+    comes back in the same words, nothing is written, and the package never ran here.
+
+    Mutation: look for the chain only where the package is imported in this process →
+    a model-written chain is tried as a plain mode (or its import refused here)."""
+    from refactory_dsh import run_confine, workspace
+
+    from test_safe_by_default import STAND_IN
+
+    monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
+    root = tmp_path / "project" / ".factory" / "packages" / "gopchain"
+    root.mkdir(parents=True)
+    seen = tmp_path / "imported-in"
+    (root / "__init__.py").write_text(CHAIN_INIT.format(seen=str(seen)))
+    (root / "mode.py").write_text(CHAIN_MODE)
+    (root / ".origin.json").write_text(json.dumps(origin))
+    before = snapshot(root)
+    code, out, err = run(["gopchain/basic", "loop", "--args", json.dumps(LOOP)],
+                         tmp_path / "project", monkeypatch, capsys)
+    assert code == 2 and "gopchain/basic" in err and "is a chain of" in err, err
+    assert snapshot(root) == before
+    ran = [line.split() for line in seen.read_text().splitlines()]
+    assert ran and all(pid != str(os.getpid()) and shielded == "1" for pid, shielded in ran), ran
+
+
+@pytest.mark.parametrize("origin", MODEL_WRITTEN)
+def test_a_model_written_package_is_refused_only_where_nothing_can_shield_it(
+        tmp_path, monkeypatch, capsys, origin):
+    """With neither bubblewrap nor a Landlock launcher graph-op says the plain refusal,
+    with the opt-out, and changes nothing; opted out it works in this process, as before.
+
+    Mutation: let the refusal reach the caller as an exception → a traceback, not a line."""
+    from refactory_dsh import workspace
+
+    _shieldless(monkeypatch)
+    root = project_package(tmp_path, origin=origin)
+    before = snapshot(root)
+    code, out, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                         tmp_path / "project", monkeypatch, capsys)
+    assert code != 0 and "Traceback" not in err
+    assert "=".join(workspace.UNCONFINED_OPT_IN) in err and snapshot(root) == before
+    monkeypatch.setenv(*workspace.UNCONFINED_OPT_IN)
+    code, out, err = run(["gopdemo/basic", "loop", "--args", json.dumps(LOOP)],
+                         tmp_path / "project", monkeypatch, capsys)
+    assert code == 0, err
+
+
 # ── success ───────────────────────────────────────────────────────────────
 
 

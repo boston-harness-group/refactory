@@ -41,7 +41,7 @@ ATTEMPTS = {
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
                           "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering",
-                          "unverified_ok", "network"})
+                          "unverified_ok", "network", "allow_secrets"})
 #: The message the spine's resume refuses changes with (`interactive.run`).
 RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; changes require "
                   "explicit invalidation")
@@ -136,7 +136,8 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
                         help="claude_code workers only: the Claude Code executable they run, an "
                              "absolute path (default: the one bundled with the Agent SDK)")
     parser.add_argument("--permission-mode", default="",
-                        help="worker permissions: skip (new-run default), default (native policy), or a "
+                        help="worker permissions: skip (new-run default; on Linux it keeps "
+                             "refactory's key cover), default (native policy; no key cover), or a "
                              "backend-specific mode")
     parser.add_argument("--role-routes", type=json.loads, default=None, metavar="JSON",
                         help="per-role worker routes, as a JSON object")
@@ -205,6 +206,12 @@ def add_run_arguments(parser: argparse.ArgumentParser) -> None:
         "--network", action="store_true", default=False,
         help="allow outbound network for the built tool's confined agents; equivalent to "
              "REFACTORY_RUN_NETWORK=1",
+    )
+    parser.add_argument(
+        "--allow-secret", action="append", default=[], dest="allow_secrets",
+        metavar="NAME",
+        help="allow a model-written package's declared secret for this run "
+             "(repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
     )
 
 
@@ -426,4 +433,6 @@ def interactive_options(args: argparse.Namespace) -> list[str]:
         forwarded += ["--unverified-ok"]
     if getattr(args, "network", False):
         forwarded += ["--network"]
+    for name in getattr(args, "allow_secrets", []):
+        forwarded += ["--allow-secret", name]
     return forwarded

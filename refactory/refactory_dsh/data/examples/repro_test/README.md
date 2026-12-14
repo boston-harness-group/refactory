@@ -4,7 +4,12 @@ Writes one new pytest test that fails on the repository's code as it is today be
 the bug you describe, and changes nothing else. A test counts only when every assertion in
 it is about a value the repository's code produced (`assert 1 == 2` does not), it compares
 no float with `==`, and it fails by its own assertion: a test that crashes or passes is not
-a reproduction, and the run tries again with what the test run said.
+a reproduction, and the run tries again with what the test run said. The test must import
+the repository's real module: an entry in `sys.modules`, an import hook, an `importlib`
+loader, a stub `*.py` module the test writes, or a `sys.path` entry outside the repository
+(such as `tmp_path`) is refused, because a test that supplies the import it needs is not
+reproducing the code's failure. Pointing `sys.path` at the repository's own layout (its
+`src/`, by a `__file__`-based path or a relative one) is allowed.
 
 Give it the fix too (`fix_patch`) and it checks the bug the strong way: the test must also
 pass once the fix is applied, and a fix already in the code ends the run, before any model

@@ -278,6 +278,20 @@ def good_files(name: str) -> dict[str, str]:
     }
 
 
+def circle_revision_files(name: str) -> dict[str, str]:
+    """`good_files` as a revision of `circle_packing/adaptive`: it keeps the source's
+    frozen `seed` declared and read as it was, as an edit must (a revision that removes a
+    frozen knob is refused, `create_ops._frozen_knob_verdicts`)."""
+    files = good_files(name)
+    declared = '{"target": nn.Knob(3, "int", lo=1, hi=9, description="where to stop")}'
+    assert files["mode.py"].count(declared) == 1
+    assert files["mode.py"].count('knobs=("target",)') == 1
+    files["mode.py"] = files["mode.py"].replace(declared, declared[:-1] + (
+        ', "seed": nn.Knob(7, "int", frozen=True, description="kept from the source")}')
+    ).replace('knobs=("target",)', 'knobs=("target", "seed")')
+    return files
+
+
 #: The counter's adversarial case (C33): a target it cannot count to must fail.
 COUNTER_ADVERSARIAL = (
     '[{"name": "a target below one", "why": "a count to nothing must not be reported as '
@@ -855,6 +869,50 @@ def prompts_of(prompts: list[str], graph: Any, node_id: str) -> list[str]:
     return [prompt for prompt in prompts if marker in prompt]
 
 
+#: The contract draft a scripted planner writes when its script gives none
+#: (`write_contract_draft`): nothing taken or given, which every fixture package holds to.
+SCRIPTED_CONTRACT_DRAFT = {"modes": [{"mode": "counter", "takes": [], "gives": []}]}
+
+
+def write_builder_spec(prompt: str, root: object) -> None:
+    """Write a stub design-spec.md when the prompt asks for the builder-only spec.
+
+    Mirrors `write_contract_draft`: every output a step declares must be written
+    afresh, and a script for the step's text alone has no file for it."""
+    from pathlib import Path
+
+    from refactory_dsh.design_contract import BUILDER_SPEC
+
+    if root is None or "BUILDER-ONLY code specification" not in prompt:
+        return
+    path = Path(root) / BUILDER_SPEC
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "## Graph\n\n(scripted fixture)\n\n"
+        "## Files\n\n- tool.py — the tool\n\n"
+        "## Knobs\n\nnone.\n"
+    )
+
+
+def write_contract_draft(prompt: str, root: object) -> None:
+    """As a planner (create's design step, the merged plan) or ``apply_corrections`` does
+    when its prompt asks for the contract draft (`package_contract`): write it beside the
+    design, the one already there rewritten, else `SCRIPTED_CONTRACT_DRAFT`. Every output
+    a step declares must be written afresh, and a script for the step's text alone has
+    no file for it."""
+    from pathlib import Path
+
+    from refactory_dsh import package_contract
+
+    if root is None or not (package_contract.DRAFT_TASK_HEADING in prompt
+                            or package_contract.CORRECTIONS_TASK in prompt):
+        return
+    path = Path(root) / package_contract.DRAFT
+    text = path.read_text() if path.is_file() else json.dumps(SCRIPTED_CONTRACT_DRAFT)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
 class FakeModel:
     """Answers with the given texts, in order.
 
@@ -902,6 +960,8 @@ class FakeModel:
         self.cwds.append(cwd)
         self.envs.append(env)
         answer = self._answer(prompt, workdir)
+        write_contract_draft(prompt, workdir)
+        write_builder_spec(prompt, workdir)
         # A builder that works in a workspace makes its scripted emission's changes there;
         # the runtime derives emit.txt from them (`apply_in_workspace`).
         if cwd is not None and _is_emission(answer):

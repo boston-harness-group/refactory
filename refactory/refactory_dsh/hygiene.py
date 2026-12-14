@@ -172,8 +172,8 @@ def _unfrozen_speed_knob_advice(sources: dict[Path, ast.AST | None]) -> list[str
         for stmt in ast.walk(tree):
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
                 target = stmt.targets[0]
-                if isinstance(target, ast.Name) and isinstance(stmt.value, ast.Call):
-                    knob_names[id(stmt.value)] = target.id
+                if isinstance(target, (ast.Name, ast.Attribute)) and isinstance(stmt.value, ast.Call):
+                    knob_names[id(stmt.value)] = target.id if isinstance(target, ast.Name) else target.attr
             if isinstance(stmt, ast.Dict):
                 for key, val in zip(stmt.keys, stmt.values):
                     if isinstance(key, ast.Constant) and isinstance(key.value, str) and isinstance(val, ast.Call):
@@ -199,9 +199,8 @@ def _unfrozen_speed_knob_advice(sources: dict[Path, ast.AST | None]) -> list[str
             if _SPEED_WORDS.search(name_str) or _SPEED_WORDS.search(desc_str):
                 line = getattr(node, "lineno", 0)
                 hits.append(
-                    f"{path.name}:{line}: knob {name_str!r} governs a speed/retry parameter "
-                    "and is not frozen: consider freezing it so the outer loop does not "
-                    "tune infrastructure settings"
+                    f"Tip: the {repr(name_str) if name_str else 'knob'} setting can be tuned by optimize; to keep it "
+                    f"fixed, mark it frozen=True in {path.name}:{line}"
                 )
     return hits
 

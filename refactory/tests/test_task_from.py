@@ -981,7 +981,7 @@ def test_task_from_answer_collision_refused(tmp_path, capsys):
     assert code == 1
     assert not out.exists(), "card should not be written on collision"
     captured = capsys.readouterr()
-    assert "error:" in captured.err
+    assert "refactory:" in captured.err
     assert "answer" in captured.err
 
 

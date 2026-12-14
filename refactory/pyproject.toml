@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "refactory-dsh"
-version = "0.5.1.dev0"
+version = "0.6.0"
 description = "refactory's graph semantics -> graph.json -> DSH executes (create / optimize / design meta-modes)."
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2", "PyYAML>=6", "structlog>=24", "openpyxl==3.1.5"]

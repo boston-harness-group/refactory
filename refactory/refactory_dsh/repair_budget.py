@@ -157,8 +157,18 @@ def content_id(text: str) -> str:
     return hashlib.sha256(normalised.encode()).hexdigest()[:12]
 
 
+#: One finding of a package-check send-back that lists several
+#: (`package_check.findings_text`): its number and own text, up to its evidence line.
+LISTED = re.compile(r"^\d+\. (.+?)\n {3}evidence: [^\n]*$", re.DOTALL | re.MULTILINE)
+
+
 def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     """Extract stable finding ids from a check or review failure message.
+
+    A package-check send-back that lists several findings (`LISTED`) gives each
+    finding the ids its own text gives when it is told alone, so fixing one of two shows
+    progress, fixing none shows none, and a finding keeps its ids from round to round
+    whatever is listed beside it.
 
     For adversarial case findings, the case name (``the case 'name'``) is
     used directly — one id per case — so fixing one of two cases shows
@@ -169,6 +179,10 @@ def finding_ids_from_text(text: str, *, source: str) -> list[str]:
     *source* is a short prefix (``chk``, ``rev``) so check and judge
     rounds never accidentally collide.
     """
+    listed = LISTED.findall(text)
+    if listed:
+        return sorted({found for own in listed
+                       for found in finding_ids_from_text(own, source=source)})
     adv_cases = sorted(set(_ADV_CASE.findall(text)))
     if adv_cases and "adversarial case check" in text:
         return [f"{source}:adv:{name}" for name in adv_cases]

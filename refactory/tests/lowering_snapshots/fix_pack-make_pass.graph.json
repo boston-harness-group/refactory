@@ -16,6 +16,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.fix_pack.ops:check",
       "command_timeout_s": 130200,
       "gate_prompt": "run the check where the run works; reloop with what it said until it passes",
+      "gate_ask": "",
       "max_iterations": 5,
       "_type": "GateNode"
     },
@@ -54,6 +55,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_dsh.verification:gate_verification_generic",
       "command_timeout_s": 3600,
       "gate_prompt": "verification gate: always proceeds; a verifier that did not pass the change makes the report say verified: false",
+      "gate_ask": "",
       "max_iterations": 2,
       "_type": "GateNode"
     },

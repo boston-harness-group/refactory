@@ -290,6 +290,63 @@ def half_route_refusal(provider: str, model: str) -> str:
             "`refactory model set --provider <provider> --model <model>`.")
 
 
+def undefined_provider_refusal(provider: str, *, project: str | Path | None = None,
+                               declared: dict[str, Any] | None = None,
+                               home: str | Path | None = None, check_key: bool = False,
+                               declarations_known: bool = True) -> str:
+    """Why no run can use ``provider``, or ``""``: it is neither a route the DSH
+    composition serves nor one ``refactory.workers.json`` declares under ``provider_config``;
+    with ``check_key``, also when the key the route names is set nowhere DSH looks.
+
+    ``declared`` is that map when the caller resolved it already; otherwise the file is
+    read for ``project`` (default: the project a run started here uses, `person_project`).
+    One message for `model set`, `doctor` and the run, said before any DSH process starts,
+    so a person reads it instead of DSH's ``NO_ADAPTER`` or ``MISSING_CREDENTIAL``. ``""``
+    too when DSH could not be asked: that is never read as "none".
+    """
+    if not provider:
+        return ""
+    from refactory_dsh import dsh_profile
+    from refactory_dsh.paths import person_project
+    from refactory_dsh.worker_config import FILENAME, effective
+
+    project = Path(project) if project is not None else person_project()
+    if declared is None:
+        try:
+            declared = effective(project)["settings"].get("provider_config") or {}
+        except ValueError:
+            declared = {}  # an invalid file is refused by its own check, in its own words
+    if provider in declared:
+        reference = (declared.get(provider) or {}).get("apiKeyEnv") if check_key else None
+        found = dsh_profile.credential_set(str(reference), home) if reference else None
+        if found is not None and not found["configured"]:
+            return (f"{provider} needs the key {reference}, and it is not set. Export it "
+                    f"(`export {reference}=<your key>`) or add {reference}=<your key> to "
+                    f"{dsh_profile.model_home(home) / '.env'}, then run the command again.")
+        return ""
+    routes = dsh_profile.provider_routes(home)
+    if routes is None:
+        return ""
+    if provider not in routes and not declarations_known:
+        return ""  # the workers file that may declare it was not read (a resume)
+    if provider in routes:
+        reference, configured = routes[provider].get("ref"), routes[provider].get("configured")
+        if check_key and reference and configured is False:
+            return (f"{provider} needs the key {reference}, and none is saved. Add "
+                    f"{reference}=<your key> to {dsh_profile.model_home(home) / '.env'} (or save it "
+                    "in Settings → Models), then run the command again.")
+        return ""
+    from refactory_dsh.paths import REPO_ROOT
+
+    known = ", ".join(sorted({*routes, *declared})) or "none"
+    where = f"{REPO_ROOT / FILENAME}, which runs read wherever you start them"
+    if project.resolve() != REPO_ROOT.resolve():
+        where += f" (or {project / FILENAME}, for this project only)"
+    return (f"No provider {provider!r} is defined, so no run can use it. The known ones are: "
+            f"{known}. For any other provider, declare it under provider_config in {where}, "
+            "as Models describes (refactory/docs/models.md).")
+
+
 def complete_route(provider: str, model: str, *, interactive: bool = False,
                    home: str | Path | None = None) -> tuple[str, str]:
     """A complete DSH route, or :class:`ModelChoiceError`: the gate before any DSH process.
@@ -322,6 +379,13 @@ def require_model_choice(client: Any, *, interactive: bool = False) -> Any:
         return client
     route = complete_route(client._provider, client._model, interactive=interactive,
                            home=getattr(client, "_dsh_home", None))
+    # Refused here, once, in plain words: a provider no route serves would otherwise
+    # fail every model call with DSH's NO_ADAPTER while the run goes on without them.
+    refusal = undefined_provider_refusal(route[0], declared=getattr(client, "_provider_config", None) or {},
+                                         home=getattr(client, "_dsh_home", None), check_key=True,
+                                         declarations_known=getattr(client, "_declarations_known", True))
+    if refusal:
+        raise ModelChoiceError(refusal)
     if route == (client._provider, client._model):
         return client
     chosen = copy.copy(client)
@@ -1064,6 +1128,11 @@ class DshModelClient:
         self._role_routes = copy.deepcopy(role_routes or {})
         self._node_routes = copy.deepcopy(node_routes or {})
         self._provider_config = copy.deepcopy(provider_config or {})
+        # Whether a workers file's provider declarations were read into this client (a
+        # project resolved, an inherited or caller-resolved route, or a map passed in). A
+        # resume builds its client with no project: what the run's file declares is not
+        # known here, so no provider is called undefined for want of it.
+        self._declarations_known = bool(routes_resolved) or provider_config is not None
         self._routing_provenance = copy.deepcopy(routing_provenance or {})
         self._node_id = ""
         self._role = "worker"
@@ -1354,6 +1423,15 @@ class DshModelClient:
         if any(event.is_set() for event in self._cancellations):
             raise CancelledError("model completion cancelled; not retried")
 
+    def with_network_wait(self, seconds: float) -> DshModelClient:
+        """A copy whose calls wait at most ``seconds`` for an unreachable endpoint, not
+        `NETWORK_WAIT_S`: a quick check (`package smoke`) says the endpoint is unreachable
+        in a minute instead of waiting out a two-hour outage. Giving up so does not set
+        `NETWORK_GIVEN_UP` for other calls."""
+        client = copy.copy(self)
+        client._network_wait_s = float(seconds)
+        return client
+
     def with_stop_check(self, check: Callable[[], bool]) -> DshModelClient:
         """A copy that ends a wait for the network (`_wait_for_network`) with
         ``optim.base.RunStopped`` when ``check()`` is true: a person asked the run to stop
@@ -1498,11 +1576,8 @@ class DshModelClient:
                 result.pop(name, None)
             else:
                 result[name] = value
-        # After every PATH above (the worktree's, a workspace's): the agent's package's own
-        # libraries, when the run's mode declares any (`package_env.for_run`), so its
-        # shell's python is that environment's.
         from refactory_dsh import package_env
-        own = package_env.for_run(_workdir or None)
+        own = package_env.for_run(_workdir or None, node_id=getattr(self, '_node_id', '') or '')
         if own is not None:
             result.update(package_env.agent_environment(result, own))
         # Owned policy must win over arbitrary caller/workspace environment.
@@ -1599,10 +1674,31 @@ class DshModelClient:
                                      api_key_env=profile_key_env)
             cwd, confine, env, fence, in_run = call.cwd, call.confine, call.env, call.fence, call.in_run
             shield = call.runner
+        elif (seal is None and run_confine.covers_agents(self.route())
+              and not tool_policies.no_effect(getattr(self, "_tool_policy", ""))):
+            # Any other agent with tools on the dsh backend (a hand-written mode's:
+            # create's builder and reviewers, design's): the person's credentials read
+            # empty to its shell, and nothing else changes (`run_confine.agent_cover`).
+            # Refused on Linux where nothing can cover them.
+            if not (confine and cwd is not None):
+                # A direct call with no workspace (the replayed verifier, the outer loop's
+                # proposers, readers and judges) ran with full access, and DSH puts no runner
+                # in front of a full-access command. It works in its own folder under DSH's
+                # workspace-write policy instead: the same tools and prompt, a shell that
+                # writes there (and /tmp) only, and the cover.
+                cwd = cwd if cwd is not None else run_dir
+                confine = in_run = True
+            shield = run_confine.agent_cover(self.route(), self._runtime_root, Path(cwd),
+                                             dsh_home=self._dsh_home)
         else:
             shield = None
         client = copy.copy(self)
         client._run_fence = fence
+        # Its file tools run in DSH's own process, where no shield reaches: the person's
+        # credentials are refused to them, in every mode (a confined run's fence does it).
+        client._tools_cover = (run_confine.tools_cover(self.route(), Path(cwd) if cwd is not None else run_dir,
+                                                       dsh_home=self._dsh_home)
+                               if confined is None and seal is None else None)
         client._in_run = in_run
         client._run_shield = shield
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
@@ -1730,13 +1826,15 @@ class DshModelClient:
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
                         run_fence=getattr(self, "_run_fence", None),
-                        run_shield=getattr(self, "_run_shield", None))
+                        run_shield=getattr(self, "_run_shield", None),
+                        tools_cover=getattr(self, "_tools_cover", None),
+                        dsh_home=self._dsh_home)
             cmd += ["--patch", str(patch)]
         else:
             from refactory_dsh.workers import write_model_patch
             model_patch = write_model_patch(
                 Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model" / "patches",
-                self.route())
+                self.route(), getattr(self, "_tools_cover", None), dsh_home=self._dsh_home)
             if model_patch is not None:
                 cmd += ["--patch", str(model_patch)]
         if self._worker_backend == "dsh":
@@ -2031,6 +2129,10 @@ class DshModelClient:
             give_up("gave_up", f"{state['slow']} of its tries each ran {int(NETWORK_SLOW_TRY_S)}s "
                                "or more before failing: the network is up and the request "
                                "itself fails (it may run past the proxy's timeout)")
+        limit = getattr(self, "_network_wait_s", None)
+        if limit is not None and state["spent"] + wait > limit:
+            give_up("gave_up", f"could not reach the model's endpoint in {int(state['spent'])}s "
+                               "(check the provider's baseURL and your network)")
         if state["spent"] + wait > NETWORK_WAIT_S:
             NETWORK_GIVEN_UP.set()
             give_up("gave_up", f"it waited {int(state['spent'])}s for the network to come back, "
@@ -2042,7 +2144,8 @@ class DshModelClient:
             outage["logged_at"] = state["spent"]
             who = self._node_id or "a model call"
             _log(f"refactory: {who}: waiting for network: {outage['error']} "
-                 f"({int(state['spent'])}s so far; gives up after {int(NETWORK_WAIT_S)}s)")
+                 f"({int(state['spent'])}s so far; gives up after "
+                 f"{int(min(limit if limit is not None else NETWORK_WAIT_S, NETWORK_WAIT_S))}s)")
         left = wait
         while left > 0:
             self._raise_if_cancelled()

@@ -134,14 +134,202 @@ def _package_root_for(callable_target: str) -> Path | None:
     return None
 
 
-def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
+class _ShieldedChild:
+    """A shielded op's process (`start_shielded`), with what the walker uses of a
+    multiprocessing child: its pid (it leads a session of its own), join, is_alive,
+    terminate and kill."""
+
+    def __init__(self, proc: Any, stderr: Any) -> None:
+        self._proc = proc
+        self._stderr = stderr
+        self.pid = proc.pid
+        # In a watched run a stopped run ends this group (`activity.end_recorded`). Recorded
+        # here, by the pid the shield's process has outside it: inside, the op's pid is its
+        # own namespace's.
+        self._record = activity.record_process(pid=proc.pid)
+
+    def join(self, timeout: float | None = None) -> None:
+        import subprocess
+
+        try:
+            self._proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return
+        activity.forget_process(self._record)
+        self._record = None
+        self._replay()
+
+    def is_alive(self) -> bool:
+        return self._proc.poll() is None
+
+    def terminate(self) -> None:
+        self._proc.terminate()
+
+    def kill(self) -> None:
+        self._proc.kill()
+
+    def _replay(self) -> None:
+        """Pass on what the process wrote to stderr outside the op's own capture (the
+        shield's refusal, a subprocess's output), once, and keep its tail."""
+        if self._stderr is None:
+            return
+        try:
+            self._stderr.seek(0)
+            text = self._stderr.read().decode(errors="replace")
+            self._stderr.close()
+        except (OSError, ValueError):
+            text = ""
+        self._stderr = None
+        self.stderr_tail = text[-2000:].strip()
+        if text:
+            sys.stderr.write(text)
+            sys.stderr.flush()
+
+    stderr_tail = ""
+
+
+def package_environment(env: dict[str, str]) -> dict[str, str]:
+    """``env`` as a package's code may have it: without credential-like variables
+    (`sandbox.drop_credentials`, a provider's declared key variable among them), keeping
+    the ones the package was granted by name (``secrets.GRANTED_ENV``, which is kept too:
+    made here and again where the op starts, it comes out the same)."""
+    from refactory_dsh.sandbox import drop_credentials
+    from refactory_dsh.secrets import GRANTED_ENV
+
+    granted = {name: env[name] for name in (GRANTED_ENV, *(env.get(GRANTED_ENV) or "").split(":"))
+               if name in env}
+    return {**drop_credentials(env), **granted}
+
+
+def start_shielded(runner: tuple[str, ...], args_dict: dict[str, Any]) -> tuple[Any, Any]:
+    """Start one op behind the shield (`run_confine.code_runner`'s ``runner``): a fresh
+    interpreter under it runs `_op_child_target` with ``args_dict``, reporting on the
+    connection returned beside it, as a forkserver child does.
+
+    A forkserver child cannot be put behind the shield: the shield is a program in front
+    of a command (bubblewrap, or Landlock's launcher in namespaces of its own), so the op
+    gets a process of its own, as each op on the spine has (``python -m refactory_dsh.run``).
+    """
+    import subprocess
+    import tempfile
+    from multiprocessing.connection import Connection
+
+    stderr = tempfile.TemporaryFile()
+    here = str(Path(__file__).resolve().parents[3])
+    code = (f"import sys; sys.path.insert(0, {here!r}); "
+            "from refactory_dsh.nn.executor.op_child import shielded_main; shielded_main()")
+    # Its standard input and output carry the conversation: every program the shield puts
+    # in front of the op hands those on (pasta, which gives a package its declared network,
+    # closes any other descriptor).
+    # What the shield's own process is started with is what /proc shows of it, and what
+    # the op is sent is what its call frames hold: both are the environment package code
+    # may have (`package_environment`), made here, outside the shield.
+    args_dict["env_snapshot"] = started_with = package_environment(
+        dict(args_dict.get("env_snapshot") or os.environ))
+    proc = subprocess.Popen([*runner, sys.executable, "-c", code],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                            env=started_with, start_new_session=True)
+    child = _ShieldedChild(proc, stderr)
+    conn = _Duplex(Connection(os.dup(proc.stdout.fileno()), writable=False),
+                   Connection(os.dup(proc.stdin.fileno()), readable=False))
+    proc.stdin.close()
+    proc.stdout.close()
+    try:
+        # The path first, on its own: what follows is unpickled with it in place.
+        conn.send(list(sys.path))
+        conn.send(args_dict)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass  # it died before reading: the walker finds no report and says so
+    except BaseException:
+        conn.close()
+        _kill_op_child(child)
+        raise
+    return child, conn
+
+
+class _Duplex:
+    """Two one-way connections as the one the walker talks to an op's child through.
+
+    The report (child → driver) is JSON, not pickle: a shielded child's report must
+    not be able to run code in the driver on decode.  The initial sends (driver →
+    child) stay as pickle because the driver is trusted.
+    """
+
+    def __init__(self, reader: Any, writer: Any) -> None:
+        self._reader, self._writer = reader, writer
+
+    def send(self, value: Any) -> None:
+        self._writer.send(value)
+
+    def recv(self) -> Any:
+        return self._reader.recv()
+
+    def send_json(self, value: Any) -> None:
+        """Write a length-prefixed JSON message (no pickle, no code execution on decode)."""
+        import json as _json
+        import struct
+
+        data = _json.dumps(value, default=str).encode()
+        fd = self._writer.fileno()
+        os.write(fd, struct.pack("!I", len(data)))
+        os.write(fd, data)
+
+    def recv_json(self) -> Any:
+        """Read a length-prefixed JSON message (no pickle, no code execution on decode)."""
+        import json as _json
+        import struct
+
+        fd = self._reader.fileno()
+        header = b""
+        while len(header) < 4:
+            chunk = os.read(fd, 4 - len(header))
+            if not chunk:
+                raise EOFError("shielded child closed the report channel")
+            header += chunk
+        length = struct.unpack("!I", header)[0]
+        data = b""
+        while len(data) < length:
+            chunk = os.read(fd, min(65536, length - len(data)))
+            if not chunk:
+                raise EOFError("shielded child closed mid-report")
+            data += chunk
+        return _json.loads(data)
+
+    def poll(self, timeout: float | None = 0.0) -> bool:
+        return self._reader.poll(timeout)
+
+    def close(self) -> None:
+        for end in (self._reader, self._writer):
+            try:
+                end.close()
+            except OSError:
+                pass
+
+
+def shielded_main() -> None:
+    """The process `start_shielded` starts: take the parent's path and the op's arguments
+    from its standard input, run the op, report on its standard output. Whatever the op's
+    own programs print to standard output goes to standard error instead: the report's
+    channel is the report's alone."""
+    from multiprocessing.connection import Connection
+
+    conn = _Duplex(Connection(os.dup(0), writable=False), Connection(os.dup(1), readable=False))
+    os.dup2(2, 1)
+    os.close(0)
+    sys.path[:] = conn.recv()
+    _op_child_target(conn, conn.recv(), own_session=False)
+
+
+def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool = True) -> None:
     """Target for the child process that runs one op or fn gate, and then exits.
 
     One child per call, so an op that crashes, hangs or leaves state behind cannot
     affect the next one: the interpreter is the parent's as it is at this dispatch.
     The parent kills the child's whole process group at the node's deadline.
+    ``own_session=False`` for a shielded child, which the shield's own process leads.
     """
-    os.setsid()
+    if own_session:
+        os.setsid()
 
     def _sigterm_handler(signum: int, frame: Any) -> None:
         raise SystemExit(f"terminated by signal {signum}")
@@ -155,25 +343,20 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
         env_snapshot = args_dict.get("env_snapshot")
         if env_snapshot:
             from refactory_dsh.package_env import ROOT_PACKAGE
-            from refactory_dsh.sandbox import drop_credentials
 
             target = args_dict.get("callable_target", "")
             module = target.partition(":")[0] if ":" in target else target.rpartition(".")[0]
             if module.split(".")[0] == ROOT_PACKAGE:
-                from refactory_dsh.secrets import GRANTED_ENV
-                granted_raw = env_snapshot.get(GRANTED_ENV, "")
-                saved_granted = {}
-                if granted_raw:
-                    for name in granted_raw.split(":"):
-                        if name in env_snapshot:
-                            saved_granted[name] = env_snapshot[name]
-                env_snapshot = drop_credentials(env_snapshot)
-                env_snapshot.update(saved_granted)
+                env_snapshot = package_environment(env_snapshot)
             os.environ.clear()
             os.environ.update(env_snapshot)
+            # The op's caller holds no copy of what it was started with: an op can walk
+            # up its call frames.
+            args_dict.pop("env_snapshot", None)
         # In a watched run (`activity.WATCH_ENV`) this child, which leads a session of
-        # its own, records its group, so a stopped run can end it.
-        record = activity.record_process()
+        # its own, records its group, so a stopped run can end it. A shielded child's
+        # group is recorded by the walker (`_ShieldedChild`).
+        record = activity.record_process() if own_session else None
         # The child imports what an op names on its own: the forkserver started with the
         # parent's sys.path. A workspace package installed since then is picked up here.
         for pkg_name, pkg_paths in args_dict.get("_package_paths", {}).items():
@@ -213,6 +396,9 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             ctx._declared_reads = tuple(args_dict.get("reads", ()))
             ctx._declared_facts = tuple(args_dict.get("produces", ()))
             ctx.read_renames = dict(args_dict.get("read_renames") or {})
+            ctx.write_renames = dict(args_dict.get("write_renames") or {})
+            ctx.fact_renames = dict(args_dict.get("fact_renames") or {})
+            ctx.knob_renames = dict(args_dict.get("knob_renames") or {})
             ctx.snippet = args_dict.get("snippet")
 
             # Open the same shared ledger the parent holds, so an op that records usage
@@ -250,14 +436,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
             _captured_stderr = _capture_stderr.getvalue()
             _captured_stdout = _capture_stdout.getvalue()
 
-            conn.send(("ok", {
+            _report = ("ok", {
                 "result": result,
                 "facts": dict(ctx.facts),
                 "writes_made": list(ctx.writes_made),
                 "_produced": list(ctx._produced),
                 "_stderr": _captured_stderr,
                 "_stdout": _captured_stdout,
-            }))
+            })
+            (conn.send_json if not own_session else conn.send)(_report)
         except SystemExit:
             raise  # propagate SIGTERM
         except BaseException as exc:
@@ -272,14 +459,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any]) -> None:
                 _err_stdout = _capture_stdout.getvalue()
             except Exception:
                 _err_stdout = ""
-            conn.send(("error", {
+            _report = ("error", {
                 "type": type(exc).__qualname__,
                 "module": type(exc).__module__,
                 "message": str(exc),
                 "traceback": "".join(traceback_mod.format_exception(exc)),
                 "_stderr": _err_stderr,
                 "_stdout": _err_stdout,
-            }))
+            })
+            (conn.send_json if not own_session else conn.send)(_report)
     finally:
         activity.forget_process(record)
         conn.close()

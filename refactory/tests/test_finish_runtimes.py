@@ -206,7 +206,13 @@ def _status(world: World) -> str:
 
 def _finished(runtime: str, world: World, *extra: str) -> None:
     done = (_walker if runtime == "walker" else _spine)(world, *extra)
-    assert done.returncode == 0, done.stderr[-5000:]
+    # A finish leaves a draft pull request while open items remain: exit 4 on both
+    # runtimes then (`ending.delivered_draft`), 0 for a ready one.
+    from refactory_dsh import ending
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+
+    expected = EXIT_DELIVERED_DRAFT if ending.delivered_draft(world.run) else 0
+    assert done.returncode == expected, done.stderr[-5000:]
     assert runtime == "walker" or _status(world) == "done"
 
 

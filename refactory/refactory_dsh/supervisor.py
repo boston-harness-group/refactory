@@ -342,7 +342,9 @@ def supervise(root: Path, *, max_respawns: int | None = None,
             # the spine's status changes, record a start failure so a person's
             # resume is never consumed silently.
             if _from_resume_pending and child is not None:
-                if spine_before == spine_after and exit_code != 0:
+                # An owner that finished (exit 0, a delivered draft, done unverified) did
+                # not fail to start, whatever status it was read at.
+                if spine_before == spine_after and exit_code not in run_state.FINISHED_EXIT_CODES:
                     child_reason = _last_log_lines(root)
                     record_start_failure(root, child.pid, exit_code,
                                          spine_before, spine_after,

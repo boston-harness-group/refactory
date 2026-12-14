@@ -49,7 +49,7 @@ _CONSTRAINED: dict[str, dict[str, Any]] = {
 #: give its outputs new names (`core_ops._output_renames`). ``sealed_script`` marks a code
 #: node that runs sealed in the Task's tool environment, set by the core operators when the
 #: proposer says ``sealed: true`` on a code step.
-INTERNAL_FIELDS = frozenset({"renames", "sealed_script"})
+INTERNAL_FIELDS = frozenset({"renames", "sealed_script", "provenance"})
 
 
 def _fields() -> list[dataclasses.Field]:
@@ -97,7 +97,7 @@ def field_meanings() -> dict[str, str]:
 #: widen to every kind unnoticed, so `field_kinds` refuses either mismatch.
 EVERY_KIND_FIELDS = frozenset({
     "id", "kind", "knobs", "reads", "writes", "produces", "notes", "blocking",
-    "score_effect", "resource_role", "field_bindings",
+    "score_effect", "resource_role", "field_bindings", "provenance",
 })
 
 

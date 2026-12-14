@@ -1167,7 +1167,7 @@ def test_redeliver_after_someone_else_pushed_to_the_branch_does_not_overwrite_it
 def test_the_approval_gate_reads_what_delivery_will_do_before_anything_is_built(github, tmp_path):
     graph = DesignMode().build()
     assert "delivery.md" in graph.nodes["gate_strategy"].reads
-    assert "delivery.md" in graph.nodes["gate_strategy"].notes
+    assert "{{delivery}}" in graph.nodes["gate_strategy"].notes
     run = tmp_path / "run"
     seen: list[tuple[bool, list[Path]]] = []
 

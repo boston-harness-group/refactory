@@ -40,10 +40,19 @@ def test_dsh_worker_and_coordinator_overlay_do_not_change_child_environment(tmp_
     telemetry = workers.GraphTelemetry(tmp_path, client.context())
     coordinator = json.loads(telemetry.patch.read_text())
     assert json.loads(telemetry.path.read_text())['requested_route']['permission_mode'] == permission
+    from refactory_dsh import run_confine
+
     for overlay in (seen, coordinator):
         policies = {row['id']: row['config'] for row in overlay if row.get('id') in ('sandbox-policy', 'approval')}
         if permission == 'skip':
-            assert policies['sandbox-policy']['mode'] == 'danger-full-access'
+            if overlay is seen and run_confine.covers_agents(client.route()):
+                # A worker with tools and no workspace works in its own folder under the
+                # credential cover on Linux (`run_confine.agent_cover`); the coordinator's
+                # overlay is as it was.
+                assert policies['sandbox-policy'] == {'mode': 'workspace-write',
+                                                      'workspaceRoot': str(tmp_path.resolve())}
+            else:
+                assert policies['sandbox-policy']['mode'] == 'danger-full-access'
             assert policies['approval']['policy'] == 'never'
         else:
             assert policies == {}

@@ -602,6 +602,16 @@ def validate(
             )
             if not target:
                 continue
+            # A package a model wrote is not imported here: its step is resolved behind
+            # the shield (`shielded_package.resolves`).
+            from refactory_dsh import package_env, shielded_package
+
+            behind = package_env.package_dir_for(target)
+            if shielded_package.wanted(behind):
+                problem = shielded_package.resolves(target, behind)
+                if problem:
+                    issues.append(Issue("V8", problem, node=node_id))
+                continue
             try:
                 resolve(target)
             except ResolutionError as exc:
@@ -671,6 +681,24 @@ def validate(
 _SLOT = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 
 
+def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
+    """Resolve bare fact names through a node's renames (facts + fact_reads).
+
+    At runtime, ``facts_view()`` lets a template slot ``{{issues_json}}`` read the
+    namespaced fact ``clean__issues_json`` through the rename mapping. The validator
+    must resolve the same way, or a valid chain graph fails V15/V17."""
+    if not node.renames:
+        return names
+    mapping: dict[str, str] = {}
+    for key in ("facts", "fact_reads"):
+        sub = node.renames.get(key)
+        if isinstance(sub, dict):
+            mapping.update({k: v for k, v in sub.items() if v is not None})
+    if not mapping:
+        return names
+    return {mapping.get(n, n) for n in names}
+
+
 def template_facts(node: Node, knob_values: Mapping[str, Any]) -> set[str]:
     """The run facts an agent's prompts fill in: their ``{{name}}`` slots, less the knobs
     (rendered from the run's knob values) and the node's ``feedback_keys`` (re-derived
@@ -684,7 +712,7 @@ def template_facts(node: Node, knob_values: Mapping[str, Any]) -> set[str]:
         except Exception:  # a bad binding is V14's to report
             text = getattr(node, field_name)
         names |= required_slots(str(text or ""))
-    return names - set(knob_values) - set(node.feedback_keys)
+    return _resolve_fact_renames(names - set(knob_values) - set(node.feedback_keys), node)
 
 
 #: The fields both runtimes render as templates, filling each ``{{name}}`` slot.
@@ -726,7 +754,7 @@ def knob_slot_facts(node: Node, knob_values: Mapping[str, Any], *,
         value = knob_values.get(name)
         if isinstance(value, str):
             names |= template_names(value) if guarded else required_slots(value)
-    return names - set(knob_values)
+    return _resolve_fact_renames(names - set(knob_values), node)
 
 
 def unfilled_slots(graph: Graph, knob_values: Mapping[str, Any], *,
@@ -1504,6 +1532,7 @@ def consumed(node: Node, knob_values: Mapping[str, Any], *,
     # An op that fills facts takes in the slots of the knobs it reads.
     facts |= knob_slot_facts(node, knob_values, guarded=True, resolve_calls=resolve_calls)
     facts -= set(knob_values)
+    facts = _resolve_fact_renames(facts, node)
     files = set(node.reads) | set(getattr(node, "required_reads", ()) or ())
     return {("fact", n) for n in facts} | {("file", n) for n in files}
 

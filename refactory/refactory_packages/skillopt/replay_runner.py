@@ -188,10 +188,9 @@ def _load_initial_skill(recording_dir: Path) -> str:
             if resolved.is_absolute() and resolved.exists():
                 return resolved.read_text()
             # SkillOpt resolves relative to its own project root ~/skillopt
-            for base in [Path("/home/lab/skillopt"), Path.home() / "skillopt"]:
-                candidate = base / skill_init
-                if candidate.exists():
-                    return candidate.read_text()
+            candidate = Path.home() / "skillopt" / skill_init
+            if candidate.exists():
+                return candidate.read_text()
     return ""
 
 
@@ -232,11 +231,8 @@ def _resolve_split_dir(a_out_dir: Path) -> Path | None:
     direct = Path(split_dir)
     if direct.is_absolute() and direct.exists():
         return direct
-    for base in [Path("/home/lab/skillopt"), Path.home() / "skillopt"]:
-        candidate = base / split_dir
-        if candidate.exists():
-            return candidate
-    return None
+    candidate = Path.home() / "skillopt" / split_dir
+    return candidate if candidate.exists() else None
 
 
 # ── B's history, from B's own trace ────────────────────────────────────────

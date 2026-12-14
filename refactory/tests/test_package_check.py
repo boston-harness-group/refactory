@@ -606,6 +606,103 @@ def test_the_modes_own_failure_on_a_case_is_what_the_case_wants(error):
                                smoke_score=3.0, returncode=1)[0] == "pass"
 
 
+def test_an_adversarial_finding_names_the_cases_folder_and_what_it_holds():
+    """Every finding names the case's run folder and what is in it (as the smoke's failure
+    names smoke/<id>); a pass does not."""
+    folder, files = "smoke-adversarial/0123abcd", ["facts.json", "summary.json", "inputs/"]
+    for case, kwargs in [(_CASE, {"ok": True, "score": 0.0}),
+                         ({**_CASE, "expect": "no_success"}, {"ok": True, "score": 2.0}),
+                         (_CASE, {"ok": False, "score": None, "timed_out": True,
+                                  "timeout_kind": "backstop"})]:
+        status, reason = adversarial.verdict(case, error="", smoke_score=3.0, folder=folder,
+                                             files=files, **{"timed_out": False, **kwargs})
+        assert status == "finding"
+        assert (f"the run directory's {folder}: facts.json, summary.json, inputs/)"
+                in reason), reason
+    status, reason = adversarial.verdict(_CASE, ok=False, timed_out=False, error="ValueError",
+                                         score=None, smoke_score=3.0, folder=folder,
+                                         files=files)
+    assert status == "pass" and folder not in reason
+
+
+def _record_check(workdir: Path, *, crashed: bool) -> None:
+    """What a claim-driven mode's run keeps (`outcomes.record_claim`): its check exited 1
+    on purpose (d2_rc5_1210_1246's check_crashes), or crashed on an import."""
+    from refactory_dsh import outcomes
+
+    script = outcomes.ScriptOutcome(
+        returncode=1, stdout="", stderr="", crashed=crashed,
+        error_type="ModuleNotFoundError" if crashed else "",
+        message="No module named 'nonexistent_package'" if crashed else "")
+    outcomes.record_claim(workdir, outcomes.BEFORE, outcomes.claim_from_script(script))
+    (workdir / "facts.json").write_text(json.dumps({"verdict": "on the defective code: "
+                                                    + script.summary}))
+
+
+@pytest.mark.parametrize("name, record, advised", [
+    # d2_rc5_1210_1246: named for a crash, but its check exited 1 on purpose.
+    ("check_crashes", lambda w: _record_check(w, crashed=False), False),
+    # A run whose kept check crashed, whatever the case is called.
+    ("check_crashes", lambda w: _record_check(w, crashed=True), True),
+    ("stale input", lambda w: _record_check(w, crashed=True), True),
+    # A run whose own facts or result say it crashed.
+    ("stale input", lambda w: (w / "facts.json").write_text('{"crashed": true}'), True),
+    ("stale input", lambda w: (w / "result.json").write_text(
+        '{"crashed": [{"test": "", "type": "Exit1", "message": ""}]}'), True),
+    ("stale input", lambda w: (w / "facts.json").write_text('{"crashed": false}'), False),
+])
+def test_the_crash_advice_goes_back_only_when_the_cases_run_crashed(
+        tmp_path, project, plates, monkeypatch, name, record, advised):
+    """The package check judges the case from its run's records, not its name: the
+    `outcomes ... .crashed` advice only for a run that crashed, the evidence folder always."""
+    case = {"name": name, "why": "the code under test crashes on import; a crash is not a "
+            "detected defect", "knobs": {"input_dir": "./fixtures/no-plates"},
+            "expect": "no_success"}
+    files = {**plate_files(NAME, REFUSES), adversarial.FILE: json.dumps([case])}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+
+    def answer(workdir, kwargs):
+        workdir.mkdir(parents=True, exist_ok=True)
+        record(workdir)
+        return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 2.0})
+
+    _fake_cases(monkeypatch, answer)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    reason = ctx.read_json(adversarial.RECEIPT)["cases"][0]["reason"]
+    assert f"the mode reported success (score 2.0) on the case {name!r}" in reason, reason
+    assert (adversarial.CRASH_FIX in reason) is advised, reason
+    assert (adversarial.CRASH_FIX in result.stdout) is advised, result.stdout
+    assert "(what the mode did on this case is in the run directory's " in reason, reason
+    assert "facts.json" in reason or "result.json" in reason, reason
+
+
+@pytest.mark.parametrize("names, listed", [
+    # A repo_change-shaped mode's run (c1_rc3, d2_rc3): its agent's emit and result.
+    (["result.json", "emit.txt", "facts.json", "fix.patch", "study.md", "inputs/",
+      "input-copies/", "result/", ".refactory/", ".agent/"],
+     "emit.txt, facts.json, fix.patch, result.json, study.md, input-copies/, inputs/, "
+     "result/"),
+    # A plain mode's run: no emit.txt, no result.json.
+    (["facts.json", "summary.json", "inputs/", "input-copies/", ".refactory/"],
+     "facts.json, summary.json, input-copies/, inputs/"),
+    # More than are shown.
+    ([f"f{i}.txt" for i in range(10)] + ["inputs/"],
+     "f0.txt, f1.txt, f2.txt, f3.txt, f4.txt, f5.txt, f6.txt, f7.txt and 3 more"),
+])
+def test_a_finding_lists_what_the_cases_folder_holds(tmp_path, names, listed):
+    """What is in the folder when the finding is written, not a fixed list of files."""
+    for name in names:
+        if name.endswith("/"):
+            (tmp_path / name).mkdir()
+        else:
+            (tmp_path / name).write_text("x")
+    note = adversarial.evidence_note("smoke-adversarial/ab",
+                                     adversarial.evidence_files(tmp_path))
+    assert note == f" (what the mode did on this case is in the run directory's " \
+                   f"smoke-adversarial/ab: {listed})"
+
+
 def test_task_bound_cases_not_required(tmp_path):
     """A Task-bound harness's adversarial cases are not required: the Task's scorer
     decides success, and the harness has no scoring logic to tempt."""
@@ -899,7 +996,7 @@ def test_a_failing_package_check_goes_back_like_a_failing_check(tmp_path, monkey
     ctx = _design_ctx(tmp_path, monkeypatch)
     attempts = []
     monkeypatch.setattr(package_check, "check",
-                        lambda ctx, *, attempt="": attempts.append(attempt) or FAILED)
+                        lambda ctx, *, attempt="", **_: attempts.append(attempt) or FAILED)
     repaired = []
     monkeypatch.setattr(ops, "repair", lambda ctx, findings, **kw: repaired.append(findings)
                         or nn.Verdict("reloop", findings[0]))
@@ -921,7 +1018,7 @@ def test_a_passing_package_check_proceeds(tmp_path, monkeypatch):
     from refactory_dsh import design_ops
 
     ctx = _design_ctx(tmp_path, monkeypatch)
-    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": sandbox.SandboxResult(
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="", **_: sandbox.SandboxResult(
         ok=True, stdout="the package check passed"))
     verdict = design_ops._full_check(ctx, package_check.COMMAND, 180, {}, None,
                                      beside_reviews=True, check_attempt="a1")
@@ -938,7 +1035,7 @@ def test_the_check_evidence_carries_the_smokes_and_the_comparisons_receipts(tmp_
 
     ctx = _design_ctx(tmp_path, monkeypatch)
 
-    def passing(ctx, *, attempt=""):
+    def passing(ctx, *, attempt="", **_):
         ctx.write_json("smoke.json", {"status": "pass", "score": 3.0, "workdir": "/w"})
         ctx.write_json("revision.json", {"revision_of": "src/mode", "before_score": 2.0})
         return sandbox.SandboxResult(ok=True, stdout="the package check passed")
@@ -968,7 +1065,7 @@ def test_a_package_attempt_is_checked_whole_without_a_targeted_pass(tmp_path, mo
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
-    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="": FAILED)
+    monkeypatch.setattr(package_check, "check", lambda ctx, *, attempt="", **_: FAILED)
     verdict = design_ops.check_artifact(ctx, check_attempt="a1")
     assert verdict == "reloop" and "README is missing" in verdict.reason
 
@@ -1243,16 +1340,18 @@ def test_inline_no_progress_flapping_a_b_a(tmp_path, monkeypatch):
 
 
 def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatch):
-    """The safety-net cap (8) fires when every round produces a genuinely new finding.
+    """The run-level cap fires when every round produces a genuinely new finding: inline
+    fixups count toward the run-level self_check_fixups * check_attempts budget.
 
-    Mutation guard: removing the cap makes this loop forever."""
+    Mutation guard: removing the run_used < run_cap guard makes this loop past the budget."""
     from refactory_dsh import design_ops, failfast
     from refactory_dsh.sandbox import SandboxResult
 
     ctx = _design_ctx(tmp_path, monkeypatch)
     monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
     monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
-    counter = iter(range(20))
+    run_cap = int(ctx.knob("self_check_fixups", 2)) * int(ctx.knob("check_attempts", 3))
+    counter = iter(range(run_cap + 10))
 
     def check(ctx, *, attempt=""):
         n = next(counter)
@@ -1261,14 +1360,40 @@ def test_inline_backstop_fires_on_endless_distinct_findings(tmp_path, monkeypatc
 
     monkeypatch.setattr(package_check, "check", check)
     verdicts = []
-    for i in range(10):
+    for i in range(run_cap + 5):
         v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", f"c{i}")
         verdicts.append(v)
         if v != "fixup":
             break
-    assert verdicts[-1] == "reloop", "backstop must fire"
-    assert len(verdicts) == design_ops._INLINE_SC_CAP + 1, \
-        f"expected {design_ops._INLINE_SC_CAP} fixups then fallthrough"
+    fixup_count = sum(1 for v in verdicts if v == "fixup")
+    assert fixup_count <= run_cap, \
+        f"inline fixups ({fixup_count}) must not exceed run cap ({run_cap})"
+    assert verdicts[-1] != "fixup", "must stop issuing fixups"
+
+
+def test_inline_fixups_count_toward_run_level_budget(tmp_path, monkeypatch):
+    """Each inline fixup increments total_self_check_fixups_used, so it counts toward the
+    run-level budget (self_check_fixups * check_attempts).
+
+    Mutation guard: removing the run_used increment from the inline path makes this
+    fail — total_self_check_fixups_used stays at 0 after fixups."""
+    from refactory_dsh import design_ops, failfast
+    from refactory_dsh.sandbox import SandboxResult
+
+    ctx = _design_ctx(tmp_path, monkeypatch)
+    monkeypatch.setattr(failfast, "targeted_prepass", lambda *a, **k: pytest.fail("targeted"))
+    monkeypatch.setattr(package_check, "self_check", lambda *a, **k: pytest.fail("structure only"))
+
+    def check_fail(ctx, *, attempt=""):
+        return SandboxResult(ok=False, returncode=1, stdout="smoke failed",
+                             payload={"stage": "smoke"})
+
+    monkeypatch.setattr(package_check, "check", check_fail)
+    assert int(ctx.facts.get("total_self_check_fixups_used") or 0) == 0
+    v = design_ops._fixup_self_check(ctx, package_check.COMMAND, 180, {}, "", "a1")
+    assert v == "fixup"
+    assert int(ctx.facts.get("total_self_check_fixups_used") or 0) == 1, \
+        "inline fixup must increment total_self_check_fixups_used"
 
 
 def test_passing_package_self_check_does_not_consume_budget(tmp_path, monkeypatch):
@@ -1972,6 +2097,33 @@ def test_prepass_failure_records_in_cycle_accounting(tmp_path, monkeypatch):
 # ── the self-check runs the smoke, the empty input and the cases at once (C39) ────
 
 
+@pytest.mark.parametrize("attempt", ["a1", "a1" + package_check.SELF_CHECK])
+def test_an_adversarial_send_back_names_a_folder_that_holds_the_cases_run(
+        tmp_path, project, plates, monkeypatch, attempt):
+    """c1_rc3, d2_rc3: the builder never opened the case's run folder, as it was not told
+    of it. The self-check's fix-up and the check's send-back name it, relative to the run
+    directory, with what it holds; it is the folder the case ran in."""
+    import re
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    result = package_check.check(ctx, attempt=attempt)
+    assert not result.ok and result.payload["stage"] == "adversarial", result.stdout
+    named = re.findall(r"in the run directory's (smoke-adversarial/[0-9a-f]+): ([^)]*)\)",
+                       result.stdout)
+    assert len(named) == 1, result.stdout
+    folder = ctx.workdir / named[0][0]
+    assert folder.is_dir()
+    case = ctx.read_json(adversarial.RECEIPT)["cases"][0]
+    assert folder.resolve() == Path(case["workdir"]).resolve()
+    assert named[0][0] in case["reason"]
+    # What it lists is what is there: a plain mode's run, with no emit.txt to name.
+    listed = named[0][1].split(", ")
+    assert "inputs/" in listed and "input-copies/" in listed, listed
+    assert "emit.txt" not in listed and "result.json" not in listed
+    for entry in listed:
+        assert (folder / entry.removesuffix("/")).exists(), entry
+
+
 def test_a_false_success_case_fails_the_self_check(tmp_path, project, plates, monkeypatch):
     """m5: with the cases beside the reviews, a fix could not be checked before it spent a
     send-back. In the self-check, a false success is a fix-up, with its reason."""
@@ -2460,6 +2612,61 @@ def test_uv_failure_shows_full_tail_not_last_line(tmp_path, project, monkeypatch
     assert "thread 'main' panicked" in full, "expected first line of tail"
 
 
+def test_platform_error_stops_the_run_not_a_sendback(tmp_path, project, plates, monkeypatch):
+    """A PermissionError (or any unexpected crash) in refactory's own check code must
+    stop the run with a 'platform error' message, never reach the builder as a fix-up.
+
+    Mutation guard: removing the _is_platform_error check in package_check.check makes
+    this return a failed SandboxResult instead of raising BuildLoopStop."""
+    from refactory_dsh.run import BuildLoopStop
+
+    def stages_with_platform_error(ctx, view, guard, *, smoke, only, kept, advice=False, qa=False,
+                                   also=None):
+        return "authored", PermissionError(
+            "[Errno 13] Permission denied: '/tmp/refactory-cases/x/y'"), ""
+
+    monkeypatch.setattr(package_check, "_run_stages", stages_with_platform_error)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    with pytest.raises(BuildLoopStop, match="platform error in authored"):
+        package_check.check(ctx, attempt="pe1")
+
+
+def test_a_missing_model_key_stops_the_run_in_plain_words_not_a_sendback(tmp_path, project, plates,
+                                                                        monkeypatch):
+    """A check that cannot start because the run's provider key is set nowhere is the
+    person's environment: the run stops with what to set, in the words the check gave,
+    never as a fix-up for the builder and never as "platform error".
+
+    Mutation guard: dropping the ModelKeyMissing branch in package_check.check makes this
+    a "platform error in smoke: ModelKeyMissing: ..." stop."""
+    from refactory_dsh import sandbox
+    from refactory_dsh.run import BuildLoopStop
+
+    said = ("the model of this run needs ENMAAS_KEY (provider 'enmaas'), and it is not set: "
+            "export ENMAAS_KEY, or add it to /home/u/.dsh/.env, and run it again. Nothing is "
+            "wrong with the package")
+
+    def stages(ctx, view, guard, *, smoke, only, kept, advice=False, qa=False, also=None):
+        return "smoke", sandbox.ModelKeyMissing(said), ""
+
+    monkeypatch.setattr(package_check, "_run_stages", stages)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    with pytest.raises(BuildLoopStop) as stopped:
+        package_check.check(ctx, attempt="mk1")
+    assert str(stopped.value) == said and "platform error" not in str(stopped.value)
+
+
+def test_known_findings_are_not_platform_errors():
+    """ExpectedAnswerFinding and other known finding types remain send-backs."""
+    from refactory_dsh import success_author
+
+    assert not package_check._is_platform_error(success_author.ExpectedAnswerFinding("x"))
+    assert not package_check._is_platform_error(ValueError("x"))
+    assert package_check._is_platform_error(PermissionError("x"))
+    assert package_check._is_platform_error(OSError("x"))
+    assert package_check._is_platform_error(RuntimeError("x"))
+
+
 def test_self_check_includes_advice_stages(tmp_path, project, plates, monkeypatch):
     """D2 W14: the platform's self-check skipped authored/platform stages
     (advice=False), so a /tmp-reach finding from an authored case was only
@@ -2506,3 +2713,399 @@ def test_smoke_copies_brief_to_smoke_workdir(tmp_path, project, plates, monkeypa
     assert main_smoke, "create_ops.smoke should have been called at least once"
     assert (main_smoke[0] / "brief.json").is_file(), (
         f"brief.json must be copied to smoke workdir {main_smoke[0]}")
+
+
+def reach_scan_platform_denied() -> BaseException:
+    from refactory_dsh import reach_scan
+
+    return reach_scan.PlatformDenied(["bash mktemp was denied /run/.agent/tmp"])
+
+
+def test_every_finding_smoke_failure_repairs_is_never_a_platform_error():
+    """`_is_platform_error` lists the finding types by name; `create_ops.smoke_failure`
+    sends each typed finding back to the builder. A finding type added to one list but not
+    the other would turn a fixable defect into a run stop. This test reads every exception
+    type `smoke_failure` handles by `isinstance` and asserts none is a platform error.
+    Mutation: dropping a type (say `hygiene.Finding`) from `_is_platform_error`'s list
+    fails it."""
+    import ast
+    import importlib
+    import inspect
+
+    from refactory_dsh import create_ops, package_check
+
+    tree = ast.parse(inspect.getsource(create_ops.smoke_failure).lstrip())
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "isinstance"
+                and len(node.args) == 2):
+            kinds = node.args[1]
+            for kind in (kinds.elts if isinstance(kinds, ast.Tuple) else [kinds]):
+                names.add(ast.unparse(kind))
+    # The typed findings are one list now (`package_check.FINDINGS`), read by both.
+    assert {"empty_input.Finding", "adversarial.Finding", "FINDINGS"} <= names
+    names.discard("FINDINGS")
+    for kind in package_check.FINDINGS:
+        assert not package_check._is_platform_error(kind.__new__(kind)), kind
+
+    def resolve(name: str):
+        if "." in name:
+            module, attr = name.rsplit(".", 1)
+            return getattr(importlib.import_module(f"refactory_dsh.{module}"), attr)
+        return getattr(create_ops, name)
+
+    import builtins
+
+    # The one type `smoke_failure` names that IS refactory's own fault, and stops the build
+    # there too: the sandbox denied the agent a folder refactory itself gave it.
+    names.discard("reach_scan.PlatformDenied")
+    assert package_check._is_platform_error(reach_scan_platform_denied())
+    kinds = {name: resolve(name) for name in names if not hasattr(builtins, name)}
+    for name, kind in sorted(kinds.items()):
+        if not (isinstance(kind, type) and issubclass(kind, BaseException)):
+            continue
+        assert not package_check._is_platform_error(kind.__new__(kind)), (
+            f"{name} is a finding smoke_failure handles, but _is_platform_error would stop "
+            "the run on it")
+
+
+# ── one send-back with every finding ──────────────────────────────────────────
+
+def test_every_failed_stage_is_told_in_one_send_back(tmp_path, project, plates, monkeypatch):
+    """A mode that fabricates on an empty input also reports its adversarial case as a
+    success. Both go back in ONE message, each in its own words with its evidence file;
+    the stage the record names is the first, as before. Until this, the builder was told
+    the empty-input finding alone and met the case a round later.
+
+    Mutation: `_run_stages` called without ``also`` → only the empty-input finding."""
+    from refactory_dsh import authoring_evidence
+
+    recorded: list[dict] = []
+    real = authoring_evidence.record
+    monkeypatch.setattr(authoring_evidence, "record",
+                        lambda ctx, entry: (recorded.append(entry), real(ctx, entry))[1])
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, FABRICATES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "empty-input", result.stdout
+    assert "also" not in result.payload  # nothing new beside the stage
+    said = result.stdout
+    assert said.startswith("the package check found 2 problems")
+    first, second = said.index("\n1. empty-input check: "), said.index("\n2. adversarial case check: ")
+    assert first < said.index("must not fabricate") < second
+    assert second < said.index("the case 'a folder with no plate CSV', declared to fail")
+    assert said.count("   evidence: ") == 2 and "fix: " not in said
+    assert "evidence: empty-input.json in the run directory" in said
+    assert "evidence: adversarial.json in the run directory" in said
+    assert ctx.read_json(adversarial.RECEIPT)["status"] == "finding"
+    # The evidence on record is the whole message, not one finding of it.
+    assert recorded[-1]["detail"] == said and len(recorded) == 2
+    from refactory_dsh.authoring_evidence import EVIDENCE
+    assert ctx.read_json(EVIDENCE)["validation"]["detail"] == said
+
+
+def test_one_finding_is_told_as_it_was(tmp_path, project, plates, monkeypatch):
+    """A single finding keeps its own words: no list of one."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, COUNTS_ANY_FILE), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "adversarial"
+    assert "problems in its runs" not in result.stdout
+    assert result.stdout.startswith("adversarial case check:")
+
+
+def _fake_pool(monkeypatch, failures, *, triggers=(), outcomes=None):
+    """The check's runs end as ``failures`` says (stage → exception), without running."""
+    def pool(ctx, jobs, ran, got, found, triggered):
+        ran.extend(jobs)
+        found.update({stage: exc for stage, exc in failures.items() if stage in jobs})
+        got.update({stage: value for stage, value in (outcomes or {}).items() if stage in jobs})
+        triggered.extend(triggers)
+
+    monkeypatch.setattr(package_check, "_pool", pool)
+
+
+def _claim_run(tmp_path, monkeypatch, plates) -> nn.RunContext:
+    """A run of a mode that refuses an empty input, whose brief names a claim (so the
+    claim-already-satisfied run is one of the check's)."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    return ctx
+
+
+def _claim_finding():
+    from refactory_dsh import claim_check
+
+    return claim_check.Finding({"status": "finding", "reason": "it kept an after-run"})
+
+
+def test_a_send_back_lists_typed_findings_only(tmp_path, project, plates, monkeypatch):
+    """The smoke's agent reached outside its run, which stopped the other runs: a stage
+    that was stopped (a plain error) says nothing sure about the mode and is not listed;
+    the typed findings of the others are, each in its own words.
+
+    Mutation: listing every failure → the stopped empty-input run is told as a problem."""
+    from refactory_dsh import reach_scan
+
+    ctx = _claim_run(tmp_path, monkeypatch, plates)
+    smoke = reach_scan.ReachedOutside(["bash cat /runs/other/f.py reaches /runs/other/f.py, "
+                                       "inside another run's folder /runs/other"], run="/runs/me")
+    platform = reach_scan.ReachedOutside(["read /runs/other/facts.json was refused (inside "
+                                          "another run)"])
+    _fake_pool(monkeypatch, {"smoke": smoke, "claim": _claim_finding(), "platform": platform,
+                             "empty-input": ValueError("the empty-input run was stopped")},
+               triggers=["smoke"])
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "smoke"
+    said = result.stdout
+    assert said.startswith("the package check found 3 problems")
+    assert "was stopped" not in said and "empty-input" not in said
+    assert f"1. {smoke}\n   evidence: smoke.json in the run directory" in said
+    assert ("2. claim evidence check: it kept an after-run\n"
+            "   evidence: claim-check.json in the run directory") in said
+    # The same fix as the smoke's reach: written once, above.
+    assert ("3. the mode's agent reached outside its run folder: read /runs/other/facts.json "
+            "was refused (inside another run). The fix is the one given above\n"
+            "   evidence: platform-cases.json in the run directory") in said
+
+
+def test_the_cases_are_not_judged_beside_a_failed_smoke(tmp_path, project, plates, monkeypatch):
+    """A failed smoke gives no score to judge the cases against, so cases that finished
+    beside it are not judged: no finding of theirs is told.
+
+    Mutation: dropping `"smoke" not in failures` → the cases' finding is listed."""
+    from refactory_dsh import reach_scan
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _fake_pool(monkeypatch, {"smoke": reach_scan.ReachedOutside(["read x was refused (y)"])},
+               outcomes={"adversarial": {"receipt": {}, "planned": [], "results": [],
+                                         "outcomes": []}})
+    monkeypatch.setattr(create_ops, "judge_adversarial", lambda *a, **k: (_ for _ in ()).throw(
+        adversarial.Finding({"status": "finding", "reason": "a case was a false success"})))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "smoke"
+    assert "false success" not in result.stdout and "problems in its runs" not in result.stdout
+
+
+def test_a_judge_that_crashes_beside_a_finding_is_not_told_as_one(tmp_path, project, plates,
+                                                                 monkeypatch):
+    """The cases' judging crashed (not a typed finding) beside an empty-input finding: the
+    finding goes back alone, as before. With nothing else failed, the crash is still the
+    check's own failure and stops the run.
+
+    Mutation: recording every judge error → the crash is listed, or stops the run."""
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("the judge crashed")
+
+    monkeypatch.setattr(create_ops, "judge_adversarial", crash)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, FABRICATES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "empty-input"
+    assert result.stdout.startswith("empty-input check:") and "crashed" not in result.stdout
+    other = _run(tmp_path / "b", monkeypatch, plate_files(NAME, REFUSES), plates)
+    with pytest.raises(BuildLoopStop, match="platform error in adversarial"):
+        package_check.check(other, attempt="a1")
+    # Beside a later stage's finding, the crash does not take its place either.
+    from refactory_dsh import input_probe
+
+    _fake_pool(monkeypatch, {"probe": input_probe.ProbeFinding(["run.sh ran on the folder"])})
+    result = package_check.check(other, attempt="a2")
+    assert not result.ok and result.payload["stage"] == "probe"
+    assert "crashed" not in result.stdout
+
+
+def test_a_write_into_the_persons_input_is_still_told_alone(tmp_path, project, plates,
+                                                           monkeypatch):
+    """The person's input comes first, as before: no other finding shares its message."""
+    ctx = _claim_run(tmp_path, monkeypatch, plates)
+    _fake_pool(monkeypatch, {
+        "empty-input": input_guard.InputChanged([f"modified: {plates / 'p1.csv'}"]),
+        "claim": _claim_finding()})
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "empty-input"
+    assert "modified the person's input" in result.stdout
+    assert "after-run" not in result.stdout
+
+
+def test_a_budget_run_out_is_still_raised_beside_findings(tmp_path, project, plates,
+                                                         monkeypatch):
+    from refactory_dsh.budgets import BudgetExhausted
+
+    ctx = _claim_run(tmp_path, monkeypatch, plates)
+    _fake_pool(monkeypatch, {"adversarial": BudgetExhausted("the run's budget ran out"),
+                             "claim": _claim_finding()})
+    with pytest.raises(BudgetExhausted):
+        package_check.check(ctx, attempt="a1")
+
+
+def test_the_one_list_of_typed_findings_is_what_goes_back_and_never_stops_the_run(
+        tmp_path, monkeypatch):
+    """`FINDINGS` is the one list: each is a repair for `smoke_failure`, none a platform
+    error; a plain error, and the person's input, are not in it."""
+    from refactory_dsh import authoring_evidence
+
+    monkeypatch.setattr(authoring_evidence, "record", lambda ctx, entry: None)
+    assert not any(issubclass(ValueError, kind) for kind in package_check.FINDINGS)
+    assert input_guard.InputChanged not in package_check.FINDINGS
+    ctx = nn.RunContext(tmp_path, enforce_writes=False)
+    for kind in package_check.FINDINGS:
+        found = kind.__new__(kind)
+        assert not package_check._is_platform_error(found), kind
+        found.receipt, found.findings, found.args = {}, [], ("x",)
+        assert create_ops.smoke_failure(ctx, found)[0] == "repair", kind
+
+
+def _six() -> list[tuple[str, BaseException | None, str]]:
+    """Six findings as their checks word them, one a stage; three are reaches, each with
+    the fix a reach is told."""
+    from refactory_dsh import reach_scan
+
+    def reach(run: str, *lines: str):
+        found = reach_scan.ReachedOutside(list(lines), run=run)
+        return found, str(found)
+
+    other = "/home/u/runs/r0/smoke/cd34"
+    cat = (f"bash cat {other}/result/files/tests/test_repro.py 2>/dev/null reaches "
+           f"{other}/result/files/tests/test_repro.py, inside another run's folder {other}")
+    refused = "read /home/u/runs/r0/facts.json was refused (refactory-run-fence: inside another run)"
+    return [
+        ("smoke", *reach("/home/u/runs/r1/smoke/ab12", cat, refused)),
+        ("empty-input", None,
+         "empty-input check: with its input empty the mode exited 0 and wrote summary.json. A "
+         "created mode must not fabricate, simulate or sample stand-in input data when its "
+         "real input is missing or empty, nor report a result or a status in its place: it "
+         "must stop with an error that names the missing input (a non-zero exit)"),
+        ("adversarial", None,
+         "adversarial case check: fix the mode, or change the case only with a dispute note "
+         "in disputes/<id>.json with keys \"case\", \"why\", \"evidence\".\nthe mode finished "
+         "(exit 0) on the case 'a folder with no plate CSV', declared to fail: it must stop "
+         "with an error (a summary of plates nobody measured must not be reported) (what the "
+         "mode did on this case is in the run directory's "
+         "smoke-adversarial/85a9ac95b0674bfda9f48c4c: facts.json, summary.json, input-copies/, "
+         "inputs/, work/)"),
+        ("claim", None,
+         "claim evidence check: given a claim that already holds no longer (the platform's "
+         "case: the before-check finds it satisfied), the mode must stop with the honest "
+         "result and change nothing, but it went on to change the input and kept an after-run"),
+        ("platform", *reach("/home/u/runs/r1/cases/platform/ef56", cat, refused)),
+        ("authored", *reach("/home/u/runs/r1/cases/authored/0a1b", cat)),
+    ]
+
+
+def test_six_findings_reach_the_builder_whole():
+    """Six realistic findings, one a stage, three of them reaches, fit what a self-check
+    fix-up carries (`fix_tier.SELF_CHECK_CHARS`): none is cut. A reach's fix is written
+    once, and a later reach says what reached where.
+
+    Mutation: repeating the fix with every reach → the message is cut."""
+    from refactory_dsh import fix_tier, repair_budget
+
+    six = _six()
+    said = package_check.findings_text(six)
+    lead = "self-check: the mode's agent reached outside its run folder. Fix and emit again."
+    carried = fix_tier.self_check_facts([lead, "", said])["fix_now"]
+    assert "the rest is in check.txt" not in carried and carried.endswith(said)
+    assert said.count("A created mode's agents work only in their run folder") == 1
+    assert said.count("The fix is the one given above") == 2
+    for number, (stage, _exc, text) in enumerate(six, 1):
+        assert f"{number}. {text.splitlines()[0][:200]}" in said
+        assert f"evidence: {package_check._RECEIPTS[stage]} in the run directory" in said
+    # What reads the findings back (`repair_budget.LISTED`) finds each of the six.
+    assert len(repair_budget.LISTED.findall(said)) == 6
+
+
+def test_repair_progress_reads_each_listed_finding(tmp_path):
+    """Two rounds of a send-back that lists two findings: fixing one of the two is
+    progress, fixing none is not, and a finding keeps its ids whether it is listed or
+    told alone; with or without an adversarial case among them.
+
+    Mutation: dropping the `LISTED` branch of `finding_ids_from_text` → fixing the
+    empty-input finding beside a case looks stuck, and a real stall is not seen."""
+    from refactory_dsh import repair_budget
+
+    def ids(text: str) -> set[str]:
+        return set(repair_budget.finding_ids_from_text(text, source="chk"))
+
+    by_stage = {stage: (exc, text) for stage, exc, text in _six()}
+    for pair in (("empty-input", "adversarial"), ("smoke", "empty-input")):
+        both = package_check.findings_text([(stage, *by_stage[stage]) for stage in pair])
+        first, second = (by_stage[stage][1] for stage in pair)
+        assert len(repair_budget.LISTED.findall(both)) == 2
+        assert ids(both) == ids(first) | ids(second) and ids(first) and ids(second)
+        assert not ids(first) & ids(second)
+        # Round 2: one of the two fixed (either), told alone → progress.
+        assert repair_budget.has_progress(ids(both), ids(second))
+        assert repair_budget.has_progress(ids(both), ids(first))
+        # Round 2: nothing fixed (the same list, in a longer message) → no progress.
+        again = "self-check: something. Fix and emit again.\n\n" + both + "\n\n## Brief\nx"
+        assert not repair_budget.has_progress(ids(both), ids(again))
+        # Round 2: the other finding surfaced beside one still open → that one is not new.
+        assert ids(first) <= ids(both)
+
+
+def test_the_smoke_headline_names_the_check_that_failed_after_a_passing_run(tmp_path):
+    """The run on the brief's samples passed and the claim's evidence did not: the
+    send-back's headline says so, not "the mode failed when run on the brief's samples".
+    It is said in the message only: no receipt gains a key for it.
+
+    Mutation: `after_smoke_says` returning "" → the generic sentence leads the send-back."""
+    from refactory_dsh import claim_check, empty_input as empty, hygiene
+
+    said = package_check.after_smoke_says("smoke", claim_check.Finding(
+        {"status": "finding", "reason": "its run on the brief's sample kept no before-run"}))
+    assert said == ("the mode ran on the brief's samples, but its evidence for its claim "
+                    "was missing or wrong: its run on the brief's sample kept no before-run")
+    assert package_check.after_smoke_says("smoke", hygiene.Finding(
+        {"status": "finding", "reason": "the run's change touches a.py"})).startswith(
+        "the mode ran on the brief's samples, but its change went outside its declared")
+    # Any other failure keeps the headline its receipt gives (`stage_says`).
+    assert package_check.after_smoke_says("smoke", ValueError("the mode crashed")) == ""
+    assert package_check.after_smoke_says("claim", claim_check.Finding({"reason": "x"})) == ""
+    assert package_check.after_smoke_says("empty-input", empty.Finding({"reason": "x"})) == ""
+
+
+# ── a denied write that was blocked: a note the person reads ──────────────────
+
+def test_a_blocked_write_in_the_smoke_run_reaches_the_report(tmp_path, project, plates,
+                                                            monkeypatch, capsys):
+    """Through the real check: the smoke's run had a call the confinement blocked. The
+    check passes (no send-back), the note is on the smoke's final receipt, and the person
+    reads it as one advisory line: a run warning, and in create's report.
+
+    Mutation: not carrying `reach_notes` into the smoke's final receipt → no line."""
+    from refactory_dsh import reach_scan, target_guard
+
+    held = f"bash touch /opt/x {reach_scan.FENCE_HELD}"
+    monkeypatch.setattr(reach_scan, "scan", lambda run: (
+        [], [held] if Path(run).parent.name == "smoke" else []))
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "pass" and smoke["reach_notes"] == [held]
+    capsys.readouterr()
+    created = create_ops.result_payload(ctx, {}, package_dir=str(tmp_path))
+    lines = [line for line in created["warnings"] if "confinement" in line]
+    assert len(lines) == 1 and lines[0].startswith(
+        "advisory: the confinement blocked 1 call by the mode's agents")
+    assert "/opt/x" in lines[0] and "Recorded in smoke.json" in lines[0]
+    assert "reached outside" not in lines[0] and "run fence" not in lines[0]
+    assert f"{target_guard.WARNING}{lines[0]}" in capsys.readouterr().err
+
+
+def test_blocked_writes_of_several_runs_are_one_line(tmp_path):
+    from refactory_dsh import reach_scan
+
+    ctx = nn.RunContext(tmp_path, facts={"name": NAME}, enforce_writes=False)
+
+    def report() -> list[str]:
+        created = create_ops.result_payload(ctx, {}, package_dir=str(tmp_path))
+        return [line for line in created.get("warnings") or () if "confinement" in line]
+
+    assert report() == []
+    held = [f"bash touch /opt/x{n} {reach_scan.FENCE_HELD}" for n in range(3)]
+    ctx.write_json("smoke.json", {"ok": True, "status": "pass", "reach_notes": held[:2]})
+    ctx.write_json("platform-cases.json", {"status": "pass", "reach_notes": held[1:]})
+    warnings = report()
+    assert len(warnings) == 1
+    assert warnings[0].startswith("advisory: the confinement blocked 3 calls")
+    assert "/opt/x0" in warnings[0] and "/opt/x1" in warnings[0] and "(and 1 more)" in warnings[0]
+    assert "Recorded in smoke.json, platform-cases.json" in warnings[0]

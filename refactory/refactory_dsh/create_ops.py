@@ -18,7 +18,7 @@ import warnings
 from pathlib import Path
 from typing import Any, Sequence
 
-from refactory_dsh import registry
+from refactory_dsh import package_contract, registry
 from refactory_dsh.run import BuildLoopStop
 from refactory_dsh.paths import project_root, project_for_nodes, project_for_writes
 from refactory_dsh.nn import Package, PackageError, Verdict, validate_state
@@ -59,13 +59,9 @@ BAKED_ITEMS_KEY = "inline_items"
 #: the items the run iterates, so `create` requires the caller to say which it is
 #: instead of quietly producing a single-shot harness or inventing a Task.
 CREATION_DIRECTIVE = (
-    "create-mode needs to know what it is building. Name the class of work with a Task "
-    "— `--task <module:Class>` on the command line, or the `task_ref` knob — and the "
-    "produced harness binds a `data` node to that Task and runs its subgraph once per "
-    "item the Task lists. Or say `--single` (the `single_shot` knob) for a harness that "
-    "runs once, for one input, with no Task binding. The class of work is the default "
-    "because a harness built for one hardcoded example is the special case, not the "
-    "product, and only naming a Task makes the per-item binding real."
+    "create needs --task module:Class (a harness for many items: it runs once for each "
+    "item the Task lists) or --single (a harness for one input). Add one and run the "
+    "command again (as knobs: task_ref or single_shot)."
 )
 
 #: Where `prepare` writes the authoring API, the reference package's source and (`survey`)
@@ -108,6 +104,178 @@ def _node_kinds_section() -> str:
     return "\n".join(lines)
 
 
+#: The `refactory_dsh.outcomes` names a built mode calls, which api.md lists with their real
+#: arguments (`_outcomes_section`): a builder that saw `run_tests` only in an example
+#: guessed `timeout_s=` and lost a build (c2_rc4_1210_0550). Every `outcomes.<name>` the
+#: API's text uses must be here (test_create_api).
+OUTCOMES_HELPERS = ("run_tests", "run_script", "claim_from_tests", "claim_from_script",
+                    "record_claim", "not_reproducible", "Unreachable")
+#: What those helpers return, listed by their fields and properties.
+OUTCOMES_RESULTS = ("TestOutcome", "ScriptOutcome", "ClaimRun")
+
+
+def _call_signature(obj) -> str:
+    """``obj``'s parameters as code calls them (names, defaults, ``*``), without
+    annotations, and its return type."""
+    import inspect
+
+    signature = inspect.signature(obj)
+    bare = signature.replace(
+        parameters=[p.replace(annotation=inspect.Parameter.empty)
+                    for p in signature.parameters.values()],
+        return_annotation=inspect.Signature.empty)
+    returns = signature.return_annotation
+    if inspect.isclass(obj) or returns is inspect.Signature.empty:
+        return str(bare)
+    return f"{bare} -> {returns if isinstance(returns, str) else inspect.formatannotation(returns)}"
+
+
+def _first_sentence(obj) -> str:
+    """The first sentence of ``obj``'s docstring, on one line, in api.md's backticks."""
+    import inspect
+    import re
+
+    paragraph = (inspect.getdoc(obj) or "").split("\n\n", 1)[0]
+    text = " ".join(paragraph.split()).replace("``", "`")
+    match = re.match(r"(.+?\.)(\s|$)", text)
+    return match.group(1) if match else text
+
+
+def _example_names() -> dict[str, list[str]]:
+    """The `refactory_dsh` names the worked examples (`examples.ROOT`, what `reference.md`
+    shows a builder) use, by module, in the order first seen: `module.name` after
+    ``from refactory_dsh import module``, and ``name`` after ``from refactory_dsh.module
+    import name``."""
+    import ast
+
+    from refactory_dsh import examples
+
+    found: dict[str, list[str]] = {}
+
+    def note(module: str, name: str) -> None:
+        names = found.setdefault(module, [])
+        if name not in names:
+            names.append(name)
+
+    for path in sorted(examples.ROOT.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        modules = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "refactory_dsh":
+                modules.update({alias.asname or alias.name: alias.name for alias in node.names})
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("refactory_dsh."):
+                for alias in node.names:
+                    note(node.module.split(".", 1)[1], alias.name)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id in modules):
+                note(modules[node.value.id], node.attr)
+    return found
+
+
+#: Called by no worked example but by builders, who guessed its arguments: a builder
+#: passed `worktree.venv_bin` an argument, and it takes none.
+EXTRA_HELPERS = {"worktree": ("venv_bin",)}
+#: What the helpers section lists by its fields: what `worktree.recorded` returns.
+HELPER_RESULTS = {"worktree": ("Worktree",)}
+#: Modules api.md covers elsewhere: `nn` is the authoring API itself, `outcomes` has its
+#: own section, the text above gives `repo_change`'s steps and the reproduction gate
+#: (`repro_gate`) (each module the examples use must be one of these or in the helpers
+#: section: test_create_api).
+COVERED_MODULES = ("nn", "outcomes", "repo_change", "repro_gate")
+
+
+def _helper_line(prefix: str, obj) -> str:
+    return f"  {prefix}{_call_signature(obj)} — {_first_sentence(obj)}"
+
+
+def _fields(cls) -> list[str]:
+    import dataclasses
+
+    public = [field.name for field in dataclasses.fields(cls) if not field.name.startswith("_")]
+    return public + [attr for attr, value in vars(cls).items()
+                     if isinstance(value, property) and not attr.startswith("_")]
+
+
+def _outcomes_section() -> str:
+    """Generated from outcomes.py: each helper's real signature and the first sentence of
+    its docstring, and the fields of what they return, so api.md cannot drift from the code.
+    The helpers are `OUTCOMES_HELPERS` and every other outcomes name the worked examples use."""
+    from refactory_dsh import outcomes
+
+    used = _example_names().get("outcomes", [])
+    helpers = [*OUTCOMES_HELPERS, *(name for name in used if name not in OUTCOMES_HELPERS
+                                    and callable(getattr(outcomes, name)))]
+    constants = [name for name in used if name.isupper() and name not in ("BEFORE", "AFTER")]
+    lines = ["Outcomes helpers (`from refactory_dsh import outcomes`), generated from the code; "
+             "pass only these arguments:"]
+    lines += [_helper_line(f"outcomes.{name}", getattr(outcomes, name)) for name in helpers]
+    lines.append(f"  `stage` is outcomes.BEFORE ({outcomes.BEFORE!r}) or outcomes.AFTER "
+                 f"({outcomes.AFTER!r})"
+                 + ("; the worked examples also use " if constants else "")
+                 + ", ".join(f"outcomes.{name} ({getattr(outcomes, name)!r})" for name in constants)
+                 + ".")
+    for name in OUTCOMES_RESULTS:
+        if name not in helpers:
+            lines.append(f"  {name}: {', '.join(_fields(getattr(outcomes, name)))}.")
+    keys = ", ".join(outcomes.NOT_REPRODUCIBLE_KEYS)
+    lines.append(f"  outcomes.not_reproducible returns a dict with the keys {keys}: an op that "
+                 f"returns it as is lists {keys} in its produces; the worked examples remap it: "
+                 f"`{NOT_REPRODUCIBLE_REMAP}`, with claim_verdict in produces.")
+    return "\n".join(lines)
+
+
+#: How the worked examples report `not_reproducible`'s result as a fact of their own
+#: (test_create_api pins it to the examples' code).
+NOT_REPRODUCIBLE_REMAP = 'return {"claim_verdict": verdict["verdict"]}'
+
+
+def _helpers_section() -> str:
+    """Generated from the worked examples and the code: every `refactory_dsh` name the
+    examples use from a module not covered elsewhere (`COVERED_MODULES`), with
+    `EXTRA_HELPERS`; a function or class by its real signature and docstring's first
+    sentence, a constant by its value, and `HELPER_RESULTS` by their fields."""
+    from importlib import import_module
+
+    lines = ["Other helpers the worked examples call, generated from the code; pass only "
+             "these arguments:"]
+    used = _example_names()
+    for module in sorted({*used, *EXTRA_HELPERS} - set(COVERED_MODULES)):
+        loaded = import_module(f"refactory_dsh.{module}")
+        for name in [*used.get(module, ()), *EXTRA_HELPERS.get(module, ())]:
+            obj = getattr(loaded, name)
+            lines.append(_helper_line(f"{module}.{name}", obj) if callable(obj)
+                         else f"  {module}.{name} = {obj!r}")
+        for name in HELPER_RESULTS.get(module, ()):
+            lines.append(f"  {module}.{name}: {', '.join(_fields(getattr(loaded, name)))}.")
+    return "\n".join(lines)
+
+
+#: The `RunContext` attributes api.md describes from their `#:` comments in its definition.
+#: Only values that mean the same on the walker and the spine: `ctx.iteration` (a whole-run
+#: step count on the walker, always 0 on the spine) is left out, so packages never use it.
+RUN_CONTEXT_ATTRIBUTES = ("attempt",)
+
+
+def _run_context_section() -> str:
+    """Generated from RunContext's definition: the `#:` comment above each attribute in
+    `RUN_CONTEXT_ATTRIBUTES`, so api.md says what the code says it is."""
+    import inspect
+    import re
+
+    from refactory_dsh.nn.executor.context import RunContext
+
+    source = inspect.getsource(RunContext.__init__)
+    lines = []
+    for name in RUN_CONTEXT_ATTRIBUTES:
+        match = re.search(rf"((?:[ \t]*#:.*\n)+)(?:[ \t]*#(?!:).*\n)*[ \t]*self\.{name}\b", source)
+        if match is None:
+            raise ValueError(f"RunContext.{name} has no `#:` comment for api.md")
+        text = " ".join(line.strip()[2:].strip() for line in match.group(1).splitlines())
+        lines.append(f"  ctx.{name} — {text}")
+    return "\n".join(lines)
+
+
 _API_BODY = """\
 You are writing a package for the refactory mode library. The API is:
 
@@ -139,6 +307,9 @@ You are writing a package for the refactory mode library. The API is:
 
         def score(self, run):              # read run.facts here, never a knob
             return float(run.facts["best"])
+
+        def ports(self):                   # the outputs a person or another mode reads
+            return (nn.Port("best", "best.json", media_type="application/json"),)
 
         def invariants(self):              # what the validator must keep true
             return (nn.fact_produced("best"),)
@@ -189,8 +360,9 @@ An operation is a plain function of the run context:
 The context offers `ctx.knob(name, default)`, `ctx.read_json(name, default)`,
 `ctx.write_json(name, payload)`, `ctx.write_text`, `ctx.append_text`,
 `ctx.read_text`, `ctx.exists`, `ctx.set_fact(name, value)`, `ctx.facts`,
-`ctx.task` (what the run was started with), `ctx.workdir`, `ctx.iteration` and
-`ctx.model`.
+`ctx.task` (what the run was started with), `ctx.workdir`, `ctx.model`,
+`ctx.attempt` (use it for retry limits and loop visits):
+<<RUN_CONTEXT>>
 After an agent node runs on a worker or walker (the default for `refactory run` and the GUI), `ctx.facts["{node_id}_reply"]` holds its conversational reply (set automatically; no declaration needed).
 
 Missing input is an error, never a reason to invent one. When the input a run is
@@ -246,6 +418,31 @@ The `branch_in_target` knob, off by default, makes the run's branch in the repos
 instead; declare it with `**repo_change.knobs()`, never turn it on by default. A built mode never runs `git init`, `chmod` or `git commit`
 in a target or input folder itself, nor makes one writable.
 
+A mode acting on a claim (a bug report, a defect: brief.json's `claim`) keeps its checks
+of the claim with `refactory_dsh.outcomes` and acts on what `record_claim` returns:
+
+    from refactory_dsh import outcomes
+
+    before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(
+        outcomes.run_tests([...], cwd=copy)))
+    if not before.holds:
+        verdict = outcomes.not_reproducible(ctx.workdir, before)   # changes nothing
+        return {"claim_verdict": verdict["verdict"]}   # declared in this node's produces
+
+A reproducer or fix patch given as input is checked this way before any agent; a test or
+script the agent writes is recorded on its first version. The package check runs the mode
+once with `record_claim` forced to return holds=False: it must end not reproducible, write
+nothing and, when the reproduction was given, call no model. A before-check that says the
+claim holds without running anything is a placebo and is refused.
+Every outcomes helper's arguments, and the keys `not_reproducible` returns, are listed
+under "Outcomes helpers" at the end; the other helpers the worked examples call after it.
+
+A test a mode writes must import the repository's real code. Call
+`repro_gate.import_stubbing(tree, copy)` before judging it: it returns why the test made
+an import of its own (a `.py` stub it writes, an entry patched into `sys.modules`, an
+import hook, or a copy of the code behind `except`), and `repro_gate.from_repo(import_node,
+copy)` says whether an import is the repository's own module.
+
 Generated packages live under `.factory/packages/<name>/` and are imported as
 `refactory_packages.<name>`. Use that qualified namespace for `call`, `evaluator`
 and `PACKAGE.ops`; the package name itself remains the bare name, e.g. `my_pkg`.
@@ -289,7 +486,9 @@ Rules the validator enforces on every candidate, so a violation is a refusal:
   When a single cap applies to all agent nodes, one knob suffices.
 """
 
-API = _API_BODY + "\n" + _node_kinds_section() + "\n"
+API = (_API_BODY.replace("<<RUN_CONTEXT>>", _run_context_section()) + "\n"
+       + package_contract.API_NOTE + "\n" + _node_kinds_section() + "\n"
+       + _outcomes_section() + "\n" + _helpers_section() + "\n")
 
 #: What the prompts show of the API (the ``api`` fact): where it is, and what it covers,
 #: so a node knows what to look up. The text itself is `API_FILE`.
@@ -300,9 +499,9 @@ def _api_fact() -> str:
         f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
         "you plan, design or write code against it. It covers: a package's "
         "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
-        "`invariants()` (which protect required deliverables score() does not measure) and "
-        "`insertable()`; operations as plain functions of the run context, and what the "
-        "context offers; missing input as an error, never a reason to invent one; parsing an "
+        "`invariants()` (which protect required deliverables score() does not measure), "
+        "`ports()` and `insertable()`; operations as plain functions of the run context, "
+        "and what the context offers; missing input as an error, never a reason to invent one; parsing an "
         "agent's JSON answer with `parse_agent_json`; gates and `nn.Verdict`; declared "
         "libraries in `requirements.txt` (refactory builds and manages the environment); "
         "`repo_change`'s steps for a mode that changes a repository; the generated-package "
@@ -550,6 +749,15 @@ def record_perspectives(ctx: Any) -> dict[str, Any]:
 
 
 _RESEARCH_SOURCE_FILES = ("survey.md", "api.md", "reference.md", "graph-context.md")
+#: The research director's one line on `REFERENCE_FILE`, when it holds a package's source
+#: (an extended or revised package's, or a worked example's; not the skeleton): a search
+#: of the disk for that package is wasted (c2/d1_rc3_1209_2344: 10-20 min in a home-wide
+#: ``find`` for the worked example's package).
+REFERENCE_WHOLE = ("`reference.md` in the run directory holds the reference package's "
+                   "source: read it there; don't search the disk for the package.")
+#: How a package's source in `REFERENCE_FILE` starts each file (`_reference`,
+#: `examples.source`).
+_SOURCE_FILE_MARK = "# --- "
 
 
 def prepare_research(ctx: Any) -> dict[str, Any]:
@@ -563,7 +771,10 @@ def prepare_research(ctx: Any) -> dict[str, Any]:
     parts: list[str] = []
     for name in _RESEARCH_SOURCE_FILES:
         if ctx.exists(name):
-            parts.append(f"## {name}\n\n{ctx.read_text(name)}")
+            text = ctx.read_text(name)
+            if name == REFERENCE_FILE and _SOURCE_FILE_MARK in text:
+                text = f"{REFERENCE_WHOLE}\n\n{text}"
+            parts.append(f"## {name}\n\n{text}")
     return {"source_context": "\n\n---\n\n".join(parts) if parts else ""}
 
 
@@ -766,7 +977,7 @@ Write one JSON object and nothing else:
  "start": "<node id>",
  "score": "<which produced fact score() reads, and why that is the right number>",
  "inputs": ["<knob names the mode must accept as input data, empty when the mode generates without input>"],
- "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null>",
+ "claim": "<the input carrying a claim the tool acts on (a bug report, defect, feature request), or null; then a node records it (`outcomes.record_claim`) and a branch ends `not_reproducible`>",
  "needs": {"libraries": "<and why, or 'none'>", "programs": "<external programs, or 'none'>", "services": "<and keys, or 'none'>"},
  "samples": {"<input knob>": "<the sample the brief gives for it, copied exactly: a path or a short text>"},
  "output": {"kind": "changes_code|writes_test|writes_check|writes_report",
@@ -1004,6 +1215,21 @@ def review_design(ctx: Any) -> str:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
             notes.append("a repair that changed more than the wiring was set aside")
+    # A required knob declared with no default gets the contract's placeholder, in code,
+    # before the validator reads the knobs (`fill_required_placeholders`).
+    # Its note is kept with the others across a repair (``strategy_declared``).
+    raw, filled = fill_required_placeholders(raw)
+    if filled:
+        notes += filled
+        ctx.write_text("strategy.json", raw)
+        ctx.set_fact("strategy", raw)
+    # An input the plan gives a sample and a knob but left out of ``inputs`` is declared in
+    # code (`declare_sampled_inputs`), with no model call, before the input check below.
+    raw, declared = _declare_sampled_inputs(ctx, raw)
+    if declared:
+        notes += declared
+        ctx.write_text("strategy.json", raw)
+        ctx.set_fact("strategy", raw)
     form, wiring = _review_parts(raw)
     # C46: a fact an agent names that a node of the strategy provably produces (it calls a
     # platform op that declares it) is declared in code, with no model call.
@@ -1014,6 +1240,14 @@ def review_design(ctx: Any) -> str:
             ctx.write_text("strategy.json", raw)
             ctx.set_fact("strategy", raw)
             form, wiring = _review_parts(raw)
+    # The plan's inputs against the samples the brief names (`PLAN_INPUTS_RULE`): wiring,
+    # so binding, and never a repair (a repair cannot add an input); a named path the plan
+    # never references is advice only.
+    unset, unsure = _plan_input_check(ctx, raw)
+    wiring += unset
+    # A claim that names no input sends the plan back (`plan_claim_problems`), never a
+    # silent drop at `_adopt_claim`.
+    wiring += plan_claim_problems(raw, ctx.read_json("brief.json", {}) or {})
     problems = wiring + form
     try:
         coverage = findings_coverage.gate_problems(ctx, document='strategy.json')
@@ -1022,6 +1256,7 @@ def review_design(ctx: Any) -> str:
                     f"{type(exc).__name__}: {exc}"]
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
+    advisories += [f"- inputs: {line}" for line in unsure]
     if notes:
         advisories.insert(0, "- wiring: " + "; ".join(notes))
     sent = int(ctx.facts.get("design_attempts_used", 0) or 0)
@@ -1030,8 +1265,9 @@ def review_design(ctx: Any) -> str:
     advisory_block = _advisory_block([line[2:] for line in advisories])
     ctx.write_text("strategy-review.txt", (report or "ok") + advisory_block + "\n")
     sends = (wiring and sent < binding) or (form and sent < allowed)
-    # C46: a send-back for wiring alone (the graph validator's V-rules) is first a small
-    # repair (`repair_strategy`), not a whole synthesis: the problems name the node to fix.
+    # C46: a send-back for wiring alone (the graph validator's V-rules a repair can fix,
+    # `_repairable`) is first a small repair (`repair_strategy`), not a whole synthesis: the
+    # problems name the node to fix. Any other problem goes straight to the send-back.
     # One repair per strategy the synthesis writes; review checks the repaired one again,
     # and a repair that does not fix it falls back to the send-back below.
     if sends and not repaired and _repairable(wiring) and not (form and sent < allowed):
@@ -1056,6 +1292,26 @@ def review_design(ctx: Any) -> str:
     _adopt_strategy_inputs(ctx, raw)
     _reference_for_strategy(ctx, raw)
     return "proceed"
+
+
+def _declare_sampled_inputs(ctx: Any, raw: str) -> tuple[str, list[str]]:
+    """`declare_sampled_inputs` for the run's brief; the plan as it was when it cannot run
+    (the input check after it then names what is missing)."""
+    try:
+        return declare_sampled_inputs(raw, ctx.read_json("brief.json", {}) or {})
+    except Exception:
+        return raw, []
+
+
+def _plan_input_check(ctx: Any, raw: str) -> tuple[list[str], list[str]]:
+    """`plan_input_problems` for the run's brief and the person's ``--sample`` values; a
+    check that cannot run is named as a problem, never a crash (C34)."""
+    try:
+        return plan_input_problems(raw, ctx.read_json("brief.json", {}) or {},
+                                   given=_sample_knobs(ctx.knob("sample_knobs", "")))
+    except Exception as exc:
+        return [f"The plan's inputs could not be checked against the brief's samples "
+                f"({type(exc).__name__}: {exc})."], []
 
 
 def _reference_for_strategy(ctx: Any, raw: str) -> None:
@@ -1120,15 +1376,18 @@ def _supersede_research(ctx: Any) -> None:
 def gate_package_design_review(ctx: Any) -> str:
     """Design's design review (`design_ops.gate_design_review`) for create and edit, with
     the owner's rule in code: a design is rewritten at most `STRATEGY_SENDBACKS_CAP`
-    times, whatever ``design_review_attempts`` says (its knob bound says so too)."""
-    from refactory_dsh import success_check
-    from refactory_dsh.design_ops import card_text, gate_design_review
+    times, whatever ``design_review_attempts`` says (its knob bound says so too).
+    Validates the access declaration in design-contract.json."""
+    from refactory_dsh.design_ops import gate_design_review
 
     routed = gate_design_review(ctx, max_rewrites=STRATEGY_SENDBACKS_CAP)
-    card = str(ctx.facts.get("design_card") or "")
-    if card and "How success is checked:" not in card:
-        ctx.set_fact("design_card", card.rstrip() + "\n\n" + card_text(
-            success_check.card(success_check.read(ctx.workdir)).splitlines()))
+    # Access declaration: validate from design-contract.json.
+    draft_raw, _ = package_contract.read(ctx.workdir)
+    access_probs = package_contract.access_problems(draft_raw)
+    if access_probs:
+        existing = str(ctx.facts.get("design_review_findings") or "")
+        combined = existing.rstrip() + "\n" + "\n".join(f"- {p}" for p in access_probs)
+        ctx.set_fact("design_review_findings", combined.strip())
     return routed
 
 
@@ -1294,10 +1553,62 @@ def auto_declare(raw: str) -> tuple[str, list[str]]:
 _V_RULE = re.compile(r"V\d+\b")
 
 
+#: A required knob's placeholder default, by kind: what the person replaces at run start
+#: (`nn.knob.check_required_knobs`, which refuses it blank; `package_contract` tells the
+#: builder ``nn.Knob("", "str", required=True, ...)``). A kind with no entry has none.
+REQUIRED_PLACEHOLDERS: dict[str, Any] = {"str": ""}
+
+
+def fill_required_placeholders(raw: str) -> tuple[str, list[str]]:
+    """Give each REQUIRED knob a strategy declares with a null default its kind's contract
+    placeholder (`REQUIRED_PLACEHOLDERS`), in code: a required knob has no default of its
+    own, and `nn.Knob` refuses null, so the validator would never see it declared (V7). A
+    knob that is not required, or whose kind has no placeholder, is left as written, for
+    the review to report. Returns the strategy (as JSON) and one note per knob filled."""
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except ValueError:
+        return raw, []
+    knobs = payload.get("knobs") if isinstance(payload, dict) else None
+    notes: list[str] = []
+    for knob in knobs if isinstance(knobs, list) else ():
+        if not (isinstance(knob, dict) and knob.get("required") is True
+                and knob.get("default") is None):  # null, or left out (the review reads None)
+            continue
+        kind = str(knob.get("kind", "float"))
+        if kind not in REQUIRED_PLACEHOLDERS:
+            continue
+        knob["default"] = REQUIRED_PLACEHOLDERS[kind]
+        notes.append(f"required knob `{knob.get('name')}` had no default; given the contract's "
+                     f"placeholder {json.dumps(knob['default'])}")
+    if not notes:
+        return raw, []
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+#: The validator's rules a repair can fix by changing only `WIRING_FIELDS`: a read no
+#: path writes (V6: drop or rename the read) and an input no earlier node produces (V15:
+#: add the fact to an earlier node's ``produces``, or drop the read). Any other rule names
+#: a field the repair may not change (V7: a node's ``knobs`` or the strategy's knob list,
+#: often a knob whose spec is invalid, so the validator never saw it declared; V3, V5: the
+#: edges), so a repair for it cannot succeed and the full send-back goes first.
+_REPAIRABLE_RULES = frozenset({"V6", "V15"})
+#: V15's two forms that need a field outside `WIRING_FIELDS`: a no-tools agent's
+#: ``writes`` and an op's or gate's ``required_reads`` (`nn.validate`'s own words).
+_UNREPAIRABLE_V15 = ("declares tool_policy", "as required_reads")
+
+
 def _repairable(wiring: list[str]) -> bool:
-    """Whether a small repair may fix the wiring: only the validator's V-rules, none of
-    them a graph that does not build or a review that crashed."""
-    return bool(wiring) and all(_V_RULE.match(problem) for problem in wiring)
+    """Whether a small repair may fix the wiring: every problem is a validator rule a
+    change to the nodes' `WIRING_FIELDS` can fix (`_REPAIRABLE_RULES`), none of them a
+    graph that does not build, a review that crashed, or a rule only another field fixes."""
+    def fixable(problem: str) -> bool:
+        rule = _V_RULE.match(problem)
+        if rule is None or rule.group() not in _REPAIRABLE_RULES:
+            return False
+        return not (rule.group() == "V15" and any(form in problem for form in _UNREPAIRABLE_V15))
+
+    return bool(wiring) and all(fixable(problem) for problem in wiring)
 
 
 def _producer_hints(raw: str) -> list[str]:
@@ -1467,14 +1778,65 @@ def _adopt_strategy_inputs(ctx: Any, raw_strategy: str) -> None:
 
 def _adopt_claim(brief: dict[str, Any], payload: dict[str, Any], inputs: list[str]) -> None:
     """Record the strategy's ``claim`` (the input carrying a bug report, a defect or a feature
-    request the tool acts on) in ``brief.json`` when it names one of the inputs; the package
-    check then asks for the claim's evidence (`claim_check`, C56)."""
-    claim = payload.get("claim")
-    claim = claim.strip() if isinstance(claim, str) else ""
-    if claim and claim in inputs:
-        brief["claim"] = claim
+    request the tool acts on) in ``brief.json`` as the input it names (`claim_input`); the
+    package check then asks for the claim's evidence (`claim_check`, C56). A claim that names
+    no input never gets here quietly: the strategy review sends the plan back for it
+    (`plan_claim_problems`), and out of sends-back the card shows it."""
+    name = claim_input(payload.get("claim"), inputs)
+    if name:
+        brief["claim"] = name
     else:
         brief.pop("claim", None)
+
+
+#: Where a plan's ``claim`` ends its input's name when it goes on to describe it ("report —
+#: the defect report…", "defect: …", "report the crash …"): whitespace, a colon or a dash.
+_CLAIM_NAME_END = re.compile(r"[\s:\u2014\u2013]")
+
+
+def _has_claim(claim: Any) -> bool:
+    """Whether the plan states a claim at all: anything but null or an empty string."""
+    return claim is not None and not (isinstance(claim, str) and not claim.strip())
+
+
+def claim_input(claim: Any, inputs: Sequence[str]) -> str | None:
+    """The input the plan's ``claim`` names: the claim itself when it is an input's name,
+    else its leading name (the text before " — ", " - ", ":" or a space, quotes and
+    backticks dropped) when that is one; None when it names none (rc5's D1 wrote
+    "report — the defect report…", D2 "defect — …": both name their input)."""
+    text = claim.strip() if isinstance(claim, str) else ""
+    if not text:
+        return None
+    if text in inputs:
+        return text
+    lead = _CLAIM_NAME_END.split(text, maxsplit=1)[0].strip("`'\"*")
+    return lead if lead and lead in inputs else None
+
+
+def plan_claim_problems(raw: str, brief: dict[str, Any]) -> list[str]:
+    """A plan whose ``claim`` names none of its inputs (`claim_input`), in plain words: a
+    wiring problem that sends the plan back, never a claim silently dropped (rc5's D1 and D2
+    lost their not-reproducible probe so). The inputs are ``--input``'s when the brief has
+    them, else the plan's. Nothing for a plan with no claim, or one that is not a JSON
+    object (the review already names that)."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or not _has_claim(payload.get("claim")):
+        return []
+    if brief.get("requires_input_source") == "--input":
+        inputs = [str(name) for name in brief.get("requires_input") or []]
+    else:
+        inputs = _plan_inputs(payload)
+    claim = payload.get("claim")
+    if claim_input(claim, inputs):
+        return []
+    said = _excerpt(claim if isinstance(claim, str) else json.dumps(claim), 120)
+    if not inputs:
+        return [f"The plan's claim '{said}' names no input, and the plan declares none: "
+                "declare the input that carries the claim in `inputs` and set `claim` to its "
+                "name, or set `claim` to null."]
+    return [f"The plan's claim '{said}' names no input; set `claim` to the name of one of: "
+            f"{', '.join(inputs)}."]
 
 
 def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, Any],
@@ -1491,28 +1853,8 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     plan-sourced inputs the fallback applies only when a parent path of the proposed
     value IS named in the brief (the plan extended a known path with a subfolder the
     brief mentions separately, e.g. ``sample: inputs/`` → ``sample/inputs/``)."""
-    text = str(brief.get("brief") or "")
-    raw = payload.get("samples")
-    samples: dict[str, str] = {}
-    if isinstance(raw, dict):
-        for name, value in raw.items():
-            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-            if name in inputs and value and _named_in(value, text):
-                samples[str(name)] = value
-    required = set(brief.get("requires_input") or ())
-    if isinstance(raw, dict):
-        for name, value in raw.items():
-            value = str(value).strip() if isinstance(value, (str, int, float)) else ""
-            if name in inputs and name in required and value and name not in samples:
-                if source == "--input":
-                    samples[str(name)] = value
-                else:
-                    parent = str(Path(value).parent)
-                    while len(parent) > 1:
-                        if _named_in(parent, text):
-                            samples[str(name)] = value
-                            break
-                        parent = str(Path(parent).parent)
+    samples = _kept_samples(str(brief.get("brief") or ""), payload.get("samples"), inputs,
+                            set(brief.get("requires_input") or ()), source=source)
     if samples:
         brief["samples"] = samples
     else:
@@ -1520,6 +1862,34 @@ def _adopt_strategy_samples(ctx: Any, brief: dict[str, Any], payload: dict[str, 
     ctx.write_json("brief.json", brief)
     ctx.set_fact("requires_input", _requires_input_fact(
         tuple(inputs), source=source, samples=samples))
+
+
+def _kept_samples(text: str, raw: Any, inputs: Sequence[str], required: set[str], *,
+                  source: str) -> dict[str, str]:
+    """The plan's ``samples`` (``raw``) that `_adopt_strategy_samples` keeps for ``inputs``:
+    one the brief ``text`` names whole, else, for a ``required`` input, the plan's value
+    (from ``--input``) or one under a parent path the brief names (from the plan). The one
+    reading for adoption and for the plan's input check (`plan_input_problems`)."""
+    samples: dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return samples
+    values = {name: str(value).strip() if isinstance(value, (str, int, float)) else ""
+              for name, value in raw.items()}
+    for name, value in values.items():
+        if name in inputs and value and _named_in(value, text):
+            samples[str(name)] = value
+    for name, value in values.items():
+        if name in inputs and name in required and value and name not in samples:
+            if source == "--input":
+                samples[str(name)] = value
+            else:
+                parent = str(Path(value).parent)
+                while len(parent) > 1:
+                    if _named_in(parent, text):
+                        samples[str(name)] = value
+                        break
+                    parent = str(Path(parent).parent)
+    return samples
 
 
 def _named_in(value: str, text: str) -> bool:
@@ -1555,6 +1925,244 @@ def _blank_named(value: str, text: str) -> str:
             result[start:end] = [" "] + [""] * (end - start - 1)
         start = text.find(value, start + 1)
     return "".join(result)
+
+
+#: Create's own rule at the plan gate, beside the graph validator's (`nn.validate.RULES`,
+#: which cannot see the brief): the plan declares an input for every sample the brief names
+#: and it references, and every input it declares ends with a value (`plan_input_problems`).
+#: A plan that misses either smokes its mode with the input empty (c2_rc4_1210_0550: builds
+#: 2-4 failed on it), and no build can fix it, as the builder never changes ``brief.json``.
+#: What code can settle it settles first (`declare_sampled_inputs`); the rest sends the plan
+#: back whole: a repair changes only the nodes' wiring, never ``inputs`` (`_repairable`,
+#: which these problems never match, as they carry no rule code).
+PLAN_INPUTS_RULE = "V22"
+#: A path the brief names: absolute (two parts at least, so ``/tmp`` alone is not one),
+#: under ``~/``, or ``./`` or ``../`` relative to the project, never inside a longer word
+#: or a URL. A bare relative path (``billing/old_api.py``) is left out: it is as often a
+#: path inside the sample as a sample.
+_BRIEF_PATH = re.compile(r"(?<![\w./~-])((?:/[\w.@+%-]+){2,}/?|(?:~|\.{1,2})(?:/[\w.@+%-]+)+/?)")
+#: Where a named path is the system's, not a sample (a program the brief says to use).
+_SYSTEM_PATHS = ("/usr/", "/bin/", "/sbin/", "/etc/", "/proc/", "/dev/", "/sys/", "/lib/",
+                 "/lib64/")
+
+
+def _resolved(path: str, project: Path) -> str:
+    """``path`` as one comparable string: ``~`` expanded, a relative one under ``project``."""
+    found = Path(path.rstrip("/") or "/").expanduser()
+    return os.path.normpath(found if found.is_absolute() else project / found)
+
+
+def brief_sample_paths(text: str, project: Path) -> list[str]:
+    """The paths the brief names, as it writes them, in order: a path `_BRIEF_PATH` finds,
+    named whole (`_named_in`), that exists, and is not the system's (`_SYSTEM_PATHS`). Not
+    every one is a sample (an output folder, a guide, a mode to copy): `plan_input_problems`
+    holds the plan to one only when the plan itself references it."""
+    found: list[str] = []
+    for match in _BRIEF_PATH.finditer(text):
+        path = match.group(1).rstrip(".")
+        where = _resolved(path, project)
+        if (path in found or not _named_in(path, text) or (where + "/").startswith(_SYSTEM_PATHS)
+                or not os.path.exists(where)):
+            continue
+        found.append(path)
+    return found
+
+
+def _plan_payload(raw: str) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _plan_inputs(payload: dict[str, Any]) -> list[str]:
+    declared = payload.get("inputs") if isinstance(payload.get("inputs"), list) else []
+    return list(dict.fromkeys(name.strip() for name in declared
+                              if isinstance(name, str) and name.strip()))
+
+
+def _plan_samples(payload: dict[str, Any]) -> dict[str, Any]:
+    return payload.get("samples") if isinstance(payload.get("samples"), dict) else {}
+
+
+def _plan_knobs(payload: dict[str, Any]) -> dict[str, Any]:
+    """The plan's knobs by name, each to its default."""
+    knobs = payload.get("knobs") if isinstance(payload.get("knobs"), list) else []
+    return {str(knob["name"]): knob.get("default") for knob in knobs
+            if isinstance(knob, dict) and knob.get("name")}
+
+
+#: A knob named for what the mode writes (``out_dir``, ``output``, ``results_path``): never
+#: an input, whatever its sample (`declare_sampled_inputs`), and its default takes no sample.
+_OUTPUT_KNOB = re.compile(r"(?:^|_)(?:out|outs|output|outputs|result|results)(?:_|$)")
+#: A knob named for a setting (``config``, ``settings_file``): what the mode is told, not
+#: the data it runs on, so code never declares it an input nor holds the plan to it.
+_SETTING_KNOB = re.compile(r"(?:^|_)(?:config|configs|cfg|conf|settings|options|prefs)(?:_|$)")
+
+
+def _not_an_input(name: str) -> bool:
+    return bool(_OUTPUT_KNOB.search(name.lower()) or _SETTING_KNOB.search(name.lower()))
+
+
+def _written_by_plan(payload: dict[str, Any], where: str, project: Path) -> bool:
+    """Whether a node of the plan writes to ``where`` (or into it)."""
+    nodes = payload.get("nodes") if isinstance(payload.get("nodes"), list) else []
+    for node in nodes:
+        writes = node.get("writes") if isinstance(node, dict) else None
+        for item in writes if isinstance(writes, list) else ():
+            if isinstance(item, str) and "/" in item:
+                written = _resolved(item, project)
+                if written == where or written.startswith(where + "/"):
+                    return True
+    return False
+
+
+def declare_sampled_inputs(raw: str, brief: dict[str, Any], *,
+                           project: Path | None = None) -> tuple[str, list[str]]:
+    """Add to the plan's ``inputs``, in code, a knob the plan forgot to declare as one, when
+    the plan's own ``samples`` and ``knobs`` say it is: no model call is needed
+    (c2_rc4_1210_0550 and d1_m7C_1201_0700 had the sample repo under ``target`` in both,
+    not in ``inputs``). Only a knob that is certainly an input is added:
+
+    - its sample is a path the brief names that exists (`brief_sample_paths`), so not a
+      value (a threshold) nor a path only kept by its parent (lidar's optional
+      ``labels.csv`` beside the ``inputs/`` folder an input takes);
+    - no input already takes that path (the same path, one under it, or one above it);
+    - the knob has no default of its own;
+    - it is no output and no setting: its name is not an output's or a setting's
+      (`_not_an_input`), and no node of the plan writes to the path.
+
+    Nothing for ``--input`` (the person stated the inputs). Returns the plan (as JSON) and
+    one note per input added."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or brief.get("requires_input_source") == "--input":
+        return raw, []
+    project = Path(project or project_for_nodes())
+    inputs = _plan_inputs(payload)
+    knobs = _plan_knobs(payload)
+    text = str(brief.get("brief") or "")
+    samples = _plan_samples(payload)
+    named = {_resolved(path, project) for path in brief_sample_paths(text, project)}
+    taken = [_resolved(value, project) for value in
+             _kept_samples(text, samples, inputs, set(inputs), source="the plan").values()]
+    notes: list[str] = []
+    for name, value in samples.items():
+        name, value = str(name).strip(), str(value).strip() if isinstance(value, str) else ""
+        default = knobs.get(name)
+        if (name in inputs or name not in knobs or not value or not _named_in(value, text)
+                or (default is not None and str(default).strip()) or _not_an_input(name)):
+            continue
+        where = _resolved(value, project)
+        if where not in named or _written_by_plan(payload, where, project):
+            continue
+        if any(other == where or other.startswith(where + "/") or where.startswith(other + "/")
+               for other in taken):
+            continue
+        inputs.append(name)
+        taken.append(where)
+        notes.append(f"`{name}` added to the plan's inputs: the plan gives it the brief's "
+                     f"sample {value} and declares a knob for it")
+    if not notes:
+        return raw, []
+    payload["inputs"] = inputs
+    return json.dumps(payload, indent=2) + "\n", notes
+
+
+def _strings(value: Any) -> list[str]:
+    """Every string inside a plan's JSON value, keys of objects included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for key, item in value.items() for s in [str(key), *_strings(item)]]
+    if isinstance(value, list):
+        return [s for item in value for s in _strings(item)]
+    return []
+
+
+def _input_mentions(payload: dict[str, Any]) -> list[str]:
+    """The values the plan gives its knobs, as paths it may mean as inputs: its samples and
+    knob defaults, never a node's or a prompt's text, and never an output's or a setting's
+    knob (`_not_an_input`)."""
+    values = [*_plan_samples(payload).items(), *_plan_knobs(payload).items()]
+    return [value for name, value in values if isinstance(value, str) and "/" in value
+            and not _not_an_input(str(name))]
+
+
+def plan_input_problems(raw: str, brief: dict[str, Any], *, given: dict[str, str] | None = None,
+                        project: Path | None = None) -> tuple[list[str], list[str]]:
+    """The plan's inputs against the brief's samples (`PLAN_INPUTS_RULE`), in plain words:
+    ``(problems, advisories)``. Problems send the plan back:
+
+    - an input the plan declares (each becomes required: `_adopt_strategy_inputs`) left with
+      no sample after `_kept_samples` and the person's ``--sample`` values (``given``), and
+      no default of its own, while the brief names sample paths (`brief_sample_paths`): the
+      smoke would run it empty, whether or not the plan offered a sample the brief does not
+      name. When the brief names no path, the built mode may bring its own fixture, so it
+      is only advice; an edit re-declares its original's inputs, so it is not checked;
+    - a path the brief names that the plan gives one of its knobs in its samples (never an
+      output knob's, nor a node's text, nor a path the plan writes), but that neither an
+      input's sample nor a knob's own default takes (the same path, one under it, or one
+      above it).
+
+    Any other named path may be no sample at all (an output folder, a guide, a mode to
+    model it on), so it is only advice for the card. Nothing for a brief whose inputs came
+    from ``--input``, or a plan that is not a JSON object (the review already names that)."""
+    brief = brief if isinstance(brief, dict) else {}
+    payload = _plan_payload(raw)
+    if payload is None or brief.get("requires_input_source") == "--input":
+        return [], []
+    project = Path(project or project_for_nodes())
+    text = str(brief.get("brief") or "")
+    inputs = _plan_inputs(payload)
+    proposed = _plan_samples(payload)
+    have = {**_kept_samples(text, proposed, inputs, set(inputs), source="the plan"),
+            **{name: value for name, value in (given or {}).items() if name in inputs}}
+    defaults = _plan_knobs(payload)
+    named = brief_sample_paths(text, project)
+    problems: list[str] = []
+    advisories: list[str] = []
+    for name in inputs if not brief.get("mode") else ():
+        default = defaults.get(name)
+        if name in have or (default is not None and str(default).strip()):
+            continue
+        offered = str(proposed.get(name) or "").strip()
+        unused = (f" (its sample {offered!r} is not written that way in the brief, so it "
+                  "was not used)") if offered else ""
+        if named:
+            problems.append(
+                f"The plan declares the input `{name}` but gives it no sample from the brief "
+                f"and no default{unused}, so the mode's test runs would start with `{name}` "
+                f"empty. Give `{name}` the value the brief names for it, copied exactly as the "
+                "brief writes it, give it a default, or stop declaring it as an input.")
+        else:
+            advisories.append(
+                f"The plan declares the input `{name}` with no sample from the brief and no "
+                f"default{unused}; the mode's test runs need the built mode to bring its own "
+                f"value for `{name}`.")
+    # A knob whose own default is the path runs on it too (an edit's knobs often do).
+    taken = [_resolved(value, project) for value in [
+        *have.values(), *(str(value) for name, value in defaults.items()
+                          if isinstance(value, str) and "/" in value
+                          and not _OUTPUT_KNOB.search(name.lower()))]]
+    mentioned = _input_mentions(payload)
+    for path in named:
+        where = _resolved(path, project)
+        if any(value == where or value.startswith(where + "/") or where.startswith(value + "/")
+               for value in taken):
+            continue
+        if not _written_by_plan(payload, where, project) and any(
+                _named_in(path, item) or _resolved(item, project) == where for item in mentioned):
+            problems.append(
+                f"The brief names {path} and the plan gives it to one of its settings, but "
+                "none of the plan's inputs takes it, so the mode's test runs would not use it. "
+                f"Declare an input for it, with {path} as that input's sample.")
+        else:
+            advisories.append(
+                f"The brief names {path}, which none of the plan's inputs takes. If the tool "
+                "should run on it, declare an input for it with that path as its sample.")
+    return problems, advisories
 
 
 def _brief_samples(ctx: Any) -> dict[str, str]:
@@ -1669,6 +2277,15 @@ def _structural_problems(raw: str) -> tuple[list[str], list[str]]:
                         f"{', '.join(map(str, unnamed))} name{'s' if len(unnamed) == 1 else ''} "
                         "no `id`")
     edges = _list_field(payload, "edges", problems)
+    claimed = claim_input(payload.get("claim"), _plan_inputs(payload))
+    if claimed:
+        said = json.dumps(nodes).lower()
+        if "not_reproducible" not in said and "not reproducible" not in said:
+            problems.append(
+                f"the strategy acts on the claim in `{claimed}` but no node has the "
+                "honest branch: name the node that calls `outcomes.record_claim(..., BEFORE, "
+                "...)` and the branch that returns `outcomes.not_reproducible` when it does "
+                "not hold (the package check runs that branch)")
     try:
         graph = Graph.from_state({
             "start": str(payload.get("start") or ""),
@@ -1823,6 +2440,24 @@ def package_requirements(ctx: Any) -> dict[str, Any]:
     }
 
 
+#: How the ``requires_input`` fact begins when it names inputs, and where its list ends.
+_INPUTS_LEAD = "The brief says this mode takes these as input"
+_INPUTS_END = ". It must receive each one"
+
+
+def _requires_input_names(fact: Any) -> tuple[str, ...]:
+    """The input names a ``requires_input`` fact lists (`_requires_input_fact`), whoever
+    listed them; none for the fact that names none, or for anything else. Only a list of
+    names a knob could have (identifiers): a list with anything else in it, such as a
+    name with a quote or a backtick that would read as two, gives none."""
+    text = str(fact or "")
+    if not text.startswith(_INPUTS_LEAD) or _INPUTS_END not in text:
+        return ()
+    listed = re.fullmatch(r"(?: \(from [^()`]*\))?: (`[A-Za-z_]\w*`(?:, `[A-Za-z_]\w*`)*)",
+                          text[len(_INPUTS_LEAD):text.index(_INPUTS_END)], flags=re.ASCII)
+    return tuple(name.strip("`") for name in listed.group(1).split(", ")) if listed else ()
+
+
 def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "",
                          samples: dict[str, str] | None = None) -> str:
     """The ``requires_input`` fact text for a list of input names."""
@@ -1837,8 +2472,10 @@ def _requires_input_fact(inputs: tuple[str, ...] | list[str], *, source: str = "
         )
     source_note = f" (from {source})" if source else ""
     return (
-        f"The brief says this mode takes these as input{source_note}: "
-        + ", ".join(f"`{name}`" for name in inputs)
+        f"{_INPUTS_LEAD}{source_note}: "
+        # A backtick inside a name is written as a quote, so one name never reads as two
+        # (`_requires_input_names`).
+        + ", ".join("`" + str(name).replace("`", "'") + "`" for name in inputs)
         + ". It must receive each one as a declared knob named after it, or by "
         "reading a file under that name from the run directory. A mode that "
         "hardcodes a fixture instead of accepting the input is refused by "
@@ -2320,6 +2957,7 @@ def check_package(
     requires_adversarial: bool = False,
     requires_success: dict[str, Any] | None = None,
     advice: list[str] | None = None,
+    contract_draft: dict[str, Any] | None = None,
 ) -> list[str]:
     """Everything wrong with a staged package, as a list of reasons; ``advice``, when
     given, gathers what the check could not be sure of (`hygiene.knob_advice`).
@@ -2343,6 +2981,9 @@ def check_package(
     their declaration, which ``requires_adversarial`` makes required (C33).
     ``requires_success`` (``kind``, ``condition``: the design's success check, C57) holds
     each mode that wires the generic verifier to declaring it (`verification.wire_verification`).
+    ``contract_draft`` (the approved ``design-contract.json``) holds each mode's card,
+    generated by ``refactory mode card`` in a subprocess, to what the person approved it
+    takes and gives (`package_contract.problems`); without one, no contract is checked.
     """
     from refactory_dsh import sandbox
 
@@ -2421,6 +3062,10 @@ def check_package(
     from refactory_dsh import run_inputs
     problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
                                         required=is_new))
+    if contract_draft is not None and checked.ok:
+        cards, card_errors = package_contract.cards(root, name, env_site=env_site)
+        problems.extend(package_contract.problems(contract_draft, name, cards, card_errors,
+                                                  modes or {}))
     for cap_warning in checked.payload.get("warnings") or []:
         from refactory_dsh import target_guard
         target_guard.warn(f"cap (non-blocking): {cap_warning}")
@@ -2697,9 +3342,13 @@ def prepare_create(ctx: Any) -> dict[str, Any]:
     ctx.write_json("brief.json", {**(ctx.read_json("brief.json", {}) or {}),
                                   "check": package_check.COMMAND})
     planned = package_delivery.plan(project, name, revision_of)
-    ctx.write_text("delivery.md", package_delivery.delivery_md(planned, located))
+    where = package_delivery.destination(project, name)
+    ctx.write_text("delivery.md", package_delivery.delivery_md(
+        planned, located, name=name, where=str(where)))
     ctx.write_text("reviews/design-review-feedback.txt",
                    "not run: initial design pass; no prior review\n")
+    from refactory_dsh.design_contract import BUILDER_SPEC
+    ctx.write_text(BUILDER_SPEC, "")
     return {
         **prepared,
         **loop,
@@ -3303,8 +3952,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
             "workdir": str(workdir.resolve()),
         })
         raise input_guard.InputCopyChanged(copy_writes, failure=failed)
-    _check_reach(ctx, "smoke.json", workdir, identifier=identifier,
-                 failed=error if (error or not result.ok or exit_ok is False) else "")
+    reach_notes = _check_reach(
+        ctx, "smoke.json", workdir, identifier=identifier,
+        failed=error if (error or not result.ok or exit_ok is False) else "")
     if item_records:
         from refactory_dsh.optim.base import pipeline_item_errors
         active = [r for r in item_records if str(r.get("id")) not in excluded_ids]
@@ -3349,6 +3999,8 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "warnings": warnings,
         "incident_reruns": {"excluded": sorted(excluded_ids)} if excluded_ids else None,
         "item_errors": item_errors or None,
+        # What the confinement blocked in this run (`_check_reach`), for the report.
+        **({"reach_notes": reach_notes} if reach_notes else {}),
         "status": ("pass" if ok else "split_refused" if refused else
                    smoke_failure_kind(ctx, error, workdir=workdir, project=project,
                                       timed_out=result.timed_out, returncode=result.returncode)),
@@ -3363,7 +4015,12 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     if not ok:
         ctx.write_json("smoke.json", payload)
         qualifier = " with a model" if agent_nodes else ""
-        raise ValueError(f"the new mode did not finish a run{qualifier}: {error or 'it failed without saying why'}")
+        # The run's folder holds what each step wrote (its emit.txt, its outputs): the
+        # evidence a builder needs to see why its mode failed (c1_g1: four rounds lost
+        # guessing from the error line alone).
+        raise ValueError(f"the new mode did not finish a run{qualifier}: "
+                         f"{error or 'it failed without saying why'} (what each step wrote is in "
+                         f"the run directory's smoke/{Path(workdir).name})")
     try:
         _check_artifacts(workdir, samples)
     except ValueError:
@@ -3388,7 +4045,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
     revised = _revision(ctx, revision, score, not_comparable=(
         f"{identifier} calls a model ({', '.join(agent_nodes)}), and one sample of a model call "
         "is not a score to refuse a revision on" if agent_nodes and not _has_model else ""),
-        revised_knobs=result.payload.get("knobs"),
+        revised_declared=result.payload.get("declared_knobs"),
+        revised_constructed=result.payload.get("constructed_knobs"),
+        revised_methods=result.payload.get("knob_methods"),
         smoke_knobs=smoke_knobs, source_overrides=source_overrides, guard=guard,
         package_dir=_checked_package(ctx, name, view),
         model_calling=bool(agent_nodes))
@@ -3421,6 +4080,9 @@ def _repair_full(ctx: Any, findings: list[str], *, kind: str = "check",
     used = int(ctx.facts.get("attempts_used", 0)) + 1
     ctx.write_text("validation.txt", feedback + "\n")
     ctx.set_fact("validation", feedback)
+    # The commit this send-back was found on: the reviewers get only a diagnostic for the
+    # commit they judge (`design_ops._prepare_attempt`).
+    ctx.set_fact("validation_commit", str(ctx.facts.get("commit") or ""))
     ctx.set_fact("attempts_used", used)
 
     if kind == "check":
@@ -3501,7 +4163,7 @@ def archive_receipts(ctx: Any) -> None:
     receipt never outlives the attempt it was for."""
     for name in ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
                  "probe.json", "claim-check.json", "platform-cases.json",
-                 "authored-cases.json"):
+                 "authored-cases.json", "qa-live-runs.json"):
         if ctx.exists(name):
             path = ctx.workdir / ".refactory" / "validation-history" / "prior"
             path.mkdir(parents=True, exist_ok=True)
@@ -3511,10 +4173,12 @@ def archive_receipts(ctx: Any) -> None:
 
 
 def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
-                 failed: str = "") -> None:
+                 failed: str = "") -> list[str]:
     """Raise `reach_scan.ReachedOutside` when a run of the created mode in ``workdir``
     reached outside it, recording it on the run's ``receipt`` first: a fix-up for the
-    builder, as a write into the input's copy is (C33)."""
+    builder, as a write into the input's copy is (C33). Returns what the confinement
+    blocked (the scan's notes, kept on the receipt as ``reach_notes``), for a caller
+    that writes the receipt again."""
     from refactory_dsh import reach_scan
 
     found, notes = reach_scan.scan(workdir)
@@ -3524,7 +4188,7 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
     if not found:
         if notes:
             ctx.write_json(receipt, existing)
-        return
+        return notes
     ctx.write_json(receipt, {**existing, "mode": identifier,
                              "ok": False, "status": "reached_outside", "findings": found,
                              **({"error": failed} if failed else {}),
@@ -3543,22 +4207,17 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
     (`package_check`), whose ``guard`` folder holds the smoke's own input baseline.
     """
     from refactory_dsh import adversarial, authoring_evidence as evidence, claim_check, empty_input, input_guard
-    from refactory_dsh import hygiene, input_probe, reach_scan, success_author
+    from refactory_dsh import reach_scan
+    from refactory_dsh.package_check import FINDINGS
 
-    if isinstance(exc, success_author.ExpectedAnswerFinding):
-        detail = str(exc)
-        evidence.record(ctx, {"status": "code_failure", "detail": detail,
-                              "smoke": ctx.read_json("smoke.json", {}),
-                              "revision": ctx.read_json("revision.json", None)})
-        return "repair", detail
-    if isinstance(exc, (empty_input.Finding, adversarial.Finding, claim_check.Finding,
-                        hygiene.Finding, input_guard.InputCopyChanged,
-                        reach_scan.ReachedOutside, input_probe.ProbeFinding)):
-        # A typed, repairable code finding: its reason quotes file names the mode chose,
-        # so it is never classified by its words (`evidence.failure_kind`). The empty-input
-        # run reported on no input; an adversarial case was reported as a success; the
-        # run wrote into its copy of the input; its agent reached outside its run folder;
-        # or it ran the person's script on what stands for their own folder (the probe).
+    if isinstance(exc, FINDINGS):
+        # A typed, repairable code finding (`package_check.FINDINGS`): its reason quotes
+        # file names the mode chose, so it is never classified by its words
+        # (`evidence.failure_kind`). The empty-input run reported on no input; an
+        # adversarial case was reported as a success; the result differs from the person's
+        # expected answers; the run wrote into its copy of the input; its agent reached
+        # outside its run folder; or it ran the person's script on what stands for their
+        # own folder (the probe).
         detail = str(exc)
         receipt = ({"empty_input": exc.receipt} if isinstance(exc, empty_input.Finding) else
                    {"adversarial": exc.receipt} if isinstance(exc, adversarial.Finding) else
@@ -3567,6 +4226,12 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                               "smoke": ctx.read_json("smoke.json", {}), **receipt,
                               "revision": ctx.read_json("revision.json", None)})
         return "repair", detail
+    if isinstance(exc, reach_scan.PlatformDenied):
+        # Refactory's own fault (its sandbox denied the agent a folder refactory gave
+        # it): no repair of the mode can fix it, and the builder is never told it did wrong.
+        evidence.record(ctx, {"status": "platform_error", "detail": str(exc),
+                              "revision": ctx.read_json("revision.json", None)})
+        raise BuildLoopStop(str(exc)) from exc
     if isinstance(exc, input_guard.InputCopyFailed):
         # The person's input, not the mode's code: no repair can fix it, and its text
         # quotes their paths, so it is never classified by its words.
@@ -3666,6 +4331,12 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
                       agent_nodes: list[str] | None = None) -> dict[str, Any]:
     """Run the new mode once more with its input empty; refuse it if it reports anyway.
 
+    In an edit (``revision_of``), a revision that reports anyway is refused only when the
+    mode it revises stops on the same empty input, or cannot be judged for what it is
+    (`empty_input.against_original`): one that behaves as its original did, or whose
+    original's run could not be judged (a timeout, an unavailable model or library), is an
+    advisory note, not a send-back.
+
     ``project`` and ``guard`` are `smoke`'s: where the mode is loaded from, and a folder
     for this run's own input baseline. ``identifier`` is the mode, when the smoke has not
     written it yet (the package check runs the two at once); else the smoke's.
@@ -3717,6 +4388,18 @@ def check_empty_input(ctx: Any, *, project: Path | None = None,
         timeout_s=timeout_s,
         model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
     )
+    revision = str(ctx.facts.get("revision_of") or "").strip()
+    if revision and receipt.get("status") == "finding":
+        # An edit is judged against the mode it revises, on the same empty input, inside
+        # this same input-guard window (ea2: the original already exited 0 on an empty
+        # folder, and the send-back made the builder add a `raise` nobody asked for).
+        receipt = empty_input.against_original(receipt, empty_input.run(
+            revision, ctx.workdir / "smoke-empty-input" / f"original-{uuid.uuid4().hex}",
+            run_root=ctx.workdir, project=person, samples=samples, declared=declared,
+            model=_calls_a_model(person, revision), timeout_s=timeout_s,
+            model_context=context, smoke_items=int(ctx.knob("smoke_items", 3)), split=split,
+            load_ops=True,
+        ), revision)
     try:
         if check_input:
             input_guard.check(ctx.workdir, at=guard)
@@ -3763,7 +4446,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                     prepare: Any = None,
                     output_root: Path | None = None,
                     receipt_name: str = "",
-                    timeout_s: int | None = None) -> dict[str, Any] | None:
+                    timeout_s: int | None = None,
+                    own_inputs: Path | None = None,
+                    copy_own: Any = None) -> dict[str, Any] | None:
     """Run each case the package declares to tempt a false success (`adversarial`), and
     check the person's input and the cases' copies after; `judge_adversarial` gives the
     verdicts. None when there is nothing to run.
@@ -3775,7 +4460,11 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     runs go instead of the run directory's ``smoke-adversarial`` (a folder the builder is
     never told of, `platform_cases.cases_root`); ``receipt_name``, the receipt written when
     a run writes into its copies; and ``timeout_s``, each run's limit instead of
-    `adversarial.TIMEOUT_S`.
+    `adversarial.TIMEOUT_S`. ``own_inputs`` is a folder of the platform's whose files are
+    the cases' inputs, not the person's (QA's cases, `qa_cases.snapshot`): outside the
+    person's input guard, and copied into each run by ``copy_own(source, dest)`` (which
+    follows no link, `qa_cases.copy_own`) instead of `input_guard.copy`. A path is the
+    platform's by its own spelling, no link resolved.
 
     ``project`` and ``guard`` are `smoke`'s. Each case runs as the smoke runs, but on one
     item and within `adversarial.TIMEOUT_S` (or the smoke's limit, when shorter), and the
@@ -3830,8 +4519,22 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         described = describe_for_guard(identifier, project, timeout_s=timeout_s)
     described_by_mode = {identifier: described}
     package_root = root.resolve()
+    # The platform's own folder, as spelled and resolved alike (REFACTORY_HOME or the home
+    # folder may lie behind a link, and a case's knob values arrive resolved). A case's
+    # path itself is never resolved here: a link swapped in under the folder keeps its
+    # spelling, so it is still the platform's, copied by ``copy_own``, never followed.
+    platform_roots = ({Path(os.path.abspath(own_inputs)), Path(own_inputs).resolve()}
+                      if own_inputs is not None else set())
+
+    def under_own(value: Any) -> bool:
+        spelled = Path(os.path.abspath(str(value)))
+        return any(spelled.is_relative_to(own) for own in platform_roots)
+
+    def owned(inp: Any) -> bool:
+        return under_own(inp.path)
+
     # Each case's inputs; the person's are guarded in one window, the package's fixtures
-    # are only copied (and checked through their copies).
+    # and the platform's own inputs are only copied (and checked through their copies).
     planned: list[dict[str, Any]] = []
     for case in cases:
         mode = f"{name}/{case['mode']}" if case.get("mode") else identifier
@@ -3840,11 +4543,18 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         samples = {**_smoke_samples(ctx), **adversarial.knob_values(case, root)}
         inputs = input_guard.resolve(mode, person, described_by_mode[mode], samples=samples,
                                      declared=declared, run_root=ctx.workdir)
+        # A knob whose case value is the platform's keeps that value as given, whatever
+        # resolving it found (a link put in its place since).
+        own_values = {knob: value for knob, value in adversarial.knob_values(case, root).items()
+                      if under_own(value)}
+        inputs = [input_guard.DeclaredInput("knob", inp.name, Path(own_values[inp.name]))
+                  if inp.kind == "knob" and inp.name in own_values else inp for inp in inputs]
         # Every fixture runs from a copy, as an input does, declared input or not.
         named = {inp.name for inp in inputs if inp.kind == "knob"}
         inputs += [input_guard.DeclaredInput("knob", knob, Path(value))
                    for knob, value in adversarial.knob_values(case, root).items()
-                   if str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                   if (str(case["knobs"][knob]).startswith(adversarial.IN_PACKAGE)
+                       or owned(input_guard.DeclaredInput("knob", knob, Path(value))))
                    and knob not in named]
         planned.append({"case": case, "mode": mode, "samples": samples, "inputs": inputs,
                         "root": str(root),
@@ -3855,7 +4565,7 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
                                   described=described_by_mode[identifier])
     persons = list({inp.path: inp for inp in [*smoke_inputs, *(
         inp for entry in planned for inp in entry["inputs"])]
-        if not Path(inp.path).resolve().is_relative_to(package_root)}.values())
+        if not owned(inp) and not Path(inp.path).resolve().is_relative_to(package_root)}.values())
     if guard is None:
         input_guard.baseline(ctx.workdir, persons)
     else:
@@ -3866,8 +4576,15 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
 
         workdir, copies = entry["workdir"], entry["workdir"] / "input-copies"
         try:
-            knob_overrides, source_overrides = input_guard.copy(entry["inputs"], copies,
-                                                                run_dir=workdir)
+            knob_overrides, source_overrides = input_guard.copy(
+                [inp for inp in entry["inputs"] if not owned(inp)], copies, run_dir=workdir)
+            for inp in entry["inputs"]:
+                if owned(inp):  # the platform's copy of QA's input: no link followed
+                    if inp.kind != "knob" or copy_own is None:
+                        raise ValueError(f"{inp.path} is the platform's own input, given as "
+                                         f"{inp.kind}; only a knob can be")
+                    knob_overrides[inp.name] = str(copy_own(Path(inp.path),
+                                                            copies / f"knob-{inp.name}"))
             for node_id, override in source_overrides.items():
                 write_source(workdir, node_id=node_id, **override)
             working_knobs = _smoke_working_copies(knob_overrides, workdir)
@@ -3935,8 +4652,15 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         receipt["reach_notes"] = all_notes
     if reached:
         receipt.update(status="reached_outside", findings=reached)
-        ctx.write_json(adversarial.RECEIPT, receipt)
-        raise reach_scan.ReachedOutside(reached)
+        ctx.write_json(receipt_name, receipt)
+        exc = reach_scan.ReachedOutside(reached)
+        # The runs ended before the scan, so the caller can still judge them: a false
+        # success beside the reach is a finding too (`platform_cases.run`).
+        exc.ran = {"receipt": receipt, "planned": planned, "results": results,
+                   "outcomes": outcomes, "reached": reached}
+        if output_root is not None:
+            exc.ran["root"] = str(Path(runs_root).parent)
+        raise exc
     return {"receipt": receipt, "planned": planned, "results": results,
             "outcomes": outcomes}
 
@@ -3994,13 +4718,20 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                                   f"{reason}")
             continue
         ok, error, score = case_outcome(result, Path(entry["workdir"]))
+        # Named relative to the run directory, as the smoke's failure names its folder.
+        run_dir = Path(ctx.workdir).resolve()
+        workdir = Path(entry["workdir"]).resolve()
+        folder = (workdir.relative_to(run_dir).as_posix()
+                  if workdir.is_relative_to(run_dir) else "")
         status, reason = adversarial.verdict(
             case, ok=ok, timed_out=result.timed_out, error=error, score=score,
             smoke_score=smoke_score, returncode=result.returncode,
             task_bound=task_bound,
             timeout_kind=result.timeout_kind,
             elapsed_s=result.elapsed_s,
-            model_calls=result.payload.get("model_calls") if result.payload else None)
+            model_calls=result.payload.get("model_calls") if result.payload else None,
+            folder=folder, files=adversarial.evidence_files(workdir) if folder else (),
+            crashed=adversarial.run_crashed(workdir))
         entry.update(status=status, reason=reason, exit_ok=ok, score=score, error=error,
                      timed_out=result.timed_out, returncode=result.returncode)
         entry["ran"] = True
@@ -4031,59 +4762,164 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     return receipt
 
 
-def _changed_defaults(state: dict[str, Any], revised_knobs: Any,
+def _changed_defaults(source_declared: Any, revised_declared: Any,
                       samples: dict[str, str]) -> list[str]:
-    """The knobs the revision runs with another value than its source does (dm-263).
+    """The knobs whose declared default the revision changed (dm-263).
 
     Both smokes run on their own defaults, except the sample knobs both are given, so a
     default the revision changed moves its score without the change being better: an
     edit that raised `budget` from 3 to 8 scored 0.875 → 1.08. Each as ``budget 3 → 8``.
-    Only the knobs both modes have: a knob the revision adds is part of its change.
+
+    ``source_declared`` and ``revised_declared`` are what each mode's code declares
+    (`declared_knobs`, the smoke's ``declared_knobs``), never the values a run held: the
+    smoke sets a data node's parallelism knob to its sample size, so a frozen
+    ``data_parallelism`` declared 8 ran at 3 and was recorded as "8 → 3" though neither
+    source changed it. Only the knobs both modes declare: a knob the revision adds is
+    part of its change.
     """
-    if not isinstance(revised_knobs, dict):
+    if not isinstance(source_declared, dict) or not isinstance(revised_declared, dict):
         return []
-    source = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()
-              if isinstance(entry, dict)}
-    # Compared as JSON, the form the revision's values came back in.
-    source = json.loads(json.dumps(source, default=str))
+
+    def default(entry: Any) -> Any:
+        # Compared as JSON, the form the revision's report came back in.
+        return json.loads(json.dumps((entry or {}).get("default"), default=str))
 
     def shown(value: Any) -> str:
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
-    return [f"{name} {shown(source[name])} → {shown(revised_knobs[name])}"
-            for name in sorted(set(source) & set(revised_knobs) - set(samples))
-            if source[name] != revised_knobs[name]]
+    both = {name for name in set(source_declared) & set(revised_declared)
+            if isinstance(source_declared[name], dict)
+            and isinstance(revised_declared[name], dict)}
+    return [f"{name} {shown(default(source_declared[name]))} → "
+            f"{shown(default(revised_declared[name]))}"
+            for name in sorted(both - set(samples))
+            if default(source_declared[name]) != default(revised_declared[name])]
 
 
-def _frozen_knob_changes(state: dict[str, Any], revised_knobs: Any) -> list[str]:
-    """Frozen knobs whose defaults the revision changed, each as ``name old → new``.
+def declared_knobs(mode: Any) -> dict[str, dict[str, Any]]:
+    """A mode's knobs as its code declares them (`nn.Mode.declare`): each name's
+    ``default`` and whether it is ``frozen``. The shape the sandboxed smoke reports for the
+    mode it ran (``declared_knobs``), so the two sides of `_frozen_knob_verdicts` compare
+    alike. ``mode`` is an instance, as `nn.Mode` itself calls ``declare`` (an author may
+    write it as a plain method)."""
+    return {name: {"default": knob.default, "frozen": bool(knob.frozen)}
+            for name, knob in mode.declare().items()}
 
-    A frozen knob controls speed or infrastructure, never the mode's quality; a search
-    must not move it, and an edit must not change its default unless the person asked.
+
+def _looks_like_a_path(value: Any) -> bool:
+    """Whether a knob's default can only be a file or folder: absolute, or starting with
+    ``~``, ``./`` or ``../``, with no whitespace and no ``://`` in it. Narrow on purpose:
+    a command, a model name or an address may hold a slash (``pytest -q tests/``,
+    ``org/model``), and a bare relative path reads like one of those, so it is not taken
+    for a path."""
+    return (isinstance(value, str)
+            and (os.path.isabs(value) or value.startswith(("~", "./", "../")))
+            and not any(character.isspace() for character in value) and "://" not in value)
+
+
+def _input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
+    """The knobs of the mode a revision came from (``source``, an instance) that name
+    inputs, for `_frozen_knob_verdicts`: those the run's ``requires_input`` fact lists
+    (`_requires_input_names`: the person's list or the plan's, never ``brief.json``,
+    which is a file in the run). When the source's own package declares ``INPUTS``, only
+    those of them it declares too: the package's word on what its inputs are stands, and
+    the revision's ``INPUTS`` is never read."""
+    from refactory_dsh import run_inputs
+
+    named = _requires_input_names(ctx.facts.get("requires_input"))
+    declared = run_inputs.declared(source)
+    return named if declared is None else tuple(name for name in named if name in declared)
+
+
+def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
+                          inputs: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
+    """The original's frozen knobs the revision changed, each as ``name (old → new)``:
+    those that send the revision back, and those that are advice for the reviewers.
+
+    Advice is one case only. A frozen knob that names an input of the brief (``inputs``,
+    `_input_knobs`) often holds a path on the author's machine as its default, and an
+    edit that empties it changes nothing a run is given: every run names its own input.
+    It is advice when all hold: the knob is in ``inputs``; the original's default looks
+    like a path (`_looks_like_a_path`: a frozen command, model name or any other setting
+    emptied is a real change, whatever list names the knob); the revision's declared
+    default is empty (``""`` or ``None``, nothing else); and the mode as constructed
+    holds that same empty value. ``constructed`` missing, or not holding the knob, is not
+    proof of that, so the change stays binding. Any other new value, a removal, a
+    constructed difference, and every frozen knob that is not an input send the revision
+    back as before.
+
+    ``source`` and ``revised`` are what the code declares (`declared_knobs`): the
+    original's, and the revision's as its smoke reported them. A frozen knob whose declared
+    default differs is a change, and so is one the revision no longer declares.
+    ``constructed`` is what the revision's mode held as constructed, before the smoke set
+    anything (the smoke's ``constructed_knobs``, read from the instance): a frozen knob
+    held at another value than the original's default was moved after declaring (an
+    ``__init__`` that sets it), whatever a ``state_dict()`` says. Never the values the run
+    held: the smoke points the sample knobs and the input knobs at copies (ea2:
+    ``plates_dir`` was sent back on every build when those counted). Frozen is the
+    original's word: the revision cannot release a knob by unfreezing it, and a knob it
+    newly freezes was not frozen in what it revises.
+
+    Known limit: what the knobs do is not compared. A value hard-coded in ``build()`` or
+    in an op instead of read from the knob, or a node rebound from the frozen knob to an
+    unfrozen one, is not caught here; the reviews judge the diff for that.
     """
-    if not isinstance(revised_knobs, dict):
-        return []
-    knobs = state.get("knobs") or {}
-    source = {name: entry.get("value") for name, entry in knobs.items()
-              if isinstance(entry, dict)}
-    source = json.loads(json.dumps(source, default=str))
-    frozen = {name for name, entry in knobs.items()
-              if isinstance(entry, dict)
-              and (entry.get("spec") or {}).get("frozen")}
+    if not isinstance(source, dict) or not isinstance(revised, dict):
+        return [], []
+
+    def json_form(value: Any) -> Any:
+        # Compared as JSON, the form the revision's report came back in.
+        return json.loads(json.dumps(value, default=str))
+
+    def default(entry: Any) -> Any:
+        return json_form((entry or {}).get("default"))
 
     def shown(value: Any) -> str:
+        if value == "":
+            return "empty"
         return value if isinstance(value, str) else json.dumps(value, default=str)
 
-    return sorted(
-        f"{name} ({shown(source[name])} → {shown(revised_knobs[name])})"
-        for name in frozen & set(revised_knobs) & set(source)
-        if source[name] != revised_knobs[name]
-    )
+    frozen = {name for name, entry in source.items()
+              if isinstance(entry, dict) and entry.get("frozen")}
+    changes: dict[str, str] = {}
+    advised: dict[str, str] = {}
+    for name in sorted(frozen):
+        was = default(source[name])
+        if not isinstance(revised.get(name), dict):
+            changes[name] = f"{name} ({shown(was)} → removed from declare())"
+        elif default(revised[name]) != was:
+            now = default(revised[name])
+            emptied = (name in inputs and _looks_like_a_path(was)
+                       and (now == "" or now is None)
+                       and isinstance(constructed, dict) and name in constructed
+                       and json_form(constructed[name]) == now)
+            (advised if emptied else changes)[name] = f"{name} ({shown(was)} → {shown(now)})"
+        elif (isinstance(constructed, dict) and name in constructed
+              and json_form(constructed[name]) != was):
+            changes[name] = (f"{name} ({shown(was)} → {shown(json_form(constructed[name]))}, "
+                             "the value the mode holds as constructed)")
+    return ([changes[name] for name in sorted(changes)],
+            [advised[name] for name in sorted(advised)])
+
+
+def _knob_method_overrides(source: Any, revised: Any) -> dict[str, str]:
+    """The knob methods (`sandbox.KNOB_METHODS`) the revision's mode overrides and the
+    original's (``source``, an instance) does not, each with where it is defined. An
+    original that already overrides one keeps it. ``revised`` is the smoke's
+    ``knob_methods`` (`sandbox.knob_method_overrides`), or None when it could not say."""
+    from refactory_dsh.sandbox import knob_method_overrides
+
+    if not isinstance(revised, dict):
+        return {}
+    kept = knob_method_overrides(source)
+    return {name: str(owner) for name, owner in sorted(revised.items()) if name not in kept}
 
 
 def _revision(
     ctx: Any, revision: str, after: float | None, *, not_comparable: str = "",
-    revised_knobs: Any = None,
+    revised_declared: Any = None,
+    revised_constructed: Any = None,
+    revised_methods: Any = None,
     smoke_knobs: dict[str, str] | None = None,
     source_overrides: dict[str, dict[str, str]] | None = None,
     guard: Path | None = None,
@@ -4092,6 +4928,12 @@ def _revision(
 ) -> dict[str, Any]:
     """Score the mode a revision came from, and refuse a revision that scores lower.
 
+    ``revised_declared`` is the revision's knobs as its code declares them (the smoke's
+    ``declared_knobs``), which the "not like for like" note and the frozen-knob check
+    read; ``revised_constructed`` the values its mode held as constructed
+    (``constructed_knobs``), which the frozen-knob check reads;
+    ``revised_methods`` the knob methods its mode overrides (``knob_methods``,
+    `_knob_method_overrides`).
     ``guard`` is the smoke's own input baseline folder, when it had one; ``package_dir``
     is where the checked package is (`_checked_package`), which the provenance goes into.
 
@@ -4204,18 +5046,39 @@ def _revision(
             raise ValueError(f"the revision source {revision} did not finish a run: {error}")
         before = float(scored.payload.get("score") or 0.0)
 
-    frozen_changed = _frozen_knob_changes(state, revised_knobs)
-    if frozen_changed and not allowed:
-        raise ValueError(
-            f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
-            "A frozen knob controls speed or infrastructure, not quality. "
-            "Do not add, remove or change frozen knobs; keep the source's "
-            "knob block in declare() exactly as it is"
-        )
+    source_declared = declared_knobs(source)
+    frozen_changed, frozen_emptied = _frozen_knob_verdicts(
+        source_declared, revised_declared, revised_constructed,
+        inputs=_input_knobs(ctx, source))
+    overridden = _knob_method_overrides(source, revised_methods)
+    if (frozen_changed or overridden) and not allowed:
+        said = []
+        if frozen_changed:
+            said.append(
+                f"the revision changed frozen knob(s) {', '.join(frozen_changed)}. "
+                "A frozen knob controls speed or infrastructure, not quality. "
+                "Do not add, remove or change frozen knobs; keep the source's "
+                "knob block in declare() exactly as it is")
+        if overridden:
+            said.append(
+                "the revision overrides the mode's own knob method(s) "
+                f"{', '.join(f'{name} (in {owner})' for name, owner in overridden.items())}, "
+                f"which {revision} does not: remove the override of "
+                f"{', '.join(overridden)}. These methods report and set knob values, so an "
+                "override can hide a frozen knob's real value from this check; declare "
+                "knobs in declare() and read them with ctx.knob() instead")
+        raise ValueError(". Also, ".join(said))
+    if frozen_emptied:
+        from refactory_dsh import hygiene
+
+        hygiene.advise(ctx, [
+            f"the revision emptied the default path of input knob(s) "
+            f"{', '.join(frozen_emptied)}. Runs must now name this input, and no code may "
+            "fall back to a fixed path. Restore it only if the brief relies on the default."])
     regressed = None if allowed else bool(before is not None and after is not None and after < before)
     # Said beside the comparison, not acted on: whether to re-score on equal settings is
     # a separate decision.
-    changed = _changed_defaults(state, revised_knobs, samples)
+    changed = _changed_defaults(source_declared, revised_declared, samples)
     recorded = {
         "revision_of": revision,
         "revision_of_state": state,
@@ -4338,6 +5201,21 @@ def _checked_package(ctx: Any, name: str, view: Path | None) -> str:
     return str(ctx.facts.get("package_path") or "")
 
 
+def _calls_a_model(project: Path, identifier: str) -> bool:
+    """Whether the mode ``identifier`` in ``project`` has an agent node; False, warned of,
+    when it cannot be loaded (its run then says why it could not run)."""
+    from refactory_dsh import registry, target_guard
+
+    try:
+        with registry.LOAD_LOCK:
+            _package, mode_class = registry.resolve(project, identifier)
+            return any(node.kind == "agent" for node in mode_class().build().nodes.values())
+    except Exception as exc:  # noqa: BLE001 - said, and the run itself reports the failure
+        target_guard.warn(f"could not read {identifier}'s agent nodes, so its run gets no "
+                          f"model: {type(exc).__name__}: {exc}")
+        return False
+
+
 def _agent_nodes(name: str, project: Path | None = None, *, strict: bool = False) -> list[str]:
     """The agent nodes of a package's first mode, or an empty list.
 
@@ -4393,8 +5271,16 @@ def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
         **_readme_report(ctx, package_dir),
         "intent_audit": ctx.read_json("intent-audit.json", None),
     }
-    from refactory_dsh import empty_input, input_guard
+    from refactory_dsh import empty_input, input_guard, package_check, reach_scan
     dropped = (ctx.read_json("brief.json", {}) or {}).get("dropped_links") or []
+    # What the confinement blocked in the check's runs (a call the shield denied, a /tmp
+    # write): the fence held, so it is a note here, never a send-back (`reach_scan.scan`).
+    fence_held = reach_scan.notes_warning(
+        {name: ctx.read_json(name, None) for name in package_check._RECEIPTS.values()})
+    if fence_held:
+        # A run warning, so the person reads it in the run's ending as well as here.
+        from refactory_dsh import target_guard as _guard
+        _guard.warn(fence_held)
     damaged = input_guard.damage(ctx.workdir)
     if damaged:
         payload["input_damage"] = damaged
@@ -4405,6 +5291,7 @@ def result_payload(ctx: Any, contracts: dict[str, list[dict[str, Any]]], *,
     warnings = [*payload.pop("warnings", []),
                 *filter(None, [damage_notice]),
                 *filter(None, [empty_input.warning(payload["empty_input_check"])]),
+                *filter(None, [fence_held]),
                 *(_dropped_link_warning(str(ctx.facts.get("revision_of") or ctx.facts.get("name")
                                             or "").split("/")[0], link) for link in dropped)]
     if warnings:
@@ -4466,6 +5353,18 @@ def marks(line: str, marker: str) -> bool:
 PASS_MARK = "VERDICT: PASS"
 
 
+def in_old_report(title: str, was: bool) -> bool:
+    """Whether the lines under a heading titled ``title`` belong to an earlier report
+    appended to this one (``Previous review``, ``Superseded``), given whether the lines
+    before it did: a ``Current review`` heading ends one."""
+    title = title.strip(" *_`")
+    if re.match(r"^(?:current|latest) (?:review|findings|verdict|result|revision)\b", title, re.I):
+        return False
+    if re.match(r"^(?:previous (?:review|run|attack)|superseded|historical (?:review|findings)|archived review)\b", title, re.I) or re.search(r"\(superseded\)", title, re.I):
+        return True
+    return was
+
+
 def blocking_findings(text: str) -> list[str]:
     """Current marked findings, without empty verdicts or appended old reports."""
     findings: list[str] = []
@@ -4485,11 +5384,7 @@ def blocking_findings(text: str) -> list[str]:
             continue
         heading = re.match(r"^#{1,6}\s+(.*)$", stripped)
         if heading:
-            title = heading[1].strip(" *_`")
-            if re.match(r"^(?:current|latest) (?:review|findings|verdict|result|revision)\b", title, re.I):
-                historical = False
-            elif re.match(r"^(?:previous (?:review|run|attack)|superseded|historical (?:review|findings)|archived review)\b", title, re.I) or re.search(r"\(superseded\)", title, re.I):
-                historical = True
+            historical = in_old_report(heading[1], historical)
         if historical:
             continue
         if stripped.startswith(">"):

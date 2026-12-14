@@ -401,6 +401,7 @@ def test_plan_declared_inputs_appear_in_gate_text_and_check_runs(
                    "knobs": ["input_dir"], "writes": ["report.json"], "produces": ["rows"]}],
         "edges": [], "start": "analyse", "score": "rows",
         "inputs": ["input_dir"],
+        "samples": {"input_dir": str(plates)},
         "findings": {},
     })
     # Simulate the review gate context.
@@ -427,7 +428,8 @@ def test_plan_declared_inputs_appear_in_gate_text_and_check_runs(
             return (self.workdir / name).exists()
 
     ctx = Ctx()
-    ctx.write_json("brief.json", {"name": NAME, "brief": "analyse plates",
+    # The brief names the sample the input takes, so the plan's input has a value (V22).
+    ctx.write_json("brief.json", {"name": NAME, "brief": f"analyse the plates in {plates}",
                                   "requires_input": []})
     (ctx.workdir / "strategy.json").write_text(strategy)
 
@@ -439,15 +441,12 @@ def test_plan_declared_inputs_appear_in_gate_text_and_check_runs(
     assert brief.get("requires_input_source") == "plan"
     assert "input_dir" in ctx.facts.get("requires_input", ""), (
         "the requires_input fact must name the declared input")
-    # The gate_strategy notes render the fact.
-    from refactory_dsh.nn.executor import render, RunContext
+    # The requires_input fact reaches the design prompt so the agent puts it
+    # in the Requirements table. The design prompt template includes the fact.
     from refactory_dsh.create import CreateMode
-    gate = CreateMode().build().nodes["gate_strategy"]
-    run_ctx = RunContext(ctx.workdir)
-    run_ctx.facts = dict(ctx.facts)
-    rendered = render(gate.notes, run_ctx)
-    assert "input_dir" in rendered, (
-        "the gate text must show the declared input so the person can correct it")
+    design_tmpl = CreateMode().build().nodes["design"].prompt_template
+    assert "requires_input" in design_tmpl, (
+        "the design prompt must include the requires_input fact")
     # Now run the empty-input check with brief.json's declared inputs.
     receipt = _run(project, tmp_path, f"{NAME}/analyser",
                    {"input_dir": str(plates)},

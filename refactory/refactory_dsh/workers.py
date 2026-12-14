@@ -567,29 +567,59 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
     return []
 
 
-def model_selection_rows(route: dict[str, Any]) -> list[dict[str, Any]]:
-    """Select the route's model for one headless invocation of a dsh-backend worker.
+def model_selection_rows(route: dict[str, Any], *, dsh_home: str | Path | None = None) -> list[dict[str, Any]]:
+    """Select the route's model and effort for one headless invocation of a dsh-backend worker.
 
-    The headless profile reads its model from ``agent-default-model``'s config. A
-    ``--patch`` layer composes after every profile and home layer, and a row's
-    ``config`` replaces the earlier one whole (an inherited ``reasoningEffort``
-    included), so the route's provider and model are the selection for this process
-    only. Nothing is written back to the profile, so one run against another model
-    cannot change what the next one uses, and concurrent workers stay independent.
+    The headless profile reads its selection from ``agent-default-model``'s config:
+    provider, model and ``reasoningEffort``. DSH fixes a step's selection before any
+    request is made and refuses a request whose route or effort differs from it, so the
+    effort is selected here, never set on a request. A ``--patch`` layer composes after
+    every profile and home layer, and a row's ``config`` replaces the earlier one whole,
+    so the route's provider, model and effort are the selection for this process only.
+    Nothing is written back to the profile, so one run against another model cannot
+    change what the next one uses, and concurrent workers stay independent.
+
+    A route with an effort but no provider or model keeps the stored choice
+    (`dsh_profile.stored_model_choice` in ``dsh_home``) as its model: the row replaces
+    the profile's selection whole, so the effort alone would drop it. Without a stored
+    choice that effort has no model to apply to, and it is refused, never dropped.
     """
-    if route.get('worker_backend', 'dsh') != 'dsh' or not (route.get('provider') and route.get('model')):
+    if route.get('worker_backend', 'dsh') != 'dsh':
         return []
-    return [{'id': 'agent-default-model',
-             'config': {'provider': route['provider'], 'model': route['model']}}]
+    provider, model = str(route.get('provider') or ''), str(route.get('model') or '')
+    effort = str(route.get('effort') or '')
+    if effort and not provider and not model:
+        from refactory_dsh.dsh_profile import stored_model_choice
+
+        stored = stored_model_choice(dsh_home)
+        provider, model = stored['provider'], stored['model']
+    if not (provider and model):
+        if effort:
+            raise ValueError(f'effort {effort!r} needs a provider and a model to apply to; '
+                             'choose them with `refactory model set --provider <provider> '
+                             '--model <model>`')
+        return []
+    config: dict[str, Any] = {'provider': provider, 'model': model}
+    if effort:
+        config['reasoningEffort'] = effort
+    return [{'id': 'agent-default-model', 'config': config}]
 
 
-def write_model_patch(directory: Path, route: dict[str, Any]) -> Path | None:
-    """A patch holding only `model_selection_rows`, for a call with no worker patch.
+def write_model_patch(directory: Path, route: dict[str, Any],
+                      tools_cover: dict[str, Any] | None = None, *,
+                      dsh_home: str | Path | None = None) -> Path | None:
+    """A patch holding only `model_selection_rows`, for a call with no worker patch, and
+    the guard that keeps its file tools from the person's credentials
+    (`run_confine.tools_cover`), when there is one.
 
     Named by its content, so concurrent calls on one route share one file, and written
-    by replace, so no reader sees it half-written. None when the route selects nothing.
+    by replace, so no reader sees it half-written. None when it would hold nothing.
     """
-    rows = model_selection_rows(route)
+    rows = model_selection_rows(route, dsh_home=dsh_home)
+    if tools_cover is not None and route.get('worker_backend', 'dsh') == 'dsh':
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows = [*rows, {'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                    'config': dict(tools_cover)}]}]
     if not rows:
         return None
     text = json.dumps(rows, indent=2) + '\n'
@@ -724,7 +754,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 seal: dict[str, Any] | None = None,
                 session_store: Path | None = None, quiet_command_s: int = 0,
                 run_fence: Path | None = None,
-                run_shield: tuple[str, ...] | list[str] | None = None) -> None:
+                run_shield: tuple[str, ...] | list[str] | None = None,
+                tools_cover: dict[str, Any] | None = None,
+                dsh_home: str | Path | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
     ``workspace_root`` confines the node's tools to its workspace (`permission_patch`).
@@ -741,10 +773,13 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
     does: it offers and allows ``tools`` only, in ``workspace_root``, and its hook runs each
     Bash command under ``runner`` and refuses a Read outside the workspace.
+    ``dsh_home`` holds the stored model choice an effort-only route keeps (`model_selection_rows`).
     ``run_fence`` is the run folder of a confined run (`run_confine`): its agent's file
     tools read no other run's folder and ask for no wider access (``run_fence_plugin.mjs``).
     ``run_shield`` is the runner DSH's local sandbox puts in front of each of that agent's
     commands (`run_confine.shield`): its own /tmp, no socket outside the run.
+    ``tools_cover`` (`run_confine.tools_cover`) is the guard any other agent's file tools
+    get: the person's credentials are refused to them (the same plugin, ``secretsOnly``).
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -802,6 +837,10 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('run_fence_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
                                  'config': fence_config(run_fence)}]})
+    elif tools_cover is not None and route.get('worker_backend', 'dsh') == 'dsh':
+        plugin = Path(__file__).with_name('run_fence_plugin.mjs')
+        rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
+                                 'config': dict(tools_cover)}]})
     # ── no-tools enforcement ─────────────────────────────────────────────
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')
@@ -818,7 +857,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
             route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
         rows.append({'id': 'agent-instructions', 'disabled': True})
     rows.extend(provider_rows(route, provider_config))
-    rows.extend(model_selection_rows(route))
+    rows.extend(model_selection_rows(route, dsh_home=dsh_home))
     inner_backend = route['worker_backend']
     if inner_backend == 'openshell':
         inner_backend = 'dsh'

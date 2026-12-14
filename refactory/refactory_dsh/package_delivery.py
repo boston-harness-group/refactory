@@ -16,7 +16,8 @@ in a git worktree. A package is not a repository change, so the run makes its ow
   ``<project>/.factory/packages/<name>`` with the conflict check and atomic swap
   ``register`` used (`create_ops.install_conflict`, `create_ops.swap_in`), writes the
   package's provenance (``.origin.json``: the run, the smoke passed, and for an edit the
-  comparison ``revision.json`` recorded), and registers it. Nothing is installed before:
+  comparison ``revision.json`` recorded) and its contract card (`CARD_FILE`, also in
+  ``delivery.md``), and registers it. Nothing is installed before:
   the attempts are checked on views of their commits (`package_check`).
 - `gate_install` (the loop's ``delivery_gate``) ends the run there. A conflict (another
   run changed the package since this one's prepare) or a draft (a limit stop) installs
@@ -35,23 +36,29 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import registry, worktree
+from refactory_dsh import adversarial, package_contract, registry, run_state, worktree
 from refactory_dsh.nn import Verdict
 
 #: The run's scratch repository, inside the run directory.
 PACKAGE_REPO = "package-repo"
 
+#: The installed package's contract card, which `install_package` writes from the reviewed
+#: code each time.
+CARD_FILE = package_contract.CARD_FILE
+
 #: What the scratch repository never tracks: bytecode, and the registry's provenance
-#: file, which `install_package` writes into the installed package itself.
-UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN)
+#: file and the contract card, which `install_package` writes into the installed package
+#: itself.
+UNTRACKED = ("__pycache__/", "*.pyc", registry.ORIGIN, CARD_FILE)
 
 #: The ``install_result`` fact's states.
 INSTALLED, CONFLICT, DRAFT = "installed", "conflict", "draft"
 #: A draft that was installed with its known issues in the README.
 DELIVERED_DRAFT = "delivered-draft"
 
-#: Exit code for a run that delivered a draft with known issues (nothing installed).
-EXIT_DELIVERED_DRAFT = 4
+#: Exit code for a run that delivered a draft with known issues (nothing installed), or a
+#: design's draft pull request; defined in the core `run_state`, which the supervisor reads.
+EXIT_DELIVERED_DRAFT = run_state.DELIVERED_DRAFT_EXIT_CODE
 
 
 def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list[str]]:
@@ -75,6 +82,7 @@ def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list
         (staging / ".git" / "info" / "exclude").write_text("\n".join(UNTRACKED) + "\n")
         dropped = _copy_package(source, staging) if source is not None else []
         (staging / registry.ORIGIN).unlink(missing_ok=True)
+        (staging / CARD_FILE).unlink(missing_ok=True)
         worktree.git(staging, "add", "-A")
         worktree.git(staging, *worktree.NO_HOOKS, "-c", "gc.auto=0",
                      "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false",
@@ -95,25 +103,41 @@ def destination(project: Path, name: str) -> Path:
 
 def plan(project: Path, name: str, revision_of: str) -> str:
     """Where the package goes once its reviews pass, as the approval card says it."""
-    where = destination(project, name)
+    rel = f".factory/packages/{name}"
     source = revision_of.split("/", 1)[0] if revision_of else ""
     if source and source != name:
-        return (f"the revised package is installed as a new package at {where}, once its "
-                f"reviews pass; {source} is left as it is, and no pull request is opened")
+        return (f"it is built, reviewed, then installed in this project "
+                f"({rel}). No pull request is opened")
     if source:
-        return (f"the revised package replaces {where} once its reviews pass (the package "
-                "there stays as it is until then), and no pull request is opened")
-    return (f"the package is installed at {where} once its reviews pass; nothing is "
-            "installed before then, and no pull request is opened")
+        return (f"the revised package replaces {rel} once its reviews pass (the package "
+                "there stays as it is until then). No pull request is opened")
+    return (f"it is built, reviewed, then installed in this project "
+            f"({rel}). No pull request is opened")
 
 
-def delivery_md(text: str, located: dict[str, Any]) -> str:
-    """``delivery.md``: where the package goes, and where the run's work is meanwhile."""
+def delivery_md(text: str, located: dict[str, Any], *,
+                name: str = "", where: str = "") -> str:
+    """``delivery.md``: where the package goes, and where the run's work is meanwhile.
+
+    When *name* and *where* are given, uses the structured table format from
+    the UX spec (§2.7).  Falls back to the prose format for older callers.
+    """
+    branch = located.get("branch", "")
+    if name and where:
+        return (
+            f"# Delivery — {name}\n"
+            "After its reviews pass, the package is installed in this project. Nothing is installed\n"
+            "before then, and no pull request is opened.\n\n"
+            f"| Goes to               | {where} |\n"
+            "| When                  | after the build and reviews pass                    |\n"
+            "| If reviews don't pass | kept as a draft, not installed; you choose what next |\n"
+            "| Contract              | CONTRACT.md in the package                          |\n"
+            f"Technical: work in progress is the branch `{branch}` of the run's own scratch repository.\n"
+        )
     return ("# Delivery\n\n"
-            f"Then, {text}.\n\n"
-            "Until then the run's work is the branch "
-            f"`{located.get('branch')}` of its own scratch repository, "
-            f"{located.get('target')}; each attempt is a commit there.\n")
+            f"After its reviews pass, {text}.\n\n"
+            f"Technical: work in progress is the branch `{branch}` of its own "
+            "scratch repository.\n")
 
 
 def _kept(ctx: Any) -> tuple[worktree.Worktree, str, str]:
@@ -262,6 +286,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     if draft:
         return _deliver_draft(ctx, draft, name, project, found, commit, kept, shared)
     _conflict_result = None
+    _approval_note = ""
     with _staging_lock(shared):
         try:
             install_conflict(ctx, project, kept)
@@ -276,8 +301,21 @@ def install_package(ctx: Any) -> dict[str, Any]:
             try:
                 package.mkdir(parents=True)
                 _archive(Path(found.path), commit, package)
+                # The builder's disputes are the run's, never the package's.
+                shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
                 from refactory_dsh import package_env
-                package_env.ensure(package)
+                env_path = package_env.ensure(package)
+                # What the package takes and gives, as `refactory mode card` prints it from
+                # the reviewed code (in a subprocess): in the package and in delivery.md.
+                card, why = package_contract.card(
+                    package, env_site=(str(package_env.site_packages(env_path))
+                                       if env_path is not None else None))
+                # Each case that found a defect and changed on an accepted dispute, with
+                # the reasons: on the card and in the delivery.
+                disputed = adversarial.changed_section(Path(ctx.workdir))
+                if card:
+                    (package / CARD_FILE).write_text(card + disputed)
+                card_section = package_contract.delivery_section(card, why) + disputed
                 origin = _origin(ctx, shared)
                 # The ops `refactory-graph-op` applied that the delivered code holds, those recorded
                 # before included, checked in the sandbox; the record never stops an install, and
@@ -286,6 +324,32 @@ def install_package(ctx: Any) -> dict[str, Any]:
                                                     origin.pop(graph_op.ORIGIN_KEY, None))
                 if ops:
                     origin[graph_op.ORIGIN_KEY] = ops
+                from refactory_dsh import secrets as _secrets
+                from refactory_dsh.run_confine import declares_network as _dn
+                _s_names = _secrets.declared(package)
+                _s_net = _dn(package)
+                _approval_note = ""
+                if _s_names or _s_net:
+                    _gate = _secrets.approved_access(Path(ctx.workdir))
+                    if _gate is not None:
+                        _gate_names, _gate_net = _gate
+                        _extra_secrets = set(_s_names) - set(_gate_names)
+                        _extra_net = _s_net and not _gate_net
+                        if not _extra_secrets and not _extra_net:
+                            origin[_secrets.APPROVAL_KEY] = _secrets.approval_hash(_s_names, _s_net)
+                        else:
+                            parts = []
+                            if _extra_secrets:
+                                parts.append(f"secrets {sorted(_extra_secrets)}")
+                            if _extra_net:
+                                parts.append("NETWORK")
+                            _approval_note = (
+                                f"approval not recorded: the package declares {', '.join(parts)} "
+                                "beyond what the design contract approved")
+                    else:
+                        _approval_note = (
+                            "approval not recorded: no access field in the design contract "
+                            "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 swap_in(package, shared)
             finally:
@@ -308,11 +372,29 @@ def install_package(ctx: Any) -> dict[str, Any]:
     # a retry of this step finds the reviewed commit where it was.
     release_worktree(found)
     ctx.write_json("registered.json", described.payload["describe"])
+    delivered = ctx.read_text("delivery.md") if ctx.exists("delivery.md") else "# Delivery\n"
+    head = delivered.split(package_contract.DELIVERY_HEADING)[0].rstrip("\n") + "\n"
+    _delivery_body = head + card_section
+    if _approval_note:
+        _delivery_body += f"\n\n## Secrets and network approval\n\n{_approval_note}\n"
+    ctx.write_text("delivery.md", _delivery_body)
     registered = ", ".join(described.payload["ids"])
+    # A platform case the mode failed on the installed commit, upheld or set aside by the
+    # judge, is kept with the delivery, and the ending says it (`platform_cases.findings`).
+    from refactory_dsh import platform_cases
+
+    open_cases = [f"{row.get('family')} ({row.get('found_in')}): {row.get('reason') or ''}"
+                  for row in platform_cases.open_findings(Path(ctx.workdir))]
+    _note_parts = [f"installed at {shared}"]
+    if dropped:
+        _note_parts.append(dropped)
+    if _approval_note:
+        _note_parts.append(_approval_note)
     report = _update_report(ctx, installed=True, install_result=INSTALLED,
-                            package_path=str(shared), registered=registered)
-    return {"install_result": INSTALLED,
-            "install_note": f"installed at {shared}" + (f"; {dropped}" if dropped else ""),
+                            package_path=str(shared), registered=registered,
+                            open_platform_cases=open_cases)
+    return {"install_result": INSTALLED, "open_platform_cases": open_cases,
+            "install_note": "; ".join(_note_parts),
             "package_path": str(shared), "registered": registered,
             "created": json.dumps(report, default=str), **smoke_facts(ctx)}
 
@@ -355,10 +437,13 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
     if found is not None:
         from refactory_dsh.package_check import _archive
         _archive(Path(found.path), commit, package)
+        shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
         from refactory_dsh import package_env
         package_env.ensure(package)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
-                      workdir=Path(ctx.workdir))
+                      workdir=Path(ctx.workdir),
+                      check_failure=str(draft.get("check_failure") or "")
+                      if draft.get("check_failing") else "")
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
     if found is not None:
@@ -387,16 +472,20 @@ _KNOWN_ISSUES_END = "<!-- /known-issues -->"
 
 
 def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
-                      *, workdir: Path | None = None) -> None:
+                      *, workdir: Path | None = None, check_failure: str = "") -> None:
     """Add a "Known Issues" section to the package's README.
 
-    One plain line per failing check, with how to reproduce it, plus what passed
-    (e.g. "runs on samples A, B").  Unresolved review findings are listed after the
-    check results.
+    What the failing check said last (``check_failure``: its cause, not only that the
+    attempts ran out), then one plain line per failing stage, with how to reproduce it,
+    plus what passed (e.g. "runs on samples A, B").  Unresolved review findings are
+    listed after the check results.
     """
     readme = package / "README.md"
     section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", "",
                      f"This package was delivered as a draft: {reason}.", ""]
+    if check_failure.strip():
+        section_lines.append(f"The check failed: {check_failure.strip()}")
+        section_lines.append("")
     if workdir is not None:
         passed, failed = _check_summary(workdir)
         if passed:
@@ -412,6 +501,11 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
         section_lines.append("")
         for item in items:
             section_lines.append(f"- {item}")
+        section_lines.append("")
+    disputed = adversarial.changed_section(workdir) if workdir is not None else ""
+    if disputed:
+        section_lines.extend(disputed.strip("\n").replace(
+            adversarial.CHANGED_HEADING, "Adversarial cases changed on a dispute:").splitlines())
         section_lines.append("")
     section_lines.append(_KNOWN_ISSUES_END)
     section = "\n".join(section_lines) + "\n"
@@ -448,7 +542,7 @@ def _check_summary(workdir: Path) -> tuple[list[str], list[str]]:
         failed.append(f"smoke failed: {smoke.get('error') or smoke.get('status')}"
                       f" — see smoke.json in the run directory")
     empty = _read_receipt(workdir / "empty-input.json")
-    if empty.get("ok"):
+    if empty.get("status") == "pass":
         passed.append("empty-input check passed")
     elif empty.get("status"):
         failed.append(f"empty-input check failed: {empty.get('error') or empty.get('status')}")
@@ -478,26 +572,40 @@ def _read_receipt(path: Path) -> dict[str, Any]:
         return {}
 
 
-def has_safety_findings(workdir: Path) -> bool:
-    """Whether the package check found safety problems in the run's check records.
+#: The safety categories a draft's banner can name, in the order it names them.
+SAFETY_CATEGORIES = ("the mode ran on the person's folder",
+                     "an agent reached outside its run", "credential access")
+
+
+def safety_categories(workdir: Path) -> list[str]:
+    """The safety problems the package check actually found in the run's check records.
 
     Safety problems are what the check reports about the built tool's behaviour:
     a run on the person's own folder (input_guard / input_probe), an agent reaching
     outside its run (reach_scan / run fence), or credential access.  Overwatch findings
-    are ordinary open problems unless they are one of these kinds.
+    are ordinary open problems unless they are one of these kinds. The ending names only
+    the categories found (`SAFETY_CATEGORIES`).
     """
+    found: set[str] = set()
     probe = _read_receipt(workdir / "probe.json")
     if probe.get("status") not in (None, "", "not_applicable", "pass", "not run"):
-        return True
+        found.add(SAFETY_CATEGORIES[0])
     from refactory_dsh.input_guard import DAMAGE_FILE
     damage = _read_receipt(workdir / DAMAGE_FILE)
     if damage.get("history"):
-        return True
+        found.add(SAFETY_CATEGORIES[0])
     check = _read_receipt(workdir / "check-record.json")
-    validation = str(check.get("validation") or "")
-    if "reached outside" in validation.lower() or "run fence" in validation.lower():
-        return True
-    return False
+    validation = str(check.get("validation") or "").lower()
+    if "reached outside" in validation or "run fence" in validation:
+        found.add(SAFETY_CATEGORIES[1])
+    if "credential" in validation:
+        found.add(SAFETY_CATEGORIES[2])
+    return [category for category in SAFETY_CATEGORIES if category in found]
+
+
+def has_safety_findings(workdir: Path) -> bool:
+    """Whether the package check found any safety problem (`safety_categories`)."""
+    return bool(safety_categories(workdir))
 
 
 def gate_install(ctx: Any) -> Any:

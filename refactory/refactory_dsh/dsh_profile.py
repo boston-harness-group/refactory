@@ -33,7 +33,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import yaml
 
@@ -735,7 +735,18 @@ def migration_command(name: str, bundles: list[str]) -> str:
     return f"dsh plugin --profile {name} remove " + " ".join(bundles)
 
 
-def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: str | Path | None = None, checkout: Path | None = None) -> str | None:
+#: What a run says instead of the commands that create or relink a profile: its output is
+#: read by the run's agents (a create smoke's result goes to the builder and the QA agents),
+#: and one followed the commands into the person's DSH home (c2_g1_1209_1710).
+NOT_A_RUNS_FIX = (
+    "This is machine setup, done once by the person who installed re:factory "
+    "(`./install.sh`; `refactory doctor` says what is missing). A run and its agents cannot "
+    "fix it: do not create, copy or relink a DSH profile or a DSH home; stop and report it"
+)
+
+
+def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: str | Path | None = None,
+                checkout: Path | None = None, commands: bool = True) -> str | None:
     """Why DSH cannot start this target's work, and the commands that fix it.
 
     ``None`` when the profile carries the bundle. The reason is stated because the
@@ -743,38 +754,63 @@ def requirement(name: str = GRAPH_PROFILE, bundle: str = GRAPH_BUNDLE, *, home: 
     bug: the profile is not derived from the bundle, so a checkout that built and
     imported its package perfectly still has no profile until somebody runs the
     command.
+
+    ``commands=False`` is for text a run's agents may read (`dsh_runtime.run_on_dsh`): the
+    same reason, then `NOT_A_RUNS_FIX` in place of the commands.
     """
+    from refactory_dsh.workspace import in_tool_shell, tool_shell_refusal
+
+    if in_tool_shell():
+        # An agent's shell (X29): never a profile path, or a command that makes one.
+        return tool_shell_refusal()
+
+    found = _requirement(name, bundle, home=home, checkout=checkout)
+    if found is None:
+        return None
+    what, fix = found
+    return f"{what}. {fix if commands else NOT_A_RUNS_FIX}"
+
+
+def _requirement(name: str, bundle: str, *, home: str | Path | None,
+                 checkout: Path | None) -> tuple[str, str] | None:
+    """`requirement` in two parts: what is wrong, and the commands that fix it."""
     entry = target(name)
     directory = profile_dir(name, home=home)
     prefix = f"DSH_HOME={shlex.quote(str(dsh_home(home)))} " if home is not None else ""
     if not (directory / "package.json").exists():
+        missing = f"the DSH profile {name!r} does not exist at {directory}"
+        # `dsh` is not on a person's PATH: the fix is install.sh, which makes every
+        # profile, and the by-hand commands name the checkout's own launcher.
+        root = Path(checkout) if checkout is not None else REPO_ROOT
+        rerun = (f"Run `./install.sh` again in {root}: it creates this profile, once per "
+                 "machine (a DSH profile is machine state, not something the bundle creates)")
+        launcher = f"{root / 'node_modules' / '.bin' / 'dsh'} "
         if entry.owned and entry.base_template is not None:
-            return (
-                f"the DSH profile {name!r} does not exist at {directory}. It is a "
-                f"re:factory-owned profile over the harness's {entry.base_template!r} "
-                "template: create it once per machine with "
-                f"`{prefix}{init_command(name)}`, then add this layer with "
-                f"`{prefix}{add_command(name, bundle)}`"
+            return missing, (
+                f"{rerun}. By hand, it is a re:factory-owned profile over the harness's "
+                f"{entry.base_template!r} template: "
+                f"`{prefix}{launcher}{init_command(name).removeprefix('dsh ')}`, then "
+                f"`{prefix}{launcher}{add_command(name, bundle).removeprefix('dsh ')}`"
             )
         if entry.owned:
-            return (
-                f"the DSH profile {name!r} does not exist at {directory}. A DSH "
-                "profile is machine state, not something the bundle creates: create "
-                f"it once per machine with `{prefix}{add_command(name, bundle)}`"
+            return missing, (
+                f"{rerun}. By hand: "
+                f"`{prefix}{launcher}{add_command(name, bundle).removeprefix('dsh ')}`"
             )
-        return (
-            f"the DSH profile {name!r} does not exist at {directory}. re:factory does "
+        return missing, (
+            "re:factory does "
             f"not create a profile it does not own: install the {name!r} stack first, "
             f"then add the layer with `{prefix}{add_command(name, bundle)}`"
         )
     if bundle not in declared_bundles(name, home=home):
         return (
             f"the DSH profile {name!r} exists but does not carry {bundle}, so it is "
-            f"not this checkout's {name!r} profile. Add it with `{prefix}{add_command(name, bundle)}`"
-        )
+            f"not this checkout's {name!r} profile"
+        ), f"Add it with `{prefix}{add_command(name, bundle)}`"
     mismatch = checkout_mismatch(name, bundle, home=home, checkout=checkout)
     if mismatch is not None:
-        return mismatch
+        what, _, fix = mismatch.partition(". ")
+        return what, fix
     return None
 
 
@@ -1068,6 +1104,52 @@ def model_choice_write(provider: str, model: str, home: str | Path | None = None
     return {"provider": provider, "model": model}
 
 
+def _ask_routes(flag: str, home: str | Path | None = None, *more: str) -> Any:
+    """What `model_readiness.mjs` answers to ``flag`` about the headless composition's
+    provider routes, or ``None`` when it could not be asked."""
+    probe = Path(__file__).with_name("model_readiness.mjs")
+    selected = model_home(home)
+    env = {**os.environ, "DSH_HOME": str(selected), "REFACTORY_MODEL_DSH_HOME": str(selected)}
+    from refactory_dsh.paths import node_bin
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="refactory-keys-") as work:
+            proc = subprocess.run([node_bin(), str(probe), str(dsh_root()), flag, *more],
+                                  env=env, capture_output=True, text=True, timeout=60, cwd=work)
+        return json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def credential_set(reference: str, home: str | Path | None = None) -> dict[str, Any] | None:
+    """Whether the credential ``reference`` (an ``apiKeyEnv`` name) is set where DSH looks
+    -- the managed store, the environment, a ``.env`` -- as ``{"configured", "source"}``;
+    never its value. ``None`` when DSH could not be asked."""
+    answer = _ask_routes("--describe-ref", home, reference)
+    if not isinstance(answer, dict) or answer.get("status") != "described":
+        return None
+    return {"configured": answer.get("configured") is True, "source": answer.get("source")}
+
+
+def provider_routes(home: str | Path | None = None) -> dict[str, dict[str, Any]] | None:
+    """Every provider route the headless composition serves, keyed or not, as
+    ``{provider: {"ref": apiKeyEnv or None, "configured": bool or None}}``, or ``None``
+    when it could not be asked (never read as "no providers"). A project's
+    ``refactory.workers.json`` can add more (`worker_config`); this is the rest."""
+    answer = _ask_routes("--routes", home)
+    if not isinstance(answer, dict) or answer.get("status") != "routes":
+        return None
+    return {row["provider"]: {"ref": row.get("ref"), "configured": row.get("configured")}
+            for row in answer.get("providers") or []
+            if isinstance(row, dict) and isinstance(row.get("provider"), str) and row["provider"]}
+
+
+def defined_providers(home: str | Path | None = None) -> list[str] | None:
+    """The names `provider_routes` answers with, or ``None`` when it could not be asked."""
+    routes = provider_routes(home)
+    return None if routes is None else list(routes)
+
+
 def keyed_providers(home: str | Path | None = None) -> list[dict[str, str]] | None:
     """The providers whose key the credential store holds, each with its default model.
 
@@ -1077,18 +1159,7 @@ def keyed_providers(home: str | Path | None = None) -> list[dict[str, str]] | No
     lists, or ``""`` when the route lists none. ``None`` when the store could not be
     asked, which is never read as "no keys".
     """
-    probe = Path(__file__).with_name("model_readiness.mjs")
-    selected = model_home(home)
-    env = {**os.environ, "DSH_HOME": str(selected), "REFACTORY_MODEL_DSH_HOME": str(selected)}
-    from refactory_dsh.paths import node_bin
-
-    try:
-        with tempfile.TemporaryDirectory(prefix="refactory-keys-") as work:
-            proc = subprocess.run([node_bin(), str(probe), str(dsh_root()), "--keyed-providers"],
-                                  env=env, capture_output=True, text=True, timeout=60, cwd=work)
-        answer = json.loads(proc.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    answer = _ask_routes("--keyed-providers", home)
     if not isinstance(answer, dict) or answer.get("status") != "keyed-providers":
         return None
     keyed = []

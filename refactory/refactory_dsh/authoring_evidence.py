@@ -200,6 +200,24 @@ JUDGE_REVIEW_CONTEXT = (
     "implementation. Everything you decide goes in your JSON verdict file.\n"
 )
 
+#: What a package's reviewers beside the check are told of the QA director's live runs
+#: (X29, `qa_cases`), after `BESIDE_CHECK_REVIEW_CONTEXT`.
+QA_LIVE_RUNS_BESIDE = (
+    "The QA director's own live runs (its `qa-cases/`) run in the check too; their results "
+    "land in `qa-live-runs.json` in the run directory.\n"
+)
+
+#: What a package's judge is told of them, after `JUDGE_REVIEW_CONTEXT`: the receipt is
+#: evidence it reads, and a full round with no judged live run is said as such.
+QA_LIVE_RUNS_JUDGE = (
+    "\n## QA's live runs\n"
+    "The QA director's live end-to-end runs, on inputs it chose, are in "
+    "`qa-live-runs.json` in the run directory, each with its run `folder`: read it with "
+    "`reviews/qa.md`. In a full round (not a fix round), when no case there has status "
+    "`ran` and is judged in QA's report, say \"QA's live run did not happen\": that is "
+    "missing evidence, never a pass.\n"
+)
+
 # A full graph's repair writes its findings to `validation` (create_ops.repair);
 # `repair_feedback` is the fast graphs' name for the same thing and is never set
 # in a full graph, so its reviewers would otherwise see a raw `{{repair_feedback}}`.
@@ -214,21 +232,27 @@ QA_DIRECTOR_REVIEW_CONTEXT = FULL_REVIEW_CONTEXT.replace(
     "Run the built mode as your QA instructions require. ",
 )
 
+#: Only a correction or constraint row carries clauses: nothing reads another row's
+#: (`audit_problems`, `correction_audit_problems`), and written for every row they
+#: were most of intent-audit.json and 43-68 s of the overwatch's run.
+CLAUSES_RULE = (
+    "Only a row whose baseline kind is correction or constraint gets a \"clauses\" "
+    "array; write none on any other row. In it, list each distinct clause — every "
+    "separate obligation in the text — as {\"clause\":\"one distinct obligation\", "
+    "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], "
+    "\"scope\":\"connected\"}], \"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}, "
+    "each with its own evidence from the diff. "
+)
+
 AUDIT_INSTRUCTIONS = (
     "\nWrite intent-audit.json as {\"requirements\":[{\"id\":\"baseline id\", "
     "\"requirement\":\"the concrete ask(s) checked\", \"status\":\"pass|fail|not_re_run|unverified|excluded\" "
     "(a requirement the judge executed gets `pass` or `fail`; one judged from evidence "
     "without re-running gets `not_re_run`; one with no evidence at all gets `unverified`), "
-    "\"clauses\":[{\"clause\":\"one distinct obligation\", "
-    "\"sites\":[{\"site\":\"path:line\", \"tests\":[\"test_file::test_name\"], \"scope\":\"connected\"}], "
-    "\"evidence\":[{\"path\":\"file\", \"detail\":\"finding\"}]}], "
     "\"evidence\":[{\"path\":\"actual file path\", \"detail\":\"command/output or precise finding\"}], "
     "\"reason\":\"explanation\", \"user_change\":\"ledger id or brief, only for an explicit user exclusion\", "
     "\"user_quote\":\"exact text of that explicit exclusion\"}]}. "
-    "For every constraint or correction row, list each distinct clause — every separate "
-    "obligation in the text — in the \"clauses\" array, each with its own evidence from "
-    "the diff. Each clause must include a `sites` array: "
-    "`\"sites\": [{\"site\": \"path:line\", \"tests\": [\"test_file::test_name\"], \"scope\": \"connected\"}]`. "
+    + CLAUSES_RULE +
     "Each site names the exact file:line in the diff that builds this clause, the test(s) "
     "that reach it, and the evidence scope (local, connected, assembled, artifact). "
     "A multi-clause correction must have sites on each clause, not a single site on the row. "
@@ -923,7 +947,7 @@ def stop_unrepairable(kind: str, detail: str) -> None:
 
 
 def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "overwatch",
-                 judge_nodes: tuple[str, ...] = ()) -> None:
+                 judge_nodes: tuple[str, ...] = (), qa_live_runs: bool = False) -> None:
     """The full graphs retain distinct health, code, adversarial and audit roles.
 
     With ``check_beside`` the health, code and adversarial reviews run beside the check
@@ -939,6 +963,10 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
 
     ``judge_nodes`` are reviewers that write a JSON verdict instead of a report (design
     mode's overwatch): they get `JUDGE_REVIEW_CONTEXT`, which asks for no markers.
+
+    ``qa_live_runs`` (a package's build loop, `qa_cases`): the reviewers beside the check
+    are told where the QA director's live runs land (`QA_LIVE_RUNS_BESIDE`), and a judge
+    reads them as evidence (`QA_LIVE_RUNS_JUDGE`).
     """
     from dataclasses import replace
 
@@ -957,6 +985,8 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
                else JUDGE_REVIEW_CONTEXT if name in judge_nodes
                else QA_DIRECTOR_REVIEW_CONTEXT if name == "qa_director"
                else FULL_REVIEW_CONTEXT)
+            + ("" if not (reviewer and qa_live_runs) else QA_LIVE_RUNS_BESIDE if beside
+               else QA_LIVE_RUNS_JUDGE if name in judge_nodes else "")
             + (AUDIT_INSTRUCTIONS if audit else ""),
             reads=node.reads if beside else (*node.reads, EVIDENCE),
             writes=(*node.writes, AUDIT) if audit else node.writes,
@@ -966,7 +996,8 @@ def wire_reviews(graph: Any, *, check_beside: bool = False, audit_node: str = "o
     graph.nodes["gate_judges"] = replace(
         gate, reads=(*gate.reads, EVIDENCE, AUDIT), max_iterations=12,
         writes=(*gate.writes, "validation.txt"),
-        produces=(*gate.produces, "validation", "attempts_used", "review_attempts_used"),
+        produces=(*gate.produces, "validation", "validation_commit", "attempts_used",
+                  "review_attempts_used"),
         knobs=(*gate.knobs, "review_attempts"))
     report = graph.nodes["report"]
     graph.nodes["report"] = replace(report, reads=(*report.reads, EVIDENCE, AUDIT))

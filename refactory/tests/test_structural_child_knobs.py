@@ -185,7 +185,9 @@ def test_a_failed_proposal_round_is_in_the_progress_stream_and_the_report(tmp_pa
     # Shown by the default (non-verbose) printer, not only with --verbose.
     line = run_events.render(failed[0])
     assert line and "proposal failed" in line
-    assert "ValueError: cannot read the request second line" in line
+    # The cause, not the exception class it was raised as (the record keeps the class).
+    assert "cannot read the request second line" in line
+    assert "ValueError" not in line
 
 
 # ── the set_knob patch format ─────────────────────────────────────────────

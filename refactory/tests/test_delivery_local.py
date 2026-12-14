@@ -75,9 +75,9 @@ def test_no_pr_keeps_the_work_on_its_branch_and_asks_github_nothing(github, tmp_
     assert result.exit_ok, result.error
     assert _calls(tmp_path) == ""
     assert "run warning" not in capsys.readouterr().err
-    assert "`pr` is off (--no-pr)" in (run / delivery.PLAN).read_text()
+    assert "does not open a pull request" in (run / delivery.PLAN).read_text()
     assert result.facts["delivery_result"].startswith("not delivered")
-    assert result.facts["delivery"].startswith("once the reviews pass, this run won't open"), "the plan is kept"
+    assert "does not open a pull request" in result.facts["delivery"], "the plan is kept"
 
 
 def test_a_plan_that_changed_since_the_gate_keeps_the_work_local(github, tmp_path, capsys, monkeypatch):

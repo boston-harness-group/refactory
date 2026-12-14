@@ -22,7 +22,8 @@
  * resumed, as a driven owner does. A gate asked with no answer left cannot be asked here, as a
  * headless owner's cannot: the question is refused, the spine records the run `refused`
  * with the commands that answer it elsewhere, and the owner exits. Each question is
- * appended to `questions.log` beside FILE.
+ * appended to `questions.log` beside FILE, and what it showed (its question and detail) to
+ * `asked.jsonl`.
  *
  * Commands run asynchronously, as the shell service runs them, so a fork's branches are
  * dispatched at once and their workers write the run's facts concurrently.
@@ -67,7 +68,12 @@ const workdir = startup.workdir
 ctx.on('user-questions/request', request => {
   // The n-th question the run asks gets the n-th answer, whichever owner asks it.
   const asked = existsSync(questions) ? readFileSync(questions, 'utf8').split('\n').filter(Boolean).length : 0
-  for (const question of request.questions) appendFileSync(questions, `${question.id}\n`)
+  for (const question of request.questions) {
+    appendFileSync(questions, `${question.id}\n`)
+    // What the person was shown, for a test to read what a re-asked question carried.
+    appendFileSync(join(dirname(scriptFile), 'asked.jsonl'), `${JSON.stringify({
+      id: question.id, question: question.question, detail: question.detail ?? '' })}\n`)
+  }
   const answer = answers[asked]
   if (answer === undefined) return Promise.reject(new Error('nobody is at this run to answer'))
   // `{ wait: true }`: the question stays open, as one in the panel does, until the person

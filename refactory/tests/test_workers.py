@@ -1589,6 +1589,43 @@ def test_a_dsh_worker_patch_selects_the_route_s_model_and_other_backends_select_
     assert workers.model_selection_rows({'worker_backend': 'dsh', 'provider': 'gateway', 'model': ''}) == []
 
 
+def test_a_dsh_worker_selects_its_effort_with_its_model_before_any_request(tmp_path):
+    """DSH 0.2.2 fixes a step's provider, model and effort before `agent/request` and
+    refuses a request that changes them; the effort rides the selection row instead."""
+    route = {'worker_backend': 'dsh', 'provider': 'gateway', 'model': 'glm-5', 'effort': 'high'}
+    workers.write_patch(tmp_path / 'dsh.json', tmp_path, route)
+    assert _selection(tmp_path / 'dsh.json') == [
+        {'provider': 'gateway', 'model': 'glm-5', 'reasoningEffort': 'high'}]
+    patch = workers.write_model_patch(tmp_path / 'patches', route)
+    assert patch is not None and _selection(patch) == [
+        {'provider': 'gateway', 'model': 'glm-5', 'reasoningEffort': 'high'}]
+    # A node route that sets only the effort.
+    node = workers.resolve_route({'worker_backend': 'dsh', 'provider': 'gateway', 'model': 'glm-5',
+                                  'effort': '', 'permission_mode': 'skip'},
+                                 node='solve', node_routes={'solve': {'effort': 'low'}})
+    assert workers.model_selection_rows(node) == [{'id': 'agent-default-model', 'config': {
+        'provider': 'gateway', 'model': 'glm-5', 'reasoningEffort': 'low'}}]
+
+
+def test_an_effort_without_a_model_keeps_the_stored_choice_or_is_refused(tmp_path, monkeypatch):
+    """The row replaces the profile's selection whole: an effort alone would drop the
+    model, so the stored choice is carried through, and with none the effort is refused."""
+    from refactory_dsh.dsh_profile import model_choice_write
+
+    monkeypatch.delenv('REFACTORY_MODEL_DSH_HOME', raising=False)
+    home = tmp_path / 'home'
+    route = {'worker_backend': 'dsh', 'provider': '', 'model': '', 'effort': 'high'}
+    with pytest.raises(ValueError, match="effort 'high' needs a provider and a model"):
+        workers.model_selection_rows(route, dsh_home=home)
+    with pytest.raises(ValueError, match='needs a provider and a model'):
+        workers.model_selection_rows({**route, 'provider': 'gateway'}, dsh_home=home)
+    model_choice_write('gateway', 'glm-5', home)
+    assert workers.model_selection_rows(route, dsh_home=home) == [{'id': 'agent-default-model', 'config': {
+        'provider': 'gateway', 'model': 'glm-5', 'reasoningEffort': 'high'}}]
+    # Without an effort nothing changes: no route, no selection.
+    assert workers.model_selection_rows({**route, 'effort': ''}, dsh_home=home) == []
+
+
 def test_a_call_without_a_worker_patch_gets_one_shared_patch_per_route(tmp_path):
     route = {'worker_backend': 'dsh', 'provider': 'gateway', 'model': 'glm-5'}
     first = workers.write_model_patch(tmp_path, route)

@@ -542,3 +542,18 @@ def test_waits_are_jittered(answers, monkeypatch):
     monkeypatch.undo()
     draws = [model._jitter() for _ in range(2000)]
     assert 0.8 <= min(draws) < 0.85 and 1.15 < max(draws) <= 1.2
+
+
+def test_a_quick_check_gives_up_on_an_unreachable_endpoint_in_a_minute(answers):
+    """`package smoke` (`with_network_wait`): an endpoint that cannot be reached is said
+    in about a minute, in plain words, and later calls still wait their full bound."""
+    queue, waits = answers
+    queue.extend([_Failed("dsh: TRANSPORT: Connection error.: bad port")] * 10)
+    with pytest.raises(CompletionFailed) as raised:
+        _text_client().with_network_wait(60).complete("hello")
+    assert waits == [5.0, 10.0, 20.0], "the next wait (40 s) would pass the minute"
+    message = str(raised.value)
+    assert "could not reach the model's endpoint in 35s" in message
+    assert "check the provider's baseURL and your network" in message
+    assert interrupted_cause(message) == "transport"
+    assert not model.NETWORK_GIVEN_UP.is_set(), "a quick check's give-up is its own"

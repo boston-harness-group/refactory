@@ -265,21 +265,34 @@ _ABSENT = object()
 
 def snapshot_outputs(workdir: Path, writes: Any) -> dict[str, Any]:
     """What a step with a fallback's declared outputs hold before its visit, so a fall back
-    restores them (`restore_outputs`): a file's bytes, a directory's whole tree (each
-    subdirectory, each file's bytes), or that it was absent."""
+    restores them (`restore_outputs`): a file as ``(bytes, mode)``, a directory's whole tree
+    (each subdirectory, each file as ``(bytes, mode)``), or that it was absent."""
     found: dict[str, Any] = {}
     for name in writes or ():
         path = Path(workdir) / str(name)
         if path.is_dir() and not path.is_symlink():
             found[str(name)] = (
                 sorted(str(p.relative_to(path)) for p in path.rglob("*") if p.is_dir()),
-                {str(p.relative_to(path)): p.read_bytes()
+                {str(p.relative_to(path)): (p.read_bytes(), p.stat().st_mode & 0o7777)
                  for p in path.rglob("*") if p.is_file()})
         elif path.is_file():
-            found[str(name)] = path.read_bytes()
+            found[str(name)] = (path.read_bytes(), path.stat().st_mode & 0o7777)
         else:
             found[str(name)] = _ABSENT
     return found
+
+
+def _restore_file(path: Path, entry: Any) -> None:
+    """Write a snapshotted file: ``(bytes, mode)`` preserves owner-exec;
+    bare ``bytes`` (pre-existing snapshot) gets default mode."""
+    if isinstance(entry, tuple):
+        data, mode = entry
+        path.write_bytes(data)
+        if mode & 0o100:
+            import os
+            os.chmod(path, path.stat().st_mode | 0o100)
+    else:
+        path.write_bytes(entry)
 
 
 def restore_outputs(workdir: Path, snapshot: dict[str, Any]) -> None:
@@ -297,6 +310,10 @@ def restore_outputs(workdir: Path, snapshot: dict[str, Any]) -> None:
             path.unlink()
         if content is _ABSENT:
             continue
+        if isinstance(content, tuple) and len(content) == 2 and isinstance(content[0], bytes):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _restore_file(path, content)
+            continue
         if isinstance(content, bytes):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
@@ -305,9 +322,9 @@ def restore_outputs(workdir: Path, snapshot: dict[str, Any]) -> None:
         path.mkdir(parents=True, exist_ok=True)
         for sub in dirs:
             (path / sub).mkdir(parents=True, exist_ok=True)
-        for rel, data in files.items():
+        for rel, entry in files.items():
             (path / rel).parent.mkdir(parents=True, exist_ok=True)
-            (path / rel).write_bytes(data)
+            _restore_file(path / rel, entry)
 
 
 def record_spent(workdir: Path, node: str, error: BaseException) -> None:

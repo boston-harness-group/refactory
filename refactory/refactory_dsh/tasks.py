@@ -63,6 +63,9 @@ CARD_SCHEMA_VERSION = 1
 _CARD_KNOWN_KEYS = frozenset({
     "schema_version", "source", "id", "inputs", "kind", "answer",
     "scorer", "scorer_options", "split",
+    # Informational: where the data came from and its license, as `task from` writes it.
+    # Read onto the task as ``meta``; nothing scores or splits by it.
+    "meta",
 })
 
 
@@ -826,5 +829,9 @@ def load_card(path: str | Path) -> Task:
 
     if split_spec and isinstance(split_spec, dict):
         ds.split = dict(split_spec)
+    meta = card.get("meta")
+    if meta is not None and not isinstance(meta, dict):
+        raise TaskError(f"{path}: [meta] must be a table (source, license, …), got {type(meta).__name__}")
+    task.meta = dict(meta or {})
 
     return task

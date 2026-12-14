@@ -300,7 +300,8 @@ def start(ctx: Any) -> dict[str, Any]:
     project = Path(project_for_nodes())
     workspace = folder / "workspace"
     if workspace.exists():
-        shutil.rmtree(workspace)
+        from refactory_dsh.platform_cases import force_remove
+        force_remove(workspace)
     (workspace / "cases").mkdir(parents=True)
     copied = {}
     all_resolved: list[Path] = []
@@ -508,13 +509,14 @@ def _subject(case: Path, spec: dict[str, Any], workdir: Path, scratch: Path) -> 
     """What the oracle judges: the case's input with the tool's change applied, or the
     tool's run folder (what it wrote). None when the change does not apply."""
     from refactory_dsh import platform_cases
+    from refactory_dsh.platform_cases import force_remove
 
     if spec.get("subject") == "result":
         return Path(workdir)
     knob, relative = next(iter(dict(spec.get("knobs") or {}).items()))
     target = scratch / knob
     if target.exists():
-        shutil.rmtree(target)
+        force_remove(target)
     shutil.copytree(case / str(relative), target, symlinks=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
     patch = platform_cases.find_patch(Path(workdir))
@@ -550,7 +552,10 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
     them (`RECEIPT`), advisory: a case the tool fails is a warning and is retired (shown
     to the builder in full, `RETIRED`, and a second instance in another form is asked
     for, `request_instance`). Results are kept per commit, so a commit is judged once."""
+    import uuid
+
     from refactory_dsh import create_ops, sandbox, target_guard
+    from refactory_dsh.platform_cases import force_remove
 
     folder = root(ctx.workdir)
     state = status(folder)
@@ -591,6 +596,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
                           "knobs": {knob: str((Path(entry["path"]) / str(value)).resolve())
                                     for knob, value in dict(spec["knobs"]).items()},
                           "spec": spec, "path": entry["path"]})
+        scratch = folder / "subjects" / uuid.uuid4().hex
         ran = create_ops.run_adversarial(
             ctx, project=project, guard=guard / "authored", identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
@@ -604,7 +610,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
             oracle, detail = "", ""
             if ok:
                 subject = _subject(Path(case["path"]), case["spec"], workdir,
-                                   folder / "subjects" / case["name"])
+                                   scratch / case["name"])
                 oracle, detail = (run_oracle(Path(case["path"]), subject) if subject is not None
                                   else ("crash", "the tool's run left nothing to judge"))
             status_, reason = verdict(ok=ok, timed_out=result.timed_out, error=error,
@@ -640,8 +646,8 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(receipt, indent=2) + "\n")
     # Recorded: the attempt's runs and subjects go (the cases and their results stay).
-    shutil.rmtree(folder / "runs" / (commit or "none"), ignore_errors=True)
-    shutil.rmtree(folder / "subjects", ignore_errors=True)
+    force_remove(folder / "runs" / (commit or "none"))
+    force_remove(folder / "subjects")
     if expected_findings:
         raise ExpectedAnswerFinding(expected_findings[0]["reason"])
     return receipt

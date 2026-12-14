@@ -425,6 +425,21 @@ describe('refactoryConsole — using one mode once', () => {
     expect(run.unverified_note).toBe(note)
   })
 
+  it('reports a run that delivered a draft (exit 4) as finished and flagged a draft, not as a failure', async () => {
+    const { service, subprocess } = await setup()
+    const note = 'refactory: draft — game24_pack was not installed; the draft is at /p/delivered/game24_pack'
+    subprocess.script = [
+      { stdout: JSON.stringify([ADAPTIVE]) },
+      { stdout: singleRun(SINGLE, { exit_code: 4, ok: true, draft: true, outcome: 'draft', draft_note: note }) },
+    ]
+    const run = await service.run({ mode: 'p/adaptive' }, signal())
+    expect(run.state).toBe(SINGLE.state)
+    expect(run.finished).toBe(true)
+    expect(run.draft).toBe(true)
+    expect(run.draft_note).toBe(note)
+    expect(run.unverified).toBeUndefined()
+  })
+
   it('still fails a nonzero exit the console did not mark unverified', async () => {
     const { service, subprocess } = await setup()
     subprocess.script = [

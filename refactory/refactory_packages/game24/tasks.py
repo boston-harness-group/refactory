@@ -239,6 +239,7 @@ def game24_scorer(item: dict[str, Any], output: ScorerOutput) -> Verdict:
 
 class Game24Task(Task):
     name = "game24"
+    item_fields = ("numbers", "numbers_str")
     graded_files = ("answer.txt",)
 
     def __init__(self) -> None:

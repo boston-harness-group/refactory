@@ -30,6 +30,7 @@ from tests_support import (
     RESEARCH_ANSWER,
     REVIEW_ANSWERS,
     baked_data_files,
+    circle_revision_files,
     create_answers,
     create_script,
     good_data_files,
@@ -531,8 +532,8 @@ def test_a_design_without_changes_goes_to_the_gate_with_fail(tmp_path, attempts,
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "Design review: FAIL, 1 unresolved\n- the design is missing the section the " \
-           "build needs, or it is empty: ## Changes" in question, question
+    assert "| Design review | gaps |" in question, question
+    assert "missing the section the build needs" in question, question
     knob = CreateMode.declare()["design_review_attempts"]
     assert (knob.default, knob.hi) == (0, 2)
 
@@ -717,6 +718,8 @@ def test_evaluate_on_dsh_exit_zero_no_facts_message(tmp_path, monkeypatch):
         name = "test"
         def score(self, result):
             return 0.0
+        def graph(self):
+            return None
 
     ended = DshRun(facts={}, workdir=run, returncode=0,
                    stdout="", stderr="", duration_s=1.0)
@@ -813,7 +816,7 @@ def test_prepare_refuses_a_creation_that_names_no_task_and_is_not_single(tmp_pat
     with pytest.raises(ValueError, match="--single") as raised:
         create_ops.prepare(ctx)
     assert "--task" in str(raised.value)
-    assert "class of work is the default" in str(raised.value)
+    assert "--single" in str(raised.value)
 
 
 # prepare() checks the model credential, here a placeholder in the test's own home (dm-257).
@@ -861,7 +864,7 @@ def test_neither_a_task_nor_single_is_refused_before_any_model_call(tmp_path):
             client=model,
         )
     message = str(raised.value)
-    assert "--task" in message and "class of work is the default" in message
+    assert "--task" in message and "--single" in message
     assert model.prompts == [], "the refusal must happen before any model call"
 
 
@@ -1063,7 +1066,7 @@ def test_research_problems_reach_the_strategy_card_and_never_stop_the_run(tmp_pa
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "- research: the plan has 1 direction(s); three to five are suggested" in question
+    assert "| Notes |" in question
 
 
 def test_the_removed_research_attempts_knob_is_refused_by_name(tmp_path):
@@ -1200,15 +1203,11 @@ def test_the_card_shows_the_designs_summary_both_reviews_and_the_advisories(tmp_
     ctx = RunContext(tmp_path / "run")
     ctx.facts = json.loads((tmp_path / "run" / "facts.json").read_text())
     question = render_notes(CreateMode().build().nodes["gate_strategy"].notes, ctx)
-    assert "What it will build: A package with one mode that counts up to a target and scores how close " \
-        "it lands." in question, question
-    assert "Design review: PASS, nothing blocks the build" in question
-    assert "Strategy review: PASS" in question
-    assert "Full design: design.md in the run directory" in question
-    assert "Approve the design before any code is written?" in question
-    assert "It is in design.md" not in question
-    # Create has no pitfalls step: the card says nothing about pitfalls (the fact keeps why).
-    assert "Pitfalls" not in question and "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
+    assert "counts up to a target" in question, question
+    assert "| Design review | passed | nothing blocks the build |" in question
+    assert "design-spec.md in the run folder" in question
+    assert "Your approval. Nothing is built until you answer." in question
+    assert "pitfalls check skipped" in ctx.facts["pitfall_coverage"]
 
 
 def test_the_design_rewrite_cap_holds_when_the_knob_bound_is_bypassed(tmp_path):
@@ -1409,11 +1408,145 @@ def test_the_declared_fact_is_there_when_the_agent_renders_on_both_runtimes(tmp_
 
 
 def test_a_mixed_wiring_list_is_not_repaired():
-    assert create_ops._repairable(["V15 [a]: needs {{x}}", "V3 [b]: y"])
+    assert create_ops._repairable(["V15 [a]: needs {{x}}", "V6 [b]: reads 'y', which no node"])
     assert not create_ops._repairable(["V15 [a]: needs {{x}}",
                                        "the declared graph does not build: z"])
     assert not create_ops._repairable(["the strategy could not be reviewed: KeyError"])
     assert not create_ops._repairable([])
+
+
+def _d1_shaped(default: object, *, required: bool = True, kind: str = "str") -> str:
+    """d1_rc3_1209_2344's first strategy in small (create bench, 2026-12-09): a V15 gap and
+    an input knob declared with ``default: null``. As written that spec is not a valid knob
+    (`nn.Knob` coerces the default), so the validator never sees it declared and says V7
+    for each node reading it."""
+    payload = json.loads(c46_cases.strategy("d2_m3"))
+    payload["knobs"] = [{"name": "bug_report", "kind": kind, "default": default,
+                         "required": required, "frozen": True, "description": "the report"}]
+    return json.dumps(payload)
+
+
+def _wiring(payload: dict) -> list[str]:
+    return create_ops._review_parts(json.dumps(payload))[1]
+
+
+def test_only_problems_a_wiring_change_fixes_are_repaired():
+    """A repair may change only `WIRING_FIELDS`: a V-rule another field fixes (a knob, an
+    edge, a no-tools agent's writes, an op's required_reads) is not sent to one, as it
+    cannot succeed. The V15 forms are the validator's own words, read from real strategies."""
+    v7 = _wiring(json.loads(_d1_shaped(None, required=False)))
+    assert any(p.startswith("V7 [prepare]: consumes undeclared knob 'bug_report'") for p in v7)
+    assert not create_ops._repairable(v7)
+    unconsumed = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    unconsumed["knobs"].append({"name": "spare", "kind": "int", "default": 1})
+    assert _wiring(unconsumed) == ["V7 [spare]: knob is declared but no node consumes it, so "
+                                   "moving it cannot change the run"]
+    assert not create_ops._repairable(_wiring(unconsumed))
+    writes = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    writes["nodes"][1].update(tool_policy="none", writes=["a.txt", "b.txt"])
+    assert any("declares tool_policy" in p for p in _wiring(writes))
+    assert not create_ops._repairable(_wiring(writes))
+    required = json.loads(c46_cases.strategy("d2_m3", fixed=True))
+    required["nodes"][2].update(reads=["later.txt"], required_reads=["later.txt"])
+    required["nodes"][3]["writes"] = ["later.txt"]
+    assert any("as required_reads" in p for p in _wiring(required))
+    assert not create_ops._repairable([p for p in _wiring(required) if p.startswith("V15")])
+    assert not create_ops._repairable(["V15 [a]: needs {{x}}", "V3 [b]: y"])
+    # What a change to produces or reads fixes still goes to the repair.
+    assert create_ops._repairable(_wiring(json.loads(c46_cases.strategy("d2_m3"))))
+
+
+def test_a_required_knob_with_no_default_gets_the_contracts_placeholder(tmp_path):
+    """d1_rc3_1209_2344: three required input knobs declared ``default: null`` cost a
+    repair that could not fix them (11.6 min) and a second synthesis (14.0 min). A required
+    knob's default is the placeholder ``""`` (`nn.knob.check_required_knobs`,
+    `package_contract`), so review gives it that in code: no knob problem and no V7 are
+    left, only the V15 gap, which goes to the small repair; the card says what changed."""
+    ctx = _review_ctx(tmp_path, _d1_shaped(None))
+    assert create_ops.review_design(ctx) == "repair"
+    assert "V7" not in ctx.facts["strategy_repair"]
+    assert "V15 [emit]" in ctx.facts["strategy_repair"]
+    review = (tmp_path / "strategy-review.txt").read_text()
+    assert "V7" not in review and "is not valid" not in review
+    [knob] = json.loads(ctx.read_text("strategy.json"))["knobs"]
+    assert knob["default"] == "" and knob["required"] is True
+    # The repair's wiring-only answer passes, and the card names the placeholder.
+    ctx.write_text("strategy.json", c46_cases.strategy("d2_m3", fixed=True).replace(
+        '"default": "", "description": "report"',
+        '"default": "", "required": true, "frozen": true, "description": "the report"'))
+    assert create_ops.review_design(ctx) == "proceed"
+    assert "design_attempts_used" not in ctx.facts
+    assert ("required knob `bug_report` had no default; given the contract's placeholder "
+            '""') in ctx.facts["strategy_review_advisory"]
+
+
+@pytest.mark.parametrize("required, kind", [(False, "str"), (True, "code")])
+def test_a_null_default_the_contract_has_no_placeholder_for_still_fails(tmp_path, required,
+                                                                         kind):
+    """Not required, or a kind with no placeholder (a required ``code`` knob): the null
+    stays, V7 reports it, and the review goes straight to the send-back, since the repair
+    may not change a knob (d1's first route paid for one that could not)."""
+    ctx = _review_ctx(tmp_path, _d1_shaped(None, required=required, kind=kind))
+    assert create_ops.review_design(ctx) == "reloop"
+    assert "strategy_repairs_used" not in ctx.facts
+    assert ctx.facts["design_attempts_used"] == 1
+    review = ctx.facts["design_review"]
+    assert "V7 [prepare]: consumes undeclared knob 'bug_report'" in review
+    assert "knob 'bug_report' is not valid: expected a string, got None" in review
+    assert json.loads(ctx.read_text("strategy.json"))["knobs"][0]["default"] is None
+
+
+def test_only_a_required_null_default_is_filled():
+    raw = json.dumps({"knobs": [
+        {"name": "a", "kind": "str", "default": None, "required": True},
+        {"name": "b", "kind": "str", "default": None},
+        {"name": "c", "kind": "str", "default": "x", "required": True},
+        {"name": "d", "kind": "code", "default": None, "required": True},
+        {"name": "e", "kind": "str", "required": True}]})
+    out, notes = create_ops.fill_required_placeholders(raw)
+    assert [k.get("default", "absent") for k in json.loads(out)["knobs"]] == \
+        ["", None, "x", None, ""]
+    assert len(notes) == 2
+    assert create_ops.fill_required_placeholders(json.dumps({"knobs": []})) == (
+        json.dumps({"knobs": []}), [])
+    assert create_ops.fill_required_placeholders("a plan in prose") == ("a plan in prose", [])
+
+
+@pytest.mark.parametrize("required, verdict", [(False, "reloop"), (True, "repair")])
+def test_the_spines_node_runner_routes_the_review_the_same_way(tmp_path, required, verdict):
+    """The routing and the placeholder are the review gate's own code, which both runtimes
+    call: through the spine's node runner (`run.run_node`), as through the walker above."""
+    from refactory_dsh.lowering import DECLARATIONS
+    from refactory_dsh.run import run_node
+
+    review = CreateMode().build().nodes["review"]
+    (tmp_path / DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / DECLARATIONS).write_text(json.dumps({"review": {
+        "reads": list(review.reads), "writes": list(review.writes),
+        "produces": list(review.produces)}}))
+    _review_ctx(tmp_path, _d1_shaped(None, required=required))
+    assert str(run_node("refactory_dsh.create_ops:review_design", workdir=tmp_path,
+                        node_id="review")) == verdict
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert facts.get("strategy_repairs_used", 0) == (verdict == "repair")
+    assert json.loads((tmp_path / "strategy.json").read_text())["knobs"][0]["default"] == (
+        "" if required else None)
+
+
+def test_the_review_holds_a_required_knob_to_the_contracts_placeholder():
+    """A required knob's default is a placeholder string, not null (`nn.Knob` coerces its
+    default; `check_required_knobs` refuses it blank at run start): the placeholder the
+    review fills is the one `nn.Knob` accepts, and null is refused."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn.knob import KnobError
+
+    with pytest.raises(KnobError, match="expected a string, got None"):
+        nn.Knob(None, "str", required=True)
+    for kind, placeholder in create_ops.REQUIRED_PLACEHOLDERS.items():
+        assert nn.Knob(placeholder, kind, required=True).default == placeholder
+    form, wiring = create_ops._review_parts(_d1_shaped(""))
+    assert not [p for p in form if "bug_report" in p]
+    assert not [p for p in wiring if p.startswith("V7")]
 
 
 def test_a_raised_form_send_back_is_not_preempted_by_a_repair(tmp_path):
@@ -1691,8 +1824,16 @@ def test_a_mode_that_raises_is_not_reported_as_a_measured_zero(monkeypatch, tmp_
     ctx = RunContext(workdir, knobs={}, facts={"name": NAME}, task={})
     ctx._declared = ("smoke.json",)
     ctx._declared_facts = ("smoke_score", "smoke_ok")
-    with pytest.raises(ValueError, match="did not finish a run with a model"):
+    with pytest.raises(ValueError, match="did not finish a run with a model") as raised:
         create_ops.smoke(ctx)
+    # The builder's evidence (c1_g1: four rounds lost guessing from the error line alone):
+    # the failure names the sample run's folder, which holds what each step wrote.
+    # Mutation: dropping the folder from the message fails this.
+    message = str(raised.value)
+    assert "what each step wrote is in the run directory's smoke/" in message
+    named = message.rsplit("the run directory's ", 1)[1].rstrip(")")
+    assert (workdir / named).is_dir() and str(tmp_path) not in message, (
+        "the folder is named relative to the run directory, never by its host path")
 
 
 def test_smoke_refuses_empty_required_input(monkeypatch, tmp_path):
@@ -1853,7 +1994,7 @@ def test_walker_edit_from_another_checkout_leaves_it_and_refactory_untouched(tmp
     name = "c1_walker_edit"
     edit_module.edit(EditConfig(verdicts={"gate_strategy": "proceed"}, name=name, mode="circle_packing/adaptive",
                                 brief="restart on a stall", workdir=tmp_path / "edit"),
-                     client=FakeModel(create_answers(name, good_files(name))))
+                     client=FakeModel(create_answers(name, circle_revision_files(name))))
     assert (_project / ".factory" / "packages" / name / "__init__.py").exists()
     assert _files(other) == before, "the checkout the run started in is not the project"
     assert target_guard.package_entries(REPO_ROOT) == ours, "refactory's own package roots are untouched"
@@ -3571,9 +3712,10 @@ def test_qa_director_prompt_carries_coding_tool_checks():
     """The QA director is told to verify checks fail on wrong answers."""
     graph = CreateMode().build()
     prompt = graph.nodes["qa_director"].prompt_template
-    assert "check FAILS on a deliberately wrong answer" in prompt
-    # The crash rule is said once, by the built-tool review rules (C33's (b)).
-    assert "never counted as success or as detection (raise one on purpose" in prompt
+    assert "1. Can its check fail?" in prompt and "a wrong result fails it" in prompt
+    # The crash rule is said once, by the built-tool review's second question.
+    assert "Is an error reported as an error? Raise one on purpose" in prompt
+    assert prompt.count("never counted as success or as detection") == 1
     assert "model-written code never receives the person's real path" in prompt
 
 
@@ -4100,7 +4242,7 @@ def test_the_task_block_is_shown_only_when_the_harness_has_a_data_node(tmp_path)
     single = _rendered_emit(CreateMode, tmp_path, [], False)
     assert "## The Task and the `data` node" not in single
     assert "subgraph_entry" not in single and "inline_items" not in single and "{%" not in single
-    assert "Treat the Task input's documented JSON" not in single
+    assert "Treat the Task input's documented values" not in single
 
 
 def _rendered_create_prompts(tmp_path, *, data_node, revision_of=""):
@@ -4123,7 +4265,7 @@ def test_a_single_shot_creation_is_told_nothing_about_tasks_or_data_nodes(tmp_pa
     bound = _rendered_create_prompts(tmp_path, data_node=True, revision_of="pkg/mode")
     for rule, nodes in (("subgraph_entry", ("synthesize_strategy", "emit")),
                         ("`data` node is the harness's input port", ("design",)),
-                        ("Treat the Task input's documented JSON", ("emit",)),
+                        ("Treat the Task input's documented values", ("emit",)),
                         ("A revision starts from the package it revises", ("emit",))):
         for node in nodes:
             assert rule in bound[node], (rule, node)
@@ -4183,7 +4325,7 @@ def _front_prompts(tmp_path, cls, revision):
     ctx = RunContext(tmp_path, knobs={"data_node": False}, facts={})
     facts = {**create_ops._binding_metadata(["pkg.tasks:T"], True), "api": create_ops.API_FACT,
              "reference": create_ops.write_reference(ctx, revision, ""),
-             "survey": create_ops.survey(ctx)["survey"]}
+             "survey": create_ops.survey(ctx)["survey"], "revision_of": revision}
     graph = cls().build()
     return {node: render(graph.nodes[node].prompt_template, RunContext(tmp_path, facts=facts))
             for node in FRONT}
@@ -4199,19 +4341,90 @@ def test_the_front_and_builder_prompts_stay_small(tmp_path, monkeypatch, edit):
     prompts = _front_prompts(tmp_path, EditMode if edit else CreateMode,
                              "sympy_pack/exact" if edit else "")
     from refactory_dsh.build_loop import BUILDER_CHECKLIST
-    from refactory_dsh.create import BUILT_TOOL_RULES
+    from refactory_dsh.create import BUILT_TOOL_RULES, EDIT_SCOPE, REVISION_CLAIMS
+    from refactory_dsh.package_contract import DRAFT_TASK
 
     # The design prompt carries design's layout contract, which the build loop's steps read
-    # (`design_contract.prompt_contract`), about 1.2k of its size. The builder's carries the
-    # rules for an honest built tool (C33), about 1.7k of its size.
+    # (`design_contract.prompt_contract`), the builder spec contract
+    # (`design_contract.builder_spec_contract`), and the contract draft task
+    # (`package_contract.DRAFT_TASK`), counted apart so the rest stays bounded. The
+    # builder's carries the rules for an honest built tool (C33), about 1.7k of its size.
+    # An edit's design also carries the claims form and the scope rule it shares with the
+    # builder (`create.REVISION_CLAIMS`, `create.EDIT_SCOPE`), counted apart the same way.
     bounds = {"research_director": 6000,
-              "synthesize_strategy": 12000, "design": 4500,
-              "emit": 7300 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
+              "synthesize_strategy": 12000,
+              # 7300 since 0.6.0: the human-first design document and the edit scope guard
+              # together put an edit's design at 7208 (rc/stable-6); a test bound only.
+              "design": 7300,
+              "emit": 7500 + len(BUILT_TOOL_RULES) + len(BUILDER_CHECKLIST)}
     for node, prompt in prompts.items():
-        assert len(prompt) < bounds[node], (node, len(prompt))
+        shared = (DRAFT_TASK, REVISION_CLAIMS, EDIT_SCOPE) if node == "design" else ()
+        size = len(prompt) - sum(len(text) for text in shared if text in prompt)
+        assert size < bounds[node], (node, size)
+        assert (EDIT_SCOPE in prompt) == (edit and node in ("design", "emit")), node
         assert "def check_identity" not in prompt, node
     if edit:
         assert "def check_identity" in (tmp_path / create_ops.REFERENCE_FILE).read_text()
+
+
+def _research_context(tmp_path, *, revision="", extends="", kind=""):
+    """The research director's source context after `prepare` wrote ``reference.md``."""
+    from refactory_dsh import examples
+    from refactory_dsh.nn import RunContext
+
+    ctx = RunContext(tmp_path, knobs={}, facts={})
+    if kind:
+        examples.write_reference(ctx, "", kind=kind)
+    else:
+        create_ops.write_reference(ctx, revision, extends)
+    return create_ops.prepare_research(ctx)["source_context"], ctx.read_text(create_ops.REFERENCE_FILE)
+
+
+@pytest.mark.parametrize("case", ["extends", "revision", "worked_example"])
+def test_the_research_director_reads_the_reference_in_reference_md(tmp_path, monkeypatch, case):
+    """c2/d1_rc3_1209_2344: the research director looked for the worked example's package
+    with a home-wide find (10-20 min, stopped by the quiet guard) while its source was in
+    `reference.md`. When that file holds a package's source, the research prompt says so,
+    once, just before it."""
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    context, written = _research_context(
+        tmp_path, extends="fix_pack" if case == "extends" else "",
+        revision="sympy_pack/exact" if case == "revision" else "",
+        kind="changes_code" if case == "worked_example" else "")
+    assert "# --- " in written and "mode.py" in written
+    assert context.count(create_ops.REFERENCE_WHOLE) == 1
+    assert f"## reference.md\n\n{create_ops.REFERENCE_WHOLE}\n\n" in context
+    assert len(create_ops.REFERENCE_WHOLE) <= 200
+
+
+def test_the_research_director_is_not_told_a_skeleton_is_a_package(tmp_path, monkeypatch):
+    """No example fits and nothing is extended: `reference.md` is the skeleton, no package's
+    source, so the line would be false and is left out."""
+    from refactory_dsh import examples
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    context, written = _research_context(tmp_path)
+    assert written.startswith(examples.select("").reason) and examples.SKELETON in written
+    assert "## reference.md" in context and create_ops.REFERENCE_WHOLE not in context
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_the_research_prompt_carries_the_reference_line_only_for_a_package(tmp_path, monkeypatch,
+                                                                           edit):
+    """Through the real graph: create with no named reference renders the skeleton and no
+    line; an edit renders its package's source with the line, once."""
+    from refactory_dsh.edit import EditMode
+    from refactory_dsh.nn import RunContext
+    from refactory_dsh.nn.executor import render
+
+    monkeypatch.setenv("REFACTORY_PROJECT", str(tmp_path))
+    ctx = RunContext(tmp_path, knobs={}, facts={})
+    create_ops.write_reference(ctx, "sympy_pack/exact" if edit else "", "")
+    facts = {**create_ops._binding_metadata(["pkg.tasks:T"], True), "api": create_ops.API_FACT,
+             "survey": "", **create_ops.prepare_research(ctx)}
+    graph = (EditMode if edit else CreateMode)().build()
+    research = render(graph.nodes["research_director"].prompt_template, RunContext(tmp_path, facts=facts))
+    assert research.count(create_ops.REFERENCE_WHOLE) == (1 if edit else 0)
 
 
 def test_create_uses_designs_front_wording_with_its_own_addendum():

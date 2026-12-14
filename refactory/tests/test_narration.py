@@ -102,6 +102,31 @@ def test_a_self_check_send_back_says_the_attempt_and_what_it_found(tmp_path):
                      "samples, fixing"]
 
 
+def test_the_self_check_line_says_what_the_platform_receipt_says(tmp_path):
+    """The progress line quotes the receipt (a reach, a false success, a time-out), not the
+    static stage text. Mutation: going back to `STAGE_SAYS.get` loses both specifics."""
+    (tmp_path / SELF_CHECK_RECORD).write_text(json.dumps(
+        {"attempt": 1, "outcome": "fixup", "failing_ids": [], "stage": "platform"}) + "\n")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "reached_outside", "advisory": True,
+        "findings": ["read another run's files"],
+        "cases": [{"family": "crash", "status": "finding",
+                   "reason": "the mode reported success on a crashing input"}]}))
+    said = narration.self_check_finding(tmp_path)
+    assert "reached outside its run folder" in said
+    assert "reported success on a crashing input" in said
+    assert said != ("the mode reported a false success on one of the platform's own "
+                    "cases: its input's code crashing, an unrelated failing test, or its "
+                    "own result run again")
+    (tmp_path / "platform-cases.json").write_text(json.dumps({
+        "status": "timed_out", "advisory": True, "timeout_s": 500,
+        "sample_elapsed_s": 100.0,
+        "message": ("the platform case ran past 500 s (5× the sample run's 100 s); a mode "
+                    "that takes this long on a broken input is looping or hunting, not "
+                    "stopping")}))
+    assert "ran past 500 s" in narration.self_check_finding(tmp_path)
+
+
 def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
     lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),
@@ -132,10 +157,10 @@ def test_a_run_waiting_at_a_gate_says_so_once_with_its_runtimes_command(tmp_path
     _said(narrator, [_spine("executing", "design", minute=3)])
     lines = _said(narrator, [record, record])
     steer = f"refactory steer --run {tmp_path} --verdict gate_strategy=proceed"
-    command = (f"`{steer} --resume`" if runtime == "spine"
-               else f"`{steer}`, then `python -m refactory_dsh.create --resume {tmp_path}`")
-    assert lines == [f"refactory: design done (9 min) · waiting for you at the gate gate_strategy: "
-                     f"approve it and continue with {command} (add --note \"...\" to correct it)"]
+    command = (f"{steer} --resume" if runtime == "spine"
+               else f"{steer}`, then `python -m refactory_dsh.create --resume {tmp_path}")
+    assert lines == [f"refactory: design done (9 min) · Waiting for your approval. "
+                     f"Read: {tmp_path}/design.md · Approve: {command}"]
 
 
 def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
@@ -149,9 +174,9 @@ def test_a_gate_that_was_due_before_it_waited_is_one_change(tmp_path):
     assert lines == [
         "refactory: started: design",
         "refactory: design done (5 min) · now: approval",
-        f"refactory: waiting for you at the gate gate_strategy: approve it and continue with "
-        f"`refactory steer --run {tmp_path} --verdict gate_strategy=proceed --resume` (add --note "
-        "\"...\" to correct it)",
+        f"refactory: Waiting for your approval. "
+        f"Read: {tmp_path}/design.md · Approve: "
+        f"refactory steer --run {tmp_path} --verdict gate_strategy=proceed --resume",
     ]
 
 
@@ -391,3 +416,57 @@ def test_first_line_of_progress_is_the_outcome(tmp_path):
     narrator = narration.Narrator(_run(tmp_path))
     lines = _said(narrator, [_spine("executing", "prepare", minute=0)])
     assert lines == ["refactory: started: setup"]
+
+
+# ---- How the person's note at the approval was taken (`design_ops.show_corrections`) ----
+
+SECTION = '- "count in steps of two" — ## Changes, ## Tests'
+DESIGN = f"# Counter\n\n## Summary\n\nCounts.\n\n## Corrections at approval\n\n{SECTION}\n"
+
+
+def _show(workdir: Path, design: str | None, facts: dict | None = None) -> dict:
+    from refactory_dsh import nn
+    from refactory_dsh.design_ops import show_corrections
+
+    if design is not None:
+        (workdir / "design.md").write_text(design)
+    return show_corrections(nn.RunContext(workdir, facts=dict(facts or {}), knobs={}))
+
+
+def _shown(workdir: Path) -> list[dict]:
+    return [record for record in live.events(workdir)[0]
+            if record.get("kind") == narration.CORRECTIONS_SHOWN]
+
+
+def test_the_section_apply_corrections_wrote_is_recorded_once_and_printed(tmp_path):
+    """After an approval with a note, the section is one journal record (the GUI lists it)
+    and the narrator prints it under one heading; the same section is not shown twice."""
+    _run(tmp_path)
+    facts = _show(tmp_path, DESIGN)
+    [record] = _shown(tmp_path)
+    assert record["text"] == SECTION and record["node_id"] == "apply_corrections"
+    assert "count in steps of two" in record["summary"]
+    assert narration.Narrator(tmp_path).poll() == [
+        "refactory: how your note at the approval was taken (design.md, ## Corrections at approval):",
+        f"  {SECTION}"]
+    _show(tmp_path, DESIGN, facts)  # the step again, nothing new: nothing more said
+    assert len(_shown(tmp_path)) == 1
+    _show(tmp_path, DESIGN + '- "start at one" — ## Changes\n', facts)  # a later note
+    assert len(_shown(tmp_path)) == 2
+
+
+def test_a_design_without_the_section_says_so_in_one_line(tmp_path):
+    _run(tmp_path)
+    _show(tmp_path, "# Counter\n\n## Summary\n\nCounts.\n")
+    [line] = narration.Narrator(tmp_path).poll()
+    assert line.startswith("refactory: your note at the approval was applied, but design.md has no")
+
+
+def test_a_long_section_is_printed_compactly(tmp_path):
+    _run(tmp_path)
+    bullets = "\n".join(f"- note {n} — ## Changes" for n in range(20))
+    _show(tmp_path, f"# C\n\n## Corrections at approval\n\n{bullets}\n\n## Tests\n\n- t\n")
+    lines = narration.Narrator(tmp_path).poll()
+    assert len(lines) == 1 + narration.CORRECTIONS_LINES + 1
+    assert lines[-1] == "  … 8 more lines in design.md"
+    assert "## Tests" not in "\n".join(lines)

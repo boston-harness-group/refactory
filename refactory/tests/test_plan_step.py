@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import plan_step
+from refactory_dsh import design_contract, package_contract, plan_step
 from refactory_dsh.build_loop import CODESPEC_CORRECTIONS
 from refactory_dsh.create import (CODESPEC_BLIND, CODESPEC_REVIEW, CODESPEC_START,
                                   CREATE_EMIT_PROMPT,
@@ -164,9 +164,11 @@ def test_the_plan_does_both_steps_jobs_with_their_contracts():
     # Both steps' inputs, and their files: strategy.json first (an answer is captured into
     # it), the design beside it until the review passes the strategy.
     assert set(synthesize.reads) | set(design.reads) - {"strategy.json"} <= set(plan.reads)
-    assert plan.writes == ("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC)
+    assert plan.writes == ("strategy.json", plan_step.PLAN_DESIGN, plan_step.CODESPEC,
+                           design_contract.BUILDER_SPEC, package_contract.DRAFT)
     assert plan.produces == ("strategy",)
-    assert graph.nodes["route_design"].writes == ("design.md",)
+    assert graph.nodes["route_design"].writes == ("design.md", design_contract.BUILDER_SPEC,
+                                                    package_contract.DRAFT)
 
 
 def test_the_router_ops_are_the_ones_the_graph_names():
@@ -181,7 +183,9 @@ def test_the_router_ops_are_the_ones_the_graph_names():
 # ── the code spec (``codespec=true`` with a merged plan) ──────────────────────────────
 
 #: A design whose ## Changes names two files.
-DESIGN = ("# Count to a target\n\n## Summary\n\nCounts.\n\n## Changes\n\n"
+DESIGN = ("# Count to a target\n\n## Summary\n\nCounts.\n\n"
+          "## Review results\n\n(filled at the gate)\n\n"
+          "## Changes\n\n"
           "- `ops.py` — the ops.\n- `modes/counter.py` — the mode.\n\n## Tests\n\n- smoke\n")
 
 
@@ -282,8 +286,10 @@ def test_corrections_reach_the_spec_until_the_builder_starts_in_create_only(tmp_
     create, design = CreateMode().graph(), DesignMode().graph()
     corrections = create.nodes["apply_corrections"]
     assert CODESPEC_CORRECTIONS in corrections.prompt_template
-    # Read and corrected by path when the run has a spec; its declarations are today's.
-    assert corrections.reads == design.nodes["apply_corrections"].reads == ("design.md",)
+    # Read and corrected by path when the run has a spec; its declarations are today's,
+    # but for a package's contract draft, corrected with the design (`package_contract`).
+    assert corrections.reads == ("design.md", package_contract.DRAFT)
+    assert design.nodes["apply_corrections"].reads == ("design.md",)
     assert plan_step.CODESPEC not in corrections.writes
     assert CODESPEC_CORRECTIONS not in design.nodes["apply_corrections"].prompt_template
     on = _render(CODESPEC_CORRECTIONS, tmp_path, codespec="yes")

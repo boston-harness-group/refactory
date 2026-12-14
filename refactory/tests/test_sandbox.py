@@ -17,6 +17,8 @@ import sys
 import time
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 
 from refactory_dsh import registry, sandbox
@@ -544,7 +546,11 @@ def test_a_sandboxed_smoke_scores_a_real_mode(tmp_path):
 # far more address space than it uses: under the snippet's 2 GB address-space cap it
 # died at load ("WebAssembly.instantiate(): Out of memory"), so create's smoke failed on
 # Linux for every mode with an agent node. Such a smoke drops only the address-space
-# cap; the heap cap stays, so the mode's own code is still bounded.
+# cap; the heap cap stays, so the mode's own code is still bounded. So does the smoke of
+# a package that declares tools of its own (a tools.py): what it runs is not Python, and
+# a JVM (a Maven or Gradle build) reserves 1 GB for class metadata alone and died the
+# same way ("Could not allocate compressed class space"). A JVM is told the heap that
+# fits the heap cap.
 
 
 def _stage_finishing_with(tmp_path: Path, lines: str) -> None:
@@ -561,19 +567,90 @@ def test_a_smoke_keeps_the_heap_cap_and_drops_the_address_space_cap_only_for_a_m
 
     from refactory_dsh.model import DshModelClient
 
-    # Written beside the run directory, which holds only what the graph declares.
+    # Written among the run's own books (the run folder holds only what the graph declares,
+    # and a smoke's code writes nowhere else: `run_confine.code_shield`).
     _stage_finishing_with(tmp_path, (
         "    import json, resource\n"
-        "    (ctx.workdir.parent / 'limits.json').write_text(json.dumps({"
+        "    (ctx.workdir / '.refactory' / 'limits.json').write_text(json.dumps({"
         "'as': resource.getrlimit(resource.RLIMIT_AS)[0], 'data': resource.getrlimit(resource.RLIMIT_DATA)[0]}))\n"
     ))
     context = DshModelClient(attempts=1).context() if model else None
     result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
                            model_context=context)
     assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
-    limits = json.loads((tmp_path / "limits.json").read_text())
+    limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
     cap = sandbox.DEFAULT_MEMORY_MB * 1024 * 1024
     assert limits == {"as": resource.RLIM_INFINITY if model else cap, "data": cap}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")
+def test_a_smoke_of_a_package_that_declares_tools_drops_the_address_space_cap(tmp_path):
+    """Without a model too: a package with a tools.py runs something that is not Python
+    (a JVM cannot start under the cap). The heap cap stays.
+
+    Mutation: drop the declaration from the condition in `smoke` → the cap is back."""
+    import resource
+
+    files = dict(GOOD)
+    files["tools.py"] = (
+        "from refactory_dsh.toolchain import Tool\n\n"
+        "TOOLS = (Tool(name='shell', kind='binary', probe='sh', install='install a shell',\n"
+        "              why='it stands for a build tool'),)\n")
+    files["ops.py"] = GOOD["ops.py"].replace("def finish(ctx):\n", (
+        "def finish(ctx):\n    import json, resource\n"
+        "    (ctx.workdir / '.refactory' / 'limits.json').write_text(json.dumps({"
+        "'as': resource.getrlimit(resource.RLIMIT_AS)[0], 'data': resource.getrlimit(resource.RLIMIT_DATA)[0]}))\n"))
+    _stage(tmp_path, files)
+    result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=False)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    limits = json.loads((tmp_path / "run" / ".refactory" / "limits.json").read_text())
+    assert limits == {"as": resource.RLIM_INFINITY, "data": sandbox.DEFAULT_MEMORY_MB * 1024 * 1024}
+
+
+def test_a_sandboxed_run_tells_a_jvm_the_heap_that_fits_its_cap(tmp_path, monkeypatch):
+    """A JVM sizes its heap from the machine's memory, not from its limits: under the heap
+    cap a Maven build died committing memory. What the run starts is told half the cap,
+    after whatever the caller forwards; the person's own options are not passed in.
+
+    Mutation: drop the JAVA_TOOL_OPTIONS lines from `run_sandboxed` → no -Xmx."""
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Dthe.persons=own")
+    probe = "import json, os; print(json.dumps({'options': os.environ.get('JAVA_TOOL_OPTIONS')}))"
+    default = sandbox.run_sandboxed(probe, workdir=tmp_path / "a", env=dict(os.environ))
+    assert default.payload == {"options": f"-Xmx{sandbox.DEFAULT_MEMORY_MB // 2}m"}, default.stderr
+    smaller = sandbox.run_sandboxed(probe, workdir=tmp_path / "b", env=dict(os.environ), memory_mb=512,
+                                    forwarded={"JAVA_TOOL_OPTIONS": "-Djava.io.tmpdir=/run/tmp"})
+    assert smaller.payload == {"options": "-Djava.io.tmpdir=/run/tmp -Xmx256m"}, smaller.stderr
+
+
+@pytest.mark.parametrize("model", [False, True])
+def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, model, graph_profile_home,
+                                                                    monkeypatch):
+    """A build that finds its JDKs through environment variables (JAVA_HOME, one per Java
+    version) declares them in its package's tools.py: a smoke starts from a clean
+    environment, and they reach the step that runs the build, with a model and without."""
+    from refactory_dsh.model import DshModelClient
+
+    monkeypatch.setenv("JAVA_HOME", "/opt/jdks/21")
+    monkeypatch.setenv("JDK17_HOME", "/opt/jdks/17")
+    monkeypatch.setenv("NOT_DECLARED_HOME", "/opt/other")
+    files = dict(GOOD)
+    files["tools.py"] = (
+        "import os\nfrom refactory_dsh.toolchain import Tool\n\n"
+        "TOOLS = (Tool(name='shell', kind='binary', probe='sh', install='install a shell',\n"
+        "              why='it stands for a build tool',\n"
+        "              env=tuple((name, os.environ[name]) for name in ('JAVA_HOME', 'JDK17_HOME')\n"
+        "                        if os.environ.get(name))),)\n")
+    files["ops.py"] = GOOD["ops.py"].replace("def finish(ctx):\n", (
+        "def finish(ctx):\n    import json, os\n"
+        "    (ctx.workdir / '.refactory' / 'jdk.json').write_text(json.dumps({name: os.environ.get(name)"
+        " for name in ('JAVA_HOME', 'JDK17_HOME', 'NOT_DECLARED_HOME')}))\n"))
+    _stage(tmp_path, files)
+    context = DshModelClient(attempts=1).context() if model else None
+    result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
+                           model_context=context)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    assert json.loads((tmp_path / "run" / ".refactory" / "jdk.json").read_text()) == {
+        "JAVA_HOME": "/opt/jdks/21", "JDK17_HOME": "/opt/jdks/17", "NOT_DECLARED_HOME": None}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux enforces these caps")
@@ -1085,6 +1162,27 @@ def test_a_smoke_of_a_task_bound_mode_runs_a_parallel_sample_of_its_train_part(
     assert _most_at_once(spans) == at_once
 
 
+def test_a_smoke_reports_the_declared_default_of_a_knob_it_ran_at_the_sample_width(tmp_path):
+    """A frozen `data_parallelism` declared 24 runs a 3-item smoke at 3 (`smoke_sample`
+    sets it to the sample's width). The edit's "changed defaults" read what the code
+    declares, so an unchanged source records no change: the game24 edit recorded
+    ``data_parallelism 8 → 3`` from the held value though mode.py still said 8."""
+    from refactory_dsh.create_ops import _changed_defaults
+
+    _stage(tmp_path, _SAMPLED)
+    result = sandbox.smoke(f"{NAME}/knobbed", tmp_path / "run", project=tmp_path,
+                           model=False, smoke_items=3, timeout_s=120)
+    assert result.ok and result.payload.get("exit_ok"), result.stdout + result.stderr
+    assert result.payload["knobs"]["data_parallelism"] == 3, "the run held the sample width"
+    declared = result.payload["declared_knobs"]
+    assert declared["data_parallelism"] == {"default": 24, "frozen": True}
+    source = {"data_parallelism": {"default": 24, "frozen": True}}
+    assert _changed_defaults(source, declared, {}) == []
+    # A declared default the revision did change is still named.
+    assert _changed_defaults({"data_parallelism": {"default": 8, "frozen": True}},
+                             declared, {}) == ["data_parallelism 8 → 24"]
+
+
 def _held_out(ids: list[str], holdout: float) -> set[str]:
     """Which of the sampled Task's ids a run with ``holdout`` holds out."""
     from refactory_dsh import task as task_module
@@ -1283,24 +1381,37 @@ def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
     process too -- on the spine, though the op runs in a process group of its own:
     nothing the run started is left running without a parent."""
     result = _smoke(tmp_path, "silent", runtime)
-    pid = int((tmp_path / "run" / "op.pid").read_text())
+    run = (tmp_path / "run").resolve()
+
+    def working_there() -> list[int]:
+        """The processes of this user working in the run folder. The pid the op wrote is
+        its own namespace's when it ran behind the shield, so it names nothing here."""
+        found = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) == os.getpid():
+                continue
+            try:
+                where = Path(os.readlink(entry / "cwd"))
+            except OSError:
+                continue
+            if where == run or run in where.parents:
+                found.append(int(entry.name))
+        return found
+
+    assert (run / "op.pid").is_file(), "the op never started"
     try:
         assert result.timed_out and result.timeout_kind == "inactivity", result.stdout + result.stderr
         assert result.elapsed_s is not None and result.elapsed_s < _LIMITS[runtime] + 15
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
+        while time.monotonic() < deadline and working_there():
             time.sleep(0.1)
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+        assert working_there() == []
     finally:
-        try:  # only the op this test started, should the assertion above fail
-            os.kill(pid, 9)
-        except ProcessLookupError:
-            pass
+        for pid in working_there():  # only what this test's run left behind
+            try:
+                os.kill(pid, 9)
+            except (ProcessLookupError, PermissionError):
+                pass
 
 
 def test_a_look_at_a_run_costs_the_same_however_many_files_it_holds(tmp_path, monkeypatch):
@@ -1644,3 +1755,132 @@ def test_a_smokes_backstop_never_passes_the_runs_budget(tmp_path, monkeypatch, g
                   model_context={"budget_ledger": str(budget.path)}, timeout_s=3600, **extra)
     assert 0 < float(seen["backstop_s"]) <= 60
     assert float(seen["timeout_s"]) <= 60
+
+
+# ── the key a check's model workers call the model with ───────────────────────
+
+def _context(home: Path, **more: Any) -> dict[str, Any]:
+    return {"dsh_home": str(home), "worker_backend": "dsh", "provider": "enmaas", "model": "m",
+            "provider_config": {"enmaas": {"apiKeyEnv": "ENMAAS_KEY", "api": "anthropic-messages"}},
+            **more}
+
+
+def test_a_checks_model_key_is_found_before_the_scrub_and_only_its_workers_get_it(tmp_path, monkeypatch):
+    """A check that runs a package with a model loses its environment to the sandbox. The
+    key of the run's provider is found first, in the trusted process -- an exported
+    variable, the DSH home's ``.env`` -- and handed to the sandboxed run with its name in
+    `run_confine.WORKER_ONLY_ENV`: the run's model workers find it, and a package's own
+    code and an agent's commands are never given it, though its name matches no pattern.
+
+    Mutation: look the key up only inside the sandboxed run → an exported key is gone by
+    then, and every item fails with "confined agent needs ENMAAS_KEY"."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    monkeypatch.delenv("ENMAAS_KEY", raising=False)
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    monkeypatch.delenv(run_confine.WORKER_ONLY_ENV, raising=False)
+    mark = "placeholder-not-a-key"
+    # Exported, as the README says.
+    monkeypatch.setenv("ENMAAS_KEY", mark)
+    assert sandbox.model_worker_keys(_context(home)) == {"ENMAAS_KEY": mark}
+    # Or kept in the DSH home's .env.
+    monkeypatch.delenv("ENMAAS_KEY")
+    (home / ".env").write_text(f"ENMAAS_KEY={mark}\n")
+    keys = sandbox.model_worker_keys(_context(home))
+    assert keys == {"ENMAAS_KEY": mark}
+    # The sandboxed run has it, named as its workers' only; nothing else of the kind.
+    monkeypatch.setenv("OTHER_SERVICE_TOKEN", "x")
+    code = ("import json, os\n"
+            "print(json.dumps({k: v for k, v in os.environ.items() if 'ENMAAS' in k or 'WORKER_ONLY' in k "
+            "or 'TOKEN' in k}))\n")
+    seen = sandbox.run_sandboxed(code, workdir=tmp_path / "run", worker_keys=keys).payload
+    assert seen == {"ENMAAS_KEY": mark, run_confine.WORKER_ONLY_ENV: "ENMAAS_KEY"}
+    assert sandbox.run_sandboxed(code, workdir=tmp_path / "run2").payload == {}
+    # What the run then hands a package's code, and names to every shield to drop.
+    assert "ENMAAS_KEY" in sandbox.declared_key_variables(seen)
+    assert sandbox.drop_credentials({**seen, "PLAIN": "x"}) == {run_confine.WORKER_ONLY_ENV: "ENMAAS_KEY",
+                                                              "PLAIN": "x"}
+    monkeypatch.setenv(run_confine.WORKER_ONLY_ENV, "ENMAAS_KEY")
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    run = tmp_path / "confined"
+    run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
+    runner, why = run_confine.shield("bwrap", None, run_confine.find(run), run)
+    assert runner is not None and "!ENMAAS_KEY" in runner[10].split(":"), why
+
+
+def test_a_smoke_with_a_model_hands_the_found_key_to_its_run(tmp_path, monkeypatch):
+    """`smoke` is the one place every check that runs a package with a model goes
+    through (the smoke, the empty-input run, the adversarial, platform and QA cases, the
+    claim run, the probe): with a model it finds the key first; without one it asks for none.
+
+    Mutation: drop ``worker_keys`` from smoke's call → the sandboxed run starts without it."""
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    monkeypatch.setenv("ENMAAS_KEY", "placeholder-not-a-key")
+    handed: list[Any] = []
+
+    def spy(code, **kwargs):
+        handed.append(kwargs.get("worker_keys"))
+        return sandbox.SandboxResult(ok=True)
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", spy)
+    monkeypatch.setattr("refactory_dsh.run_confine.require_shield", lambda found: None)
+    monkeypatch.setattr("refactory_dsh.run_confine.code_runner", lambda *a, **k: None)
+    for model in (True, False):
+        sandbox.smoke("circle_packing/adaptive", tmp_path / f"w{model}", project=Path("."), model=model,
+                      model_context=_context(home))
+    assert handed == [{"ENMAAS_KEY": "placeholder-not-a-key"}, {}]
+
+
+def test_a_key_set_nowhere_stops_the_check_as_the_environments_fault(tmp_path, monkeypatch):
+    """Declared and set nowhere, the check does not start: it says which variable to
+    export and where else it may be kept, and that the package is not at fault
+    (`ModelKeyMissing`), before the package runs at all. A provider only a role's route
+    names is left out when it has no key: the run says so if it reaches that route.
+
+    Mutation: let the run start → every item fails inside it and the builder is sent back."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    for name in ("ENMAAS_KEY", "OTHER_GW"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sandbox, "run_sandboxed", lambda *a, **k: pytest.fail("the check must not start"))
+    with pytest.raises(sandbox.ModelKeyMissing) as missing:
+        sandbox.smoke("circle_packing/adaptive", tmp_path / "w", project=Path("."), model=True,
+                      model_context=_context(home))
+    said = str(missing.value)
+    assert "export ENMAAS_KEY" in said and f"{home}/.env" in said and "provider 'enmaas'" in said
+    assert "Nothing is wrong with the package" in said and "Traceback" not in said
+    monkeypatch.setenv("ENMAAS_KEY", "placeholder-not-a-key")
+    routed = _context(home, role_routes={"judge": {"provider": "other"}},
+                      provider_config={"enmaas": {"apiKeyEnv": "ENMAAS_KEY"}, "other": {"apiKeyEnv": "OTHER_GW"}})
+    assert run_confine.worker_keys(routed) == {"ENMAAS_KEY": "placeholder-not-a-key"}
+    monkeypatch.setenv("OTHER_GW", "placeholder-too")
+    assert run_confine.worker_keys(routed) == {"ENMAAS_KEY": "placeholder-not-a-key", "OTHER_GW": "placeholder-too"}
+
+
+def test_the_key_a_provider_declares_is_taken_before_a_built_in_name_that_is_exported(tmp_path, monkeypatch):
+    """A built-in provider whose profile names its own key variable asks for that
+    variable. Kept in the DSH home's store while the built-in name happens to be exported,
+    the declared one is the key: the worker would find the other useless and report
+    MISSING_CREDENTIAL (seen once a check's found key reached the run's environment).
+
+    Mutation: look every name up in the environment before any file → the exported
+    built-in name is taken."""
+    from refactory_dsh import run_confine
+
+    home = tmp_path / "dsh-home"
+    home.mkdir()
+    (home / ".credentials.yaml").write_text("version: 1\nrefs:\n  MY_DECLARED_KEY: placeholder-declared\n")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-built-in")
+    monkeypatch.delenv("MY_DECLARED_KEY", raising=False)
+    route = {"provider": "anthropic"}
+    assert run_confine._confined_api_key(route, dsh_home=home, api_key_env="MY_DECLARED_KEY") == (
+        "MY_DECLARED_KEY", "placeholder-declared")
+    # Declared and nowhere, the built-in name is still the fallback; undeclared, it is the key.
+    assert run_confine._confined_api_key(route, dsh_home=home, api_key_env="NOWHERE_KEY") == (
+        "ANTHROPIC_API_KEY", "placeholder-built-in")
+    assert run_confine._confined_api_key(route, dsh_home=home) == ("ANTHROPIC_API_KEY", "placeholder-built-in")

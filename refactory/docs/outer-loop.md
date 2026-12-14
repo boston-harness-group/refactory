@@ -16,6 +16,16 @@ reference](cli.md#optimization); every other setting lives in a profile. A run w
 its full resolved configuration to `config.json` and `resolved-profile.json` in the
 run directory.
 
+Chains are not yet supported: optimize a stage's own mode and re-run the chain.
+
+A package a model wrote (one `create` or `edit` built, or an adopted copy of one) is
+refused by default. The loop runs the mode's code, its scorer and its Task in its own
+process, which the wall that keeps model-written code away from your keys does not
+cover. To search it anyway, read its code and opt out for that command:
+`REFACTORY_WORKSPACE_SANDBOX=unconfined refactory optimize <package>/<mode> …`. The
+package's code and agents then run with your account's full access and can read your
+keys. See [Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations).
+
 Key flags:
 
 | flag | what it sets |
@@ -68,6 +78,14 @@ candidates are kept. The `selection` setting (`loop/config.py:475`) controls how
   trading false-keep control for speed.
 
 Without val items, the run selects on train scores and says so.
+
+## Long-running candidates
+
+A plain code step (an `op`, or a gate decided by code) may run for at most one hour.
+Put a long build or test run in an agent step, which accepts `timeout_s`. When
+candidates are scored on the spine (`--evaluator dsh`), each candidate's run is capped
+by the profile setting `dsh_timeout_s` (default 900 seconds); raise it in a
+[profile](optimization-profiles.md) for modes whose runs take longer.
 
 ## Speed settings
 
@@ -894,7 +912,7 @@ items are shown, picked or analysed does not change.
   the run's records. This is the same mechanism SkillOpt's calls use; the run's own
   client keeps its tools, and a token-limited run's budget guard stays in place. Only
   the `dsh` and `claude_code` backends can run a call without tools, so a run whose
-  optimizer role is routed elsewhere (`codex`, `openshell` — experimental: depends on code being retired and may change) is refused at launch,
+  optimizer role is routed elsewhere (`codex`, `openshell` — experimental: not yet measured in our release testing) is refused at launch,
   before anything runs. The message says how to route the role, for example
   `role_routes`: `{"optimizer": {"worker_backend": "claude_code"}}`. It never runs
   the optimizer with tools.
@@ -3033,6 +3051,7 @@ deferred, with why in `coverage.DECISIONS["deferred"]`.
 | node field: `max_iterations` | `add_node`, `wrap`, `loop`, `route` | `set_knob` | - |
 | node field: `on_exhausted` | `add_node`, `wrap`, `loop`, `route` | *deferred: a timeout or retry setting as a knob* | - |
 | node field: `notes` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *infrastructure flag* | - |
+| node field: `gate_ask` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *infrastructure flag* | - |
 | node field: `blocking` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *infrastructure flag* | - |
 | node field: `score_effect` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *infrastructure flag* | - |
 | node field: `targets` | `parallel`, `parallelize`, `add_node` | `branch`, `remove`, `parallelize`, `insert` | - |
@@ -3062,6 +3081,7 @@ deferred, with why in `coverage.DECISIONS["deferred"]`.
 | node field: `knob_outputs` | `add_node`, `insert_after`, `insert_before`, `wrap`, `split`, `parallel`, `loop`, `insert`, `parallelize`, `branch`, `route`, `merge` | *excluded by decision: the mode's declaration of what its op does* | - |
 | node field: `sealed_script` | `insert`, `loop`, `route`, `add_node`, `branch`, `merge`, `fallback`, `split`, `parallelize`, `map` | *excluded by decision: not a configure setting* | - |
 | node field: `renames` | `add_node`, `insert`, `split`, `branch`, `parallelize` | `insert` | - |
+| node field: `provenance` | *infrastructure flag* | *infrastructure flag* | - |
 | edge form: `plain` | `add_edge`, `insert_after`, `insert_before`, `insert` | `remove_edge`, `add_edge`, `serialize`, `remove` | `remove_edge`, `remove` |
 | edge form: `verdict` | `add_edge`, `loop`, `wrap`, `route` | `remove_edge`, `add_edge` | `remove_edge`, `remove` |
 | edge form: `reloop` | `loop`, `add_edge` | `remove_edge`, `add_edge` | `remove_edge`, `remove` |

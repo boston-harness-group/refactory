@@ -669,7 +669,7 @@ def _tool_path(workspace: Workspace, workdir: Path) -> Any:
     from refactory_dsh.task import TaskError
 
     try:
-        found = seal.step_environment(workdir)
+        found = seal.step_environment(workdir, node_id=workspace.node or '')
     except (TaskError, ImportError, PackageEnvError) as exc:
         raise WorkspaceError(f"agent node {workspace.node!r}: the Task's tool environment "
                              f"cannot be read: {exc}") from exc
@@ -728,6 +728,91 @@ def tool_dsh_home(cwd: Path) -> Path:
     there (an installer that registers a profile, say) would then change the person's.
     """
     return Path(cwd) / OWN / "dsh-home"
+
+
+#: What a mode run says in the shell of a package's reviewers (`in_tool_shell`), where the
+#: QA director's live runs are the check's (`qa_cases`): one line, with no profile path
+#: and no command that makes one (X29: the old error taught an agent to build a DSH
+#: profile, and one then read the person's).
+TOOL_SHELL_REFUSAL = ("This shell cannot run a mode: it has no model. Write your inputs to "
+                      "`qa-cases/` and the run executes them; results land in "
+                      "`qa-live-runs.json`.")
+
+#: The same, in any other agent's shell (a builder's, design's reviewers'), and for any
+#: command there that needs a model (`dsh_profile.requirement`, `refactory doctor`).
+TOOL_SHELL_REFUSAL_ANY = ("This shell cannot run a mode: it has no model. The run runs "
+                          "the mode itself, in its check.")
+
+
+class ToolShellRefused(SystemExit):
+    """A mode run asked for in an agent's shell: exits non-zero with its one line
+    (`tool_shell_refusal`), past any ``except Exception`` on the way out."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message or tool_shell_refusal())
+
+
+def _is_tool_home(value: str) -> bool:
+    if not value.strip():
+        return False
+    path = Path(value.strip()).expanduser()
+    try:
+        path = path.resolve()
+    except OSError:
+        pass
+    return path.name == "dsh-home" and path.parent.name == OWN
+
+
+#: Set, to the run's folder, in the environment of every command an agent runs through the
+#: run's ``in-worktree`` wrapper (`worktree.write_wrapper`). The wrapper starts the command
+#: with ``env -i``, which takes ``DSH_HOME`` away with everything else: this is what still
+#: says the command is an agent's. Not a secret; passed on by the sandbox's and the check's
+#: allowlists (`sandbox._ALLOWED_ENV`, `worktree.CHECK_ENV`).
+AGENT_SHELL_ENV = "REFACTORY_AGENT_SHELL"
+
+
+def in_tool_shell(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether this process runs in an agent's shell: it is marked as one
+    (`AGENT_SHELL_ENV`, a command run through the run's ``in-worktree`` wrapper), or its
+    ``DSH_HOME`` (or the model home a nested command is told,
+    ``REFACTORY_MODEL_DSH_HOME``) is a workspace's own (`tool_dsh_home`,
+    ``<workspace>/.refactory/dsh-home``), which holds no profile and no key. Not the
+    person's home, and not a confined run's (``<run>/.agent/dsh-home``,
+    `run_confine.prepare_dsh_home`), whose agents have the run's model."""
+    env = os.environ if environ is None else environ
+    if (env.get(AGENT_SHELL_ENV) or "").strip():
+        return True
+    return any(_is_tool_home(env.get(name) or "") for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"))
+
+
+def tool_shell_refusal(environ: Mapping[str, str] | None = None) -> str:
+    """The one line an agent's shell is told (`in_tool_shell`): `TOOL_SHELL_REFUSAL` in a
+    package run's own folder, whose QA writes ``qa-cases/`` (its ``facts.json`` says
+    ``acceptance`` ``package``); `TOOL_SHELL_REFUSAL_ANY` anywhere else."""
+    env = os.environ if environ is None else environ
+    runs: list[Path] = []
+    # The run the wrapper's mark names, then the run each tool home lies in.
+    marked = (env.get(AGENT_SHELL_ENV) or "").strip()
+    if marked.startswith(("/", "~")):
+        runs.append(Path(marked).expanduser())
+    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
+        value = env.get(name) or ""
+        if _is_tool_home(value):
+            runs.append(Path(value.strip()).expanduser().resolve().parent.parent)
+    for run in runs:
+        try:
+            facts = json.loads((run / "facts.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(facts, dict) and facts.get("acceptance") == "package":
+            return TOOL_SHELL_REFUSAL
+    return TOOL_SHELL_REFUSAL_ANY
+
+
+def refuse_in_tool_shell() -> None:
+    """Raise `ToolShellRefused` in an agent's shell (`in_tool_shell`); return elsewhere."""
+    if in_tool_shell():
+        raise ToolShellRefused()
 
 
 def ensure_tool_profiles() -> None:
@@ -1620,9 +1705,12 @@ def _open_beneath(root: int, parts: tuple[str, ...]) -> int | None:
 
 
 def _copy_file(source: int, destination: Path) -> None:
+    src_mode = os.fstat(source).st_mode
     with open(destination, "wb") as copy:
         while chunk := os.read(source, 1 << 20):
             copy.write(chunk)
+    if stat.S_IMODE(src_mode) & 0o100:
+        os.chmod(destination, destination.stat().st_mode | 0o100)
 
 
 def _copy_dir_beneath(source: int, destination: Path, *,

@@ -332,7 +332,7 @@ def dsh_command(*, root: Path | None = None, cli: str | None = None) -> list[str
 
 
 def venv_bin() -> Path:
-    """The venv whose python has refactory_dsh and the packages installed."""
+    """The `bin` folder of the venv whose python has refactory_dsh and the packages installed."""
     return Path(os.environ.get("VENV_BIN") or REPO_ROOT / ".venv" / "bin")
 
 

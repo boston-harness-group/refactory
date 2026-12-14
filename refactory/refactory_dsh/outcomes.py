@@ -31,6 +31,14 @@ Built packages import these instead::
   command that could not run (exit 126 or 127, or not started), or a signal (a negative
   exit). A signal is never "on purpose".
 
+**A target in another language (Java).** `read_report` reads a Maven Surefire or Gradle
+JUnit XML report as it reads pytest's. Such a report names the exception's class
+(``type``): a test ended by an assertion error (the JVM's, JUnit's, or a class named like
+one, `_JAVA_RIGHT_REASON`) ``failed``; one ended by any other exception, or by a failure
+whose class is not named, ``crashed``. A build tool that exits 1 (``mvn test``) says
+nothing by its exit code, and `run_script` knows only Python's crashes: read the build's
+reports, and count a missing one (the code did not compile) as a crash.
+
 `python` is the interpreter that runs pytest: the target's own (its virtual
 environment), so its dependencies are there, or ``sys.executable`` for the package's
 own environment, the default.
@@ -78,6 +86,12 @@ PASSED, FAILED, CRASHED, SKIPPED, XFAILED = "passed", "failed", "crashed", "skip
 #: The exceptions that are a test failing for the right reason: its own assertion, or
 #: ``pytest.fail``. A subclass of either is not recognised by name and counts as a crash.
 RIGHT_REASON = frozenset({"AssertionError", "Failed"})
+#: The same for a JVM test, by the end of the class name its report gives: the JVM's own
+#: assertion error and JUnit's (JUnit 5's through opentest4j, JUnit 3 and 4's own, their
+#: comparison and grouped failures), and a library's or a project's class named like one
+#: (they extend them). Any other class is a crash.
+_JAVA_RIGHT_REASON = ("AssertionError", "AssertionFailedError", "ComparisonFailure",
+                      "MultipleFailuresError")
 #: How much of each output stream an outcome keeps (its end).
 TAIL_BYTES = 64 * 1024
 #: pytest's own exit codes beyond pass (0) and test failures (1).
@@ -267,7 +281,9 @@ def _strip_pytest_prefix(args: Sequence[str]) -> list[str]:
 def run_tests(args: Sequence[str], cwd: str | os.PathLike[str], env: dict[str, str] | None = None,
               *, python: str | None = None, judge: Sequence[str] | None = None,
               inactivity_s: int | None = None) -> TestOutcome:
-    """Run ``python -m pytest <args>`` in ``cwd`` and classify every test (module docstring).
+    """Run ``python -m pytest <args>`` in ``cwd`` and sort every test into passed, failed (an
+    assertion), crashed (any other error), skipped or xfailed. The module docstring has
+    the rules.
 
     ``args`` are pytest arguments (paths, flags, node ids), not a full command: this
     function already prepends ``python -m pytest``. A ``python ... -m pytest`` prefix in
@@ -355,8 +371,9 @@ def _script_files(cmd: str | Sequence[str], cwd: str | os.PathLike[str]) -> dict
     A claim's check is re-run on the person's original input (`claim_check`), where a
     script the mode wrote in its own folder does not exist; and a mode that works on a
     throwaway copy, as a brief can ask, removes that copy once done. Kept here, while the
-    script is still there, the re-run can put it beside the original files. Only
-    relative paths inside ``cwd``, only text, within `_SCRIPT_FILES_MAX`."""
+    script is still there, the re-run can put it beside the original files. Only paths
+    inside ``cwd`` (one named in full is kept by its path there), only text, within
+    `_SCRIPT_FILES_MAX`."""
     import shlex
 
     try:
@@ -367,16 +384,26 @@ def _script_files(cmd: str | Sequence[str], cwd: str | os.PathLike[str]) -> dict
     files: dict[str, str] = {}
     total = 0
     for part in parts[1:]:
-        if not part or part.startswith("-") or os.path.isabs(part) or ".." in Path(part).parts:
+        if not part or part.startswith("-"):
             continue
-        path = root / part
+        if os.path.isabs(part):
+            # A path inside ``cwd`` named in full is kept by its path there.
+            try:
+                rel = Path(part).resolve().relative_to(root)
+            except (OSError, ValueError, RuntimeError):
+                continue
+        elif ".." in Path(part).parts:
+            continue
+        else:
+            rel = Path(part)
+        path = root / rel
         try:
             if not path.is_file() or root not in path.resolve().parents:
                 continue
             size = path.stat().st_size
             if size > _SCRIPT_FILE_MAX or total + size > _SCRIPT_FILES_MAX:
                 continue
-            files[Path(part).as_posix()] = path.read_text(encoding="utf-8")
+            files[rel.as_posix()] = path.read_text(encoding="utf-8")
             total += size
         except (OSError, UnicodeDecodeError):
             continue
@@ -391,8 +418,11 @@ def script_crash(returncode: int | None, output: str) -> tuple[str, str]:
 
 
 def read_report(report: Path) -> list[TestCase] | None:
-    """Every test in a pytest JUnit XML report, classified as `run_tests` classifies them;
-    None when it cannot be read, [] when there is none."""
+    """Every test in a JUnit XML report (pytest's, or a Maven or Gradle build's), classified.
+    As `run_tests` classifies them; None when it cannot be read, [] when there is none.
+    In a JVM build's report (Maven Surefire's ``TEST-*.xml``, Gradle's) a test is named
+    ``Class::method`` by its full class name, and `_JAVA_RIGHT_REASON` says which
+    exceptions are a failure."""
     return _read_report(Path(report))
 
 
@@ -458,14 +488,25 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
     for child in children:
         message = (child.get("message") or "").strip()
         details = child.text or ""
+        # A JVM report (Maven Surefire, Gradle) names the exception's class (``type``);
+        # pytest's has no ``type`` on a failure or an error, and its message is read.
+        declared = child.get("type")
+        java = _java_class(declared)
         if child.tag == "error":
             # A fixture's setup or teardown, or collection: never the test's assertion.
-            return TestCase(nodeid, CRASHED, _error_type(message, child.text) or "Error",
+            return TestCase(nodeid, CRASHED, java.rsplit(".", 1)[-1]
+                            or _error_type(message, child.text) or "Error",
                             _first_line(message), details=details)
         if child.tag == "failure":
             if message.startswith("[XPASS(strict)]"):
                 return TestCase(nodeid, FAILED, "UnexpectedPass",
                                 "a strict xfail passed unexpectedly")
+            if declared is not None:
+                # Gradle reports every exception as a failure, so the class decides; a
+                # class that is not named is no evidence of an assertion.
+                kind = java.rsplit(".", 1)[-1]
+                return TestCase(nodeid, FAILED if kind.endswith(_JAVA_RIGHT_REASON) else CRASHED,
+                                kind or "Unknown", _first_line(message), details=details)
             kind = _error_type(message, child.text)
             if kind in RIGHT_REASON:
                 return TestCase(nodeid, FAILED, kind, _first_line(message), details=details)
@@ -475,6 +516,13 @@ def _classify(nodeid: str, children: list[ET.Element]) -> TestCase:
             xfail = child.get("type") == "pytest.xfail"
             return TestCase(nodeid, XFAILED if xfail else SKIPPED, "", _first_line(message))
     return TestCase(nodeid, PASSED)
+
+
+def _java_class(declared: str | None) -> str:
+    """The exception class a JVM report's ``type`` names (``java.lang.AssertionError``), or
+    '' when it names none: a dotted class name, which no pytest failure or error has."""
+    declared = (declared or "").strip()
+    return declared if re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+", declared) else ""
 
 
 def _judge(outcome: TestOutcome, cwd: str | os.PathLike[str], judge: Sequence[str]) -> None:
@@ -666,9 +714,12 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
 #     outcomes.record_claim(ctx.workdir, outcomes.AFTER,
 #                           outcomes.claim_from_tests(run_tests(..., cwd=result)))
 #
+# When the reproduction is the agent's own (no reproducer or fix patch is given), record
+# BEFORE on its first version and act on the return the same way.
+#
 # The package check refuses a claim-driven mode whose smoke keeps no before-run, and runs
 # it once more with the claim already satisfied (`PROBE_ENV`), which must end
-# "not reproducible", change nothing and call no model.
+# "not reproducible" and change nothing, calling no model when the reproduction was given.
 
 #: The folder, in a run's directory, that keeps the evidence.
 RESULT_DIR = "result"
@@ -678,6 +729,9 @@ VERDICT_FILE = "claim.json"
 #: The verdicts (`claim_verdict`).
 RESOLVED, NOT_REPRODUCIBLE, STILL_HOLDS, UNCHECKED = (
     "resolved", "not_reproducible", "still_holds", "unchecked")
+#: The keys of the dict `not_reproducible` returns (api.md names them; a test pins them to
+#: what it returns).
+NOT_REPRODUCIBLE_KEYS = ("verdict", "detail")
 #: Set by the package check for its "claim already satisfied" run: the before-check then
 #: finds the claim not holding, whatever the tool's own check found, so the tool's
 #: not-reproducible path is the one that runs (`record_claim`).
@@ -758,20 +812,46 @@ def signed_by(data: dict[str, Any], key: str) -> bool:
         signature, hmac.new(key.encode(), body, hashlib.sha256).hexdigest())
 
 
+def _in_worktrees(cwd: str | os.PathLike[str]) -> bool:
+    """Whether ``cwd`` is in a run's worktree: under refactory's home, wherever
+    ``REFACTORY_HOME`` puts it (the default is ``~/.refactory``)."""
+    if "/.refactory/worktrees/" in str(cwd):
+        return True
+    home = os.environ.get("REFACTORY_HOME")
+    if not home:
+        return False
+    try:
+        return Path(cwd).resolve().is_relative_to((Path(home).expanduser() / "worktrees").resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _not_snapshot(folder: str, names: list[str]) -> set[str]:
+    """What a claim-time snapshot leaves out of ``folder``: bytecode, git's own folder,
+    and a build's output where the folder is a build's (Maven's ``target`` beside a
+    ``pom.xml``; Gradle's ``build`` and ``.gradle`` beside a ``build.gradle*``). A folder
+    that only has such a name (a Python package called ``build``) is kept."""
+    out = {"__pycache__", ".git"}
+    if "pom.xml" in names:
+        out.add("target")
+    if any(name.startswith("build.gradle") for name in names):
+        out |= {"build", ".gradle"}
+    return out & set(names)
+
+
 def _snapshot_worktree_cwd(workdir: Path, invocation: dict[str, Any]) -> None:
     """At claim time, snapshot a worktree cwd so the re-run has an immutable copy even
     when ``input-copies/`` was not created."""
     import shutil
 
     cwd = str(invocation.get("cwd") or "")
-    if "/.refactory/worktrees/" not in cwd or not Path(cwd).is_dir():
+    if not _in_worktrees(cwd) or not Path(cwd).is_dir():
         return
     baseline = workdir / "claim-baseline"
     if baseline.exists():
         return
     try:
-        shutil.copytree(cwd, str(baseline),
-                        ignore=shutil.ignore_patterns("__pycache__", ".git"))
+        shutil.copytree(cwd, str(baseline), ignore=_not_snapshot)
     except OSError:
         pass
 
@@ -780,12 +860,13 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
     """Keep one check of the claim as ``result/claim-<stage>.json`` and return it; after
     the second, write the verdict (`claim_verdict`) to ``result/claim.json``. In the
     platform's "already satisfied" run (`PROBE_ENV`), the before-check is recorded, and
-    returned, as not holding. Only this module writes these files: under the package
+    returned, as not holding: act on the return, never on what the check found. Only this module writes these files: under the package
     check they are signed (`KEY_ENV`), so one written by hand is told apart."""
     import json
 
     if stage not in (BEFORE, AFTER):
         raise ValueError(f"a claim check is {BEFORE!r} or {AFTER!r}, not {stage!r}")
+    found = run.holds
     if stage == BEFORE and os.environ.get(PROBE_ENV) == PROBE_SATISFIED:
         run = ClaimRun(holds=False, detail="the platform's case: the claim is already "
                        "satisfied on this input", output=run.output,
@@ -794,8 +875,11 @@ def record_claim(workdir: str | os.PathLike[str], stage: str, run: ClaimRun) -> 
         _snapshot_worktree_cwd(Path(workdir), run.invocation)
     folder = Path(workdir) / RESULT_DIR
     folder.mkdir(parents=True, exist_ok=True)
+    # Under the probe, what the tool's own check found too (`claim_check`: a check that
+    # said "holds" having run nothing is a placebo).
     payload = {"stage": stage, **run.to_json(),
-               **({"probe": PROBE_SATISFIED} if os.environ.get(PROBE_ENV) else {})}
+               **({"probe": PROBE_SATISFIED, "found": found}
+                  if os.environ.get(PROBE_ENV) else {})}
     (folder / f"claim-{stage}.json").write_text(json.dumps(_signed(payload), indent=2) + "\n")
     if stage == AFTER:
         before = read_claim(workdir, BEFORE)

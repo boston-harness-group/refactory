@@ -33,7 +33,7 @@ The mode library: the ``nn`` of the harness world.
 | class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
 | class | `Memory` | `(namespace: 'str', kind: 'str' = 'log', retention: 'str' = 'run', description: 'str' = '') -> None` |
 | class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
-| class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None) -> None` |
+| class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', gate_ask: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None, provenance: 'dict[str, str] \| None' = None) -> None` |
 | class | `Package` | `(name: 'str', description: 'str' = '', version: 'str' = '0.1.0', modes: "tuple[type['Mode'], ...]" = (), ops: 'tuple[str, ...]' = (), extends: 'str' = '', requires: 'tuple[str, ...]' = (), trust: 'str' = 'trusted', origin: 'str' = '', strategies: 'tuple[type, ...]' = (), optimizers: 'tuple[type, ...]' = (), rankers: 'tuple[type, ...]' = ()) -> None` |
 | class | `Port` | `(name: 'str', path: 'str', media_type: 'str' = 'text/markdown', description: 'str' = '') -> None` |
 | constant | `RUN` | `` |
@@ -113,7 +113,7 @@ The structure of a mode: nodes, edges, and their canonical serialization.
 | class | `Edge` | `(source: 'str', target: 'str', condition: 'str \| None' = None) -> None` |
 | class | `Graph` | `(*, auto_start: 'bool' = True) -> 'None'` |
 | class | `GraphError` | `` |
-| class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None) -> None` |
+| class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', gate_ask: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None, provenance: 'dict[str, str] \| None' = None) -> None` |
 | function | `op_io` | `(node: 'Node') -> 'tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]'` |
 | function | `retry_declaration` | `(value: 'Any') -> 'dict[str, Any] \| None'` |
 | function | `retry_safe` | `(node: "'Node'") -> 'bool'` |
@@ -686,7 +686,7 @@ The workflow IR this package owns and lowers a mode state into.
 | class | `Edge` | `(*, source: str, target: str, condition: refactory_dsh.ir.VerdictType \| str \| None = None) -> None` |
 | class | `FnNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, command: str = '', callable_name: str \| None = None, notes: str = '', command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, knob_outputs: dict[str, list[str]] \| None = None, knobs: list[str] \| None = None, produces: list[str] \| None = None, falls_back: bool \| None = None) -> None` |
 | class | `ForkNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, targets: list[str], optional_targets: list[str] = <factory>) -> None` |
-| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None) -> None` |
+| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None) -> None` |
 | class | `JoinNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, sources: list[str]) -> None` |
 | class | `Node` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None) -> None` |
 | class | `VerdictType` | `(*values)` |
@@ -836,7 +836,7 @@ What a package needs that is not Python, and how the absence reads.
 | class | `ToolStatus` | `(tool: 'Tool', present: 'bool', detail: 'str' = '', version: 'str' = '') -> None` |
 | class | `ToolchainError` | `` |
 | function | `absent` | `(statuses: 'Iterable[ToolStatus]') -> 'list[ToolStatus]'` |
-| function | `check` | `(tools: 'Iterable[Tool]') -> 'list[ToolStatus]'` |
+| function | `check` | `(tools: 'Iterable[Tool]', *, model_written: 'bool' = False) -> 'list[ToolStatus]'` |
 | function | `import_tool` | `(package: 'str', name: 'str', project: 'Path \| None' = None) -> 'Any'` |
 | function | `preflight` | `(package: 'str', project: 'Path \| None' = None) -> 'list[ToolStatus]'` |
 | function | `probe` | `(tool: 'Tool') -> 'ToolStatus'` |
@@ -869,25 +869,30 @@ Running code we did not write.
 
 | kind | name | signature |
 |---|---|---|
+| class | `ModelKeyMissing` | `` |
 | class | `SampleRefused` | `` |
 | class | `SandboxError` | `` |
 | class | `SandboxResult` | `(ok: 'bool', payload: 'dict[str, Any]' = <factory>, returncode: 'int' = 0, stdout: 'str' = '', stderr: 'str' = '', timed_out: 'bool' = False, timeout_s: 'int \| None' = None, elapsed_s: 'float \| None' = None, progress: 'dict[str, Any]' = <factory>, prep_failure: 'dict[str, Any] \| None' = None, cwd_outside: 'str \| None' = None, change_caused_prep: 'dict[str, Any] \| None' = None, timeout_kind: 'str \| None' = None, output_bytes: 'int \| None' = None) -> None` |
 | function | `ast_check` | `(name: 'str', project: 'Path \| None' = None) -> 'list[str]'` |
+| function | `declared_key_variables` | `(env: 'dict[str, str]') -> 'set[str]'` |
 | function | `describe_package` | `(name: 'str', *, project: 'Path \| None' = None, include_contracts: 'bool' = False, **kwargs: 'Any') -> 'SandboxResult'` |
 | function | `drop_credentials` | `(env: 'dict[str, str]') -> 'dict[str, str]'` |
 | function | `git_config_env` | `(source: 'dict[str, str]', kept: 'dict[str, str]') -> 'dict[str, str]'` |
 | function | `is_credential_name` | `(name: 'str') -> 'bool'` |
 | function | `is_secret` | `(name: 'str') -> 'bool'` |
 | function | `is_signal_crash` | `(result: 'SandboxResult') -> 'tuple[bool, str]'` |
+| function | `knob_method_overrides` | `(mode: 'Any') -> 'dict[str, str]'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `mark_activity` | `(path: 'Path') -> 'None'` |
 | function | `missing_init` | `(root: 'Path') -> 'str'` |
 | function | `model_readiness` | `(workdir: 'Path', *, model_context: 'dict[str, str] \| None' = None, require_ready: 'bool' = True) -> 'dict[str, Any]'` |
+| function | `model_worker_keys` | `(context: 'dict[str, Any]') -> 'dict[str, str]'` |
+| function | `names_a_credential_file` | `(name: 'str') -> 'bool'` |
 | function | `output_tail` | `(stdout: 'str \| None', stderr: 'str \| None', n: 'int') -> 'str'` |
 | function | `promote` | `(project: 'Path', name: 'str', *, note: 'str' = '') -> 'dict[str, Any]'` |
 | function | `refactory_env` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
 | function | `run_command` | `(command: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 0, cpu_s: 'int \| None' = None, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, budget: 'Any' = None, home: 'Path \| None' = None, exact_env: 'bool' = False, stdin: 'Any' = None, worktree_root: 'Path \| None' = None) -> 'SandboxResult'` |
-| function | `run_sandboxed` | `(code: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 2048, cpu_s: 'int' = 120, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, forwarded: 'dict[str, str] \| None' = None, address_space: 'bool' = True, inactivity: 'bool' = False, backstop_s: 'float \| None' = None, nested_watch: 'bool' = False) -> 'SandboxResult'` |
+| function | `run_sandboxed` | `(code: 'str', *, workdir: 'Path', timeout_s: 'int' = 180, memory_mb: 'int' = 2048, cpu_s: 'int' = 120, file_mb: 'int' = 16384, env: 'dict[str, str] \| None' = None, forwarded: 'dict[str, str] \| None' = None, address_space: 'bool' = True, inactivity: 'bool' = False, backstop_s: 'float \| None' = None, nested_watch: 'bool' = False, runner: 'tuple[str, ...]' = (), worker_keys: 'dict[str, str] \| None' = None) -> 'SandboxResult'` |
 | function | `scrub` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
 | function | `smoke` | `(identifier: 'str', workdir: 'Path', *, project: 'Path \| None' = None, model: 'bool' = False, knobs: 'dict[str, Any] \| None' = None, model_context: 'dict[str, str] \| None' = None, smoke_items: 'int' = 0, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, env: 'dict[str, str] \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
 | function | `smoke_backstop_s` | `(timeout_s: 'float') -> 'float'` |
@@ -897,20 +902,25 @@ Running code we did not write.
 | function | `usage` | `() -> 'str'` |
 | function | `verify_sandboxed` | `(name: 'str', *, project: 'Path \| None' = None, shared_project: 'Path \| None' = None, requires_data_node: 'bool' = False, requires_task_ref: 'str' = '', requires_task_refs: 'tuple[str, ...]' = (), requires_input: 'tuple[str, ...]' = (), is_new: 'bool' = True, requires_success: 'dict[str, Any] \| None' = None, env_site_packages: 'str \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
 
+- **`ModelKeyMissing`** — A check that runs a package with a model cannot start: the key of the run's
 - **`SampleRefused`** — A smoke's sample cannot be drawn: a Task-bound node has no train item to run.
 - **`SandboxError`** — A sandboxed run could not be carried out.
 - **`SandboxResult`** — What a sandboxed run produced.
 - **`ast_check`** — Everything wrong with a package that can be seen without importing it.
+- **`declared_key_variables`** — The key variables the run's own provider declarations name (``apiKeyEnv`` in the
 - **`describe_package`** — A package's manifest and mode ids, read without importing it here.
 - **`drop_credentials`** — Return *env* without credential-like entries or URL-embedded passwords.
 - **`git_config_env`** — ``kept`` with git's environment configuration whole or not at all (C63).
 - **`is_credential_name`** — Whether ``name`` is a credential-like environment variable.
 - **`is_secret`** — Whether an environment name looks like a credential, which a sandboxed run never sees.
 - **`is_signal_crash`** — Whether a sandbox result is a signal crash that survived run_command's retry.
+- **`knob_method_overrides`** — The `KNOB_METHODS` a mode does not take from the library, each with where it
 - **`main`** — ``python -m refactory_dsh.sandbox --ast <pkg> | --smoke <pkg>/<mode>``.
 - **`mark_activity`** — Leave the mark `_run_watched` reads as work: the time, in ``path``.
 - **`missing_init`** — Why a package root has no `__init__.py`, and what it holds instead.
 - **`model_readiness`** — Check the model path after the same scrub/HOME rewrite as real smoke.
+- **`model_worker_keys`** — The keys a check's run needs for its model workers, found before the sandbox takes
+- **`names_a_credential_file`** — Whether the file a variable called ``name`` points at is a credential to hide:
 - **`output_tail`** — The last *n* non-empty lines of each stream, each line labelled with its stream.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.
@@ -1064,7 +1074,7 @@ The build loop: from the builder's emission to delivery, shared by the modes tha
 | function | `build_loop_knobs` | `() -> 'dict[str, Knob]'` |
 | function | `builder_timeout` | `(values: 'dict[str, Any]') -> 'int'` |
 | function | `judge_rule` | `(runtime_rules: 'bool' = True) -> 'str'` |
-| function | `narrow_reviews` | `(graph: 'Graph') -> 'None'` |
+| function | `narrow_reviews` | `(graph: 'Graph', *, acceptance: 'str' = 'tests') -> 'None'` |
 | function | `prepare_check_iterations` | `(knobs: 'dict[str, Any]') -> 'int'` |
 | function | `wire_build_loop` | `(graph: 'Graph', *, emit_prompt: 'str', report: 'str', deliver: 'Node', delivery_gate: 'Node', acceptance: 'str', defaults: 'Mapping[str, Any]', values: 'Mapping[str, Any]', emit_reads: 'tuple[str, ...]' = ('brief.json', 'design.md', 'strategy.json', 'check.txt', 'check-record.json', 'graph-context.md'), pitfalls: 'bool' = True, review_notes: 'Mapping[str, str] \| None' = None, report_writes: 'tuple[str, ...]' = ('design.json',), report_produces: 'tuple[str, ...]' = ('designed',), codespec: 'bool' = False) -> 'None'` |
 | function | `wire_judged_qa` | `(graph: 'Graph', *, back_to: 'str', report: 'str', runtime_rules: 'bool' = True) -> 'None'` |
@@ -1119,6 +1129,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `remove_check_copy` | `(target: 'Path', run_id: 'str') -> 'None'` |
 | function | `report` | `(ctx: 'Any', name: 'str', payload: 'dict[str, Any]', *, record: 'bool' = True) -> 'dict[str, Any]'` |
 | function | `run_check` | `(ctx: 'Any', command: 'str', timeout: 'float', *, triage_prep: 'bool' = True, prepared: 'bool' = False, beside_reviews: 'bool' = False, per_step: 'bool' = False) -> 'Any'` |
+| function | `trailing_text_warning` | `(files: 'dict[Path, str]') -> 'str'` |
 | function | `wants_worktree` | `(ctx: 'Any') -> 'bool'` |
 
 - **`apply_emission`** — Parse emit.txt and resolve edits against the run worktree, read-only.
@@ -1138,6 +1149,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 - **`remove_check_copy`** — Remove the run's check copy, when the run ends or the copy cannot be reused.
 - **`report`** — Settle the run's place, write the mode's report ``name`` from ``payload``, and return it.
 - **`run_check`** — Run ``command`` where the run works, and return its `sandbox.SandboxResult`.
+- **`trailing_text_warning`** — A note on emitted whole files that stop parsing near their end, or "".
 - **`wants_worktree`** — Whether the run's ``worktree`` knob asks for a worktree, as it does unless turned off.
 
 
@@ -1186,7 +1198,7 @@ The one command: `refactory`.
 - **`cmd_list`** — What this checkout can do.
 - **`cmd_trust`** — Trust a project, so `run` and `list` run its packages (`trust`).
 - **`cmd_ui`** — The GUI, launched from this checkout (the panel and the tool both live here).
-- **`main`** — Dispatch one verb onto the module that owns it.
+- **`main`** — Dispatch one verb onto the module that owns it. A refusal to run or load
 
 
 <a id="refactory_dsh-console"></a>
@@ -1268,13 +1280,19 @@ Project defaults over the existing worker route schema, resolved once per run.
 
 | kind | name | signature |
 |---|---|---|
+| function | `declared_providers` | `(project: 'Path') -> 'dict[str, dict[str, Any]]'` |
 | function | `effective` | `(project: 'Path') -> 'dict[str, Any]'` |
+| function | `provider_declarations` | `(project: 'Path') -> 'dict[str, Any]'` |
+| function | `provider_files` | `(project: 'Path') -> 'list[Path]'` |
 | function | `resolve` | `(project: 'Path', overrides: 'dict[str, Any] \| None' = None, *, inherited: 'dict[str, Any] \| None' = None, profile: 'dict[str, Any] \| None' = None) -> 'dict[str, Any]'` |
 | function | `validate` | `(settings: 'dict[str, Any]') -> 'None'` |
 | function | `validate_code_graph` | `(section: 'Any', *, origin: 'str' = 'refactory.workers.json') -> 'dict[str, Any]'` |
 | function | `validate_provider_config` | `(config: 'Any', *, origin: 'str' = 'refactory.workers.json') -> 'dict[str, Any]'` |
 
+- **`declared_providers`** — The ``providers`` of `provider_declarations`: name -> profile.
 - **`effective`** — Read-only route preview used by terminal, panel and CEO discovery.
+- **`provider_declarations`** — Every provider the person declared, wherever a run in ``project`` looks
+- **`provider_files`** — The ``refactory.workers.json`` files whose ``provider_config`` a run in ``project``
 - **`resolve`** — Return nonsecret effective settings and per-field provenance.
 - **`validate`** — Validate partial defaults and each override without dispatching a worker.
 - **`validate_code_graph`** — The project file's ``code_graph`` object, checked: only known keys, each of its type.
@@ -1306,7 +1324,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `finish` | `(path: 'Path', state: 'str', *, error: 'str \| None' = None) -> 'dict[str, Any]'` |
 | function | `last_session` | `(workdir: 'Path', node: 'str') -> 'Path \| None'` |
 | function | `lower_workflow` | `(workflow: 'Any', workdir: 'Path', model_context: 'dict[str, Any] \| None', declarations: 'dict[str, Any] \| None' = None) -> 'Any'` |
-| function | `model_selection_rows` | `(route: 'dict[str, Any]') -> 'list[dict[str, Any]]'` |
+| function | `model_selection_rows` | `(route: 'dict[str, Any]', *, dsh_home: 'str \| Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `now` | `() -> 'str'` |
 | function | `observer_patch` | `(path: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, session_store: 'Path \| None' = None) -> 'None'` |
 | function | `permission_patch` | `(route: 'dict[str, Any]', *, workspace_root: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
@@ -1319,8 +1337,8 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_choice` | `(value: 'str \| None' = None) -> 'str'` |
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
-| function | `write_model_patch` | `(directory: 'Path', route: 'dict[str, Any]') -> 'Path \| None'` |
-| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None) -> 'None'` |
+| function | `write_model_patch` | `(directory: 'Path', route: 'dict[str, Any]', tools_cover: 'dict[str, Any] \| None' = None, *, dsh_home: 'str \| Path \| None' = None) -> 'Path \| None'` |
+| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None, tools_cover: 'dict[str, Any] \| None' = None, dsh_home: 'str \| Path \| None' = None) -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --
@@ -1335,7 +1353,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`environment`** — Nonsecret resolved context for graph-owned calls.
 - **`last_session`** — The receipt of ``node``'s last completed model session that recorded a session id,
 - **`lower_workflow`** — Resolve explicit node workers before graph dispatch, preserving all edges.
-- **`model_selection_rows`** — Select the route's model for one headless invocation of a dsh-backend worker.
+- **`model_selection_rows`** — Select the route's model and effort for one headless invocation of a dsh-backend worker.
 - **`permission_patch`** — Scope DSH bypass to this runtime, without leaking through child env.
 - **`provider_rows`** — Declare selected provider routes to a runtime that cannot see profiles.
 - **`resolve_route`** — Explicit node overrides role overrides run; runtime supplies empty fields.
@@ -1345,7 +1363,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`session_store`** — The DSH session store of the process a receipt records, or None for the shared one.
 - **`session_store_choice`** — ``run`` or ``shared``: an explicit value, else `SESSIONS_ENV`, else ``run``.
 - **`session_store_rows`** — Point DSH's session log and its storage domains (the projection cache) at ``store``.
-- **`write_model_patch`** — A patch holding only `model_selection_rows`, for a call with no worker patch.
+- **`write_model_patch`** — A patch holding only `model_selection_rows`, for a call with no worker patch, and
 - **`write_patch`** — Compose installed DSH services, never a parallel agent wire protocol.
 
 
@@ -1433,6 +1451,7 @@ The per-item half of a data node, from the command line.
 | function | `refused_at_cap` | `(earlier: 'Sequence[Mapping[str, Any]]', visit: 'Mapping[str, Any]', reloop: 'Mapping[str, Any] \| None') -> 'bool'` |
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
+| function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
@@ -1475,6 +1494,7 @@ The per-item half of a data node, from the command line.
 - **`refused_at_cap`** — Whether a gate visit's verdict is a reloop its cap refuses: one of the gate's
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
+- **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`source_override`** — What this run says the data node should read, or an empty answer.
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.

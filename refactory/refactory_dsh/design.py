@@ -92,6 +92,7 @@ DESIGN_EMIT_PROMPT = (
     "## The approved strategy\nRead the approved strategy from `strategy.json` in the "
     "run directory.\n\n"
     "## The design\nRead the approved design from `design.md` in the run directory"
+    " and the builder-only code spec from `design-spec.md` (when it exists)"
     "{% if graph_context %}, and the map of the code it touches from `"
     + GRAPH_CONTEXT + "`{% endif %}.\n\n"
     "## What went wrong last time\n{{validation}}\n\n"
@@ -123,7 +124,8 @@ def design_delivery_nodes() -> tuple[Node, Node]:
             evaluator="refactory_dsh.delivery:evaluate_delivery_conflicts",
             max_iterations=8,
             knobs=("check_attempts", "fix_rounds"),
-            produces=("validation", "delivery_conflict_reloops", "finish_rounds"),
+            produces=("validation", "validation_commit", "delivery_conflict_reloops",
+                      "finish_rounds"),
             notes="on authored-file conflict reloop to the builder; otherwise proceed to done",
         ),
     )
@@ -355,6 +357,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
     name = "design"
     description = "design, emit and check a software artifact from a brief"
     unscored_reason = "it is judged by whether the artifact passes the check its brief declared"
+    writes_outside_workdir: str = "repo"
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:
@@ -632,10 +635,10 @@ class DesignMode(build_loop.LoopLimits, Mode):
                 "check exercises them. Be concrete \u2014 the next step writes the code from "
                 "this document and the brief.{% if deliverable_kind != 'repository_change' %} "
                 "Specify accepted input syntax and unambiguous "
-                "rejection behavior: unsupported counts, signs, units, or other values "
-                "must not silently become different valid requests. For visual output, "
-                "plan a rendered inspection as well as format/geometry checks, including "
-                "labels, margins, clipping, and agreement with the requested dimensions."
+                "rejection behavior: an unsupported value must not silently become a "
+                "different valid request. For visual output, plan a rendered inspection "
+                "as well as format/geometry checks, including agreement with the "
+                "requested dimensions."
                 "{% endif %}\n\n"
                 "Make exactly one decision for each design choice \u2014 do not present "
                 "alternatives, do not end a choice with \u2019a simpler alternative\u2026\u2019 or leave "
@@ -664,6 +667,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
             ),
             design_reads=("brief.json", "strategy.json", "reviews/design-review-feedback.txt",
                           "pitfalls.json", "research/", "strategy/", GRAPH_CONTEXT),
+            design_writes=("design.md",),
             check_claims_call="refactory_dsh.design_claims:check_design_claims",
             design_review_evaluator=f"{OPS}:gate_design_review",
             design_review_reads=("design.md", "brief.json", "pitfalls.json", "research/", "strategy/"),
@@ -671,6 +675,7 @@ class DesignMode(build_loop.LoopLimits, Mode):
                                     "design_review_rewrites", "design_review_findings",
                                     "pitfall_coverage", "finding_coverage",
                                     "design_review_status", "design_card",
+                                    "decisions_count", "change_budget",
                                     "design_review_advisory", "design_review_blocking",
                                     "gate_strategy_feedback", "reloop_scope",
                                     "reloop_scope_reason", "gate_revision_instruction",
@@ -681,12 +686,19 @@ class DesignMode(build_loop.LoopLimits, Mode):
                             "gate_strategy_feedback", "gate_revision_instruction"),
             gate_notes=(
                 "{{design_card}}\n\n"
-                "Approve the design before the artifact is written? "
-                "Then, {{delivery}}; delivery.md there says more. "
-                "Answer proceed to build and deliver it that way, or reloop to have the "
-                "plan redone."
+                "──────────────────────────────────────────────────────────────────────────\n"
+                "Your approval. Nothing is built until you answer.\n\n"
+                "  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n"
+                "  After you approve: {{delivery}}.\n\n"
+                "  approve        build it as designed       "
+                "(add a note to answer a decision: approve 1b)\n"
+                "  change ...     say what to change; the design is revised and shown again"
+                " ({{change_budget}} left)\n"
+                "  ask ...        ask anything about the design; asking decides nothing\n"
+                "  stop           end the run; nothing is built or installed"
             ),
             gate_reads=("design.md", "delivery.md"),
+            gate_ask="Your approval.",
         )
 
         # ── design-specific: pitfalls fact, scale classification, research widening ──
@@ -852,6 +864,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 pass
         ending.say(workdir)
+        if run.exit_ok and ending.delivered_draft(workdir):
+            from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+            ending.say_draft(workdir)  # the last line: where the draft is, how to take it
+            return EXIT_DELIVERED_DRAFT
         return 0 if run.exit_ok else 2
 
     if not args.name:
@@ -971,6 +987,11 @@ def main(argv: list[str] | None = None) -> int:
         "iterations": result.iterations,
     }, indent=2, default=str))
     ending.say(workdir)
+    if ending.delivered_draft(workdir):
+        # A draft pull request: the run finished, but not with a finished change.
+        from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
+        ending.say_draft(workdir)  # the last line: where the draft is, how to take it
+        return EXIT_DELIVERED_DRAFT
     return 0
 
 

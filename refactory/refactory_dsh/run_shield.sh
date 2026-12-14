@@ -12,7 +12,13 @@
 # - the host's network: the command gets a network namespace of its own, so nothing on
 #   the host's loopback (an sshd, a model proxy) and no abstract socket is reachable. A
 #   package that declares NETWORK gets outbound access through pasta, which never maps
-#   the host's loopback or gateway;
+#   the host's loopback or gateway. Where the host's resolver listens on its loopback
+#   (systemd-resolved's 127.0.0.53, a local dnsmasq), which that network cannot reach,
+#   pasta forwards what is sent to one link-local address on the DNS ports (53, and 853
+#   for DNS over TLS; TCP and UDP) to that resolver, and the command's resolv.conf names
+#   that address (`resolv`): names resolve, nothing else of the loopback is reachable.
+#   pasta starts the command as root of a user namespace of its own; it is put back to
+#   the caller's uid with no capability, so it cannot take a cover off again;
 # - the run's own .refactory (its record, the fence's log): read only;
 # - the host's processes: a PID namespace of its own and a fresh /proc;
 # - the environment: every variable that could carry a credential or name a socket.
@@ -22,22 +28,68 @@
 #
 # Arguments: refactory-shield, the runner (bwrap or landlock), the Landlock launcher (or
 # -), the caller's uid and gid, the paths to cover (colon-separated), the paths to make
-# read only (colon-separated), the network (none or outbound); then DSH's profile
+# read only (colon-separated), the network (none, outbound or asis); then DSH's profile
 # arguments, --, the command.
+#
+# ``asis`` is the cover alone, for an agent of a hand-written mode (create's builder,
+# design's, their reviewers: `run_confine.agent_cover`): the paths to cover read empty
+# and the variables that could carry a credential are dropped, and everything else is
+# as DSH's own policy leaves it -- the host's network, /tmp, /run/user and processes,
+# and the folders its profile lets it write.
+#
+# The same runner shields a package's own code (`run_confine.code_shield`), which names
+# what it reads from the shared /tmp and the folders besides its run it may write: in the
+# profile for bubblewrap (``--ro-bind``, ``--bind``), and in REFACTORY_SHIELD_READS and
+# REFACTORY_SHIELD_WRITES (colon-separated) for Landlock, which holds each open and puts
+# it back over the new /tmp. The command never sees those two variables.
 set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
+# The address a command with its own network sends name queries to when the host's
+# resolver is on the host's loopback (pasta's --dns-forward, which forwards ports 53 and
+# 853 there, TCP and UDP; the address podman uses).
+DNS_FORWARD=169.254.1.1
+# A line of resolv.conf naming a resolver on the loopback (IPv4), whatever follows the
+# address: the one pattern both for deciding to forward and for rewriting the file.
+LOOPBACK_RESOLVER='^[[:space:]]*nameserver[[:space:]]+(127\.[0-9.]+)([[:space:]#;].*)?$'
+# The first such resolver's address, or nothing.
+loopback_resolver() {
+    sed -nE "s/$LOOPBACK_RESOLVER/\\1/p" /etc/resolv.conf 2>/dev/null | head -n 1
+}
+# The host's resolv.conf with each loopback resolver replaced by $1.
+resolv() {
+    sed -E "s/$LOOPBACK_RESOLVER/nameserver $1/" /etc/resolv.conf
+}
+
+if [ "${1:-}" = refactory-shield-resolv ]; then
+    # Inside pasta's network, in front of bubblewrap: the command's resolv.conf, handed
+    # to bubblewrap as file 9 (pasta closes every file it is started with).
+    shift
+    exec 9<<< "$(resolv "$DNS_FORWARD")" || fail "cannot write the command's resolv.conf"
+    exec "$@"
+    fail "cannot start bubblewrap"
+fi
+
 # The variables a command must not see: credentials, and the sockets and helpers that
 # would reach a program outside the run.
-# $1 is the granted names (colon-separated), which are kept even if they match.
+# $1 is the granted names (colon-separated), which are kept even if they match. A name
+# written !NAME there is dropped whatever it is called: a provider's own key variable,
+# which the run's settings name and no pattern would know.
 dropped() {
     local name value _granted="${1:-}"
-    declare -A _kept=()
+    declare -A _kept=() _named=()
     if [ -n "$_granted" ]; then
         IFS=: read -r -a _ga <<< "$_granted"
-        for name in "${_ga[@]}"; do [ -n "$name" ] && _kept[$name]=1; done
+        for name in "${_ga[@]}"; do
+            case "$name" in
+                "") ;;
+                !*) _named[${name#!}]=1 ;;
+                *) _kept[$name]=1 ;;
+            esac
+        done
     fi
     for name in $(compgen -e); do
+        [ -n "${_named[$name]:-}" ] && { echo "$name"; continue; }
         [ -n "${_kept[$name]:-}" ] && continue
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
@@ -60,6 +112,28 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     # then drop back to the caller's uid.
     shift
     landlock="$1"; uid="$2"; gid="$3"; cover="$4"; keep="$5"; network="$6"; granted="$7"; root="$8"; shift 8
+    if [ "$network" = asis ]; then
+        # The cover alone: each covered path, then the command under Landlock with what
+        # the profile lets it write (REFACTORY_SHIELD_WRITES, set by the outer part).
+        IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+        unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+        IFS=: read -r -a covered <<< "$cover"
+        for c in "${covered[@]}"; do
+            [ -n "$c" ] && [ -e "$c" ] || continue
+            c="$(readlink -f -- "$c")"
+            if [ -d "$c" ]; then
+                mount -n -t tmpfs -o mode=0700,size=64k shield "$c" || fail "cannot cover $c"
+            else
+                mount -n --bind /dev/null "$c" || fail "cannot cover $c"
+            fi
+        done
+        also=()
+        for p in "${writes[@]}"; do [ -n "$p" ] && [ -e "$p" ] && also+=(--rw "$p"); done
+        for name in $(dropped "$granted"); do unset "$name"; done
+        exec unshare --user --map-user="$uid" --map-group="$gid" -- \
+            "$landlock" --ro / --rw /dev/null --rw /tmp "${also[@]}" --rw "$root" -- "$@"
+        fail "cannot start the command"
+    fi
     if [ "$network" = none ]; then
         ip link set lo up 2>/dev/null || true
     fi
@@ -67,7 +141,35 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     # lead through them (a folder held open from before would lead around them).
     workdir="$(pwd)"
     exec {root_fd}<"$root" || fail "cannot open $root"
+    # What the profile names under the shared /tmp (reads, then other writable folders),
+    # held open so each can be put back, at its own path, over the new /tmp.
+    IFS=: read -r -a reads <<< "${REFACTORY_SHIELD_READS:-}"
+    IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+    unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+    # And what $keep names +path: refactory's own checkout and interpreter under /tmp.
+    IFS=: read -r -a kept <<< "$keep"
+    for k in "${kept[@]}"; do
+        case "$k" in +*) reads+=("${k#+}") ;; esac
+    done
+    held=()
+    for p in "${reads[@]}" "${writes[@]}"; do
+        case "$p/" in /tmp/*) ;; *) held+=(-); continue ;; esac
+        [ -e "$p" ] || { held+=(-); continue; }
+        exec {fd}<"$p" || fail "cannot open $p"
+        held+=("$fd")
+    done
     mount -n -t tmpfs -o mode=1777 shield /tmp || fail "cannot give the command its own /tmp"
+    n=0
+    for p in "${reads[@]}" "${writes[@]}"; do
+        fd="${held[$n]}"; n=$((n + 1))
+        [ "$fd" = - ] && continue
+        if [ -d "/proc/self/fd/$fd" ]; then mkdir -p "$p"; else mkdir -p "$(dirname "$p")" && : > "$p"; fi
+        mount -n --no-canonicalize --bind "/proc/self/fd/$fd" "$p" || fail "cannot keep $p under the new /tmp"
+        if [ "$n" -le "${#reads[@]}" ]; then
+            mount -n -o remount,bind,ro "$p" || fail "cannot make $p read only"
+        fi
+        exec {fd}<&-
+    done
     case "$root/" in
         /tmp/*) { mkdir -p "$root" && mount -n --no-canonicalize --bind "/proc/self/fd/$root_fd" "$root"; } \
                     || fail "cannot keep $root under the new /tmp" ;;
@@ -79,21 +181,34 @@ if [ "${1:-}" = refactory-shield-inner ]; then
     IFS=: read -r -a covered <<< "$cover"
     for c in "${covered[@]}"; do
         [ -n "$c" ] && [ -e "$c" ] || continue
-        if [ -d "$c" ] && [ ! -L "$c" ]; then
+        # What a link leads to is what gets covered, as under bubblewrap below: a DSH home
+        # kept as a link to another disk is a folder, not a file.
+        c="$(readlink -f -- "$c")"
+        if [ -d "$c" ]; then
             mount -n -t tmpfs -o mode=0700,size=64k shield "$c" || fail "cannot cover $c"
         else
             mount -n --bind /dev/null "$c" || fail "cannot cover $c"
         fi
     done
-    IFS=: read -r -a kept <<< "$keep"
     for k in "${kept[@]}"; do
+        case "$k" in +*) continue ;; esac
         [ -n "$k" ] && [ -e "$k" ] || continue
         { mount -n --bind "$k" "$k" && mount -n -o remount,bind,ro "$k"; } || fail "cannot make $k read only"
     done
+    if [ "$network" = outbound ] && [ -n "$(loopback_resolver)" ]; then
+        # Written in the command's own /tmp, mounted over the host's, and its name there
+        # removed: the command reads it and cannot change it.
+        there="$(readlink -f -- /etc/resolv.conf)"; own="/tmp/.refactory-resolv.$$"
+        { resolv "$DNS_FORWARD" > "$own" && chmod 644 "$own" && mount -n --bind "$own" "$there" \
+            && mount -n -o remount,bind,ro "$there" && rm -f "$own"; } \
+            || fail "cannot give the command a resolv.conf for its own network"
+    fi
     for name in $(dropped "$granted"); do unset "$name"; done
     cd "$workdir" || fail "cannot enter $workdir"
+    also=()
+    for p in "${writes[@]}"; do [ -n "$p" ] && [ -e "$p" ] && also+=(--rw "$p"); done
     exec unshare --user --map-user="$uid" --map-group="$gid" -- \
-        "$landlock" --ro / --rw /dev/null --rw /tmp --rw "$root" -- "$@"
+        "$landlock" --ro / --rw /dev/null --rw /tmp "${also[@]}" --rw "$root" -- "$@"
     fail "cannot start the command"
 fi
 
@@ -103,26 +218,59 @@ profile=()
 while [ $# -gt 0 ] && [ "$1" != -- ]; do profile+=("$1"); shift; done
 [ "${1:-}" = -- ] || fail "no command"
 shift
-root=""
+root=""; binds=()
 for ((i = 0; i + 1 < ${#profile[@]}; i++)); do
-    [ "${profile[$i]}" = --bind ] && root="${profile[$((i + 1))]}"
+    [ "${profile[$i]}" = --bind ] && { root="${profile[$((i + 1))]}"; binds+=("$root"); }
 done
 [ -n "$root" ] || fail "no folder to write in the profile"
 # Outbound access for a package that declares NETWORK: its own network namespace through
 # pasta, with no mapping of the host's loopback or gateway, and no port forwarded.
-outbound=()
+outbound=(); forwarded=""
 if [ "$network" = outbound ]; then
     command -v pasta >/dev/null 2>&1 || fail "no pasta for the network this package declares"
-    outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none --)
-elif [ "$network" != none ]; then
+    outbound=(pasta --quiet --config-net --no-map-gw -t none -u none -T none -U none)
+    resolver="$(loopback_resolver)"
+    if [ -n "$resolver" ]; then
+        outbound+=(--dns-forward "$DNS_FORWARD"); forwarded=1
+        # Where to forward to, said outright where this pasta takes it: it reads the
+        # host's resolv.conf itself, and not every line this script understands.
+        pasta --help 2>&1 | grep -q -- '--dns-host' && outbound+=(--dns-host "$resolver")
+    fi
+    outbound+=(--)
+elif [ "$network" != none ] && [ "$network" != asis ]; then
     fail "unknown network $network"
+fi
+if [ "$network" = asis ]; then
+    # Every folder DSH's profile lets the command write stays writable under Landlock.
+    REFACTORY_SHIELD_WRITES="$(IFS=:; echo "${binds[*]}")"; export REFACTORY_SHIELD_WRITES
 fi
 case "$kind" in
     bwrap)
         extra=()
-        case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
-        [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
+        IFS=: read -r -a kept <<< "$keep"
+        if [ "$network" != asis ]; then
+            case " ${profile[*]} " in *" --tmpfs /tmp "*) ;; *) extra+=(--tmpfs /tmp --bind "$root" "$root") ;; esac
+            [ -d /run/user ] && extra+=(--tmpfs /run/user --bind "$root" "$root")
+        fi
+        # The command has a /tmp of its own (DSH's profile gives it one, or the lines above
+        # do): what $keep names +path is put back there read only -- refactory's checkout
+        # and interpreter, when they are kept under /tmp -- and then every folder the
+        # profile lets the command write that lies inside one of them, the one it works
+        # in among them.
+        for k in "${kept[@]}"; do
+            case "$k" in +*) ;; *) continue ;; esac
+            k="${k#+}"; [ -e "$k" ] || continue
+            extra+=(--ro-bind "$k" "$k")
+            for b in "${binds[@]}"; do
+                case "$b/" in "$k"/*) [ -e "$b" ] && extra+=(--bind "$b" "$b") ;; esac
+            done
+        done
         [ "$network" = none ] && extra+=(--unshare-net)
+        # pasta starts what it runs as root of a new user namespace, with every
+        # capability there: bubblewrap would keep them, and the command could unmount
+        # the covers below. A user namespace of the command's own, as the caller's uid,
+        # and no capability.
+        [ "$network" = outbound ] && extra+=(--unshare-user --uid "$uid" --gid "$gid" --cap-drop ALL)
         IFS=: read -r -a covered <<< "$cover"
         # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
         # one (Ubuntu's /var/run -> /run) leads nowhere: each path is resolved here first.
@@ -131,23 +279,33 @@ case "$kind" in
             c="$(readlink -f -- "$c")"
             if [ -d "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
         done
-        IFS=: read -r -a kept <<< "$keep"
         for k in "${kept[@]}"; do
+            case "$k" in +*) continue ;; esac
             [ -n "$k" ] && [ -e "$k" ] || continue
             k="$(readlink -f -- "$k")"
             extra+=(--ro-bind "$k" "$k")
         done
         declare -A _dropped=()
-        for name in $(dropped "$granted"); do extra+=(--unsetenv "$name"); _dropped[$name]=1; done
+        for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do
+            extra+=(--unsetenv "$name"); _dropped[$name]=1
+        done
         for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
             [ -n "${_dropped[$name]:-}" ] && continue
             [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
         done
+        # bubblewrap itself starts without them too: it stays as process 1 of the command's
+        # PID namespace, and /proc/1/environ there shows what it was started with.
+        for name in "${!_dropped[@]}"; do unset "$name"; done
+        if [ -n "$forwarded" ]; then
+            exec "${outbound[@]}" /bin/bash "$0" refactory-shield-resolv bwrap "${profile[@]}" "${extra[@]}" \
+                --ro-bind-data 9 "$(readlink -f -- /etc/resolv.conf)" -- "$@"
+        fi
         exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        namespaces=(--user --map-root-user --mount --pid --fork --mount-proc)
+        namespaces=(--user --map-root-user --mount)
+        [ "$network" != asis ] && namespaces+=(--pid --fork --mount-proc)
         [ "$network" = none ] && namespaces+=(--net)
         exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
             bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$granted" "$root" "$@"
@@ -158,16 +316,35 @@ case "$kind" in
         # run folder ($root) and its $TMPDIR stay writable. /dev/shm is granted for
         # Python's multiprocessing (SemLock). Unix sockets are not a Landlock FS right
         # and cannot be blocked here; credential variables are still dropped.
-        # $cover carries comma-separated read-grant paths (from _landlock_restrict_grants).
+        # Landlock cannot take a folder back, so what may be read is listed entry by
+        # entry around the covered paths ($cover), now, by shield_grants.py: $keep names
+        # the interpreter to ask, the package environments' folder and the homes.
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
-        for name in $(dropped "$granted"); do unset "$name"; done
         ll_args=(--rw /dev/null --rw /dev/shm --rw "$root")
+        [ "$network" = asis ] && ll_args+=(--rw /tmp)
+        for name in $(dropped "$granted"); do unset "$name"; done
+        IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
+        unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+        for w in "${writes[@]}"; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done
         if [ "$cover" = ":" ] || [ -z "$cover" ]; then
             ll_args+=(--ro /)
         else
-            IFS=, read -r -a grants <<< "$cover"
-            for g in "${grants[@]}"; do
-                [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
+            IFS=: read -r -a asks <<< "$keep"
+            [ -x "${asks[0]:-}" ] || fail "nothing to list what may be read with"
+            # A listed path may be gone before the launcher opens it (another program's
+            # temporary folder, in a shared /tmp), and the launcher then starts nothing.
+            # The list is tried on a command that does nothing first, and made again if
+            # the launcher will not take it; then the real command starts with it.
+            base=("${ll_args[@]}")
+            for attempt in 1 2 3 4; do
+                ll_args=("${base[@]}")
+                listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" "${asks[@]:1}")" \
+                    || fail "cannot list what may be read around the covered paths"
+                while IFS= read -r g; do
+                    [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
+                done <<< "$listed"
+                "$landlock" "${ll_args[@]}" -- /bin/true 2>/dev/null && break
+                [ "$attempt" = 4 ] && fail "the Landlock launcher will not take what may be read here"
             done
         fi
         exec "$landlock" "${ll_args[@]}" -- "$@"

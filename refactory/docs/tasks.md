@@ -96,6 +96,9 @@ scorer = "exact_match"
 
 Load with `tasks.load_card("path/to/task.toml")`.
 
+A card, and `task from` below, fit tasks scored by matching an answer. For a task
+that builds or checks something, see [the build-and-check example](#example-a-task-for-a-build-and-check-mode).
+
 ## Readers
 
 - `tasks.read_jsonl(path)` — JSONL → `list[dict]`, auto-assigns `id`
@@ -198,8 +201,16 @@ checks).
 `refactory task check <task-ref>` runs six cheap (no model calls) checks before
 optimization. See [CLI — Task check](cli.md#task-check) for the full option
 table. The checks cover reference-output scoring, scorer determinism, answer
-leaks, ID uniqueness and split integrity, and label balance. Exit code 0 means
-no check FAILed; `--json` gives machine-readable output.
+leaks, ID uniqueness and split integrity, label balance, and whether a
+score-only scorer can be called. Exit code 0 means no check FAILed; `--json`
+gives machine-readable output.
+
+A Task that lives in a package of your project is checked by its
+`module:Class`, from the project (or with `--project DIR`):
+`refactory task check refactory_packages.<package>.tasks:MyTask`. A package
+create or edit built (or a draft it delivered) is walled off: task check does
+not load its Task, because create already checked it; `refactory run
+<package>/<mode>` runs it behind the wall.
 
 ### Reference output hook
 
@@ -212,6 +223,111 @@ for file-based tasks. The default returns `item[self.answer]` as a string.
 `--cases DIR` expects the task_fixtures layout: `<item_id>/<case_name>/<files>`.
 Accepted gold case names: **`gold`**, **`gold_pred`** (the name SpreadsheetBench
 V2 recorded cases use). The first match wins.
+
+## Example: a Task for a build-and-check mode
+
+The easiest start is to copy the pattern of the shipped
+`refactory/refactory_packages/java_build_pack/tasks.py` (one item folder per case, a
+`setup` that copies it into the run, a `verify` that runs the check). The card and
+`task from` route fits tasks scored by matching an answer.
+
+A mode that changes a project and is judged by the project's own build or tests
+needs no answer field: its Task lists example folders, copies one into each
+item's workspace, and scores what the mode left there by running the project's
+own commands. A sketch, for examples laid out as
+`examples/<item>/project/` (the code) plus `examples/<item>/checks.txt` (one
+check command per line, e.g. `make test` or `mvn -q test -Dtest=ParserTest`):
+
+```python
+import shutil
+import subprocess
+from pathlib import Path
+
+from refactory_dsh.task import Task, TaskInstance, VerifyResult
+
+EXAMPLES = Path(__file__).parent / "examples"
+
+
+class FixTheProject(Task):
+    name = "fix_the_project"
+
+    def instances(self, *, part=None, seed=None):
+        return [TaskInstance(id=folder.name, path=str(folder))
+                for folder in sorted(EXAMPLES.iterdir()) if folder.is_dir()]
+
+    def setup(self, instance, workspace, *, part=None, seed=None):
+        shutil.copytree(Path(instance.path) / "project", workspace / "project",
+                        dirs_exist_ok=True)
+
+    def verify(self, instance, workspace, *, part=None, seed=None):
+        example = Path(instance.path)
+        project = workspace / "project"
+        # Score against the example's own tests, not ones the mode may have edited.
+        if (example / "project" / "tests").is_dir():
+            shutil.copytree(example / "project" / "tests", project / "tests",
+                            dirs_exist_ok=True)
+        checks = [line.strip() for line in (example / "checks.txt").read_text().splitlines()
+                  if line.strip()]
+        passed = 0
+        for command in checks:
+            try:
+                done = subprocess.run(command, shell=True, cwd=project, capture_output=True,
+                                      text=True, timeout=600)
+                passed += done.returncode == 0
+            except subprocess.TimeoutExpired:
+                pass
+        score = passed / len(checks) if checks else 0.0
+        return VerifyResult(passed=bool(checks) and passed == len(checks), score=score,
+                            details=f"{passed} of {len(checks)} checks pass")
+```
+
+Partial credit comes from counting the checks that pass, so an attempt that
+fixes three of four failing tests scores 0.75. Restoring `tests/` is not the
+whole guard: a real scorer should also check that the build files (the
+`Makefile`, `pom.xml`, `build.gradle`, check scripts and the like) were not
+changed, and score 0 when they were.
+
+To use it:
+
+1. Put `fix_tasks.py` (and its `examples/` folder) in your project folder.
+2. Create the mode with it: `PYTHONPATH=. refactory create "..." --task fix_tasks:FixTheProject`.
+   If create wrote the Task into the package it built, it is
+   `refactory_packages.<package>.tasks:<Class>`.
+3. Run the mode: `refactory run <package>/<mode>`, with no `--task` (the mode
+   already uses its Task). Its ending says the mean score over the scored items.
+4. Then improve it: `refactory optimize <package>/<mode>`.
+   A package create built is code a model wrote, so plain `refactory optimize`
+   refuses it: the outer loop loads the package's own code in its process, outside
+   the shield. Set `REFACTORY_WORKSPACE_SANDBOX=unconfined` to run it there, with
+   your account's full access and your keys.
+
+A mode bound with `create --task` gives the outer loop per-item scores, while
+a mode that carries its own Task inside its steps gives one score per run.
+Create loop-able modes with `--task`.
+
+### Fixing a weak Task
+
+A mode only names its Task (`module:Class`), so you improve the Task by editing
+its file; the mode needs no re-create. Signs a Task is weak: every item passes,
+or the scorer gives credit when tests were skipped, no report was written, or the
+answer is empty.
+
+1. Edit the Task file yourself or with your coding agent: add harder items in the
+   existing format, or make `score()` give 0 in those cases. Keep item IDs, the
+   class name and method signatures.
+2. `refactory task check <module:Class>` from your project.
+3. `refactory run <package>/<mode>` for a new baseline; it uses the edited Task.
+   Then `refactory optimize` if you want.
+
+A project folder you have not used before needs `refactory trust <folder>` once.
+Design mode can propose the change (`refactory design "<what to change in the
+Task>" --target <project>`): review its branch, merge it into your project, then
+run steps 2 and 3 there. A `--check` that loads the project's package code fails
+inside design's own worktree, which is not trusted.
+
+`refactory task check` checks a Task like this one's IDs; its scoring checks
+SKIP (it has no reference output), so a first run on a few items is what shows
+the scorer working on real results.
 
 ## Discovery tasks (`discovery_math`)
 

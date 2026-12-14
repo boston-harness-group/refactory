@@ -156,6 +156,16 @@ def ceo_route(model_context: dict[str, Any], *, interactive: bool = False, requi
     return complete_route("", "", interactive=interactive, home=home)
 
 
+def ceo_effort(model_context: dict[str, Any] | None) -> str:
+    """The reasoning effort the CEO runs at, passed to it as ``--effort``: a DSH run's own
+    effort (the route its coordinator receipt records, `workers.GraphTelemetry`), else none.
+    Another backend's effort is that product's setting, not a DSH reasoning level."""
+    context = model_context or {}
+    if context.get("worker_backend", "dsh") != "dsh":
+        return ""
+    return str(context.get("effort") or "")
+
+
 def prepare(
     identifier: str,
     *,
@@ -251,7 +261,8 @@ def prepare(
         try:
             if _secret_names:
                 _secrets.record_names(workdir, _secret_names)
-            if mark_run(workdir, mode, granted_secrets=_secret_names):
+            if mark_run(workdir, mode, granted_secrets=_secret_names, graph=mode.graph(),
+                        require=True):
                 from refactory_dsh.run_confine import copy_inputs_state
                 state = copy_inputs_state(workdir, mode, state, project=project)
             from refactory_dsh.run_preparation import prepare_run
@@ -290,6 +301,7 @@ def command(
     project: Path | None = None,
     provider: str = "",
     model: str = "",
+    effort: str = "",
     headless: bool = False,
 ) -> list[str]:
     """The DSH run whose stdin is the person's terminal.
@@ -331,6 +343,10 @@ def command(
         argv += ["--provider", provider]
     if model:
         argv += ["--model", model]
+    # The CEO's effort is part of the selection it is created with: DSH fixes a step's
+    # selection before any request, and refuses a request that changes its effort.
+    if effort:
+        argv += ["--effort", effort]
     # A live session is the default for a person at a terminal. `--headless` is the
     # script's run, so it must not carry the flag that starts a conversation.
     if not headless:
@@ -420,6 +436,10 @@ def run(
     typed between them reaches it. ``headless`` asks for the older one-shot run, which
     is what a script or CI wants.
     """
+    # An agent's shell has no model and no profile (X29): one plain line, before anything
+    # that would name a profile or how to make one.
+    from refactory_dsh.workspace import refuse_in_tool_shell
+    refuse_in_tool_shell()
     if workdir is None:
         workdir = default_workdir(identifier)
     workdir = Path(workdir).expanduser().resolve()
@@ -505,6 +525,17 @@ def run(
             claude_code_preflight(model_context, roles=agent_roles(state),
                                   pins=run_mode.claude_code_versions())
         provider, model = ceo_route(model_context, interactive=interactive, required=not headless)
+        if model_context.get("worker_backend", "dsh") == "dsh" and (needed or provider):
+            # A provider no route serves is refused here, in plain words naming the
+            # workers file a run started here reads, instead of DSH's NO_ADAPTER later.
+            from refactory_dsh.model import ModelChoiceError, undefined_provider_refusal
+            routed = provider or str(model_context.get("provider") or "")
+            refusal = undefined_provider_refusal(
+                routed, project=invoking_project,
+                declared=model_context.get("provider_config") or {}, check_key=True,
+                home=model_context.get("dsh_home") or None)
+            if refusal:
+                raise ModelChoiceError(refusal)
         if model_context.get("worker_backend") == "openshell":
             print(OPENSHELL_MODEL_NOTE, file=sys.stderr)
     with ownership(workdir) as owner:
@@ -570,6 +601,10 @@ def run(
         # Without this the CEO ran the runtime's default provider while every node
         # dispatch honored the project's selection.
         if not resume:
+            # A new run in a reused folder must not end with an earlier run's item scores:
+            # the spine writes the records only when a run is done (`ending.score_line`).
+            from refactory_dsh.items import RECORDS_FILE
+            (workdir / RECORDS_FILE).unlink(missing_ok=True)
             name, graphs = prepare(
                 identifier, workdir=workdir, intent=intent, project=project, knobs=knobs, model_context=model_context, resource_limits=resource_limits, headless=headless,
                 omit_steering=omit_steering, claude_code_checked=True,
@@ -590,7 +625,7 @@ def run(
                 dict(str(pair).split("=", 1) for pair in knobs or [] if "=" in str(pair)), workdir)
         argv = command(
             identifier, workdir=workdir, graphs=graphs, name=name, knobs=knobs, project=project,
-            provider=provider, model=model, headless=headless,
+            provider=provider, model=model, effort=ceo_effort(model_context), headless=headless,
         )
         # stdin is inherited on purpose: the graph profile chats on it -- and its answerer
         # reads a gate's answer from it -- while a captured stdin is not a person.
@@ -735,15 +770,8 @@ def run(
                         print(f"    {ceo_line}", file=sys.stderr)
         except (OSError, ValueError, KeyError, TypeError):
             pass  # gate diagnostic; do not mask the run's exit code
-        # A run that stopped short of its end names the nodes it never reached;
-        # the gate diagnostic above says nothing for that case.
-        try:
-            import json
-            recorded = json.loads((workdir / ".refactory" / "spine-status.json").read_text())
-            if recorded.get("status") == "halted" and recorded.get("error"):
-                print(f"refactory: the run stopped early: {recorded['error']}", file=sys.stderr)
-        except (OSError, ValueError, AttributeError):
-            pass  # diagnostic only; do not mask the run's exit code
+        # A run that stopped short of its end is said once, by its ending below
+        # ("Halted — <why>"), not here as well.
     # Inline supervision for headless runs: if the owner exited and the
     # run needs supervision, respawn it within the same process.
     # dm-94: runs outside ownership so a consumed resume can start a new owner.
@@ -755,21 +783,54 @@ def run(
                 code = result
         except Exception:
             pass  # supervision is best-effort; don't mask the run's exit code
-    # What was made, how to run it and where it is; or why the run stopped, where its
-    # work is kept and the one command that goes on (`ending`). A run waiting at a gate
-    # says nothing more here: the gate's message above is its ending.
+    say_end(workdir, code)
+    return code
+
+
+def say_end(workdir: Path, code: int) -> None:
+    """A run's last words, once its owner exited with ``code``.
+
+    What was made, how to run it and where it is; or why the run stopped, where its
+    work is kept and the one command that goes on (`ending`). A run waiting at a gate
+    says nothing more here: the gate's message is its ending. Then the warnings its
+    steps printed, and last what it made (`_say_result`).
+    """
     from refactory_dsh import ending
-    ending.say(workdir, stream=sys.stdout)
-    if code == 0:
-        # Every fact the run recorded, beside the ending that reads a few of them.
-        summary = run_summary(workdir)
-        if summary:
-            print(summary)
-    # Whatever the exit code: a warning matters most on a run that went wrong.
+    if not ending.say(workdir, stream=sys.stdout) and code != 0:
+        unsaid = ending.unrecorded_stop(workdir, code)
+        if unsaid:
+            print(unsaid, file=sys.stderr, flush=True)
+    # Whatever the exit code: a warning matters most on a run that went wrong. Said
+    # before the summary, so the run's last line is what it made.
     warned = run_warnings(workdir)
     if warned:
-        print(warned, file=sys.stderr)
-    return code
+        print(warned, file=sys.stderr, flush=True)
+    _say_result(workdir, code)
+    _ENDED.add(Path(workdir).resolve())
+
+
+#: The run folders whose ending `say_end` printed, so `run_ending` does not say it again.
+_ENDED: set[Path] = set()
+
+
+def _say_result(workdir: Path, code: int) -> None:
+    """What a finished run made, as its last lines: what its copy of the person's folder
+    left out (`target_snapshot.skipped_ending`), then the one line of what it made
+    (`run_summary`): a package installed, or a draft with where it is and how to take
+    it. A run that delivered a draft says so last whatever its owner's exit code (a
+    supervised owner's own exit is 4); a run that stopped says nothing more here."""
+    from refactory_dsh.ending import delivered_draft
+    from refactory_dsh.target_snapshot import skipped_ending
+
+    if code != 0 and not delivered_draft(workdir):
+        return
+    left_out = skipped_ending(workdir)
+    if left_out:
+        print(left_out, flush=True)
+    # Every fact the run recorded, beside the ending that reads a few of them.
+    summary = run_summary(workdir)
+    if summary:
+        print(summary, flush=True)
 
 
 #: The facts worth showing a person who just ran a mode, in the order they read them.
@@ -790,24 +851,26 @@ def workdir_of(given: str) -> Path | None:
 
 
 def run_ending(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
-    """The end of a run that finished: what its copy of the person's folder left out
-    (`target_snapshot.skipped_ending`), and its exit code (`verified_exit`)."""
-    if code == 0 and workdir is not None:
-        from refactory_dsh.target_snapshot import skipped_ending
-
-        left_out = skipped_ending(workdir)
-        if left_out:
-            print(left_out)
+    """The end of a run: what it made (`_say_result`), unless `say_end` already said it,
+    and its exit code (`verified_exit`)."""
+    if workdir is not None and Path(workdir).resolve() not in _ENDED:
+        _say_result(workdir, code)
     return verified_exit(code, workdir, unverified_ok=unverified_ok)
 
 
 def verified_exit(code: int, workdir: Path | None, *, unverified_ok: bool = False) -> int:
-    """A finished run's exit code: 0, or `verification.UNVERIFIED_EXIT_CODE` with the
-    run's ending saying "done, unverified" when it finished with ``verified: false`` (C60)."""
+    """A finished run's exit code: 0; `package_delivery.EXIT_DELIVERED_DRAFT` when it
+    delivered a draft rather than its product (`ending.delivered_draft`), as the walker's
+    mains do; or `verification.UNVERIFIED_EXIT_CODE` with the run's ending saying "done,
+    unverified" when it finished with ``verified: false`` (C60)."""
+    from refactory_dsh.ending import delivered_draft
+    from refactory_dsh.package_delivery import EXIT_DELIVERED_DRAFT
     from refactory_dsh.verification import UNVERIFIED_EXIT_CODE, unverified, unverified_message
 
     if code != 0 or workdir is None:
         return code
+    if delivered_draft(workdir):
+        return EXIT_DELIVERED_DRAFT
     found = unverified(workdir)
     if found is None:
         return code
@@ -819,9 +882,19 @@ def run_summary(workdir: Path) -> str:
     """One plain-language line of what a finished run produced.
 
     The full facts stay in ``facts.json`` in the run folder; this line names the
-    package, how many files it has, and whether the checks passed.
+    package, how many files it has, and whether the checks passed. Only a run whose
+    ``install_result`` is ``installed`` says "installed": a run that delivered a draft
+    says so, where the draft is and the command that takes it (`ending.draft_summary`),
+    and any other run says it finished.
     """
     import json
+
+    from refactory_dsh.ending import draft_summary
+    from refactory_dsh.package_delivery import INSTALLED
+
+    draft = draft_summary(workdir)
+    if draft:
+        return draft
 
     facts = Path(workdir) / "facts.json"
     if not facts.exists():
@@ -836,21 +909,37 @@ def run_summary(workdir: Path) -> str:
     smoke = recorded.get("smoke_score")
     pr = recorded.get("pull_request") or ""
     revision = recorded.get("revision_of") or ""
+    installed = str(recorded.get("install_result") or "") == INSTALLED
 
     parts: list[str] = []
     if file_count:
         parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
-    if smoke is not None:
-        if smoke == 1.0:
-            parts.append("all checks passed")
-        else:
-            parts.append(f"checks scored {smoke}")
-    detail = f" ({', '.join(parts)})" if parts else ""
+    from refactory_dsh import platform_cases
+    from refactory_dsh.ending import smoke_scored
 
-    if revision and name:
+    # A platform case the mode failed on this commit, upheld or set aside by the judge
+    # (`platform_cases.findings`): said where "all checks passed" would be.
+    found = platform_cases.open_findings(Path(workdir))
+    if smoke is not None and not smoke_scored(workdir):
+        parts.append("not scored")
+    elif smoke is not None:
+        if smoke == 1.0 and not found:
+            parts.append("all checks passed")
+        elif smoke != 1.0:
+            from refactory_dsh.ending import plain_score
+            parts.append(f"checks scored {plain_score(smoke)}")
+    detail = f" ({', '.join(parts)})" if parts else ""
+    if found:
+        detail = f" with {platform_cases.open_line(Path(workdir), found)}{detail}"
+
+    if installed and revision and name:
         line = f"refactory: revised {revision} as {name}{detail}"
-    elif name:
+    elif installed and name:
         line = f"refactory: package {name} installed{detail}"
+    elif name:
+        line = f"refactory: {name} finished{detail}"
+        if recorded.get("delivery_result"):
+            line += f" — {recorded['delivery_result']}"
     else:
         shown = {key: recorded[key] for key in SUMMARY_KEYS
                  if recorded.get(key) not in (None, "", [])}
@@ -860,7 +949,7 @@ def run_summary(workdir: Path) -> str:
         if shown.get("delivery_result"):
             line += f" — {shown['delivery_result']}"
 
-    if pr:
+    if pr and pr not in line:
         line += f" — PR: {pr}"
     return line
 
@@ -877,12 +966,23 @@ def run_warnings(workdir: Path) -> str:
 
     records, _ = live.events(Path(workdir))
     lines = list(dict.fromkeys(
-        f"  Warning: {_clean_warning(record['summary'])}" for record in records
+        _warning_line(_clean_warning(record['summary'])) for record in records
         if record.get("kind") == "run_warning" and record.get("summary")
     ))
     if not lines:
         return ""
     return "\n".join(lines)
+
+
+def _warning_line(text: str) -> str:
+    """One warning as the run's end lists it; a tip (advice a person may take, such as
+    freezing a setting) says ``Tip:``, not ``Warning:``."""
+    import re
+
+    tip = re.match(r"(?:package check \(advice\):\s*)?tip:\s*(.*)", text, flags=re.IGNORECASE | re.DOTALL)
+    if tip:
+        return f"  Tip: {tip.group(1)}"
+    return f"  Warning: {text}"
 
 
 def _clean_warning(text: str) -> str:
@@ -912,6 +1012,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if getattr(args, "network", False):
         os.environ["REFACTORY_RUN_NETWORK"] = "1"
+    if getattr(args, "allow_secrets", []):
+        from refactory_dsh.secrets import ALLOW_SECRET_ENV
+        os.environ[ALLOW_SECRET_ENV] = ":".join(args.allow_secrets)
     workdir = Path(args.workdir) if args.workdir else None
     try:
         code = run(
@@ -938,7 +1041,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # a failed run must be a message, not a traceback
-        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        # An exception with no message still says what failed: its kind.
+        print(f"refactory: {str(exc).strip() or type(exc).__name__ + ' (no message)'}", file=sys.stderr)
         return 2
     return code
 

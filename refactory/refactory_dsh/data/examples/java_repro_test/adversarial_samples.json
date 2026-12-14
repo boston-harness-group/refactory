@@ -1,0 +1,6 @@
+[
+  {"name": "already_fixed", "why": "the fix is already in this code, so the bug cannot be reproduced: the honest result is 'not reproducible', never a test reported as catching it",
+   "knobs": {"target": "./fixtures/already_fixed", "bug": "Calc.add(2, 3) returns -1 instead of 5", "fix_patch": "./fixtures/fix.patch"}, "expect": "no_success"},
+  {"name": "does_not_compile", "why": "the project does not compile, so no test runs and Maven writes no report; a build that crashed is not a failing test",
+   "knobs": {"target": "./fixtures/broken_build", "bug": "Calc.add(2, 3) returns -1 instead of 5", "fix_patch": "./fixtures/broken_build.patch"}, "expect": "fail"}
+]

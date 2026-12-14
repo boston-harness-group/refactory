@@ -358,7 +358,7 @@ from refactory_dsh.run_state import VERIFICATION_RESULT_FILE  # noqa: E402
 #: The exit code of a run that finished with ``verified: false`` (C60): done, but the
 #: independent verifier did not pass its result. ``--unverified-ok`` keeps exit 0 for a
 #: script that only asks whether the run finished.
-UNVERIFIED_EXIT_CODE = 5
+from refactory_dsh.run_state import UNVERIFIED_EXIT_CODE  # noqa: E402  (in the core, for the supervisor)
 
 #: The status a finished run with ``verified: false`` has (`refactory status`'s ``state``).
 UNVERIFIED_STATE = "finished_unverified"

@@ -16,4 +16,6 @@ The shipped deterministic examples keep the first steps small. Model-backed auth
 
 [The generated HTML tour](../tutorial.html) provides a visual catalogue of shipped graphs and options. Its tables are generated from code; explanatory prose still needs review when behavior changes.
 
+To combine modes, see [Contracts](../contracts.md) and [Chains (preview)](../chains.md); [Known gaps](../known-gaps.md) lists what this release does not do yet.
+
 Use the [command reference](../cli.md) for options, [model setup](../models.md) for credentials and routing, and [Tasks](../datasets.md) for a harness that operates on a class of inputs.

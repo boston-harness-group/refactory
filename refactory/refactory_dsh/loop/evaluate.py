@@ -58,6 +58,32 @@ from refactory_dsh.loop.config import EvaluationInterrupted, INTERRUPTED_RETRY_W
 from refactory_dsh.loop.report import _trim, node_count
 
 
+def _per_item_writes(state: Mapping[str, Any]) -> frozenset[str]:
+    """Files written per item by Task-bound data nodes' subgraph steps."""
+    from refactory_dsh.nn.graph import Graph
+
+    try:
+        graph = Graph.from_state(state.get("graph") or {})
+    except Exception:
+        return frozenset()
+    writes: set[str] = set()
+    for node in graph.nodes.values():
+        if node.kind != "data" or not node.task_ref:
+            continue
+        for body_id in graph.data_body(node.id):
+            body_node = graph.nodes.get(body_id)
+            if body_node is not None:
+                writes.update(body_node.writes)
+    return frozenset(writes)
+
+
+def _task_graded_set(state: Mapping[str, Any]) -> frozenset[str]:
+    declared = task_module.graded_files(state)
+    if declared is not None:
+        return frozenset(declared)
+    return _per_item_writes(state)
+
+
 def _wiring_warnings(state: Mapping[str, Any] | None,
                      baseline: Mapping[str, Any] | None = None) -> list[str]:
     """A state's wiring warnings (`nn.validate.wiring_warnings`), its steps judged against
@@ -443,6 +469,7 @@ class _EvaluateMixin:
         all_item_records: list[dict[str, Any]] = []  # accumulate across repeats
         last = RunResult(exit_ok=False, error="no measurement completed")
         required = (self.config.resolved_profile.get("contract") or {}).get("required_artifacts", [])
+        task_graded = _task_graded_set(seed_state)
         for index in range(wanted):
             trial_dir = workdir if index == 0 else workdir / "trials" / str(index + 1)
             self._carry_ledger(trial_dir)
@@ -504,7 +531,9 @@ class _EvaluateMixin:
             finally:
                 beside = self._trial_ended(running)
             tokens, cost = self._trial_usage(before, after, trial_dir, beside)
-            missing = [path for path in required if not (trial_dir / path).exists()]
+            missing = [path for path in required
+                       if path not in task_graded
+                       and not (trial_dir / path).exists()]
             valid_score = isinstance(result.score, (int, float)) and math.isfinite(result.score)
             if missing or not valid_score:
                 result.exit_ok = False
@@ -939,7 +968,11 @@ class _EvaluateMixin:
                     # every candidate whichever evaluator ran it, because a reader
                     # comparing two runs should not have to know how they were run.
                     "ports": {
-                        port.name: (workdir / port.path).exists()
+                        port.name: (
+                            "graded per item"
+                            if port.path in _task_graded_set(candidate.state)
+                            else (workdir / port.path).exists()
+                        )
                         for port in (mode.port_declarations() if mode is not None else ())
                     },
                 },

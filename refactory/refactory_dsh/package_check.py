@@ -77,6 +77,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_check,
+                           empty_input as _empty_input, hygiene as _hygiene,
+                           input_guard as _input_guard, input_probe as _input_probe,
+                           reach_scan as _reach_scan, success_author as _success_author)
+
+#: The typed findings about the mode that a repair can fix: what a send-back may list
+#: (`_run_stages`), what `create_ops.smoke_failure` sends back as it is, and never a
+#: platform error (`_is_platform_error`). Not a plain error (a stopped run, a crash in
+#: the check), a budget, or a write into the person's input.
+FINDINGS = (_success_author.ExpectedAnswerFinding, _empty_input.Finding, _adversarial.Finding,
+            _claim_check.Finding, _hygiene.Finding, _input_guard.InputCopyChanged,
+            _reach_scan.ReachedOutside, _input_probe.ProbeFinding)
+
 #: Where each attempt's project view is made, inside the run directory.
 ACCEPT = "accept"
 
@@ -122,6 +135,16 @@ STAGE_SAYS = {
                  "the sample"),
 }
 
+#: What the smoke stage found when the run on the brief's samples itself passed and a
+#: check of what it left did not (`after_smoke_says`): the send-back's headline names
+#: that check, never a failed run. Said in the message only; no receipt keeps it.
+AFTER_SMOKE_SAYS = {
+    "claim": ("the mode ran on the brief's samples, but its evidence for its claim was "
+              "missing or wrong"),
+    "scope": ("the mode ran on the brief's samples, but its change went outside its "
+              "declared output scope"),
+}
+
 
 def _cases_says(receipt: dict[str, Any]) -> str:
     """Format findings from a receipt whose cases are in a ``cases`` list."""
@@ -161,7 +184,14 @@ def stage_says(ctx: Any, stage: str) -> str:
         found = receipt.get("findings") or []
         shown = "; ".join(found[:2])
         more = f" (and {len(found) - 2} more)" if len(found) > 2 else ""
-        return f"the mode's agent reached outside its run folder: {shown}{more}"
+        said = f"the mode's agent reached outside its run folder: {shown}{more}"
+        # The reach takes precedence, but a false success (or a time-out) on the same
+        # case is still reported, as a second finding.
+        cases = _cases_says(receipt)
+        return f"{said}; {cases}" if cases else said
+
+    if receipt.get("status") == "timed_out":
+        return str(receipt.get("message") or fallback)
 
     if receipt.get("status") == "finding" and receipt.get("findings"):
         found = receipt.get("findings") or []
@@ -407,9 +437,10 @@ def scope_advisory(ctx: Any, root: Path) -> list[str]:
 def structural(ctx: Any, view: Path) -> list[str]:
     """`create_ops.check_package` on the view's package, with the run's requirements:
     everything wrong with it that is found without running it, as a list of reasons. An
-    edit is also held to keeping the files it keeps (`kept_problems`), and every package
-    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`)."""
-    from refactory_dsh import adversarial, create_ops, registry
+    edit is also held to keeping the files it keeps (`kept_problems`), every package
+    to keeping the adversarial cases that found a defect (`adversarial.lock_problems`), and
+    each mode to the contract the person approved (`package_contract.DRAFT`)."""
+    from refactory_dsh import adversarial, create_ops, package_contract, registry
 
     brief = ctx.read_json("brief.json", {}) or {}
     requirements = create_ops.package_requirements(ctx)
@@ -423,7 +454,8 @@ def structural(ctx: Any, view: Path) -> list[str]:
         advice: list[str] = []
         problems = kept + create_ops.check_package(
             name, project_override=view, requires_input=inputs,
-            requires_adversarial=requirements["is_new"], advice=advice, **requirements)
+            requires_adversarial=requirements["is_new"], advice=advice,
+            contract_draft=package_contract.read(ctx.workdir)[0], **requirements)
         advice.extend(scope_advisory(ctx, root))
         from refactory_dsh import hygiene
         hygiene.advise(ctx, advice)
@@ -480,7 +512,7 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
             ctx.knobs.pop("smoke_items", None)
 
 
-def check(ctx: Any, *, attempt: str = "") -> Any:
+def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
     """The whole package check on the attempt's commit, as a `SandboxResult`.
 
     The structural check first; then, for a self-check, a fail-fast prepass: the smoke on
@@ -492,6 +524,9 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     self-check of the same tree stands for them (`_reusable`), and only a case it did not
     judge runs. See the module's docstring for what passes, what goes back to the builder,
     and what is raised.
+
+    ``beside_reviews`` (the check in the review fork, `design_ops.check_beside_reviews`):
+    the QA director's own live runs run here too (`qa_cases`), as QA runs beside it.
     """
     from refactory_dsh import adversarial, create_ops
     from refactory_dsh.budgets import BudgetExhausted
@@ -554,9 +589,11 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     _had_dummy = os.environ.get(_secrets.DUMMY_ENV)
     if _has_secrets:
         os.environ[_secrets.DUMMY_ENV] = "1"
+    also: list[tuple[str, BaseException]] = []
     try:
         stage, exc, who = _run_stages(ctx, view, guard, smoke=reused is None, only=only,
-                                      kept=kept, advice=True)
+                                      kept=kept, advice=True,
+                                      qa=beside_reviews and not self_check, also=also)
     finally:
         if _had_dummy is None:
             os.environ.pop(_secrets.DUMMY_ENV, None)
@@ -565,10 +602,42 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
     if exc is not None:
         if isinstance(exc, BudgetExhausted):
             raise exc
+        from refactory_dsh import sandbox
+
+        if isinstance(exc, sandbox.ModelKeyMissing):
+            # The person's environment, said as it is: nothing for the builder to fix,
+            # and not a fault in refactory's own check.
+            raise BuildLoopStop(str(exc)) from exc
+        if _is_platform_error(exc):
+            raise BuildLoopStop(
+                f"platform error in {stage}: {type(exc).__name__}: {exc}"
+            ) from exc
         action, detail = create_ops.smoke_failure(ctx, exc, guard=guard / stage, who=who)
         if action == "halt":
             raise BuildLoopStop(detail) from exc
+        # In memory only, for the send-back's headline (`design_ops._package_self_check`).
+        headline = after_smoke_says(stage, exc)
+        if headline:
+            reuse = {**reuse, "headline": headline}
+        if also:
+            # Every stage's finding in one send-back, not one a round, and the evidence
+            # on record is that whole message.
+            from refactory_dsh import authoring_evidence
+
+            found = [(stage, exc, detail), *((other, raised, str(raised))
+                                             for other, raised in also)]
+            detail = findings_text(sorted(found, key=lambda entry: STAGES.index(entry[0])))
+            authoring_evidence.record(ctx, {
+                "status": "code_failure", "detail": detail,
+                "smoke": ctx.read_json("smoke.json", {}),
+                "revision": ctx.read_json("revision.json", None)})
         return result(False, detail, stage=stage, **reuse)
+    if reused is not None:
+        # The self-check's platform findings on this very tree stay the attempt's: a mode
+        # that passed a case here and failed it there is wrong on it (c1_rc5_1210_1246).
+        from refactory_dsh import platform_cases
+
+        platform_cases.carry(ctx, reused.get("platform_cases"), str(reused.get("attempt") or ""))
     smoke = ctx.read_json("smoke.json", {}) or {}
     empty = ctx.read_json("empty-input.json", {}) or {}
     cases = ctx.read_json(adversarial.RECEIPT, {}) or {}
@@ -603,14 +672,16 @@ def check(ctx: Any, *, attempt: str = "") -> Any:
 
 
 #: The package check's runs of the mode, each in its own input-guard window, in the order
-#: their failures are reported.
-STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform", "authored")
+#: their failures are reported. ``qa``: the QA director's own live runs, beside the
+#: reviews only (`qa_cases`).
+STAGES = ("smoke", "empty-input", "adversarial", "probe", "claim", "platform", "authored",
+          "qa")
 
 #: Each stage's receipt, which says when the person's input changed in its window.
 _RECEIPTS = {"smoke": "smoke.json", "empty-input": "empty-input.json",
              "adversarial": "adversarial.json", "probe": "probe.json",
              "claim": "claim-check.json", "platform": "platform-cases.json",
-             "authored": "authored-cases.json"}
+             "authored": "authored-cases.json", "qa": "qa-live-runs.json"}
 
 #: Each stage's input-guard windows under the guard folder: its own name, except the
 #: platform's cases, which run in two groups (`platform_cases.WINDOWS`).
@@ -638,7 +709,8 @@ def _declared_cases(ctx: Any, view: Path) -> set[str]:
 
 
 def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str] | None,
-                kept: list[dict[str, Any]], advice: bool = False
+                kept: list[dict[str, Any]], advice: bool = False, qa: bool = False,
+                also: list[tuple[str, BaseException]] | None = None
                 ) -> tuple[str, BaseException | None, str]:
     """Run the smoke, the empty-input run and the adversarial cases at once, each in its
     own window under ``guard`` (`STAGES`): the check takes as long as the slowest, not
@@ -655,14 +727,23 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     with more than one run going is named as any of the runs' (`WINDOWS` ``runs``).
 
     ``smoke`` False (a reused self-check's smoke and empty-input run, restored) runs only
-    the cases named in ``only`` and keeps the reused verdicts ``kept``. Returns the stage
+    the cases named in ``only`` and keeps the reused verdicts ``kept``. ``qa`` (the check
+    beside the reviews, never a self-check: QA does not exist yet) also runs the QA
+    director's own cases (`qa_cases.run`). Returns the stage
     whose failure the builder is told, its exception and who the failure names (empty for
     the stage's own window), or ``("", None, "")``: a budget run out first, then a write
     into the person's input (one found again after a fix first), then the first failure
-    in `STAGES` order."""
+    in `STAGES` order.
+
+    ``also`` is filled with the other stages' findings, in `STAGES` order, when the
+    failure told is a stage's own (never beside a budget run out or a write into the
+    person's input): the builder gets them all in one send-back (`findings_text`), not
+    one a round. Only a typed finding is one (`FINDINGS`): a stage stopped because the
+    smoke failed, or one that crashed, says nothing sure about the mode."""
     import threading
 
-    from refactory_dsh import claim_check, create_ops, hygiene, input_guard, platform_cases, sandbox, success_author
+    from refactory_dsh import (claim_check, create_ops, hygiene, input_guard, platform_cases,
+                               qa_cases, sandbox, success_author)
     from refactory_dsh import outcomes as claim_outcomes
 
     name = str(ctx.facts["name"])
@@ -718,7 +799,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         if smoke and claim_check.claim_knob(ctx):
             jobs["claim"] = lambda: claim_check.run_satisfied(
                 ctx, project=view, guard=guard / "claim", identifier=mode,
-                check_input=False, agent_nodes=agent_nodes)
+                check_input=False, agent_nodes=agent_nodes,
+                smoke_done=smoke_done)
         if only is None or only:
             jobs["adversarial"] = lambda: create_ops.run_adversarial(
                 ctx, project=view, guard=guard / "adversarial", identifier=mode,
@@ -730,11 +812,17 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes)
         if advice and platform_cases.enabled(ctx):
-            # The platform's own cases (C58), beside the smoke: a finding is a self-check
-            # fix-up, never a review round's send-back.
+            # The platform's own cases (C58), beside the smoke: a finding never sends the
+            # build back by itself; the judges account for it (`platform_cases.findings`).
             jobs["platform"] = lambda: platform_cases.run(
                 ctx, project=view, guard=guard, identifier=mode, described=about,
                 agent_nodes=agent_nodes, smoke_done=smoke_done)
+        if qa:
+            # The QA director's own live runs (C62): its inputs, run here behind the
+            # shield, beside it; advisory, judged by QA (`qa_cases`).
+            jobs["qa"] = lambda: qa_cases.run(
+                ctx, project=view, guard=guard, identifier=mode, described=about,
+                agent_nodes=agent_nodes)
         return jobs
 
     ran: list[str] = []
@@ -780,22 +868,66 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
     person.sort(key=lambda stage: not getattr(failures[stage], "repeated", False))
     if person:
         return person[0], failures[person[0]], WINDOWS["runs"] if len(ran) > 1 else ""
-    failed = ([stage for stage in STAGES if stage in triggers]
-              or [stage for stage in STAGES if stage in failures])
-    if failed:
-        return failed[0], failures[failed[0]], ""
-    if "adversarial" in ran:
+    if "adversarial" in ran and "adversarial" not in failures and "smoke" not in failures:
+        # The cases ran to their end beside a smoke that passed: judged against its score
+        # whatever else failed, so a false success there is told with the rest.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         try:
             create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
                                          smoke_score=smoke_score, kept=kept)
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
-            return "adversarial", exc, ""
+            if isinstance(exc, FINDINGS) or not failures:
+                failures["adversarial"] = exc
+    failed = ([stage for stage in STAGES if stage in triggers]
+              or [stage for stage in STAGES if stage in failures])
+    if failed:
+        if also is not None:
+            also.extend((stage, failures[stage]) for stage in STAGES
+                        if stage in failures and stage != failed[0]
+                        and isinstance(failures[stage], FINDINGS))
+        return failed[0], failures[failed[0]], ""
     if advice:
-        # Advice, never a send-back (`platform_cases`): recorded and shown to the judges.
+        # Never a send-back by itself (`platform_cases`): recorded, and a finding the
+        # judges account for.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         platform_cases.judge(ctx, outcomes.get("platform"), smoke_score=smoke_score)
     return "", None, ""
+
+
+def after_smoke_says(stage: str, found: BaseException | None) -> str:
+    """The send-back's headline when the smoke stage's failure is a check made after the
+    run on the brief's samples passed (the claim's evidence, the change's scope); empty
+    for any other failure, whose headline `stage_says` reads from the stage's receipt."""
+    from refactory_dsh import claim_check, hygiene
+
+    if stage != "smoke" or not isinstance(found, (claim_check.Finding, hygiene.Finding)):
+        return ""
+    said = AFTER_SMOKE_SAYS["claim" if isinstance(found, claim_check.Finding) else "scope"]
+    reason = str((getattr(found, "receipt", None) or {}).get("reason") or "")
+    return f"{said}: {reason}" if reason else said
+
+
+def findings_text(found: list[tuple[str, BaseException | None, str]]) -> str:
+    """What the builder is told when more than one stage of the package check found
+    something: every finding in one message, so one round can fix them all. Each is the
+    finding's own text, as it is told alone (what failed and its fix), then its evidence
+    file. A reach's fix is given once: a later reach with the same fix says only what
+    reached where. ``found`` is ``(stage, exception, text)`` in `STAGES` order.
+    `repair_budget` reads the findings back from this shape (`repair_budget.LISTED`)."""
+    lines = [f"the package check found {len(found)} problems in its runs of the mode; fix "
+             "all of them in this round:"]
+    told: set[str] = set()
+    for number, (stage, exc, text) in enumerate(found, 1):
+        if isinstance(exc, _reach_scan.ReachedOutside):
+            fix = _reach_scan._remediation(exc.findings)
+            if fix in told and text.endswith(fix):
+                text = text[:-len(fix)].rstrip() + " The fix is the one given above"
+            told.add(fix)
+        # One block a finding: no blank line inside it.
+        body = "\n".join(line for line in text.splitlines() if line.strip())
+        lines += ["", f"{number}. {body}",
+                  f"   evidence: {_RECEIPTS.get(stage, stage)} in the run directory"]
+    return "\n".join(lines)
 
 
 def literal_advice(ctx: Any, view: Path) -> list[str]:
@@ -821,6 +953,16 @@ def literal_advice(ctx: Any, view: Path) -> list[str]:
                           "their words would: " + "; ".join(hits[:5]))
     return hits
 
+
+
+def _is_platform_error(exc: BaseException) -> bool:
+    """Whether ``exc`` is an unexpected crash in refactory's own check code, not a
+    finding the mode's run produced. Known finding types (expected-answer mismatches,
+    adversarial cases, input-guard violations, etc.) are legitimate send-backs; anything
+    else (PermissionError, OSError, unexpected crashes) is a platform error that must
+    stop the run, never reach the builder."""
+    return not isinstance(exc, (*FINDINGS, _input_guard.InputChanged,
+                                _input_guard.InputCopyFailed, ValueError))
 
 
 def _budget_ran_out(exc: BaseException | None) -> bool:
@@ -950,9 +1092,15 @@ def _keep_pass(ctx: Any, attempt: str, guard: Path, detail: str) -> None:
         path.unlink(missing_ok=True)
         return
     receipts = {name: ctx.read_json(name, None) for name in REUSED_RECEIPTS if ctx.exists(name)}
+    from refactory_dsh import platform_cases
+
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
         "attempt": attempt, "key": key, "receipts": receipts, "detail": detail,
+        # Not reused: the check beside the reviews runs the platform's cases again, and
+        # keeps what these found (`platform_cases.carry`).
+        "platform_cases": ctx.read_json(platform_cases.RECEIPT, None)
+        if ctx.exists(platform_cases.RECEIPT) else None,
         "windows": {stage: {"window": str(window),
                             "inputs": input_guard.baseline(ctx.workdir, [], at=window)}
                     for stage, window in windows.items()}}))
@@ -999,6 +1147,7 @@ WINDOWS = {
     "platform": "the platform's own cases' run (crash and noisy baseline)",
     "platform-holds": "the platform's own cases' run on the smoke's result",
     "authored": "the success author's cases' run",
+    "qa": "the QA director's live runs",
     "reviews": "a review run of the package",
     "judging": ("a run of the package after the reviews (a probe rerun, the QA judge or "
                 "the overwatch)"),
@@ -1107,9 +1256,9 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
     ``prepared`` describes (`clones.prepare`).
 
     Its inputs are written afresh on every dispatch: the package's name, the person's
-    project, the clone, and what the package is held to.
+    project, the clone, and what the package is held to, the approved contract included.
     """
-    from refactory_dsh import create_ops
+    from refactory_dsh import create_ops, package_contract
     from refactory_dsh.paths import project_for_nodes
 
     root = Path(root)
@@ -1126,6 +1275,8 @@ def install(workdir: Path, root: Path, prepared: dict[str, Any], facts: dict[str
         "keep": edit_keeps(SimpleNamespace(workdir=Path(workdir), facts=facts)),
         "requires_success": create_ops.adopt_success_check(workdir),
         "revision_of": str(facts.get("revision_of") or ""),
+        # The contract the person approved, which the build's check holds the package to.
+        "contract_draft": package_contract.read(workdir)[0],
     }
     (root / CONTEXT).write_text(json.dumps(context))
     from refactory_dsh.targeted_tests import BIN
@@ -1196,7 +1347,8 @@ def main(argv: list[str] | None = None) -> int:
             requires_input=tuple(context.get("requires_input") or ()),
             is_new=bool(context.get("is_new", True)),
             requires_adversarial=bool(context.get("is_new", True)),
-            requires_success=context.get("requires_success") or None)
+            requires_success=context.get("requires_success") or None,
+            contract_draft=context.get("contract_draft") or None)
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")

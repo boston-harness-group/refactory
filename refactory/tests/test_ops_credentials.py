@@ -303,3 +303,20 @@ def test_platform_op_keeps_credentials_on_walker(tmp_path, monkeypatch):
         assert seen.get("MY_SETTING") == "hello"
     finally:
         sys.modules.pop("platform_probe_ops", None)
+
+
+def test_a_providers_declared_key_variable_is_dropped_whatever_its_name():
+    """A provider names its own key variable (``apiKeyEnv`` in the run's provider_config);
+    the spine hands it on to node commands for each node's worker. A package's own step
+    never sees it, though its name matches no credential pattern.
+
+    Mutation: drop declared_key_variables from drop_credentials → the step sees the key."""
+    import json
+
+    from refactory_dsh.sandbox import drop_credentials
+
+    env = {"FOO_GATEWAY": "placeholder-not-a-key", "MY_SETTING": "hello",
+           "REFACTORY_WORKER_CONTEXT": json.dumps({"provider_config": {"gw": {"apiKeyEnv": "FOO_GATEWAY"}}})}
+    kept = drop_credentials(env)
+    assert "FOO_GATEWAY" not in kept and kept["MY_SETTING"] == "hello"
+    assert "FOO_GATEWAY" in drop_credentials({"FOO_GATEWAY": "x", "REFACTORY_WORKER_CONTEXT": "not json"})

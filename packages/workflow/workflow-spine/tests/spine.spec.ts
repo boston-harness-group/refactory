@@ -407,7 +407,7 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
       expect(spineEdges(graph, gate)).toContainEqual(['pick_corrections', 'reloop'])
     }
     expect(graph.edges.filter(e => e.target === 'emit').map(e => [e.source, e.condition ?? '']).sort())
-      .toEqual([['apply_corrections', ''], ['pick_corrections', 'skip'], ['prepare_check', 'fixup']])
+      .toEqual([['pick_corrections', 'skip'], ['prepare_check', 'fixup'], ['show_corrections', '']])
     const s = new Spine(graph)
     advance(s, 'fork_qa', 'proceed')
     s.complete('fork_qa')
@@ -423,6 +423,9 @@ describe('design-graph fixture fork_qa carries optional_targets', () => {
     s.verdict('pick_corrections', 'proceed')
     expect(ids(s)).toEqual(['apply_corrections'])
     s.complete('apply_corrections')
+    // The person sees how the correction was taken before the builder starts.
+    expect(ids(s)).toEqual(['show_corrections'])
+    s.complete('show_corrections')
     expect(ids(s)).toEqual(['emit'])
   })
 

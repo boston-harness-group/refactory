@@ -12,6 +12,8 @@ anyway, and turns them into lines a person can follow:
     refactory: research done (4 min) · now: design
     refactory: design done (9 min) · waiting for you at the gate gate_strategy: approve with `refactory steer ...`
     refactory: approval done (2 min) · now: building, attempt 1
+    refactory: how your note at the approval was taken (design.md, ## Corrections at approval):
+      - "count in steps of two" — ## Changes, ## Tests
     refactory: building, attempt 2: the self-check found 2 failing tests, fixing
     refactory: building done (8 min) · now: reviews, 3 running
       focused_qa: working — 9 model calls, 4m 10s
@@ -20,7 +22,9 @@ A *phase* is a group of nodes (`PHASES`; a node of a graph the table does not na
 phase of its own, so a built mode's steps narrate as themselves). A line is printed only
 when the phase changes, when the builder starts another attempt, or when the run starts
 waiting for a person: never more than one per change, and never while a phase goes on.
-Between those changes, a heartbeat prints every ``HEARTBEAT_S`` seconds for each step
+After an approval with a note, the design's ``## Corrections at approval`` is printed
+once, as the run recorded it (`CORRECTIONS_SHOWN`, `corrections_lines`). Between those
+changes, a heartbeat prints every ``HEARTBEAT_S`` seconds for each step
 still running, with its model calls and elapsed time, so long silent stretches say
 something (`heartbeat`).
 
@@ -69,7 +73,7 @@ PHASES: dict[str, str] = {
     ), "design"),
     "gate_strategy": "approval",
     **dict.fromkeys((
-        "pick_corrections", "apply_corrections", "start_success_author",
+        "pick_corrections", "apply_corrections", "show_corrections", "start_success_author",
         "emit", "materialise", "prepare_check",
         "gate_emit",
     ), BUILDING := "building"),
@@ -83,6 +87,14 @@ PHASES: dict[str, str] = {
         "report", "install", "install_gate", "deliver", "delivery_gate", "done",
     ), "delivery"),
 }
+
+#: The journal record kind that carries how the person's note at the approval was taken:
+#: the design's ``## Corrections at approval`` (``text``) once ``apply_corrections`` wrote
+#: it, recorded by `design_ops.show_corrections`. The GUI's activity lists it as well.
+CORRECTIONS_SHOWN = "corrections_at_approval"
+
+#: At most this many of the section's lines are printed; the rest stay in design.md.
+CORRECTIONS_LINES = 12
 
 #: The node whose every new start is another building attempt.
 BUILDER = "emit"
@@ -142,7 +154,8 @@ def _waiting_gate(record: dict[str, Any]) -> str | None:
     ``waiting_user``, or the walker's refusal at a gate with no answer."""
     status = str(record.get("status") or "")
     error = str(record.get("error") or "")
-    if status == "waiting_user" or (status == "refused" and "waiting for a person" in error):
+    if status == "waiting_user" or (status == "refused" and (
+            "waiting for a person" in error or "is answered by a person" in error)):
         nodes = _ids(record.get("running_nodes")) or _ids(record.get("nodes"))
         return nodes[0] if nodes else "the gate"
     return None
@@ -152,6 +165,33 @@ def _main_phase(nodes: list[str]) -> str:
     """The phase most of the active nodes are in; the first one's on a tie."""
     phases = [phase_of(node) for node in nodes]
     return max(dict.fromkeys(phases), key=phases.count)
+
+
+def corrections_lines(record: dict[str, Any]) -> list[str]:
+    """What a `CORRECTIONS_SHOWN` record prints: a heading and the section's lines,
+    indented and at most `CORRECTIONS_LINES` of them; one line when there is no section."""
+    lines = [line for line in str(record.get("text") or "").splitlines() if line.strip()]
+    if not lines:
+        return [f"{PREFIX}{record.get('summary') or ''}"]
+    shown = lines[:CORRECTIONS_LINES]
+    more = len(lines) - len(shown)
+    tail = [f"  … {more} more line{'s' if more != 1 else ''} in design.md"] if more else []
+    return [f"{PREFIX}how your note at the approval was taken "
+            "(design.md, ## Corrections at approval):",
+            *(f"  {line}" for line in shown), *tail]
+
+
+class _WorkdirReceipts:
+    """The receipt reader `package_check.stage_says` expects, over a run's folder."""
+
+    def __init__(self, workdir: Path):
+        self._workdir = Path(workdir)
+
+    def read_json(self, name: str, default: Any = None) -> Any:
+        try:
+            return json.loads((self._workdir / name).read_text())
+        except (OSError, ValueError):
+            return default
 
 
 def self_check_finding(workdir: Path) -> str:
@@ -178,9 +218,11 @@ def self_check_finding(workdir: Path) -> str:
             return f"the self-check found {asks} ask{'s' if asks != 1 else ''} not built"
         stage = str(entry.get("stage") or "")
         if stage and stage != "pass":
-            from refactory_dsh.package_check import STAGE_SAYS
+            from refactory_dsh.package_check import stage_says
 
-            return STAGE_SAYS.get(stage, f"the self-check failed at {stage}")
+            # What the receipt says (reached outside, a false success, a time-out), not a
+            # static sentence that can disagree with it.
+            return stage_says(_WorkdirReceipts(workdir), stage)
         if entry.get("outcome") == "empty_diff_fixup":
             return "the self-check found no change"
         return "the self-check found problems"
@@ -264,6 +306,8 @@ class Narrator:
         for record in records:
             if record.get("kind") == "graph_state":
                 lines.extend(self.feed(record))
+            elif record.get("kind") == CORRECTIONS_SHOWN:
+                lines.extend(corrections_lines(record))
         return lines
 
     def feed(self, record: dict[str, Any]) -> list[str]:
@@ -278,9 +322,10 @@ class Narrator:
             self.active = []
             self._node_since.clear()
             self._last_heartbeat.clear()
-            waiting = (f"waiting for you at the gate {gate}: approve it and continue with "
-                       f"`{steer_command(self.workdir, gate, self.resume_command)}` (add --note "
-                       "\"...\" to correct it)")
+            approve_cmd = steer_command(self.workdir, gate, self.resume_command)
+            waiting = (f"Waiting for your approval. "
+                       f"Read: {self.workdir}/design.md · "
+                       f"Approve: {approve_cmd}")
             if self.phase == APPROVAL:
                 # The gate was due already: this is the same change, said now that it waits.
                 return [f"{PREFIX}{waiting}"]

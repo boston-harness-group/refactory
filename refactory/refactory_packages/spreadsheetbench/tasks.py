@@ -114,6 +114,7 @@ class SpreadsheetBenchDataset(Dataset):
     """The 400 items of SpreadsheetBench Verified, loaded from the release."""
 
     inputs = ("instruction", "instruction_type", "answer_position",
+              "answer_sheet", "data_position",
               "spreadsheet_path", "answer_position_eval", "task_type",
               "case_no", "input_name")
 
@@ -179,6 +180,10 @@ class SpreadsheetBenchTask(Task):
     """
 
     name = "spreadsheetbench"
+    item_fields = ("instruction", "instruction_type", "answer_position",
+                   "answer_sheet", "data_position",
+                   "spreadsheet_path", "answer_position_eval", "task_type",
+                   "case_no", "input_name")
     #: ``verify`` scores the pass's final record and its latest prediction.
     graded_files = (PRED, FINAL)
     #: The item's input workbook, the one item file (all the release's inputs are .xlsx).

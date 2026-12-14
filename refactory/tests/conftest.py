@@ -58,7 +58,58 @@ def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.delenv("REFACTORY_PROJECT", raising=False)
     # A person's own Claude Code choice would change every claude_code worker's route.
     patch.delenv("REFACTORY_CLAUDE_EXECUTABLE", raising=False)
+    # What a run has said once is carried in the environment (`target_guard.warn_once`,
+    # for the run and the runs it starts): a test starts with nothing said.
+    patch.setenv("REFACTORY_WARNINGS_TOLD", "")
     patch.delenv("REFACTORY_BACKGROUND_QUIET_S", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _provider_routes_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests name placeholder providers (``p1``, ``fakeprov``) on fake DSH homes, so the
+    check that refuses a provider no DSH route serves (`model.undefined_provider_refusal`)
+    is told the routes could not be asked, which it never reads as "none". A test of that
+    check sets ``dsh_profile.provider_routes`` itself."""
+    from refactory_dsh import dsh_profile
+
+    monkeypatch.setattr(dsh_profile, "provider_routes", lambda home=None: None)
+
+
+@pytest.fixture(scope="session")
+def _machine_shields() -> bool:
+    """Whether this machine can shield a built package's code (`run_confine.code_shield`):
+    bubblewrap or DSH's Landlock launcher on Linux. Probed once."""
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return True  # nothing is refused elsewhere
+    from refactory_dsh.paths import dsh_root
+    from refactory_dsh.workspace import _sandbox_runner
+
+    return bool(_sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))[0])
+
+
+@pytest.fixture(autouse=True)
+def _confined_runs_on_a_machine_without_a_shield(_machine_shields: bool,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Linux machine with no shield refuses every run of a built package
+    (`run_confine.require_shield`), which would refuse most of this suite's confined runs
+    on a developer's machine. There they run opted out, as a person on such a machine
+    chooses to; where a shield exists (CI) nothing is set and they run behind it. A test
+    of the refusal itself removes the variable."""
+    if not _machine_shields:
+        from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+        monkeypatch.setenv(*UNCONFINED_OPT_IN)
+
+
+@pytest.fixture
+def default_confinement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person chose nothing: no opt-out is set, whatever this machine can shield. For
+    tests that state what confinement does by default with a runner they stand in for."""
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
+    monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -266,6 +317,17 @@ def _spawned(event: str, args: tuple[Any, ...]) -> tuple[list[Any], Any, dict[st
     return [args[0], *list(args[1] or [])], None, args[2]
 
 
+def _less_shield_cover(argv: list[Any]) -> list[Any]:
+    """``argv`` less the shield's list of paths to cover (`run_confine.shield`, the fifth
+    argument after ``refactory-shield``): naming the person's DSH home there is what keeps
+    the command out of it, not a use of it."""
+    texts = [_as_text(part) for part in argv]
+    if "refactory-shield" not in texts:
+        return argv
+    cover = texts.index("refactory-shield") + 5
+    return [part for index, part in enumerate(argv) if index != cover]
+
+
 def _runs_real_gh(argv: list[Any], env: dict[str, str] | None) -> bool:
     first = _as_text(argv[0]) if argv else None
     if not first or _REAL_GH is None:
@@ -298,7 +360,7 @@ def _check(event: str, args: tuple[Any, ...]) -> None:
             reached = f"the real gh: {' '.join(str(_as_text(part)) for part in argv)}"
         elif _SEAL["home"] and (
             _in_real_home(cwd)
-            or any(_REAL_DSH_HOME_IN_TEXT.search(_as_text(part) or "") for part in argv)
+            or any(_REAL_DSH_HOME_IN_TEXT.search(_as_text(part) or "") for part in _less_shield_cover(argv))
             or any(_REAL_DSH_HOME_IN_TEXT.search(value) for name, value in
                    (env if env is not None else os.environ).items()
                    if "DSH" in name or name.startswith("REFACTORY"))
@@ -362,6 +424,10 @@ def _sealed(
 def _seal_dsh_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("DSH_HOME", str(home))
     patch.setenv("REFACTORY_MODEL_DSH_HOME", str(home))
+    # The mark of an agent's command (`workspace.AGENT_SHELL_ENV`): a suite an agent runs
+    # through the run's wrapper tests refactory as a person would use it, as the DSH home
+    # above does.
+    patch.delenv("REFACTORY_AGENT_SHELL", raising=False)
     # Clear additional env vars that reference the real DSH home so spawned
     # subprocesses do not inherit paths the seal would catch.  DSH_PROFILE_DIR
     # and REFACTORY_WORKER_CONTEXT are set when running inside a DSH worker.

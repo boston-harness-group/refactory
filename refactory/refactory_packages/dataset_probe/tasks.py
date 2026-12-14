@@ -38,6 +38,7 @@ class CountingTask(Task):
     """Two items, each judged by whether the pass wrote its own record."""
 
     name = "counting"
+    item_fields: tuple[str, ...] = ()
     grader_fields: tuple[str, ...] = ()
     graded_files = ("seen.json",)
 

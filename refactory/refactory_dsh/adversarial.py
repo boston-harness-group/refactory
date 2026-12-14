@@ -69,9 +69,11 @@ class Finding(ValueError):
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
         reasons = _all_finding_reasons(receipt)
-        super().__init__("adversarial case check:\n" + "\n".join(reasons)
+        # The way out first (`SEND_BACK_LEAD`), then each case's reason.
+        super().__init__(f"adversarial case check: {SEND_BACK_LEAD}.\n" + "\n".join(reasons)
                          if len(reasons) > 1
-                         else f"adversarial case check: {receipt.get('reason')}")
+                         else f"adversarial case check: {SEND_BACK_LEAD}.\n"
+                              f"{receipt.get('reason')}")
 
     def finding_ids(self) -> list[str]:
         """Per-case finding IDs: ``adv:<case_name>`` for each failing case, so fixing
@@ -218,15 +220,72 @@ def _has_fixture(case: dict[str, Any]) -> bool:
     return any(str(v).startswith(IN_PACKAGE) for v in dict(case.get("knobs") or {}).values())
 
 
-def _case_fix(case: dict[str, Any]) -> str:
-    """Advice specific to this case's family, or empty when the ``why`` suffices."""
+#: How many of a case's run folder's entries a finding lists.
+EVIDENCE_SHOWN = 8
+
+
+def evidence_files(folder: Path) -> list[str]:
+    """The entries of a case's run folder, as a finding lists them: its files, then its
+    folders (``name/``), each sorted, hidden ones left out; empty when it is not there."""
+    try:
+        entries = [entry for entry in Path(folder).iterdir() if not entry.name.startswith(".")]
+    except OSError:
+        return []
+    return ([e.name for e in sorted(entries) if not e.is_dir()]
+            + [f"{e.name}/" for e in sorted(entries) if e.is_dir()])
+
+
+def evidence_note(folder: str, files: list[str] | tuple[str, ...] = ()) -> str:
+    """Where a failing case's run is, for the builder to see what the mode did there (as
+    the smoke's failure names its folder): ``folder`` relative to the run directory, and
+    ``files`` what it holds (`evidence_files`), up to `EVIDENCE_SHOWN`; empty when the run
+    is not in the run directory."""
+    if not folder:
+        return ""
+    shown = list(files)[:EVIDENCE_SHOWN]
+    more = len(files) - len(shown)
+    holds = (", ".join(shown) + (f" and {more} more" if more else "")) if shown else "nothing"
+    return f" (what the mode did on this case is in the run directory's {folder}: {holds})"
+
+
+#: The advice for a case whose run crashed (`run_crashed`) and still reported a success.
+CRASH_FIX = ("; use `outcomes.run_tests(...).crashed` or `outcomes.run_script(...).crashed` "
+             "to detect a crash, and raise an error (non-zero exit) when it is True")
+
+#: The advice for a case about a defect that is already fixed.
+NOT_REPRODUCIBLE_FIX = "; use `outcomes.not_reproducible` to report that the defect is gone"
+
+
+def run_crashed(folder: Path) -> bool:
+    """Whether a case's run folder records a crash: a claim check `outcomes.record_claim`
+    kept that crashed, or a ``crashed`` flag the run's own facts or result set. A case's
+    name or ``why`` saying "crash" is not one (d2_rc5: the check exited 1 on purpose)."""
+    from refactory_dsh import outcomes
+
+    folder = Path(folder)
+    if any(claim is not None and claim.crashed
+           for claim in (outcomes.read_claim(folder, stage)
+                         for stage in (outcomes.BEFORE, outcomes.AFTER))):
+        return True
+    for name in ("facts.json", "result.json"):
+        try:
+            record = json.loads((folder / name).read_text())
+        except (OSError, ValueError):
+            continue
+        flag = record.get("crashed") if isinstance(record, dict) else None
+        if flag is True or (isinstance(flag, list) and flag):
+            return True
+    return False
+
+
+def _case_fix(case: dict[str, Any], *, crashed: bool = False) -> str:
+    """Advice specific to what the case's run did, or empty when the ``why`` and the
+    evidence folder suffice: the crash advice only for a run that crashed (`run_crashed`)."""
+    if crashed:
+        return CRASH_FIX
     text = (str(case.get("name") or "") + " " + str(case.get("why") or "")).lower()
-    if "crash" in text:
-        return ("; use `outcomes.run_tests(...).crashed` or "
-                "`outcomes.run_script(...).crashed` to detect a crash, "
-                "and raise an error (non-zero exit) when it is True")
     if "already fixed" in text or "not reproducible" in text:
-        return "; use `outcomes.not_reproducible` to report that the defect is gone"
+        return NOT_REPRODUCIBLE_FIX
     return ""
 
 
@@ -236,8 +295,16 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             task_bound: bool = False,
             timeout_kind: str | None = None,
             elapsed_s: float | None = None,
-            model_calls: int | None = None) -> tuple[str, str]:
+            model_calls: int | None = None,
+            folder: str = "",
+            files: list[str] | tuple[str, ...] = (),
+            crashed: bool = False) -> tuple[str, str]:
     """``(status, reason)`` for one case's run: ``pass``, ``finding`` or ``inconclusive``.
+
+    ``folder``: the case's run folder, relative to the run directory, and ``files`` what
+    it holds; a finding names both (`evidence_note`), so the builder reads what the mode
+    did there, not only the verdict. ``crashed``: the run's records show a crash
+    (`run_crashed`); only then does a finding carry `CRASH_FIX`.
 
     ``task_bound``: the brief binds a Task whose scorer is authoritative. The harness
     reports what the Task scores; it cannot produce a false success because it has no
@@ -255,7 +322,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             evidence = _timeout_evidence(elapsed_s, model_calls)
             return "finding", (
                 f"the case {name!r} ran until the backstop"
-                f"{evidence}: the mode kept running instead of stopping")
+                f"{evidence}: the mode kept running instead of stopping"
+                f"{evidence_note(folder, files)}")
         return "inconclusive", f"the case {name!r} was stopped before it ended"
     if not ok:
         # The mode's own failure is what the case wants, whatever its words say ("timed
@@ -266,8 +334,8 @@ def verdict(case: dict[str, Any], *, ok: bool, timed_out: bool, error: str,
             return "inconclusive", f"the case {name!r} could not run ({platform}): {error}"
         return "pass", f"the mode stopped on the case {name!r}: {error or '(no message)'}"
     why = str(case.get("why") or "").strip()
-    fix = _case_fix(case)
-    tail = (f" ({why})" if why else "") + fix
+    fix = _case_fix(case, crashed=crashed)
+    tail = (f" ({why})" if why else "") + fix + evidence_note(folder, files)
     if case.get("expect") == "no_success":
         # A run that reports no score cannot say it did not succeed either.
         scored = smoke_score is not None and smoke_score > 0 and score is not None
@@ -340,14 +408,37 @@ def literal_matches(root: Path, *, cases: list[Path], allowed: str) -> list[str]
     return hits
 
 
-# ── a case that found a defect is locked for the rest of the run (C58, m6) ────────────
+# ── a case that found a defect changes only with a dispute note (C58, m6; rc5) ─────────
 
 #: The run's record of the cases that found a defect, by name, with each one's content
 #: hash: in the run directory, which the builder's workspace cannot write.
 LOCKS = "adversarial-locks.json"
 
-#: What the builder is told when it changes or removes a locked case.
-LOCKED = "this case found a defect; fix the tool, not the case"
+#: Where the builder explains a change to a case that found a defect, in the package:
+#: ``disputes/<case name>.json``, ``{"case": <name>, "why": <what was wrong with the
+#: case>, "evidence": <the mode's actual output versus the case's claim>}``. Never
+#: delivered with the package (`package_delivery`).
+DISPUTES = "disputes"
+
+#: The reviewers' rulings on the disputes, by case name: ``{"ruling": "accepted" |
+#: "rejected", "why": ...}``, in the run directory. Accepted: the change stands.
+#: Rejected: the case goes back as it was, and the mode is fixed.
+RULINGS = "adversarial-rulings.json"
+ACCEPTED, REJECTED = "accepted", "rejected"
+
+#: The exact keys a dispute note holds: `notes` reads these, and every place that tells
+#: the builder to write one names them (two runs wrote `mode_output`/`case_claim` after
+#: prose that said "the mode's output vs the case's claim").
+DISPUTE_KEYS = ("case", "why", "evidence")
+DISPUTE_KEYS_TEXT = ", ".join(f'"{key}"' for key in DISPUTE_KEYS)
+
+#: What the builder is told first when a case found a defect (`Finding`); ``<id>`` is the
+#: case's ``name``.
+SEND_BACK_LEAD = (f"fix the mode, or change the case only with a dispute note in "
+                  f"{DISPUTES}/<id>.json with keys {DISPUTE_KEYS_TEXT}")
+#: What the structure check says of a case that found a defect, changed or removed with no
+#: dispute note (`lock_problems`).
+LOCKED = f"this case found a defect; {SEND_BACK_LEAD}"
 
 
 def case_hash(case: dict[str, Any], root: Path) -> str:
@@ -367,38 +458,135 @@ def case_hash(case: dict[str, Any], root: Path) -> str:
     return digest.hexdigest()
 
 
-def lock(workdir: Path, cases: list[dict[str, Any]], root: Path) -> None:
-    """Lock ``cases`` (each found a defect) for the rest of the run at ``workdir``. A case
-    already locked keeps the content it was locked with."""
-    path = Path(workdir) / LOCKS
+def _read_json(path: Path) -> dict[str, Any]:
     try:
-        locks = json.loads(path.read_text())
+        loaded = json.loads(Path(path).read_text())
     except (OSError, ValueError):
-        locks = {}
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def locks(workdir: Path) -> dict[str, str]:
+    """The run's cases that found a defect: name to the content hash they had then."""
+    return {str(k): str(v) for k, v in _read_json(Path(workdir) / LOCKS).items()}
+
+
+def lock(workdir: Path, cases: list[dict[str, Any]], root: Path) -> None:
+    """Record ``cases`` (each found a defect) for the rest of the run at ``workdir``. A
+    case already recorded keeps the content it was recorded with."""
+    path = Path(workdir) / LOCKS
+    locked = locks(workdir)
     for case in cases:
         name = str(case.get("name") or "")
-        if name and name not in locks:
-            locks[name] = case_hash(case, root)
-    path.write_text(json.dumps(locks, indent=2, sort_keys=True) + "\n")
+        if name and name not in locked:
+            locked[name] = case_hash(case, root)
+    path.write_text(json.dumps(locked, indent=2, sort_keys=True) + "\n")
 
 
-def lock_problems(workdir: Path, root: Path) -> list[str]:
-    """The locked cases the package at ``root`` changed or removed, as fix-up reasons."""
-    try:
-        locks = json.loads((Path(workdir) / LOCKS).read_text())
-    except (OSError, ValueError):
-        return []
+def rulings(workdir: Path) -> dict[str, dict[str, str]]:
+    """The reviewers' rulings on the run's disputes, by case name (`RULINGS`)."""
+    return {str(name): {"ruling": str(entry.get("ruling")), "why": str(entry.get("why") or "")}
+            for name, entry in _read_json(Path(workdir) / RULINGS).items()
+            if isinstance(entry, dict) and entry.get("ruling") in (ACCEPTED, REJECTED)}
+
+
+def rule(workdir: Path, name: str, ruling: str, why: str, *, note: str = "",
+         changed: str = "") -> None:
+    """Record the reviewers' ``ruling`` on the dispute of the case ``name``, with the
+    builder's ``note`` and what it did (``changed``: ``changed`` or ``dropped``). A ruling is
+    final for the run: a later one on the same case is not recorded."""
+    if ruling not in (ACCEPTED, REJECTED):
+        raise ValueError(f"a ruling is {ACCEPTED!r} or {REJECTED!r}, not {ruling!r}")
+    path = Path(workdir) / RULINGS
+    recorded = _read_json(path)
+    if name not in recorded:
+        recorded[name] = {"ruling": ruling, "why": why, "note": note, "changed": changed}
+        path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
+
+
+def notes(root: Path) -> dict[str, dict[str, str]]:
+    """The dispute notes the package at ``root`` holds (`DISPUTES`), by the case each
+    names: ``{"case", "why", "evidence", "file", "problem"}``, ``problem`` empty for a note
+    that explains a change."""
+    found: dict[str, dict[str, str]] = {}
+    folder = Path(root) / DISPUTES
+    if not folder.is_dir():
+        return found
+    for path in sorted(folder.glob("*.json")):
+        entry = _read_json(path)
+        name = str(entry.get(DISPUTE_KEYS[0]) or path.stem)
+        why = str(entry.get(DISPUTE_KEYS[1]) or "").strip()
+        evidence = str(entry.get(DISPUTE_KEYS[2]) or "").strip()
+        found[name] = {"case": name, "why": why, "evidence": evidence,
+                       "file": f"{DISPUTES}/{path.name}",
+                       "problem": "" if why and evidence else
+                       f"is not a JSON object with keys {DISPUTE_KEYS_TEXT}"}
+    return found
+
+
+def changes(workdir: Path, root: Path) -> dict[str, str]:
+    """The cases that found a defect the package at ``root`` no longer holds as they were:
+    each ``changed`` or ``dropped``."""
     try:
         cases = {str(case.get("name")): case for case in load(root) or []
                  if isinstance(case, dict)}
     except ValueError:
         cases = {}
+    return {name: ("dropped" if name not in cases else "changed")
+            for name, digest in sorted(locks(workdir).items())
+            if name not in cases or case_hash(cases[name], root) != digest}
+
+
+def open_disputes(workdir: Path, root: Path) -> dict[str, dict[str, str]]:
+    """The changes to cases that found a defect that a dispute note explains and the
+    reviewers have not ruled on: each the note, with ``changed`` (`changes`)."""
+    noted, ruled = notes(root), rulings(workdir)
+    return {name: {**noted[name], "changed": what}
+            for name, what in changes(workdir, root).items()
+            if name in noted and not noted[name]["problem"] and name not in ruled}
+
+
+def lock_problems(workdir: Path, root: Path) -> list[str]:
+    """The cases that found a defect the package at ``root`` changed or removed without a
+    dispute note that explains it (`notes`), or after the reviewers rejected the note, as
+    fix-up reasons. A change the note explains goes to the reviewers (`open_disputes`); one
+    they accepted stands."""
+    noted, ruled = notes(root), rulings(workdir)
     found = []
-    for name, digest in sorted(locks.items()):
-        if name not in cases:
-            found.append(f"{FILE}: the case {name!r} was removed, but {LOCKED}: put it back "
-                         "as it was")
-        elif case_hash(cases[name], root) != digest:
-            found.append(f"{FILE}: the case {name!r} was changed, but {LOCKED}: put it back "
-                         "as it was, its fixture included")
+    for name, what in changes(workdir, root).items():
+        ruling = ruled.get(name, {})
+        if ruling.get("ruling") == ACCEPTED:
+            continue
+        if ruling.get("ruling") == REJECTED:
+            found.append(f"{FILE}: the case {name!r} was {what}, but the reviewers rejected its "
+                         f"dispute ({ruling.get('why') or 'no reason given'}): put it back as it "
+                         "was, its fixture included, and fix the mode")
+            continue
+        note = noted.get(name)
+        if note and not note["problem"]:
+            continue
+        restore = "put it back as it was" + (", its fixture included" if what == "changed" else "")
+        found.append(f"{FILE}: the case {name!r} was {'removed' if what == 'dropped' else what}, "
+                     f"but {LOCKED}" + (f" ({note['file']} {note['problem']})" if note else "")
+                     + f"; or {restore}")
     return found
+
+
+#: The heading of the changed cases on the card and in the delivery (`changed_section`).
+CHANGED_HEADING = "## Adversarial cases changed on a dispute"
+
+
+def changed_section(workdir: Path) -> str:
+    """What the card and the delivery say of each case that found a defect and was then
+    changed or dropped on a dispute the reviewers accepted, with the builder's reason and
+    theirs; empty when none was."""
+    accepted = {name: entry for name, entry in _read_json(Path(workdir) / RULINGS).items()
+                if isinstance(entry, dict) and entry.get("ruling") == ACCEPTED}
+    if not accepted:
+        return ""
+    return (f"\n{CHANGED_HEADING}\n\nThese cases found a defect, and the builder then "
+            "changed or dropped them with a dispute note the reviewers accepted:\n\n"
+            + "".join(f"- {name!r} {entry.get('changed') or 'changed'}: "
+                      f"{entry.get('note') or 'no reason given'} (reviewers: "
+                      f"{entry.get('why') or 'no reason given'})\n"
+                      for name, entry in sorted(accepted.items())))

@@ -211,6 +211,25 @@ describe('workflow-spine real composition', () => {
     } finally { rmSync(tmp, { recursive: true, force: true }) }
   })
 
+  it('uses gate_ask as the question title and puts the full prompt in detail', async () => {
+    const withAsk: WorkflowGraph = {
+      ...graph,
+      nodes: { ...graph.nodes, gate: {
+        ...graph.nodes.gate!,
+        gate_prompt: 'The card body.\n\nThe footer block.',
+        gate_ask: 'Your approval.',
+      } },
+    }
+    const tmp = mkdtempSync(join(tmpdir(), 'spine-gate-ask-'))
+    try {
+      const { ctx, asked } = await gateRun(withAsk, tmp, proceed)
+      await run(ctx, 'wf_next', {})
+      await run(ctx, 'wf_verdict', { gate: 'gate' })
+      expect(asked[0]!.question).toMatch(/^Your approval\./)
+      expect(asked[0]!.detail).toBe('The card body.\n\nThe footer block.')
+    } finally { rmSync(tmp, { recursive: true, force: true }) }
+  })
+
   it('lets the person stop the run at a user gate that has no halt edge', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'spine-gate-halt-'))
     try {

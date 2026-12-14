@@ -18,6 +18,8 @@ from ..loops import loop_edges
 from ..mode import RunResult
 from ..record import RunRecord
 from .context import ModelClient, RunContext, Step, Verdict, _SENTINEL, count_attempt, render
+
+
 from .failures import (
     ExecutionError,
     GateStop,
@@ -46,6 +48,19 @@ from .op_child import (
 #: in the run directory; this is what makes them usable by a restart instead of only
 #: by a reader.
 PROGRESS = ".refactory/progress.json"
+
+
+def _node_fact_renames(node: Node) -> dict[str, str]:
+    """Merge a node's produce renames and wire input read renames."""
+    renames = node.renames or {}
+    merged = dict(renames.get("facts") or {})
+    merged.update(renames.get("fact_reads") or {})
+    return merged
+
+
+def _node_knob_renames(node: Node) -> dict[str, str]:
+    renames = node.renames or {}
+    return dict(renames.get("knobs") or {})
 
 
 @dataclass
@@ -318,6 +333,7 @@ class Executor:
                         task.verify, part=_walker_part, seed=_walker_seed)
 
                 scores: list[dict[str, Any]] = []
+                _comp_scores: dict[str, list[dict[str, Any]]] = {}
                 _data_halted = False
 
                 # ── pass isolation: compute declared reads and prepare ──
@@ -377,7 +393,8 @@ class Executor:
                             failed_count = sum(
                                 1 for r in scores if r.get("error_text") is not None
                             )
-                            if "item_scores" in node.produces:
+                            _is_key = self.ctx.fact_renames.get("item_scores", "item_scores")
+                            if _is_key in node.produces:
                                 self.ctx.set_fact("item_scores", scores)
                             if failed_count == len(items):
                                 error = f"{node.id}: all {len(items)} items failed"
@@ -448,6 +465,8 @@ class Executor:
                         # As authored, as the spine hands them to its ops (`graph.op_io`).
                         self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
                         self.ctx._produced = set()  # noqa: SLF001
+                        self.ctx.fact_renames = _node_fact_renames(node)
+                        self.ctx.write_renames = dict((node.renames or {}).get("files") or {})
                         # The nodes read the item without its grader-only fields.
                         from refactory_dsh.task import node_item
 
@@ -466,9 +485,11 @@ class Executor:
                             _alarm_armed = False
 
                         # Phase 2: walk the branch (no deadline active).
+                        _saved_data_renames = self.ctx.fact_renames
                         branch_error = self._walk_branch(
                             node.subgraph_entry, node.subgraph_exit, include_barrier=True, iterations={}
                         )
+                        self.ctx.fact_renames = _saved_data_renames
                         if branch_error is not None:
                             raise _BranchFailed(branch_error)
 
@@ -582,6 +603,11 @@ class Executor:
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
+                        from refactory_dsh.items import score_component_tasks
+                        for _cn, _cr in score_component_tasks(
+                            node, _pass_dir, item,
+                        ).items():
+                            _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:
                         # Disarm the per-item deadline and restore the
@@ -616,8 +642,13 @@ class Executor:
                     failed_count = sum(
                         1 for r in scores if r.get("error_text") is not None
                     )
-                    if "item_scores" in node.produces:
+                    _is_key = self.ctx.fact_renames.get("item_scores", "item_scores")
+                    if _is_key in node.produces:
                         self.ctx.set_fact("item_scores", scores)
+                    for _cn, _cs in _comp_scores.items():
+                        _ck = f"{_cn}__item_scores"
+                        if _ck in node.produces:
+                            self.ctx.set_fact(_ck, _cs)
                     if failed_count == len(items):
                         error = f"{node.id}: all {len(items)} items failed"
                         break
@@ -635,6 +666,8 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             step_started = time.time()
             verdict: str | None = None
             try:
@@ -817,6 +850,8 @@ class Executor:
             # As authored, as the spine hands them to its ops (`graph.op_io`).
             self.ctx._declared, self.ctx._declared_reads, self.ctx._declared_facts = op_io(node)  # noqa: SLF001
             self.ctx._produced = set()  # noqa: SLF001
+            self.ctx.fact_renames = _node_fact_renames(node)
+            self.ctx.knob_renames = _node_knob_renames(node)
             started = time.time()
             verdict: str | None = None
             try:
@@ -1079,6 +1114,9 @@ class Executor:
             "reads": op_io(node)[1],
             "produces": op_io(node)[2],
             "read_renames": dict((node.renames or {}).get("reads") or {}),
+            "write_renames": dict((node.renames or {}).get("files") or {}),
+            "fact_renames": _node_fact_renames(node),
+            "knob_renames": _node_knob_renames(node),
             "memory": self.ctx.memory,
             "iteration": self.ctx.iteration,
             "attempt": self.ctx.attempt,
@@ -1100,64 +1138,95 @@ class Executor:
         if _pkg is not None and hasattr(_pkg, "__path__"):
             args_dict["_package_paths"] = {"refactory_packages": list(_pkg.__path__)}
 
-        _ensure_forkserver_preload(self.graph)
-        parent_conn, child_conn = _forkserver_ctx.Pipe()
-        try:
-            from .op_child import _op_child_target
+        # A confined run's package code runs behind the shield its agents' commands get,
+        # or not at all (`run_confine.code_runner`): its credentials covered, its writes in
+        # the run. Anything else is a forkserver child, as before.
+        from refactory_dsh import run_confine
 
-            child = _forkserver_ctx.Process(
-                target=_op_child_target, args=(child_conn, args_dict))
-            # When the parent was launched from stdin (``python -`` or a
-            # heredoc), ``__main__.__file__`` is ``<stdin>`` — not a real
-            # path.  ``Process.start()`` calls ``get_preparation_data()``
-            # which feeds that path to the child's ``_fixup_main_from_path``,
-            # which then fails with FileNotFoundError.  Our forkserver child
-            # runs ``_op_child_target`` directly and never needs ``__main__``,
-            # so we temporarily clear ``__file__`` for the start() call.
-            # The lock serialises concurrent fork-branch threads that modify
-            # the process-wide ``__main__.__file__`` global.
-            import __main__ as _main_mod
-            with _main_file_lock:
-                _saved_main_file = getattr(_main_mod, "__file__", None)
-                _saved_main_spec = getattr(_main_mod, "__spec__", None)
-                # Clear both whenever __main__ has them. A __file__ that is not
-                # a real file makes _fixup_main_from_path raise; one that IS a
-                # real file makes the child re-import the caller's main module,
-                # re-running its module-level code once per op visit (a
-                # module-level execute() then nests runs on one run directory).
-                # __spec__ matters too: get_preparation_data prefers
-                # __spec__.name over __file__, so a `python -m` caller re-imports
-                # its main module unless this is cleared as well.
-                _need_clear = _saved_main_file is not None
-                _need_clear_spec = _saved_main_spec is not None
-                if _need_clear:
-                    _main_mod.__file__ = None  # type: ignore[attr-defined]
-                if _need_clear_spec:
-                    _main_mod.__spec__ = None  # type: ignore[attr-defined]
-                try:
-                    child.start()
-                finally:
+        shielded = None
+        if run_confine.is_package_code(callable_target):
+            # Besides the run it may write a declared memory's folder and the budget's ledger.
+            outside = getattr(self.ctx.memory, "outside_run", None)
+            writes = [*(outside() if callable(outside) else ())]
+            if self.ctx.budget is not None:
+                writes.append(Path(self.ctx.budget.path).parent)
+            shielded = run_confine.code_runner(self.ctx.workdir, writes=tuple(writes),
+                                               reads=run_confine.named_paths(self.ctx.knobs),
+                                               target=callable_target)
+        records = None
+        if shielded is not None:
+            from .op_child import start_shielded
+
+            run_folder = run_confine.find(self.ctx.workdir)
+            run_folder = run_folder.run if run_folder is not None else self.ctx.workdir.resolve()
+            records = (run_folder, run_confine.records_before(run_folder))
+            args_dict["env_snapshot"].update(shielded[1])
+            child, parent_conn = start_shielded(shielded[0], args_dict)
+        else:
+            _ensure_forkserver_preload(self.graph)
+            parent_conn, child_conn = _forkserver_ctx.Pipe()
+            try:
+                from .op_child import _op_child_target
+
+                child = _forkserver_ctx.Process(
+                    target=_op_child_target, args=(child_conn, args_dict))
+                # When the parent was launched from stdin (``python -`` or a
+                # heredoc), ``__main__.__file__`` is ``<stdin>`` — not a real
+                # path.  ``Process.start()`` calls ``get_preparation_data()``
+                # which feeds that path to the child's ``_fixup_main_from_path``,
+                # which then fails with FileNotFoundError.  Our forkserver child
+                # runs ``_op_child_target`` directly and never needs ``__main__``,
+                # so we temporarily clear ``__file__`` for the start() call.
+                # The lock serialises concurrent fork-branch threads that modify
+                # the process-wide ``__main__.__file__`` global.
+                import __main__ as _main_mod
+                with _main_file_lock:
+                    _saved_main_file = getattr(_main_mod, "__file__", None)
+                    _saved_main_spec = getattr(_main_mod, "__spec__", None)
+                    # Clear both whenever __main__ has them. A __file__ that is not
+                    # a real file makes _fixup_main_from_path raise; one that IS a
+                    # real file makes the child re-import the caller's main module,
+                    # re-running its module-level code once per op visit (a
+                    # module-level execute() then nests runs on one run directory).
+                    # __spec__ matters too: get_preparation_data prefers
+                    # __spec__.name over __file__, so a `python -m` caller re-imports
+                    # its main module unless this is cleared as well.
+                    _need_clear = _saved_main_file is not None
+                    _need_clear_spec = _saved_main_spec is not None
                     if _need_clear:
-                        _main_mod.__file__ = _saved_main_file  # type: ignore[attr-defined]
+                        _main_mod.__file__ = None  # type: ignore[attr-defined]
                     if _need_clear_spec:
-                        _main_mod.__spec__ = _saved_main_spec  # type: ignore[attr-defined]
-        except BaseException:
-            parent_conn.close()
+                        _main_mod.__spec__ = None  # type: ignore[attr-defined]
+                    try:
+                        child.start()
+                    finally:
+                        if _need_clear:
+                            _main_mod.__file__ = _saved_main_file  # type: ignore[attr-defined]
+                        if _need_clear_spec:
+                            _main_mod.__spec__ = _saved_main_spec  # type: ignore[attr-defined]
+            except BaseException:
+                parent_conn.close()
+                child_conn.close()
+                raise
             child_conn.close()
-            raise
-        child_conn.close()
 
         received = False
         try:
             if not parent_conn.poll(timeout):
                 raise OpTimeoutError(node.id, timeout)
-            status, payload = parent_conn.recv()
+            # A shielded child reports as JSON (no code execution on decode); a
+            # forkserver child (trusted code) reports as pickle.
+            status, payload = (parent_conn.recv_json() if shielded is not None
+                               else parent_conn.recv())
             received = True
         except (EOFError, ConnectionResetError):
             # Its side effects may already have happened. Never replay an
             # unknown outcome as an unrecorded retry.
+            _finish_op_child(child)
+            said = getattr(child, "stderr_tail", "")
             raise OpOutcomeUnknown(
                 f"op {node.id!r} child exited before reporting its outcome"
+                + (f": {said}" if said else "")
             ) from None
         finally:
             parent_conn.close()
@@ -1171,6 +1240,11 @@ class Executor:
                 # KeyboardInterrupt): nothing of this dispatch outlives it.
                 _kill_op_child(child)
 
+        if records is not None:
+            # A step may not change the records that decide how the run is shielded.
+            changed = run_confine.records_restored(*records)
+            if changed:
+                raise RuntimeError(run_confine.tampered(node.id, changed))
         if status == "ok":
             # Merge child state back into the parent's context.
             child_facts = payload.get("facts", {})
@@ -1214,11 +1288,13 @@ class Executor:
         # Exception from child: reconstruct and re-raise, preserving stderr.
         return self._reraise_child_error(
             payload, payload.get("_stderr", ""), payload.get("_stdout", ""),
+            trusted=shielded is None,
         )
 
     @staticmethod
     def _reraise_child_error(
         payload: dict[str, Any], stderr: str = "", stdout: str = "",
+        *, trusted: bool = True,
     ) -> Any:
         """Reconstruct and re-raise an exception sent by the child process.
 
@@ -1226,6 +1302,10 @@ class Executor:
         an op that prints and then raises is exactly the run whose diagnostics
         are wanted. stderr is appended to the exception message as well; stdout
         is only written through.
+
+        When *trusted* is False (a shielded child), the module the error names
+        is not imported: a child that names a module under ``refactory_packages``
+        would make the driver import model-written code.
         """
         if stdout:
             sys.stderr.write(stdout)
@@ -1239,15 +1319,16 @@ class Executor:
             exc_msg = f"{exc_msg}\nop stderr: {stderr.strip()}"
 
         reconstructed: BaseException | None = None
-        try:
-            import importlib as _il
+        if trusted:
+            try:
+                import importlib as _il
 
-            mod = _il.import_module(exc_module)
-            cls = getattr(mod, exc_type_name, None)
-            if cls is not None and isinstance(cls, type) and issubclass(cls, BaseException):
-                reconstructed = cls(exc_msg)
-        except Exception:
-            pass
+                mod = _il.import_module(exc_module)
+                cls = getattr(mod, exc_type_name, None)
+                if cls is not None and isinstance(cls, type) and issubclass(cls, BaseException):
+                    reconstructed = cls(exc_msg)
+            except Exception:
+                pass
 
         if reconstructed is not None:
             raise reconstructed
@@ -1405,7 +1486,7 @@ class Executor:
         client = resumable(client, self.ctx.workdir, node.id, self.ctx.facts)
         # Re-fill feedback keys before rendering — a failure to re-derive
         # a declared key refuses the dispatch (dm-120).
-        values = {**self.ctx.knobs, **self.ctx.facts}
+        values = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         values, refilled_keys = fill_feedback(
             self.ctx.workdir, node.id, values,
             feedback_keys=node.feedback_keys if node.feedback_keys else None,
@@ -1462,7 +1543,7 @@ class Executor:
         if _st_s >= 0 and _st_e >= _st_s:
             _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
         _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
-        _vals = {**self.ctx.knobs, **self.ctx.facts}
+        _vals = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
         _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
                        and k not in (refilled_keys or [])]
         if _unresolved:
@@ -1487,10 +1568,11 @@ class Executor:
         _confine_to_run = (not tool_policies.no_effect(tool_policy)
                            and not node.workspace)
         if _confine_to_run:
-            _run_tmp = Path(self.ctx.workdir) / ".refactory" / "agent" / "tmp"
-            _run_tmp.mkdir(parents=True, exist_ok=True)
-            _run_env: dict[str, str | None] | None = {
-                "TMPDIR": str(_run_tmp), "TMP": str(_run_tmp), "TEMP": str(_run_tmp)}
+            # Its temporary folder is the run's own (`run_confine.agent_tmp`), where a
+            # confined agent may write: never inside ``.refactory``, read only to it.
+            from refactory_dsh import run_confine as _run_confine
+
+            _run_env: dict[str, str | None] | None = _run_confine.agent_environment(self.ctx.workdir)
         else:
             _run_env = None
 

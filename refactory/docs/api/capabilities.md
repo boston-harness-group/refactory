@@ -5476,6 +5476,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode create; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -5723,7 +5737,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -5883,7 +5897,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -5996,7 +6010,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
-  "reviewed_schema": "a38ae7a02ac5999ff9bc8cd4399eca97b3f71cb2f3e322ab4f73b844666120b7"
+  "reviewed_schema": "03130bae17dbffaeebf1c695517f3f954b8cbacd8d16db7d525e17aee2a3dcce"
 }
 ```
 
@@ -6025,6 +6039,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode design; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -6272,7 +6300,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -6432,7 +6460,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -6545,7 +6573,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "4c5255e6e00f34f90b30c08591e5c503976e767559050f8bb756c93698567e7d"
+  "reviewed_schema": "24feb5d7d9345c55b4692e2047b6290937caf909e7eb4dc9195c8ba6f62f1e7d"
 }
 ```
 
@@ -6641,6 +6669,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Equivalent to ceo --mode edit; use the ceo operation."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -6888,7 +6930,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -7048,7 +7090,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -7161,7 +7203,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
-  "reviewed_schema": "b255c7d9249f99f24d940ed1124d6cf18af1addc14001d436088af22ed02537a"
+  "reviewed_schema": "112923aaf0f46e8cabf2298ebbb96ebb47ab229244e0dfb6ddd567ae018690b3"
 }
 ```
 
@@ -7400,6 +7442,55 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   },
   "purpose": "List installed modes or packages in the terminal; JSON preserves the same catalogue consumed by chat and panel.",
   "reviewed_schema": "63eeb3d2acd8663ae55a5aa065bb4cb6537794e5f076d4e38721388f8c494833"
+}
+```
+
+## cli:mode
+
+Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "mode utilities: inspect a mode's contract card",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card for a mode in plain words: refactory mode card game24/solve"
+    },
+    {
+      "arguments": {
+        "mode_action": "card"
+      },
+      "explanation": "Print the contract card as JSON for machine consumption: refactory mode card game24/solve --json"
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory mode card <package/name> [--json]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "mode_action": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "card"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Mode utilities: print a mode's contract card showing what it takes, gives, needs and whether it is scored. No model calls.",
+  "reviewed_schema": "4ebfd9eee8b7baee4214482b04402bfe070ba0314c737c20d30cbb0fbb4384a2"
 }
 ```
 
@@ -8138,6 +8229,20 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     "panel": "Unavailable as a dedicated panel control; use the documented CLI or chat route."
   },
   "parameters": {
+    "allow_secrets": {
+      "default": [],
+      "description": "allow a model-written package's declared secret for this run (repeatable; equivalent to REFACTORY_ALLOW_SECRETS=NAME1:NAME2)",
+      "flags": [
+        "--allow-secret"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "array"
+    },
     "attempts": {
       "default": null,
       "description": "an alias: --knob check_attempts=N for design, create and edit",
@@ -8396,7 +8501,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default), default (native policy), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -8556,7 +8661,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "task_ref": {
       "default": "",
-      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, or a registered name); the harness then runs its subgraph once per item the Task lists",
+      "description": "create only: the class of work, as a Task the produced harness binds a data node to (module:Class, a registered name, or a task card .toml); the harness then runs its subgraph once per item the Task lists. The Task is bound when the mode is created; to use another Task, edit the mode or create it again",
       "flags": [
         "--task"
       ],
@@ -8669,7 +8774,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "ce50dc6e50c23b51028a90a4475541ad447d915bd8d3b375c1dd0ff557fa0985"
+  "reviewed_schema": "bfd61d5e749e311c24573c52d74eda36e91447772313f999ecd573c8a17c45e3"
 }
 ```
 
@@ -9714,7 +9819,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -9988,6 +10093,11 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
     },
     {
       "condition": null,
+      "source": "show_corrections",
+      "target": "start_success_author"
+    },
+    {
+      "condition": null,
       "source": "start_success_author",
       "target": "emit"
     },
@@ -10251,7 +10361,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed",
       "role": "ceo"
     },
     {
@@ -10497,6 +10607,14 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -11101,7 +11219,7 @@ Build a reusable mode package from a brief, name and task/single-shot inputs. Af
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a reusable mode package from a brief, name and task/single-shot inputs. After the person approves its design document (design.md, with the strategy and design reviews on design's card) it runs design mode's build loop: a workspace builder writes the package in the run's own scratch repository and checks it with refactory-self-check, the package check (structure, smoke on the brief's samples, empty input) runs beside the reviews, the QA judge and Overwatch decide, and the reviewed commit is installed in .factory/packages/<name>, which the approval card names. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "4d0419f189818dbcfa7d09da827d2424d55017516898f0dc59b9b71524dc92cb"
+    "reviewed_schema": "91427f26e66318e6964c0bc75da5908b5ac82073ba39881eb70c5f31d7115e0c"
   }
 }
 ```
@@ -11117,7 +11235,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "emit"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -11403,6 +11521,11 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "condition": "approach",
       "source": "scope_reloop",
       "target": "synthesize_strategy"
+    },
+    {
+      "condition": null,
+      "source": "show_corrections",
+      "target": "emit"
     },
     {
       "condition": null,
@@ -11734,7 +11857,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{design_card}}\n\nApprove the design before the artifact is written? Then, {{delivery}}; delivery.md there says more. Answer proceed to build and deliver it that way, or reloop to have the plan redone.",
+      "notes": "{{design_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed",
       "role": "ceo"
     },
     {
@@ -11943,6 +12066,14 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -12566,7 +12697,7 @@ Build a software artifact from a brief, name and acceptance command, as commits 
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Build a software artifact from a brief, name and acceptance command, as commits on the run's own branch in a git worktree: of the repository `target` names, or of a new project when it names none. Research, strategy and the design go straight to the approval gate, with no design reviewer: the design is written once to a light template (Summary, Changes, Tests), a claims check lists what it cannot confirm, and only a design with no ## Changes goes back for a rewrite (`design_review_attempts`, default 1); everything else is shown on the approval card. Before research, a bounded change sizer (`size_change`, 600 s, read only) reads the code the change touches, and the research footprint rule turns its verdict into the research scope, full unless the code proves it small; a lean research whose footprint reaches further is widened once at full scope, and both scales are on the approval card. A scoped change (a refine, or one whose research footprint is small) skips the perspectives step, and a refine skips the sizer, research and pitfalls too: its design starts from the pull request's description and diff. The builder works in a prepared clone of the last attempt (installs, setup and generate done), where it changes the code and runs the tests its change touches and the brief's own example (the full check runs beside the reviews in fork_qa); the clone's diff becomes the attempt. Every attempt \u2014 first or fix-up \u2014 runs only the tests the change touches in the self-check. The full check runs beside the three reviews, the verifier and the early asks judge in fork_qa. gate_check composes one send-back from check failures and early-asks findings without spending an attempt (`self_check_fixups` times an attempt; past that, failures stop the attempt and not-built items alone go on to the reviews, listed for the QA judge and Overwatch), a fix-up's self-check runs the last failures and what the fix-up changed within `self_check_timeout_s`, and a failure the base shares is inherited unless the brief or a correction names it. The command runs in that worktree beside the separate QA reviews (on the commit both see, running the full check beside them) and stays binding; a QA judge then reads the reviews and decides whether the build goes on or back, and Overwatch judges acceptance with an audit of the person's gate corrections as evidence (a correction given after the approval is applied to the design before the builder's next round, because every send-back to the builder goes through the corrections step, and Overwatch does not pass the change while one is unapplied); final current validation evidence is required. Only an ask, a correction, a failed health check or a critical or high defect sends the build back, and a correction Overwatch finds unmet always does; other findings are listed on the pull request as follow-ups. A judge whose verdict cannot be read is asked again once (`judge_rereads`), with no builder round. Once they pass, the branch is delivered as a pull request (into the branch its base came from, or the default branch; a `target` that is a plain folder, in no git repository, is snapshotted into the run and only read, and its change comes back as result/changes.patch and the changed files under result/files/, with no pull request), which the approval gate's question names first (`pr=0` keeps it local, with its pull request text in pull-request.md and finishing commands in delivery.json; `refine` updates an open one, rewriting only the sections delivery wrote in its description). When a limit stops the build (the check's, the reviews', all attempts', or refused emissions') at an applied commit with current check evidence, that commit is delivered as a draft pull request listing what is unresolved, marked [check failing] when its check fails. Before sizing, a code knowledge graph of the worktree is built in the background (on by default; `code_graph=0`, --no-graph, REFACTORY_CODE_GRAPH=0 or the \"code_graph\" object in refactory.workers.json turn it off) (graphify, outside the checkout; `code_graph_timeout_s` and `code_graph_max_files` bound the build), and before sizing a code explorer (`explore_code`, 600 s, read only) waits up to `code_graph_wait_s` for it, maps the code the brief names with `refactory graph query|explain|path` (or, without a graph, from the files) into graph-context.md, headed by which it was made from; the sizer (told to confirm it in the code), research, strategy, design and the builder read it, and may query the graph for more; design.json counts the queries per node.",
-    "reviewed_schema": "a0fc390fe489dc004dc67f626b2d217d9bce8e26d192d7585f56e6312a738bf3"
+    "reviewed_schema": "d18ff6c88a7dda203b49eedfbe2e59bf65dfb000a526f4ca7799d74962c92c0c"
   }
 }
 ```
@@ -12582,7 +12713,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
     {
       "condition": null,
       "source": "apply_corrections",
-      "target": "start_success_author"
+      "target": "show_corrections"
     },
     {
       "condition": null,
@@ -12856,6 +12987,11 @@ Revise an existing mode package on design mode's build loop: the run starts from
     },
     {
       "condition": null,
+      "source": "show_corrections",
+      "target": "start_success_author"
+    },
+    {
+      "condition": null,
       "source": "start_success_author",
       "target": "emit"
     },
@@ -13119,7 +13255,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "id": "gate_strategy",
       "kind": "gate",
       "knobs": [],
-      "notes": "{{design_card}}\n\nApprove the design before any code is written? The package is built from it. Then, {{delivery}}; delivery.md there says more. Answer proceed to build it and install it that way (a note corrects the design first), or reloop with what to change: the document is revised, the approach is planned again, or the research is redone first when you ask for something to be learned. Declared inputs: {{requires_input}}",
+      "notes": "{{design_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed",
       "role": "ceo"
     },
     {
@@ -13365,6 +13501,14 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "kind": "gate",
       "knobs": [],
       "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
       "role": "ceo"
     },
     {
@@ -13969,7 +14113,7 @@ Revise an existing mode package on design mode's build loop: the run starts from
       "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
     },
     "purpose": "Revise an existing mode package on design mode's build loop: the run starts from the package's files (its README included) and keeps what the brief does not change; the package check compares the revision with the original beside the reviews, and the reviewed revision replaces the package. Supply revision_of, name and brief. allow_regression=true skips original execution and numerical comparison, while revised execution and intent evidence remain mandatory. Three TEMPORARY front-end switches (C49), frozen and defaulting to the two-step front: plan_step=merged writes the strategy and the design in one plan step, perspectives=false skips the strategy perspectives, and codespec=true has a merged plan write a code spec the builder starts from.",
-    "reviewed_schema": "8c6b19ccd55e86f6e45e45aa3b2493049e82402e3495c4d2ac834c2aec912775"
+    "reviewed_schema": "12629a1d981a9d4b4b37cb9603e11a075d71f27149d15d2a40a70d45f3a08395"
   }
 }
 ```

@@ -47,6 +47,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.lean_pack.ops:retry_gate",
       "command_timeout_s": 3600,
       "gate_prompt": "reloop while an untried strategy remains",
+      "gate_ask": "",
       "max_iterations": 8,
       "_type": "GateNode"
     },

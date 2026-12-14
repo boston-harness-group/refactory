@@ -174,12 +174,26 @@ def test_the_run_leaves_the_artifacts_a_person_needs(tmp_path):
     assert (root / "runs").is_dir(), "per-candidate run directories are missing"
 
 
-def test_the_created_package_can_be_optimized_too(tmp_path):
-    """The full chain: a brief, a package, and then a search over it."""
+def test_the_created_package_can_be_optimized_too(tmp_path, monkeypatch):
+    """The full chain: a brief, a package, and then a search over it. The search runs the
+    package's code in its own process, so a package a model wrote is searched only once
+    the person opts out of the shield; without that it is refused in plain words."""
+    from refactory_dsh import run_confine, shielded_package
+    from refactory_dsh.loop.config import LoopError
+    from refactory_dsh.workspace import UNCONFINED_OPT_IN
+
     create(
         _create_config(name=CREATED, brief="count", workdir=tmp_path / "create"),
         client=FakeModel(create_answers(CREATED, good_files(CREATED))),
     )
+    if run_confine._linux():
+        monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
+        with pytest.raises(LoopError) as refused:
+            _optimize(f"{CREATED}/counter", tmp_path / "refused")
+        assert str(refused.value) == shielded_package.OUTER_LOOP_REFUSAL
+        assert f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]}" in str(refused.value)
+        assert not (tmp_path / "refused").exists()
+    monkeypatch.setenv(*UNCONFINED_OPT_IN)
     report = _optimize(f"{CREATED}/counter", tmp_path / "runs")
     assert report["best_score"] >= report["seed_score"]
     assert report["leaderboard"]

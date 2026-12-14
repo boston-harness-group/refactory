@@ -457,8 +457,8 @@ def test_overfit_like_with_like(tmp_path):
     # they read "the required held-out audit is unavailable" and "no holdout score".
     from refactory_dsh.loop import _holdout_line
     line = _holdout_line(audit)
-    assert line == ("holdout: val 0.8500, test 0.4000, gap 0.4500, added by the search 0.4000 "
-                    "against threshold 0.15 — overfit (val and test parts)")
+    assert line == ("overfit check: val 0.8500, test 0.4000, gap 0.4500, added by the search 0.4000 "
+                    "against threshold 0.15 — overfit (val vs test)")
     assert report["error"] == f"the winner overfit ({line})"
 
 

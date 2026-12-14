@@ -144,11 +144,16 @@ def route_plan_step(ctx: Any) -> Any:
 def route_design(ctx: Any) -> Any:
     """After the review: today's ``design`` writes design.md (``proceed``), or the merged
     plan's design (`PLAN_DESIGN`) becomes design.md (``merged``), for the design's checks
-    and the person's gate."""
+    and the person's gate; the plan's contract draft stays the draft."""
     if not merged(ctx):
         return Verdict("proceed", "the design step writes the design")
     text = ctx.read_text(PLAN_DESIGN)
     ctx.write_text("design.md", text)
+    # The plan's contract draft, written beside its design, is the draft (on this path
+    # as the design step's is on the other: each path has a writer).
+    from refactory_dsh.package_contract import DRAFT
+    if ctx.exists(DRAFT):
+        ctx.write_text(DRAFT, ctx.read_text(DRAFT))
     return Verdict("merged", "the plan's design is the design")
 
 

@@ -23,6 +23,7 @@ because "describe what you want" is the use case, and everything else is plumbin
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Iterator
 
 from refactory_dsh.paths import REPO_ROOT, node_bin, venv_bin
 # One spelling of a run's flags for every command that starts one (dm-134); kept here by
@@ -129,6 +131,29 @@ def _worktree_knobs(args: argparse.Namespace, *, deliver: bool = True) -> list[s
     return worktree_knobs(args, deliver=deliver)
 
 
+def _bound_task_refusal(identifier: str, task_ref: str) -> str | None:
+    """Why `refactory run <package>/<mode> --task REF` is refused when the mode binds its
+    own Task, or binds none: ``--task`` is create's flag, and such a mode would otherwise
+    refuse it as an unknown knob. ``None`` when the mode takes a ``task_ref`` knob itself
+    or cannot be read here (the run then goes on and says why itself)."""
+    from refactory_dsh import registry
+    from refactory_dsh.paths import person_project
+
+    try:
+        mode = registry.resolve(person_project(), identifier)[1]()
+        if "task_ref" in mode.knob_names():
+            return None
+        bound = [node.task_ref for node in mode.graph().nodes.values()
+                 if node.kind == "data" and node.task_ref]
+    except Exception:  # noqa: BLE001 -- the run itself reports a mode it cannot load
+        return None
+    if bound:
+        return (f"refactory: --task is for create; {identifier} already uses its Task "
+                f"{', '.join(dict.fromkeys(bound))}. Run it without --task.")
+    return (f"refactory: --task is for create; {identifier} binds no Task. "
+            "Run it without --task.")
+
+
 def _names_a_mode(text: str) -> bool:
     """Whether `text` is a well-formed `<package>/<mode>` identifier.
 
@@ -197,6 +222,11 @@ def cmd_ceo(args: argparse.Namespace) -> int:
                 return 2
 
     if runs_a_mode:
+        if args.task_ref:
+            problem = _bound_task_refusal(mode or target, args.task_ref)
+            if problem:
+                print(problem, file=sys.stderr)
+                return 2
         # A named mode takes them as its knobs; one that does not declare them refuses them by name.
         args.knob = run_flags.knobs(args, None, name=args.name, revision=args.revise,
                                     named=mode or target)
@@ -233,6 +263,32 @@ def cmd_ceo(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if args.revise:
+        from refactory_dsh.nn.chain import chain_stages, chain_stages_from_class, refuse_chain
+        from refactory_dsh.nn.package import PackageError
+        from refactory_dsh.paths import person_project, untrusted_project
+        from refactory_dsh import registry as _registry
+        _stages = None
+        try:
+            _, _revise_cls = _registry.resolve(person_project(), args.revise)
+        except PackageError:
+            _hint = "`refactory list` shows what is available here"
+            _untrusted = untrusted_project()
+            if _untrusted is not None:
+                _hint += (f"; {_untrusted} has packages but is not trusted — "
+                          f"run `refactory trust {_untrusted}` or set "
+                          f"REFACTORY_PROJECT={_untrusted}")
+            print(f"refactory: cannot find {args.revise} here; {_hint}", file=sys.stderr)
+            return 2
+        if _revise_cls is not None:
+            try:
+                _stages = chain_stages(_revise_cls().graph())
+            except Exception:
+                _stages = chain_stages_from_class(_revise_cls)
+        if _stages:
+            print(f"refactory: {refuse_chain(args.revise, _stages)}", file=sys.stderr)
+            return 2
 
     if authoring == "create" and not args.revise:
         # The mode refuses this at its own first node, which is a profile boot later; a
@@ -553,17 +609,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # (`refactory runtime` shows the same). Its provider's key is the one checked, never
     # the headless profile's default.
     route: dict[str, str] = {}
+    declared: dict = {}
     try:
-        from refactory_dsh import dsh_profile
+        from refactory_dsh import dsh_profile, worker_config
         from refactory_dsh.console import model_route
-        from refactory_dsh.model import half_route_refusal
-        from refactory_dsh.paths import project_root
+        from refactory_dsh.model import half_route_refusal, undefined_provider_refusal
+        from refactory_dsh.paths import person_project
 
-        resolved = model_route(project_root(), provider=str(getattr(args, "provider", "") or ""),
+        # The project a run started here uses (`person_project`), so its workers file is
+        # the one checked: this checkout, a trusted project you stand in, or REFACTORY_PROJECT.
+        here = person_project()
+        resolved = model_route(here, provider=str(getattr(args, "provider", "") or ""),
                                model=str(getattr(args, "model", "") or ""))
+        declared = worker_config.effective(here)["settings"].get("provider_config") or {}
         route = {"provider": resolved["provider"], "model": resolved["model"]}
+        undefined = undefined_provider_refusal(route["provider"], project=here, declared=declared)
         if resolved["worker_backend"] != "dsh":
             checks.append(("run model", None, f"{resolved['worker_backend']} workers use their own model settings"))
+            route = {}
+        elif undefined:
+            checks.append(("run model", False, undefined))
             route = {}
         elif route["provider"] and route["model"]:
             checks.append(("run model", True, f"{route['provider']}/{route['model']} ({resolved['source']['provider']})"))
@@ -584,7 +649,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         checks.append(("run model", False, str(exc)))
         route = {}
 
-    if route.get("provider") and route.get("model"):
+    if route.get("provider") in declared:
+        # A provider the workers file declares: the sandbox probe cannot see it (its route
+        # is added per run), so its two parts are checked here: the protocol and the key.
+        checks.append(("sandbox model configuration", *_declared_provider_check(
+            route["provider"], route["model"], declared[route["provider"]])))
+    elif route.get("provider") and route.get("model"):
         try:
             from tempfile import TemporaryDirectory
             from refactory_dsh.model import DshModelClient
@@ -594,14 +664,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             with TemporaryDirectory(prefix="refactory-readiness-") as work:
                 readiness = model_readiness(Path(work), model_context=client.context())
             unverified = readiness.get("status") == "diagnostic-unavailable"
-            detail = f"{readiness['provider']}/{readiness['model']}: {readiness['status']}"
+            detail = f"{readiness['provider']}/{readiness['model']}: "
             if unverified:
-                detail += ("; credential store checked, authentication not tested"
-                           " — test the key with `uv run refactory run <pkg>/<mode>` on a cheap mode")
+                detail += ("the key could not be checked here; authentication not tested"
+                           " — the first run tests it (try a cheap mode with `refactory run <pkg>/<mode>`)")
             else:
-                detail += "; authentication not tested"
-            if readiness.get("warning"):
-                detail += f"; {readiness['warning']}"
+                detail += f"{readiness['status']}; authentication not tested"
             checks.append(("sandbox model configuration", None if unverified else True, detail))
         except Exception as exc:
             checks.append(("sandbox model configuration", False, str(exc)))
@@ -619,6 +687,36 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print("\nrefactory doctor: local configuration ready (authentication not tested) — try `refactory list`, or `refactory run \"an idea\" --mode design`")
     return 0
+
+
+def _declared_provider_check(provider: str, model: str, profile: dict) -> tuple[bool | None, str]:
+    """``doctor``'s verdict on a provider ``refactory.workers.json`` declares: its ``api`` is
+    a protocol refactory speaks, and the key its ``apiKeyEnv`` names is set where DSH looks
+    (the credential store, the environment, a ``.env``). A missing key or a wrong ``api`` is
+    a problem; with both right it is a warning only because authentication is not tested."""
+    from refactory_dsh import dsh_profile
+    from refactory_dsh.worker_config import PROVIDER_APIS
+
+    api = profile.get("api")
+    if api is not None and api not in PROVIDER_APIS:
+        return False, (f"{provider}: api is {api!r} in refactory.workers.json; use one of "
+                       f"{', '.join(PROVIDER_APIS)}")
+    reference = profile.get("apiKeyEnv")
+    if not reference:
+        return None, (f"{provider}/{model}: no apiKeyEnv declared, so no key is checked; "
+                      "authentication not tested — the first run tests it")
+    found = dsh_profile.credential_set(str(reference))
+    if found is None:
+        return None, (f"{provider}/{model}: the key {reference} could not be checked here; "
+                      "authentication not tested — the first run tests it")
+    if not found["configured"]:
+        return False, (f"{provider} needs the key {reference}, and it is not set. Export it "
+                       f"(`export {reference}=<your key>`) or add {reference}=<your key> to "
+                       f"{dsh_profile.model_home() / '.env'}, then run `refactory doctor` again")
+    where = {"env": "your environment", "file": "the credential store"}.get(
+        str(found.get("source")), "a .env file")
+    return None, (f"{provider}/{model}: key {reference} is set (in {where}), api "
+                  f"{api or 'the provider default'}; authentication not tested — the first run tests it")
 
 
 def _runtime_summary(payload: dict) -> str:
@@ -710,6 +808,25 @@ def _show_console_verb_help(verb: str) -> None:
     print(f"usage: refactory {verb} [options]\n\n{_VERB_HELP.get(verb, verb)}")
 
 
+#: What `refactory run`'s exit status says: the one text docs/cli.md ("Exit codes") and
+#: the README repeat word for word (`test_draft_ending` holds them to it).
+RUN_EXIT_STATUS = (
+    "Exit status: 0 the run finished (create: the package is installed; design: "
+    "its pull request or branch is ready); 4 it delivered its best attempt as a draft (a "
+    "create or edit package kept aside, not installed, or a design's draft pull request); "
+    "5 done, unverified (--unverified-ok makes it 0); any other code means it did not "
+    "finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). "
+    "The run's last line says which."
+)
+
+
+#: `--task` on `run` and on `create|edit|design`: one text, so the two helps cannot drift.
+_TASK_HELP = ("create only: the class of work, as a Task the produced harness binds a data "
+              "node to (module:Class, a registered name, or a task card .toml); the harness "
+              "then runs its subgraph once per item the Task lists. The Task is bound when "
+              "the mode is created; to use another Task, edit the mode or create it again")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The command line, with one verb per question a person has."""
     parser = argparse.ArgumentParser(
@@ -729,6 +846,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Give it an idea and a mode, or name a mode to run. An authoring mode runs on "
             "DSH with your terminal attached, so the plan-approval gate reaches you."
         ),
+        epilog=RUN_EXIT_STATUS,
     )
     run_parser.add_argument("what", help="what you want, or <package>/<mode> to run")
     run_parser.add_argument(
@@ -738,9 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
     run_parser.add_argument(
         "--task", default="", metavar="TASK_REF", dest="task_ref",
-        help="create only: the class of work, as a Task the produced harness binds a data "
-             "node to (module:Class, or a registered name); the harness then runs its "
-             "subgraph once per item the Task lists",
+        help=_TASK_HELP,
     )
     run_parser.add_argument(
         "--single", action="store_true", default=False, dest="single_shot",
@@ -763,9 +879,7 @@ def build_parser() -> argparse.ArgumentParser:
         _p.add_argument("--revise", default="", metavar="PKG/MODE", help="edit only: the mode to revise")
         _p.add_argument(
             "--task", default="", metavar="TASK_REF", dest="task_ref",
-            help="create only: the class of work, as a Task the produced harness binds a data "
-                 "node to (module:Class, or a registered name); the harness then runs its "
-                 "subgraph once per item the Task lists",
+            help=_TASK_HELP,
         )
         _p.add_argument(
             "--single", action="store_true", default=False, dest="single_shot",
@@ -805,6 +919,17 @@ def build_parser() -> argparse.ArgumentParser:
         "what", nargs="?", choices=PACKAGE_VERBS,
         help="the registry verb; its own arguments pass through",
     )
+
+    # ── mode utilities ──
+    mode_group = sub.add_parser(
+        "mode", help="mode utilities: inspect a mode's contract card",
+    )
+    mode_sub = mode_group.add_subparsers(dest="mode_action", required=True)
+    mode_card = mode_sub.add_parser(
+        "card", help="print the contract card for a mode",
+    )
+    mode_card.add_argument("mode_ref", help="<package>/<name>, or a path to a package directory")
+    mode_card.add_argument("--json", action="store_true", help="JSON output")
 
     # ── the run model ──
     model_group = sub.add_parser(
@@ -927,7 +1052,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Dispatch one verb onto the module that owns it."""
+    """Dispatch one verb onto the module that owns it. A refusal to run or load
+    model-written code where nothing can shield it (`run_confine.ConfinementRefused`) is
+    said as its own text, on any verb, never as a traceback."""
+    from refactory_dsh.run_confine import ConfinementRefused
+
+    try:
+        return _main(argv)
+    except ConfinementRefused as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     if argv == ["--version"]:
@@ -947,6 +1084,23 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if verb == 'runtime':
             return _runtime_human(argv)
+        if verb in ('leaderboard', 'best', 'adopt') and '--json' not in argv:
+            # Their answer is JSON; their refusal is a sentence a person reads, once.
+            import contextlib
+            import io as _io
+            buf = _io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = _forward('refactory_dsh.console', argv)
+            raw = buf.getvalue()
+            try:
+                found = json.loads(raw) if code != 0 else None
+            except ValueError:
+                found = None
+            if isinstance(found, dict) and set(found) == {'error'}:
+                print(f"refactory: {found['error']}", file=sys.stderr)
+            else:
+                print(raw, end='')
+            return code
         if verb in READABLE_VERBS and '--json' in argv:
             forward_argv = [arg for arg in argv if arg != '--json']
             return _forward('refactory_dsh.console', forward_argv)
@@ -1038,6 +1192,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_graph(args)
     if args.verb == "task":
         return _cmd_task(args)
+    if args.verb == "mode":
+        return _cmd_mode(args)
     if args.verb == "model":
         return _cmd_model(args)
     if args.verb == "pin":
@@ -1050,6 +1206,211 @@ def main(argv: list[str] | None = None) -> int:
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
     return 2
+
+
+def _cmd_mode(args: argparse.Namespace) -> int:
+    """Mode utilities: card."""
+    if args.mode_action == "card":
+        from refactory_dsh.nn.contract import Contract
+
+        mode_ref = args.mode_ref
+        pkg_dir = Path(mode_ref)
+        if pkg_dir.is_dir():
+            return _cmd_mode_card_from_path(pkg_dir, args.json)
+        return _cmd_mode_card_from_ref(mode_ref, args.json)
+    return 2
+
+
+def _cmd_mode_card_from_path(pkg_dir: Path, as_json: bool) -> int:
+    """Generate contract cards for a package directory that may not be installed.
+
+    The folder's code is untrusted (a model may have written it), so it runs behind
+    the shield when one is available.  Only JSON crosses back.
+    """
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.paths import person_project
+
+    pkg_dir = pkg_dir.resolve()
+    init = pkg_dir / "__init__.py"
+    if not init.exists():
+        print(
+            f"refactory: {pkg_dir} has no __init__.py — not a package directory.",
+            file=sys.stderr,
+        )
+        return 2
+
+    pkg_name = pkg_dir.name
+    project = person_project()
+
+    if _should_shield_folder(pkg_dir):
+        return _card_from_path_shielded(pkg_dir, pkg_name, project, as_json)
+    return _card_from_path_in_process(pkg_dir, pkg_name, project, as_json)
+
+
+def _should_shield_folder(pkg_dir: Path) -> bool:
+    """Whether a folder package should load behind the shield."""
+    from refactory_dsh import run_confine
+    import os
+
+    if not run_confine._linux():
+        return False
+    if os.environ.get(run_confine.SHIELDED_ENV) == "1":
+        return False
+    if run_confine._opted_out():
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _package_folder_importable(pkg_dir: Path) -> Iterator[None]:
+    """While held, the folder's parent is among the places packages are imported from, so
+    the package in ``pkg_dir`` and the ones beside it are found; as it was afterwards."""
+    import refactory_packages
+
+    parent = str(pkg_dir.parent)
+    old_path = list(refactory_packages.__path__)
+    if parent not in refactory_packages.__path__:
+        refactory_packages.__path__.insert(0, parent)
+    try:
+        yield
+    finally:
+        refactory_packages.__path__[:] = old_path
+
+
+def _cards_of(package: Any, pkg_dir: Path) -> list[Any]:
+    """The contract card of each of the package's modes; one that cannot be generated is
+    said, with its cause first, and left out."""
+    from refactory_dsh.nn.contract import Contract
+
+    cards = []
+    for mode_cls in package.modes:
+        try:
+            cards.append(Contract.from_mode(mode_cls, package.name, package_root=pkg_dir))
+        except Exception as exc:
+            print(
+                f"refactory: cannot generate card for {package.name}/{mode_cls.name}: {exc}\n"
+                f"If this is a chain mode, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+                file=sys.stderr,
+            )
+    return cards
+
+
+def _card_from_path_shielded(
+    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
+) -> int:
+    """Load the package behind the shield and generate cards from stand-in modes."""
+    from refactory_dsh import registry, shielded_package, run_confine
+
+    registry.install_workspace(project)
+
+    # The folder stays findable behind the shield until the cards are built: a card reads
+    # the Task a mode binds, which may live in this package or beside it. Never findable
+    # in this process, which must not import what is in it.
+    with shielded_package.also_from(pkg_dir.parent):
+        try:
+            package = shielded_package.load(pkg_name, project, pkg_dir)
+        except run_confine.ConfinementRefused as exc:
+            print(f"refactory: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:
+            print(
+                f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+                f"If this is a chain package, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+                file=sys.stderr,
+            )
+            return 2
+        cards = _cards_of(package, pkg_dir)
+    if not cards:
+        return 2
+    if as_json:
+        print(json.dumps([c.to_dict() for c in cards], indent=2))
+    else:
+        print("\n\n".join(c.to_plain() for c in cards))
+    return 0
+
+
+def _card_from_path_in_process(
+    pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
+) -> int:
+    """Load the package in process (opted out or not on Linux)."""
+    from refactory_dsh.nn.package import Package
+    from refactory_dsh import registry
+
+    import importlib
+
+    registry.install_workspace(project)
+
+    with _package_folder_importable(pkg_dir):
+        try:
+            mod_name = f"refactory_packages.{pkg_name}"
+            for key in list(sys.modules):
+                if key == mod_name or key.startswith(mod_name + "."):
+                    del sys.modules[key]
+            module = importlib.import_module(mod_name)
+        except Exception as exc:
+            print(
+                f"refactory: cannot load package at {pkg_dir}: {exc}\n"
+                f"If this is a chain package, its component modes must be importable.\n"
+                f"Run from inside the project that holds them, or set REFACTORY_PROJECT.",
+                file=sys.stderr,
+            )
+            return 2
+
+        package = getattr(module, "PACKAGE", None)
+        if not isinstance(package, Package):
+            print(
+                f"refactory: {pkg_dir} does not declare PACKAGE = Package(...)",
+                file=sys.stderr,
+            )
+            return 2
+        cards = _cards_of(package, pkg_dir)
+    if not cards:
+        return 2
+    if as_json:
+        print(json.dumps([c.to_dict() for c in cards], indent=2))
+    else:
+        print("\n\n".join(c.to_plain() for c in cards))
+    return 0
+
+
+def _cmd_mode_card_from_ref(mode_ref: str, as_json: bool) -> int:
+    """Generate a contract card from a <package>/<name> reference."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.nn.package import split
+    from refactory_dsh import registry
+
+    try:
+        package_name, mode_name = split(mode_ref)
+    except Exception:
+        print(
+            f"refactory: {mode_ref!r} is not a valid mode identifier.\n"
+            f"A mode is <package>/<name>, e.g. game24/solve.\n"
+            f"Run `refactory list` to see available modes.",
+            file=sys.stderr,
+        )
+        return 2
+    from refactory_dsh.paths import person_project
+    project = person_project()
+    try:
+        package = registry.load(package_name, project)
+        mode_cls = package.mode(mode_name)
+    except Exception as exc:
+        print(
+            f"refactory: cannot load mode {mode_ref!r}: {exc}\n"
+            f"Check that the package is installed and the mode name is correct.\n"
+            f"Run `refactory list` to see available modes.",
+            file=sys.stderr,
+        )
+        return 2
+    pkg_root = registry.where(package_name, project)
+    contract = Contract.from_mode(mode_cls, package_name, package_root=pkg_root)
+    if as_json:
+        print(contract.to_json())
+    else:
+        print(contract.to_plain())
+    return 0
 
 
 def _cmd_task(args: argparse.Namespace) -> int:
@@ -1102,12 +1463,48 @@ def _warn_unknown_model(provider: str, model: str) -> None:
     )
 
 
+def _trusted_projects_declaring(provider: str) -> list[Path]:
+    """The workers files of trusted projects that declare ``provider``, as a run started in
+    each would resolve it (`worker_config.provider_declarations`); a project whose file
+    cannot be read is passed over."""
+    from refactory_dsh import worker_config
+    from refactory_dsh.trust import trusted
+
+    found: list[Path] = []
+    for folder in trusted():
+        try:
+            declarations = worker_config.provider_declarations(Path(folder))
+        except ValueError:
+            continue
+        source = declarations["sources"].get(provider)
+        if source and Path(source).parent == Path(folder).expanduser().resolve() \
+                and Path(source) not in found:
+            found.append(Path(source))
+    return found
+
+
 def _cmd_model(args: argparse.Namespace) -> int:
     """Store or show the one model choice (dm-258)."""
     from refactory_dsh import dsh_profile
 
     path = dsh_profile.model_choice_path()
     if args.model_action == "set":
+        from refactory_dsh.model import undefined_provider_refusal
+
+        # A provider no run can use is refused before it is stored: storing it would make
+        # every later run fail at DSH's NO_ADAPTER, and `doctor` call it ok.
+        refusal = undefined_provider_refusal(str(args.provider).strip())
+        declared_in = _trusted_projects_declaring(str(args.provider).strip()) if refusal else []
+        if refusal and not declared_in:
+            print(f"refactory: {refusal} Nothing was stored.", file=sys.stderr)
+            return 1
+        if declared_in:
+            # Declared by a trusted project's file, not the one read here: runs started in
+            # that project can use it, runs started here cannot.
+            print(f"refactory: note: {args.provider} is declared only in "
+                  f"{', '.join(str(path) for path in declared_in)}, so only runs started in "
+                  f"{'that project' if len(declared_in) == 1 else 'those projects'} can use it",
+                  file=sys.stderr)
         try:
             choice = dsh_profile.model_choice_write(args.provider, args.model)
         except (ValueError, OSError) as exc:

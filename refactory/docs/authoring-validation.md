@@ -43,13 +43,6 @@ flowchart TD
   L -->|conflict or draft| X[Halt; the work is kept on the run's branch]
 ```
 
-Fast Create retains a strategist, a workspace coder and one focused QA worker. Fast
-Edit retains coder then focused QA. Their focused check is the package check, which
-precedes focused QA and shares `repair_attempts` with QA failures; the package is
-installed once QA passes. There is no added Overwatch worker or fan-out. Full Design
-retains separate health/code/adversarial reviews and Overwatch after its acceptance
-command; fast Design retains focused QA after that command.
-
 ## Runtime receipts and repair
 
 The package check (`package_check.check`) executes `smoke` once for each package
@@ -236,10 +229,15 @@ the run directory and the home folder, removed once the attempt's cases are reco
 The receipt is `platform-cases.json`; the `platform_cases` knob (default on) turns them
 off.
 
-A builder-declared adversarial case that found a defect is **locked** for the rest of
-the run (C58): the package check keeps its content hash in the run directory
-(`adversarial-locks.json`), and a later attempt that changes or removes it is a fix-up,
-"this case found a defect; fix the tool, not the case". New cases may still be added.
+A builder-declared adversarial case that found a defect changes only with a **dispute
+note** (C58; rc5): the package check keeps its content hash in the run directory
+(`adversarial-locks.json`), and a later attempt that changes or removes it with no note
+in `disputes/<id>.json` (`case`, `why`, `evidence`: the mode's output versus the case's
+claim) is a fix-up. A change with a note goes to the reviews as an open item the judge
+accounts for (`D1`...): accepted, it stands, and the package's card and `delivery.md` list
+it with both reasons; rejected, the builder puts the case back and fixes the mode; with no
+ruling, the package is delivered as a draft for the person. Rulings are kept in
+`adversarial-rulings.json`; `disputes/` is never installed. New cases may still be added.
 
 **The success check** (`refactory_dsh.success_check`, C55 with C57) is what the tool is
 held to: the design's `## Success check` section, a line `Condition: <the brief's success
@@ -287,13 +285,23 @@ declares (`--knob <name>=<value>`). A new package's README must show at least on
 The builder's prompt (create and edit) carries these as rules for
 the built tool (`create.BUILT_TOOL_RULES`), and every reviewer's prompt carries their
 review half (`create.BUILT_TOOL_REVIEW`): the tool checks the brief's success condition
-directly and refuses to report done when it does not hold, with no proxy such as
-"pytest passed"; it tells a crash or error from a real failure and never counts one as
-success or detection; what it produces (tests, checks, patches) works in the person's
-own repository and CI, with normal imports and pytest's `tmp_path`, never a hard-coded
-sibling path; it never writes into its inputs, working on a copy or a scratch repository
+directly, on the real output, and refuses to report done when it does not hold, with no
+proxy such as a passing run or exit 0; it tells a crash or error from a real failure and
+never counts one as success or detection; what it produces works in the person's own
+project and CI, in the target's own language, layout, test runner and conventions, never
+a hard-coded sibling path; it never writes into its inputs, working on a copy or a scratch repository
 and handing back files, a patch or a branch. The reviewers also judge whether the
 adversarial cases are meaningful for the brief.
+
+A package run's QA director, which runs the tool, judges each ask in the brief as MET, NOT
+MET or NOT VERIFIED, with evidence from what the design's `## Tests` and `## Success check`
+name. A NOT MET is a `BLOCKING: <path>: <description>` line. A NOT VERIFIED is not blocking:
+it is listed as a failed probe under `## Probes`, so it is a finding with an id that the
+judge must account for. A verdict written any other way (a bullet, a table row, another
+section) is still read as a finding of a package run (`design_ops.verdict_findings`). Both
+reviewers answer four questions for any tool in any language:
+can its check fail, is an error reported as an error, do its claims match the run folder,
+and are its adversarial cases impossible to pass by cheating.
 
 ### Worked examples
 
@@ -305,16 +313,34 @@ words, and again at the strategy review by the output kind the plan declares (C5
 its approach (`chosen`, `why`). `create_ops.write_reference` puts the pick in
 `reference.md` with the reason and "adapt this pattern; don't search other checkouts":
 one example whole (code, README, adversarial cases and fixtures), and, when the brief
-also names a second kind, that kind's `ops.py` only. When nothing fits, the file holds the
-safe parts every example shares (`examples.SKELETON`), not a pattern of another kind. The
+also names a second kind, that kind's `ops.py` only. A brief that names a JVM target is
+never shown an example whose target is Python code: it gets the Java example when it
+names a Maven project and its kind is `writes_test`, and otherwise the skeleton. When nothing fits, the file holds the
+safe parts every example shares (`examples.SKELETON`), not a pattern of another kind: a
+shape for any task and target language (prepare, do the work, the tool's own check on
+the real output, an honest ending), with the test runner read from the target. The
 builder's prompt has one line pointing at the file.
 
 | output kind | example | its verdict |
 |---|---|---|
 | `changes_code` | `fix_repro/fix` | the person's test fails by assertion before any model call; the change touches source files only (no test, `conftest.py` or pytest configuration); the test and the suite pass after |
 | `writes_test` | `repro_test/write_test` | one new test file; every assertion in a judged test is about a value the code produced, no float compared with `==`; it fails by assertion on today's code, and passes once a given fix is applied |
+| `writes_test`, a Maven project | `java_repro_test/write_junit_test` | a Python mode whose target is a Java project built with Maven (not Gradle): Maven and a JDK with its compiler are there before any model call; one new JUnit test class that uses the project's own classes; it fails by a JUnit assertion in the build's own test report (a build that did not compile is a crash), and passes once a given fix is applied. Shown only to a brief whose words name Maven |
 | `writes_check` | `check_writer/write_check` | the fix patch applies before any model call; the new script is the only change, fails on purpose on the defect and exits 0 with the fix applied |
 | `writes_report` | `input_report/report` | a scan for the pattern finds the lines before any model call; `report.json` is the only change, covers every line found, each quote a whole line (12 characters or more) of a file in the folder |
+
+**Java targets.** A confined run points a JVM's temporary folder, home and Maven and
+Gradle caches into the run through `JAVA_TOOL_OPTIONS`, after your own options. Of yours
+only these are kept: `-Dhttp.proxyHost`/`-Dhttps.proxyHost`, `-Dhttp.proxyPort`/
+`-Dhttps.proxyPort`, `-Dhttp.nonProxyHosts`, `-Djavax.net.ssl.trustStore` and `trustStoreType` (the path and
+type, never its password), `-Djava.net.useSystemProxies`, `-Djava.net.preferIPv4Stack`,
+`-Dhttps.protocols`, and `-X`/`-XX` flags; every other option is
+dropped for the run, with a one-line warning that names it. Known limit: every JVM then
+prints one line on stderr, `Picked up JAVA_TOOL_OPTIONS: ...`, before anything else; a
+tool that reads a Java program's stderr must expect it. Of your `~/.m2/settings.xml` the
+run's Maven sees only the mirrors and the proxies' hosts, never servers, passwords or
+profiles, so a build that needs those cannot fetch from a private repository; what is
+already in your `~/.m2/repository` is used, read only.
 
 Each checks its claim before any model call and keeps that run
 (`outcomes.record_claim`); a claim that does not hold ends the run with the honest
@@ -391,7 +417,12 @@ working (`activity.mark`).
 
 An edit starts from the package it revises: its scratch repository's base commit
 holds the package's files, so the builder changes only what the brief asks for and
-every other file (the README, data, anything not Python) is kept. Each attempt builds
+every other file (the README, data, anything not Python) is kept. The design and the
+builder are given one scope rule (`create.EDIT_SCOPE`): no change to `__init__.py`
+(`PACKAGE.description`, INPUTS), `score()`, the adversarial cases or ops imports unless
+the brief asks or the edit cannot run without it, and docs only where the changed
+behaviour makes them wrong, so the design never plans what the builder is told to
+leave alone. Each attempt builds
 on the previous one, as design's do. An edit that removes the package's README is sent
 back by the structural check (`package_check.kept_problems`). A symlink that leaves the
 package is dropped, never copied as the file it points at, and named in a run

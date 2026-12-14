@@ -489,7 +489,7 @@ def test_a_confined_command_imports_the_library_and_cannot_write_the_environment
         (run / ".refactory" / "run-config.json").write_text("{}")
         run_confine.mark(run, package="env_confined", by=run_confine.ORIGIN)
         # What the shield covers of the person's home is `run_confine`'s own test's subject.
-        monkeypatch.setattr(run_confine, "_credential_paths", lambda: [])
+        monkeypatch.setattr(run_confine, "_credential_paths", lambda *granted: [])
         runner, why = run_confine.shield(kind, SOURCE_ROOT.parent, run_confine.find(run), run)
         if runner is None:
             pytest.skip(why)

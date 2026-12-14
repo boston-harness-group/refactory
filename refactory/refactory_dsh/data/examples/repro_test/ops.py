@@ -24,7 +24,7 @@ import shutil
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from refactory_dsh import outcomes, repo_change, worktree
+from refactory_dsh import outcomes, repo_change, repro_gate, worktree
 from refactory_dsh.nn import Verdict
 from refactory_dsh.outcomes import run_tests
 
@@ -67,7 +67,8 @@ def prepare(ctx: Any) -> dict[str, Any]:
             raise ValueError(f"the fix patch {patch!r} does not apply to the repository")
         holds = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.ClaimRun(
             holds=forward, detail="the fix patch applies: the code it fixes is there" if forward
-            else "the fix patch is already applied: the bug is not in this code")).holds
+            else "the fix patch is already applied: the bug is not in this code",
+            output=f"git apply --check: {forward}; git apply --check --reverse: {backward}")).holds
     return {"name": "repro_test", "bug": bug, "test_file": test_file, "claim_holds": holds,
             "feedback": "(no test has run yet)", **located}
 
@@ -104,9 +105,15 @@ def judge(ctx: Any) -> Any:
     if changes != [f"A\t{test_file}"]:
         return _again(ctx, f"only the new file {test_file} may change; this attempt changed {changes or 'nothing'}")
     try:
-        tied, floats = tied_tests(ast.parse((copy / test_file).read_text()), copy)
+        tree = ast.parse((copy / test_file).read_text())
     except SyntaxError as exc:
         return _again(ctx, f"{test_file} is not valid Python: {exc}")
+    stubbed = repro_gate.import_stubbing(tree, copy, source=copy / test_file)
+    if stubbed:
+        return _again(ctx, "the test sets up an import of its own instead of importing the "
+                           f"repository's real module ({'; '.join(stubbed)}); a stub for a "
+                           "dependency the code's import cannot find reproduces nothing")
+    tied, floats = tied_tests(tree, copy)
     if floats:
         return _again(ctx, "floats compared with == (" + "; ".join(floats) + "): use pytest.approx, "
                            "or decimal.Decimal for money and other decimal amounts")
@@ -121,9 +128,10 @@ def judge(ctx: Any) -> Any:
         return _again(ctx, f"the test crashed, which reproduces nothing: {now.summary}")
     before = outcomes.record_claim(ctx.workdir, outcomes.BEFORE, outcomes.claim_from_tests(now))
     if not before.holds:
-        if ctx.attempt >= int(ctx.knob("attempts", 2)):
-            return "honest"
-        return _again(ctx, f"the test does not fail on today's code: {now.summary}")
+        # The test that ran does not fail on today's code: the claim cannot be reproduced
+        # here, so end honestly at once rather than retry until the attempts run out (a
+        # retry only hides the honest result behind an eventual error).
+        return "honest"
     if not ctx.read_text("fix.patch").strip():
         ctx.set_fact("claim_verdict", "reproduced")
         return "proceed"
@@ -147,7 +155,7 @@ def tied_tests(tree: ast.Module, copy: Path) -> tuple[list[str], list[str]]:
     """The test functions whose every assertion (or `pytest.raises` body) uses a value the
     repository's code produced, and every `==` that has a float literal on one side."""
     code = {alias.asname or alias.name.split(".")[0] for node in ast.walk(tree)
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and _from_repo(node, copy)
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and repro_gate.from_repo(node, copy)
             for alias in node.names}
     floats = [f"line {node.lineno}" for node in ast.walk(tree) if isinstance(node, ast.Compare)
               and any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops)
@@ -172,20 +180,6 @@ def tied_tests(tree: ast.Module, copy: Path) -> tuple[list[str], list[str]]:
         if (checks or raises) and all(_uses(check, tainted) for check in checks):
             tied.append(test.name)
     return tied, floats
-
-
-def _from_repo(node: ast.Import | ast.ImportFrom, copy: Path) -> bool:
-    """An import of a module that is the repository's own source, not a test or a library."""
-    if isinstance(node, ast.ImportFrom) and node.level:
-        return True
-    modules = [node.module] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
-    for module in filter(None, modules):
-        parts = Path(*module.split("."))
-        for base in (copy, copy / "src"):
-            for found in (base / f"{parts}.py", base / parts / "__init__.py"):
-                if found.is_file() and not found.name.startswith("test_") and "tests" not in found.parts:
-                    return True
-    return False
 
 
 def _uses(node: ast.AST, names: set[str]) -> bool:

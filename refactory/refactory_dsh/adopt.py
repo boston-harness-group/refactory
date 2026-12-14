@@ -630,6 +630,13 @@ def _try_writeback(package: str, mode_name: str, winner: dict[str, Any], project
     module_name, class_name = _resolve_mode_class(package, mode_name, project)
     if "." in class_name:
         return f"the mode's class {class_name!r} is not defined at the top level of its module"
+    from refactory_dsh import shielded_package
+
+    if shielded_package.wanted(registry.where(package, project)):
+        # Writing the change in means loading the written code here to check it builds
+        # the winner; a package a model wrote is loaded only behind the shield.
+        return (f"{package} is code a model wrote, which is loaded only behind the shield, "
+                "not here where the change would be checked")
     module = sys.modules.get(module_name)
     mode_class = getattr(module, class_name, None)
     try:
@@ -714,6 +721,9 @@ def adopt(
     # package name used to fail as a half-written package, or as whatever the
     # filesystem said about a path that is not one component.
     _check_name(as_name)
+    if (registry.packages_root() / as_name).is_dir():
+        raise AdoptionError(f"{as_name} is a built-in package name; choose another "
+                            f"(for example `--as {as_name}_tuned`)")
     from refactory_dsh.control import ControlError
     from refactory_dsh.finished_control import recover_selection
     from refactory_dsh.loop import LoopError
@@ -734,6 +744,17 @@ def adopt(
             f"cannot tell which mode {run_root} searched; pass it as <package>/<name>"
         )
     package, mode_name = mode.split("/", 1)
+
+    from refactory_dsh.nn.chain import chain_stages, refuse_chain
+    from refactory_dsh.nn.package import PackageError
+    try:
+        _, _revise_cls = registry.resolve(project, mode)
+    except PackageError:
+        pass
+    else:
+        _stages = chain_stages(_revise_cls().graph())
+        if _stages:
+            raise AdoptionError(refuse_chain(mode, _stages))
 
     destination = registry.workspace_root(project) / as_name
     if destination.exists():
@@ -796,8 +817,23 @@ def adopt(
         shutil.rmtree(destination, ignore_errors=True)
         raise
 
-    registry.install_workspace(project)
-    loaded = registry.load(as_name, project)
+    try:
+        from refactory_dsh import shielded_package
+
+        if shielded_package.model_wrote(registry.where(package, project)):
+            # The adopted mode subclasses the searched one and runs its ops: a copy of code
+            # a model wrote (built, or still being built) stays behind the shield that code
+            # runs behind (as `registry.add` keeps it for a copy).
+            registry._write_origin(destination, origin=f"adopted from {mode}", trust="generated",
+                                   source_name=package, confined=True)
+        registry.install_workspace(project)
+        loaded = registry.load(as_name, project)
+    except Exception:
+        import shutil
+
+        # As above: a package that cannot be loaded is not left to take the name.
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
     _verify_round_trip(loaded.modes[0], winner["state"], destination)
     result = {
         "package": as_name,

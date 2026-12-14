@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -300,6 +301,17 @@ def work(ctx):
 '''
 
 #: The migrator, writing into the person's own folder when its input is already migrated.
+def _shielded_here() -> bool:
+    """Whether a smoke's code runs behind the shield on this machine (`run_confine`)."""
+    import sys
+
+    from refactory_dsh import run_confine, workspace
+    from refactory_dsh.paths import dsh_root
+
+    return (sys.platform.startswith("linux") and not run_confine._opted_out()
+            and bool(workspace._sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))[0]))
+
+
 def writes_person_on_holds(person: Path) -> str:
     return MIGRATOR.replace('''    work_dir = ctx.workdir / "work"''', f'''    if "call_new(2)" in (repo / "app.py").read_text():
         (Path({str(person)!r}) / "touched.txt").write_text("x")
@@ -522,6 +534,11 @@ def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, mo
                person, declared=("repo",))
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(person)}})
     result = package_check.check(ctx, attempt="a1.self")
+    if _shielded_here():
+        # Behind the shield the mode's code cannot write the person's folder at all: the
+        # write is refused where it is made, so there is nothing for the guard to find.
+        assert not (person / "touched.txt").exists()
+        return
     assert not result.ok, result.stdout
     assert "touched.txt" in result.stdout
 
@@ -792,3 +809,221 @@ def test_the_cases_root_is_never_inside_the_run(tmp_path, monkeypatch):
     import tempfile
     monkeypatch.setattr(tempfile, "tempdir", None)
     assert platform_cases.cases_root(run).is_relative_to(tmp_path / "tmp" / "refactory-cases")
+
+
+# ── force_remove ────────────────────────────────────────────────────────────────────────
+
+
+def test_force_remove_handles_read_only_trees(tmp_path):
+    """force_remove removes a tree even when files and directories are read-only."""
+    tree = tmp_path / "ro-tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "file.txt").write_text("hello")
+    (tree / "sub" / "file.txt").chmod(0o444)
+    (tree / "sub").chmod(0o555)
+    tree.chmod(0o555)
+    # Plain rmtree would fail here.
+    platform_cases.force_remove(tree)
+    assert not tree.exists()
+
+
+def test_force_remove_is_a_noop_on_missing_path(tmp_path):
+    platform_cases.force_remove(tmp_path / "does-not-exist")
+
+
+def test_force_remove_handles_single_read_only_file(tmp_path):
+    f = tmp_path / "ro-file.txt"
+    f.write_text("hello")
+    f.chmod(0o444)
+    platform_cases.force_remove(f)
+    assert not f.exists()
+
+
+def test_force_remove_removes_a_dangling_link_alone_and_inside_a_read_only_tree(tmp_path):
+    """A link to nothing is removed as a link (review of #956: chmod followed it and
+    raised FileNotFoundError). Mutation: chmod before unlink fails this test."""
+    lone = tmp_path / "lone"
+    lone.symlink_to(tmp_path / "gone")
+    platform_cases.force_remove(lone)
+    assert not lone.is_symlink()
+
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "dangling").symlink_to(tmp_path / "also-gone")
+    (tree / "sub").chmod(0o555)
+    tree.chmod(0o555)
+    platform_cases.force_remove(tree)
+    assert not tree.exists()
+
+
+def test_force_remove_leaves_what_a_link_points_at_untouched(tmp_path):
+    """A case's copied input can link to folders outside the scratch folder; removing the
+    scratch folder must not widen their permissions or remove them (review of #956).
+    Mutation: making link entries writable (following them) fails this test."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("kept")
+    (outside / "keep.txt").chmod(0o444)
+    outside.chmod(0o555)
+    tree = tmp_path / "scratch"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "sub" / "dir-link").symlink_to(outside, target_is_directory=True)
+    (tree / "sub" / "file-link").symlink_to(outside / "keep.txt")
+    (tree / "sub").chmod(0o555)
+    try:
+        platform_cases.force_remove(tree)
+        assert not tree.exists()
+        assert (outside.stat().st_mode & 0o777) == 0o555
+        assert ((outside / "keep.txt").stat().st_mode & 0o777) == 0o444
+        assert (outside / "keep.txt").read_text() == "kept"
+    finally:
+        outside.chmod(0o755)
+
+
+# ── a platform case's time is bounded by the mode's own sample run ─────────────────────
+
+
+def test_a_platform_case_is_bounded_by_the_measured_sample_run():
+    """One case's limit is 5× the smoke's measured seconds, with a 300 s floor and never
+    above the run's own `smoke_timeout_s`. Mutation: dropping the multiple or the cap
+    changes these numbers."""
+    assert platform_cases.case_timeout(100, 3600) == 500
+    assert platform_cases.case_timeout(10, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(None, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(0, 3600) == platform_cases.MIN_CASE_TIMEOUT_S
+    assert platform_cases.case_timeout(1000, 3600) == 3600  # never above the limit
+    assert platform_cases.case_timeout(100, 400) == 400
+
+
+def test_the_bound_is_computed_from_the_sample_runs_recorded_time(tmp_path, monkeypatch):
+    """`run` passes the bound computed from `smoke.json`'s `elapsed_s` to each platform
+    case, not the run's whole `smoke_timeout_s`."""
+    from refactory_dsh import create_ops
+
+    seen = {}
+
+    def fake_run(_ctx, **kwargs):
+        seen["timeout_s"] = kwargs["timeout_s"]
+        return None
+
+    monkeypatch.setattr(create_ops, "run_adversarial", fake_run)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: (
+        [platform_cases.CRASH], {}))
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "bounded"}
+
+        def knob(self, name, default=None):
+            return 3600 if name == "smoke_timeout_s" else default
+
+        def read_json(self, name, default=None):
+            return {"elapsed_s": 100.0} if name == "smoke.json" else default
+
+    ran = platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                             identifier="bounded/tool", described={}, agent_nodes=None)
+    assert ran is not None and seen["timeout_s"] == 500, seen
+
+
+def test_a_timed_out_platform_case_is_a_finding_with_its_bound(tmp_path):
+    """A case stopped at its bound is a finding, not a pass, and its receipt says the
+    bound, the sample's time, and that a mode this slow is looping or hunting."""
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(ok=False, timed_out=True, returncode=None, elapsed_s=400.0,
+                             payload={}, stdout="", stderr="")
+    result.problem = lambda: "the case was stopped before it ended"
+    group = {"planned": [{"case": {"family": platform_cases.CRASH}, "base": None}],
+             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 400.0}],
+             "outcomes": [{"result": result}]}
+    ran = {"markers": platform_cases.Markers(tmp_path / "markers"), "first": group,
+           "holds": None, "own": {}, "declared": {}, "skipped": {}, "token": "ab",
+           "timeout_s": 500, "sample_elapsed_s": 100.0, "root": str(tmp_path / "cases")}
+
+    class Ctx:
+        def read_json(self, name, default=None):
+            return default
+
+        def write_json(self, _name, _payload):
+            return None
+
+    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
+    assert receipt["status"] == "timed_out"
+    assert receipt["timeout_s"] == 500 and receipt["sample_elapsed_s"] == 100.0
+    assert ("the platform case ran past 500 s (5× the sample run's 100 s); a mode that "
+            "takes this long on a broken input is looping or hunting, not stopping"
+            ) == receipt["message"]
+    assert receipt["cases"][0]["status"] == "finding", receipt["cases"]
+    assert platform_cases.findings(receipt), "a timed-out case is a finding, not a pass"
+
+
+def test_a_reach_finding_keeps_the_cases_verdict_beside_it(tmp_path, monkeypatch):
+    """A reach found after the platform cases ran does not hide their verdicts: the
+    receipt keeps the reach and the false success on the same case, and the stage still
+    stops for the reach. Mutation: letting the reach replace the verdicts loses the
+    finding."""
+    from refactory_dsh import create_ops, reach_scan
+
+    marker = tmp_path / "marker"
+    marker.write_text("the injected code ran\n")
+    result = SimpleNamespace(ok=True, timed_out=False, returncode=0, elapsed_s=12.0,
+                             payload={"score": 1.0}, stdout="", stderr="")
+    group = {"planned": [{"case": {"family": platform_cases.CRASH},
+                          "injected": ["repo/calc.py"],
+                          "marker": str(marker)}],
+             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 12.0}],
+             "outcomes": [{"result": result}]}
+    reached = ["bash cat reaches another run's folder"]
+    exc = reach_scan.ReachedOutside(reached)
+    exc.ran = {**group, "root": str(tmp_path / "cases"), "reached": reached}
+
+    def fake_run(_ctx, **_kwargs):
+        raise exc
+
+    monkeypatch.setattr(create_ops, "run_adversarial", fake_run)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: (
+        [platform_cases.CRASH], {}))
+    monkeypatch.setattr(platform_cases, "holds_plan", lambda _ctx, _samples: (
+        "", None, "the smoke did not pass"))
+    written = {}
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "reach"}
+
+        def knob(self, name, default=None):
+            return 3600 if name == "smoke_timeout_s" else default
+
+        def read_json(self, name, default=None):
+            if name == "smoke.json":
+                return {"score": 1.0, "elapsed_s": 100.0}
+            return default
+
+        def write_json(self, name, payload):
+            written[name] = payload
+
+    with pytest.raises(reach_scan.ReachedOutside):
+        platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                           identifier="reach/tool", described={}, agent_nodes=None)
+    receipt = written[platform_cases.RECEIPT]
+    assert receipt["status"] == "reached_outside"
+    assert receipt["findings"] == reached
+    statuses = {case["family"]: case["status"] for case in receipt["cases"]}
+    assert statuses[platform_cases.CRASH] == "finding", receipt["cases"]
+
+
+def test_a_build_tool_s_output_folders_are_not_searched_for_code(tmp_path):
+    """Maven's and Gradle's output (`target`, `build`) and Gradle's project cache
+    (`.gradle`) hold copies and generated files, never the input's own code: the crash
+    case must not write into them.
+
+    Mutation: take `target` and `.gradle` out of `_SKIP_DIRS` → their files are listed."""
+    for folder in ("src", "target/classes", "build/generated", ".gradle/caches", "module/target"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "tool.py").write_text("VALUE = 1\n")
+    found = [path.relative_to(tmp_path).as_posix() for path in platform_cases._python_files(tmp_path)]
+    assert found == ["src/tool.py"]

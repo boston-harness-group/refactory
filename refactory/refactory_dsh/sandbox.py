@@ -192,19 +192,56 @@ def is_credential_name(name: str) -> bool:
     return False
 
 
+#: A CI runner's own command files: GitHub Actions points these variables at files it
+#: replaces between steps, which hold no key. Their names match a credential prefix
+#: (``GITHUB_``), and the files they name are not credentials.
+RUNNER_FILE_VARIABLES = frozenset({
+    "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY", "GITHUB_STATE",
+    "GITHUB_EVENT_PATH",
+})
+
+
+def names_a_credential_file(name: str) -> bool:
+    """Whether the file a variable called ``name`` points at is a credential to hide:
+    every credential-like variable (`is_credential_name`: ``GOOGLE_APPLICATION_CREDENTIALS``,
+    ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``KRB5CCNAME``, ``KRB5_KTNAME``,
+    ``AZURE_CLIENT_CERTIFICATE_PATH`` ...) except a CI runner's own command files
+    (`RUNNER_FILE_VARIABLES`)."""
+    return is_credential_name(name) and name not in RUNNER_FILE_VARIABLES
+
+
 #: A URL with embedded ``user:password`` credentials.
 _CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@]+:[^/@]+@")
+
+
+def declared_key_variables(env: dict[str, str]) -> set[str]:
+    """The key variables the run's own provider declarations name (``apiKeyEnv`` in the
+    worker context's ``provider_config``): whatever they are called, they are credentials.
+    The spine hands them on to node commands by name, for each node's worker."""
+    # And the keys a check's trusted parent found and handed down for the run's workers
+    # (`run_confine.WORKER_ONLY_ENV`): a built-in provider's among them.
+    handed = {name for name in (env.get("REFACTORY_WORKER_ONLY") or "").split(":") if name}
+    try:
+        providers = (json.loads(env.get("REFACTORY_WORKER_CONTEXT") or "{}") or {}).get("provider_config")
+    except (ValueError, AttributeError):
+        return handed
+    if not isinstance(providers, dict):
+        return handed
+    return handed | {str(entry["apiKeyEnv"]) for entry in providers.values()
+                     if isinstance(entry, dict) and isinstance(entry.get("apiKeyEnv"), str)}
 
 
 def drop_credentials(env: dict[str, str]) -> dict[str, str]:
     """Return *env* without credential-like entries or URL-embedded passwords.
 
     Used by both runtimes to strip a package op's environment before it runs.
-    Platform ops (``refactory_dsh.*``) are not stripped.
+    Platform ops (``refactory_dsh.*``) are not stripped. A provider's declared key
+    variable (`declared_key_variables`) goes too, whatever its name.
     """
+    declared = declared_key_variables(env)
     out: dict[str, str] = {}
     for name, value in env.items():
-        if is_credential_name(name):
+        if is_credential_name(name) or name in declared:
             continue
         if _CREDENTIAL_USERINFO_RE.search(value):
             continue
@@ -221,6 +258,13 @@ _ALLOWED_ENV = (
     "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV",
     "REFACTORY_WORKDIR", "REFACTORY_KNOBS", "DSH_WORKFLOW_NODE", "SYSTEMROOT",
     "REFACTORY_BUDGET_LEDGER", "REFACTORY_PYTHON_BIN", "REFACTORY_CONFINED_RUNS", "REFACTORY_HOME",
+    # The person's choice to run built packages unconfined (`workspace.UNCONFINED_OPT_IN`),
+    # and what the shield hands down to a process it holds (`run_confine`).
+    "REFACTORY_WORKSPACE_SANDBOX", "REFACTORY_SHIELDED", "REFACTORY_COVERED_PATHS",
+    "REFACTORY_ALSO_WRITES",
+    # The mark of an agent's command (`workspace.AGENT_SHELL_ENV`): a sandboxed run it
+    # starts is still that agent's, and is refused a mode run the same way.
+    "REFACTORY_AGENT_SHELL",
     # Where packages' own libraries were built (`package_env.ROOT_ENV`): a sandboxed run's
     # HOME is its folder, so it is told the parent's cache rather than looking under it.
     "REFACTORY_PACKAGE_ENVS",
@@ -233,6 +277,12 @@ _ALLOWED_ENV = (
 
 class SandboxError(RuntimeError):
     """A sandboxed run could not be carried out."""
+
+
+class ModelKeyMissing(SandboxError):
+    """A check that runs a package with a model cannot start: the key of the run's
+    provider is not set anywhere. The environment's to fix, in plain words; never a
+    finding about the package, and never sent back to its builder."""
 
 
 @dataclass
@@ -626,6 +676,32 @@ def _limits(memory_mb: int, cpu_s: int, file_mb: int, *,
     return apply
 
 
+def _data_limit_mb() -> int:
+    """The heap cap this process runs under (RLIMIT_DATA, which everything it starts
+    inherits), in MB; 0 when it has none."""
+    try:
+        import resource
+
+        soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)
+    except (ImportError, AttributeError, ValueError, OSError):
+        return 0
+    return 0 if soft == resource.RLIM_INFINITY else max(soft // (1024 * 1024), 1)
+
+
+def _jvm_heap_option(memory_mb: int) -> str:
+    """The JVM option that keeps a JVM's heap inside a heap cap of ``memory_mb``
+    (`_limits`), or '' for no cap.
+
+    A JVM sizes its heap from the machine's memory, not from its limits: by default it
+    commits a sixty-fourth of RAM at once and grows to a quarter. On a 97 GB machine that
+    is 1.5 GB at the start, and under the 2,048 MB cap a Maven build of a two-class
+    project died before compiling ("insufficient memory for the Java Runtime Environment
+    ... committing reserved memory", measured 2026-12-12). Half the cap goes to the heap;
+    the rest is left for what else the cap counts (thread stacks, metaspace, the JIT's
+    code). A ``-Xmx`` a build gives its own JVMs on their command line still wins."""
+    return f"-Xmx{max(memory_mb // 2, 64)}m" if memory_mb > 0 else ""
+
+
 def _apply_forwarded(child_env: dict[str, str], forwarded: dict[str, str] | None) -> None:
     """Add the environment a declared tool needs, after containment is set.
 
@@ -697,10 +773,19 @@ def run_sandboxed(
     inactivity: bool = False,
     backstop_s: float | None = None,
     nested_watch: bool = False,
+    runner: tuple[str, ...] = (),
+    worker_keys: dict[str, str] | None = None,
 ) -> SandboxResult:
     """Run a snippet in a subprocess with resource limits (not for model-written code).
 
-    Resource limits only — no filesystem confinement. For model-written code
+    ``worker_keys`` are the keys of the run's model providers, found by the caller before
+    the environment is scrubbed (`model_worker_keys`): the one exception to "no secret
+    enters a sandbox", for a snippet that drives a run with a model. They are named in
+    `run_confine.WORKER_ONLY_ENV`, so the run hands them to its model workers only: a
+    package's code and an agent's commands never see them.
+
+    Resource limits only — no filesystem confinement, unless ``runner`` puts one in
+    front of it (`smoke` passes `run_confine.code_shield`'s). For model-written code
     use :func:`snippet.execute <refactory_dsh.snippet.execute>` or
     :func:`snippet.check_claim <refactory_dsh.snippet.check_claim>` instead (C12).
 
@@ -732,12 +817,25 @@ def run_sandboxed(
     existing_pp = child_env.get("PYTHONPATH", "")
     child_env["PYTHONPATH"] = f"{refactory_root}:{existing_pp}" if existing_pp else refactory_root
     _apply_forwarded(child_env, forwarded)
+    if sys.platform != "win32":
+        # A JVM the snippet starts (a mode's Maven or Gradle build) is told the heap cap
+        # set below, which it would not find out by itself (`_jvm_heap_option`).
+        capped = min(memory_mb, _data_limit_mb() or memory_mb)
+        child_env["JAVA_TOOL_OPTIONS"] = " ".join(
+            part for part in (child_env.get("JAVA_TOOL_OPTIONS", ""), _jvm_heap_option(capped)) if part)
+        if not child_env["JAVA_TOOL_OPTIONS"]:
+            del child_env["JAVA_TOOL_OPTIONS"]
+    if worker_keys:
+        from refactory_dsh.run_confine import WORKER_ONLY_ENV
+
+        child_env.update(worker_keys)
+        child_env[WORKER_ONLY_ENV] = ":".join(sorted(worker_keys))
     kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
         kwargs["preexec_fn"] = _limits(memory_mb, cpu_s, file_mb, address_space=address_space)
     if inactivity:
         return _run_watched(
-            [sys.executable, "-c", code], workdir=workdir, env=child_env, timeout_s=timeout_s,
+            [*runner, sys.executable, "-c", code], workdir=workdir, env=child_env, timeout_s=timeout_s,
             backstop_s=backstop_s if backstop_s is not None else min(4 * timeout_s, COMMAND_BACKSTOP_S),
             nested_watch=nested_watch, cpu_s=cpu_s,
             **kwargs,
@@ -748,13 +846,13 @@ def run_sandboxed(
             from refactory_dsh.owned_process import run_owned
 
             result = run_owned(
-                [sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                [*runner, sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, cwd=str(workdir), env=child_env, timeout=timeout_s,
                 label="budgeted validation", **kwargs,
             )
         else:
             result = subprocess.run(
-                [sys.executable, "-c", code], capture_output=True, text=True,
+                [*runner, sys.executable, "-c", code], capture_output=True, text=True,
                 cwd=str(workdir), env=child_env, timeout=timeout_s, **kwargs,
             )
     except subprocess.TimeoutExpired as exc:
@@ -1247,7 +1345,12 @@ def model_readiness(
         or (result.payload.get("ready") is None and result.payload.get("status") == "diagnostic-unavailable")
         or (not require_ready and result.payload.get("status") in ("missing-credential", "invalid-configuration"))
     ):
-        raise SandboxError(result.problem() or "sandbox model configuration is not ready; run refactory doctor")
+        import re
+
+        # The probe's own refusal is the last line of its traceback; a person reads the
+        # sentence, not the exception class it was raised as.
+        problem = re.sub(r"^[A-Za-z_][\w.]*(Error|Exception): ", "", result.problem())
+        raise SandboxError(problem or "sandbox model configuration is not ready; run refactory doctor")
     return result.payload
 
 
@@ -1268,6 +1371,50 @@ def smoke_wall_s(timeout_s: float) -> float:
     node's own timeout does not fire before the smoke's stop is reported.
     """
     return smoke_backstop_s(timeout_s) + STOP_GRACE_S + 5
+
+
+#: The mode's own methods that report or set knob values, or run the mode with them
+#: (`nn.Mode`), and attribute lookup itself. An edit's frozen-knob check reads values
+#: through them, so a revision that overrides one where the original did not can hide a
+#: frozen knob's real value (ea2's builder shipped a `state_dict()` override):
+#: `knob_method_overrides`.
+KNOB_METHODS = ("values", "load_state_dict", "state_dict", "_apply_knob_values", "k",
+                "evaluate", "run", "graph", "__getattribute__", "__getattr__")
+
+
+def _library(module: Any) -> bool:
+    name = str(module or "")
+    return name in ("refactory_dsh", "builtins") or name.startswith("refactory_dsh.")
+
+
+def knob_method_overrides(mode: Any) -> dict[str, str]:
+    """The `KNOB_METHODS` a mode does not take from the library, each with where it
+    resolves instead: a method defined on the mode's class or a base outside
+    ``refactory_dsh`` (or a library class whose method was replaced from outside it), or
+    an attribute of that name set on the instance itself. Found from where each name
+    resolves, never from the source text. ``mode`` is an instance or a class.
+
+    Known limit: metaprogramming is not caught. A metaclass or ``__getattribute__`` trick
+    on another class, a patch of a library class made where this does not look (another
+    module's function, a closure), or values moved by the ops at run time all pass this
+    check; the reviews judge the diff for those.
+    """
+    cls = mode if isinstance(mode, type) else type(mode)
+    found: dict[str, str] = {}
+    for name in KNOB_METHODS:
+        if not isinstance(mode, type) and name in getattr(mode, "__dict__", {}):
+            found[name] = "the instance (set when it is constructed)"
+            continue
+        owner = next((klass for klass in cls.__mro__ if name in vars(klass)), None)
+        if owner is None:
+            continue
+        member = vars(owner)[name]
+        function = getattr(member, "fget", None) or getattr(member, "__func__", None) or member
+        defined_in = getattr(function, "__module__", None)
+        if not _library(owner.__module__) or (defined_in is not None
+                                              and not _library(defined_in)):
+            found[name] = f"{owner.__module__}.{owner.__qualname__}"
+    return found
 
 
 class SampleRefused(ValueError):
@@ -1391,6 +1538,24 @@ def smoke_sample(mode: Any, workdir: Path, items: int, *, holdout: float | None 
             "warnings": warnings}
 
 
+def model_worker_keys(context: dict[str, Any]) -> dict[str, str]:
+    """The keys a check's run needs for its model workers, found before the sandbox takes
+    the environment away (`run_confine.worker_keys`): in the environment, the DSH home's
+    ``.env`` or its credential store. The one helper every check that runs a package with
+    a model goes through (`smoke`). Raises `ModelKeyMissing`, in plain words, when the
+    run's own provider needs a key that is set nowhere."""
+    from refactory_dsh import run_confine
+
+    try:
+        return run_confine.worker_keys(context)
+    except run_confine.WorkerKeyMissing as missing:
+        where = f"{missing.home}/.env" if missing.home else "your DSH home's .env"
+        raise ModelKeyMissing(
+            f"the model of this run needs {missing.variable} (provider {missing.provider!r}), "
+            f"and it is not set: export {missing.variable}, or add it to {where}, and run "
+            "it again. Nothing is wrong with the package") from missing
+
+
 def smoke(
     identifier: str,
     workdir: Path,
@@ -1452,6 +1617,9 @@ def smoke(
     no longer ends a working one before the backstop, and only catches a run that keeps
     every core busy for the whole of it.
     """
+    # An agent's shell has no model (X29): QA's live runs are the check's (`qa_cases`).
+    from refactory_dsh.workspace import refuse_in_tool_shell
+    refuse_in_tool_shell()
     project = Path(project or project_for_nodes())
     # The package a smoke runs is one a model wrote: its agents work in the run folder
     # and nowhere else (`run_confine`), before it has the `.origin.json` that says so.
@@ -1477,6 +1645,9 @@ def smoke(
     # Bind the trusted parent's home/route before HOME becomes the smoke directory.
     # The generated package still receives no credential environment variables.
     context = model_context if model_context is not None else DshModelClient().context()
+    # The key its model workers call the model with, found here while the environment
+    # still has it: the sandbox scrubs it, and the run's own lookup would find nothing.
+    keys = model_worker_keys(context) if model else {}
     call = f"model=DshModelClient(**{context!r})" if model else ""
     evaluation = (
         f"evaluate_on_dsh(mode, mode.state_dict(), Path({str(Path(workdir))!r}), "
@@ -1500,6 +1671,20 @@ def smoke(
         f"{client}"
         f"package, mode_class = registry.resolve(Path({str(project)!r}), {identifier!r})\n"
         "mode = mode_class()\n"
+        # The knob values the mode holds as constructed, before this smoke sets anything:
+        # what its own code chose (`declare()`, then anything its `__init__` moved), read
+        # from the instance, never from a `state_dict()` it may override. The frozen-knob
+        # check of an edit compares these with the original's defaults.
+        "try:\n"
+        "    constructed_knobs = json.loads(json.dumps({name: (entry or {}).get('value')"
+        " for name, entry in dict(mode._knobs).items()}, default=str))\n"
+        "except Exception:\n"
+        "    constructed_knobs = None\n"
+        "try:\n"
+        "    from refactory_dsh.sandbox import knob_method_overrides\n"
+        "    knob_methods = knob_method_overrides(mode)\n"
+        "except Exception:\n"
+        "    knob_methods = None\n"
         f"overrides = {dict(knobs or {})!r}\n"
         "if overrides:\n"
         "    state = mode.state_dict()\n"
@@ -1546,8 +1731,18 @@ def smoke(
         " (mode.state_dict().get('knobs') or {}).items() if isinstance(entry, dict)}\n"
         "except Exception:\n"
         "    knobs = None\n"
+        # What the mode's code declares (`declare()`), not what the run held: the run's
+        # input knobs point at copies, and a `state_dict()` may say anything. The
+        # frozen-knob check of an edit compares these with the original's.
+        "try:\n"
+        "    declared_knobs = {name: {'default': knob.default, 'frozen': bool(knob.frozen)}"
+        " for name, knob in mode.declare().items()}\n"
+        "except Exception:\n"
+        "    declared_knobs = None\n"
         "print(json.dumps({'exit_ok': result.exit_ok, 'error': result.error,"
         " 'score': result.score, 'iterations': result.iterations, 'knobs': knobs,"
+        " 'declared_knobs': declared_knobs, 'constructed_knobs': constructed_knobs,"
+        " 'knob_methods': knob_methods,"
         " 'model_calls': getattr(result, 'model_calls', None),"
         " 'degraded_score': degraded_score, 'scored': scored, 'changed': changed,"
         " 'changed_is_diff': changed_is_diff,"
@@ -1555,18 +1750,42 @@ def smoke(
         " 'timeout_kind': getattr(result, 'timeout_kind', None),"
         " 'item_limit': sample.get('item_limit'), 'sample': sample}, default=str))\n"
     )
+    # The package's code runs behind the shield, or the smoke is refused
+    # (`run_confine.ConfinementRefused`). Without a model the whole smoke does: importing
+    # the package, building its mode, its steps and its score. With one, the process that
+    # reaches the model stays outside (DSH reads the credential store), and each of the
+    # package's steps is shielded on its own (`run_confine.code_runner`).
+    found = run_confine.find(Path(workdir))
+    if found is not None:
+        run_confine.require_shield(found)
+    ledger = context.get("budget_ledger")
+    shielded = run_confine.code_runner(Path(workdir), reads=(project, *run_confine.named_paths(knobs),
+                                                             *([parts_manifest] if parts_manifest else [])),
+                                       writes=(Path(ledger).parent,) if ledger else ())
+    shield_env = {run_confine.COVERED_ENV: os.pathsep.join(
+        str(path) for path in run_confine._named_by_environment() if ":" not in str(path))}
+    if shielded is not None and not model:
+        kwargs["runner"] = shielded[0]
+        shield_env.update(shielded[1])
     from refactory_dsh import toolchain
 
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
+    forwarded.update(shield_env)
     forwarded.update(env or {})
     kwargs.setdefault("timeout_s", DEFAULT_MODEL_SMOKE_TIMEOUT_S if model else DEFAULT_TIMEOUT_S)
-    if model:
-        # A model call starts a DSH worker, which is Node, and Node's WebAssembly
-        # (fetch's HTTP parser among it) reserves far more address space than it uses.
-        # Under the snippet's address-space cap that fails with
-        # "WebAssembly.instantiate(): Out of memory" on Linux (dm-256), so a smoke with a
-        # model drops only that cap. The heap cap stays, so the mode's own code is
-        # still bounded; a smoke without a model keeps both.
+    declaration = toolchain._module_path(identifier.split("/", 1)[0], project)
+    if model or (declaration is not None and declaration.is_file()):
+        # Two runtimes a smoke may start reserve far more address space than they use,
+        # and fail under the snippet's address-space cap on Linux:
+        # - a model call starts a DSH worker, which is Node, whose WebAssembly (fetch's
+        #   HTTP parser among it) fails with "WebAssembly.instantiate(): Out of memory"
+        #   (dm-256);
+        # - a package that declares tools of its own (its tools.py) runs something that
+        #   is not Python: a JVM (a Maven or Gradle build) reserves 1 GB for class
+        #   metadata alone and fails with "Could not allocate compressed class space:
+        #   1073741824 bytes" before it runs anything (measured, 2026-12-12).
+        # Such a smoke drops only that cap. The heap cap stays, so the mode's own code is
+        # still bounded; a smoke of a Python-only package without a model keeps both.
         kwargs.setdefault("address_space", False)
     if context.get("budget_ledger"):
         from refactory_dsh.budgets import RunBudget
@@ -1595,8 +1814,53 @@ def smoke(
     kwargs.setdefault("cpu_s", math.ceil(kwargs["backstop_s"]) * (os.cpu_count() or 1))
     return run_sandboxed(
         code, workdir=Path(workdir), env=dict(os.environ), forwarded=forwarded,
-        inactivity=True, nested_watch=model, **kwargs,
+        inactivity=True, nested_watch=model, worker_keys=keys, **kwargs,
     )
+
+
+def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
+                       reads: tuple[Any, ...] = ()) -> Any:
+    """``kwargs`` for a `run_sandboxed` that inspects the package ``name`` by importing it
+    (its structure, its manifest), and a folder to remove afterwards: when the package is
+    one a model wrote (`shielded_package.wanted`), the whole inspection runs behind the
+    shield (`run_confine.code_shield`), where it may import the package for real. Refused
+    (`run_confine.ConfinementRefused`) where nothing can shield it."""
+    import tempfile
+
+    from refactory_dsh import run_confine, shielded_package
+
+    if not shielded_package.wanted(registry.where(name, project)):
+        return kwargs, None
+    scratch = Path(tempfile.mkdtemp(prefix="refactory-inspect-")).resolve()
+    confinement = run_confine.Confinement(run=scratch, package=name, by=run_confine.SMOKE)
+    runner, why = run_confine.code_shield(
+        confinement, reads=(project, *(path for path in reads if path)))
+    if runner is None:
+        import shutil
+
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise shielded_package._refused_type()(shielded_package.refusal(name, why))
+    forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
+    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+        forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
+    else:
+        forwarded.update({key: str(confinement.tmp()) for key in ("TMPDIR", "TMP", "TEMP")})
+        confinement.tmp().mkdir(parents=True, exist_ok=True)
+    return {**kwargs, "runner": runner, "forwarded": forwarded}, scratch
+
+
+def _inspect(name: str, project: Path, code: str, kwargs: dict[str, Any],
+             reads: tuple[Any, ...] = ()) -> SandboxResult:
+    """`run_sandboxed` for a snippet that imports the package ``name`` to look at it,
+    behind the shield when a model wrote it (`_behind_the_shield`)."""
+    import shutil
+
+    kwargs, scratch = _behind_the_shield(name, project, kwargs, reads)
+    try:
+        return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def verify_sandboxed(
@@ -1834,7 +2098,7 @@ def verify_sandboxed(
         "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
         " 'knob_use': knob_use}))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs, (shared_project, env_site_packages))
 
 
 def describe_package(
@@ -1866,7 +2130,7 @@ def describe_package(
         "    }\n"
         "print(json.dumps(payload))\n"
     )
-    return run_sandboxed(code, workdir=project, env=dict(os.environ), **kwargs)
+    return _inspect(name, project, code, kwargs)
 
 
 def promote(project: Path, name: str, *, note: str = "") -> dict[str, Any]:
@@ -1935,6 +2199,14 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": result.ok, "problem": result.problem(), **result.payload}))
             return 0 if result.ok else 1
     except SandboxError as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
+    except RuntimeError as exc:
+        from refactory_dsh.run_confine import ConfinementRefused
+
+        if not isinstance(exc, ConfinementRefused):
+            raise
+        # Nothing here can shield the package's code: said, never a traceback.
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
     print(usage(), file=sys.stderr)

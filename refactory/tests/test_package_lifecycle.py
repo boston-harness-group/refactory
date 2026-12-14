@@ -149,7 +149,7 @@ def test_a_refused_add_leaves_no_residue(tmp_path):
         "raise RuntimeError('this package cannot load')\n"
     )
     destination = registry.workspace_root(tmp_path) / "broken_pkg"
-    with pytest.raises(RuntimeError, match="cannot load"):
+    with pytest.raises(PackageError, match="can't load: RuntimeError at .*cannot load"):
         registry.add(tmp_path, source)
     assert not destination.exists(), (
         "a refused add left the copied package behind, so the next attempt is a "

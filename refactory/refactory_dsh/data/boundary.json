@@ -76,6 +76,8 @@
     "refactory_dsh.nn.core_ops.split_op",
     "refactory_dsh.nn.core_ops.state",
     "refactory_dsh.nn.core_ops.visibility",
+    "refactory_dsh.nn.chain",
+    "refactory_dsh.nn.contract",
     "refactory_dsh.nn.coverage",
     "refactory_dsh.nn.data_parallel",
     "refactory_dsh.nn.declarations",
@@ -137,6 +139,7 @@
     "refactory_dsh.quiet_guard",
     "refactory_dsh.reach_scan",
     "refactory_dsh.recovery",
+    "refactory_dsh.repro_gate",
     "refactory_dsh.package_env",
     "refactory_dsh.secrets",
     "refactory_dsh.registry",
@@ -144,6 +147,8 @@
     "refactory_dsh.run",
     "refactory_dsh.run_artifacts",
     "refactory_dsh.run_confine",
+    "refactory_dsh.shielded_package",
+    "refactory_dsh.shield_grants",
     "refactory_dsh.run_ownership",
     "refactory_dsh.run_preparation",
     "refactory_dsh.run_state",
@@ -212,6 +217,7 @@
     "refactory_dsh.judges",
     "refactory_dsh.open_items",
     "refactory_dsh.package_check",
+    "refactory_dsh.package_contract",
     "refactory_dsh.package_delivery",
     "refactory_dsh.pitfalls",
     "refactory_dsh.plan_step",
@@ -271,6 +277,10 @@
     "refactory_dsh.data.examples.input_report.fixtures.unreadable.app",
     "refactory_dsh.data.examples.input_report.mode",
     "refactory_dsh.data.examples.input_report.ops",
+    "refactory_dsh.data.examples.java_repro_test",
+    "refactory_dsh.data.examples.java_repro_test.mode",
+    "refactory_dsh.data.examples.java_repro_test.ops",
+    "refactory_dsh.data.examples.java_repro_test.tools",
     "refactory_dsh.data.examples.repro_test",
     "refactory_dsh.data.examples.repro_test.fixtures.already_fixed.calc",
     "refactory_dsh.data.examples.repro_test.fixtures.broken_import.calc",
@@ -278,6 +288,7 @@
     "refactory_dsh.data.examples.repro_test.mode",
     "refactory_dsh.data.examples.repro_test.ops",
     "refactory_dsh.platform_cases",
+    "refactory_dsh.qa_cases",
     "refactory_dsh.success_author",
     "refactory_dsh.success_check",
     "refactory_dsh.graph_op"
@@ -293,6 +304,18 @@
       {
         "imports": "refactory_dsh.base_check",
         "reason": "format_failure_detail uses parse_test_failures to extract failing test ids for the spine's status record; moves to product after the split"
+      }
+    ],
+    "refactory_dsh.secrets": [
+      {
+        "imports": "refactory_dsh.package_contract",
+        "reason": "approved_access reads the run's design contract (package_contract.DRAFT) to compare the person's approved SECRETS and NETWORK; moves to a product bridge module after the split"
+      }
+    ],
+    "refactory_dsh.reach_scan": [
+      {
+        "imports": "refactory_dsh.run_inputs",
+        "reason": "_protected_originals reads the run's input record (run_inputs._record, _originals) to keep a denied reach for an input's original binding; moves to a product bridge module after the split"
       }
     ]
   },
@@ -336,7 +359,7 @@
       "source": "packages/workflow/workflow-spine/src/generated-ir-fields.ts",
       "target": "refactory_dsh.tools.gen_spine_types",
       "kind": "string-ref",
-      "reason": "auto-generated header names the generator tool — documentation only",
+      "reason": "auto-generated header names the generator tool \u2014 documentation only",
       "until": "the split"
     },
     {
@@ -548,6 +571,61 @@
     },
     {
       "path": "refactory_dsh/data/examples/input_report/fixtures/unreadable/notes.txt",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/README.md",
+      "classification": "product",
+      "reason": "worked example documentation"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/adversarial_samples.json",
+      "classification": "product",
+      "reason": "worked example adversarial cases"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/already_fixed/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/already_fixed/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/broken_build.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/fix.patch",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/pom.xml",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/src/main/java/com/example/calc/Calc.java",
+      "classification": "product",
+      "reason": "worked example test fixture"
+    },
+    {
+      "path": "refactory_dsh/data/examples/java_repro_test/fixtures/sample/src/test/java/com/example/calc/CalcTest.java",
       "classification": "product",
       "reason": "worked example test fixture"
     },

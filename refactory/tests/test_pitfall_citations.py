@@ -108,9 +108,9 @@ def _gate(tmp_path: Path, design: str, pitfalls: list[dict]) -> nn.RunContext:
 
 
 def _card_pitfalls(ctx: nn.RunContext) -> list[str]:
-    for paragraph in ctx.facts["design_card"].split("\n\n"):
-        if paragraph.startswith("Pitfalls:"):
-            return paragraph.splitlines()[1:]
+    coverage = ctx.facts.get("pitfall_coverage", "")
+    if coverage.startswith("Pitfall citations:\n"):
+        return ["- " + line.strip() for line in coverage.splitlines()[1:] if line.strip()]
     return []
 
 
@@ -125,11 +125,10 @@ def test_the_card_quotes_the_cited_line_and_never_a_verdict(tmp_path, name):
     line = f'- PIT-001 (high): § {heading}: "{quoted}"'
     assert _card_pitfalls(ctx) == [line]
     assert ctx.facts["pitfall_coverage"] == f"Pitfall citations:\n  {line[2:]}"
-    card = ctx.facts["design_card"] + ctx.facts["design_review_advisory"]
     for verdict in VERDICTS[:5]:
         assert verdict not in ctx.facts["pitfall_coverage"], verdict
     assert "pitfall" not in ctx.facts["design_review_advisory"]
-    assert "Pitfalls: 1" in card
+    assert "Pitfall citations:" in ctx.facts["pitfall_coverage"]
 
 
 def test_an_id_the_design_never_cites_is_not_mentioned(tmp_path):

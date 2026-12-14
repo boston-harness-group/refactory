@@ -90,7 +90,7 @@ uv run refactory runtime
 
 Doctor checks the chosen provider's local configuration, not authentication or quota. Choosing a model in **Settings → Models** (or with `uv run refactory model set --provider <provider> --model <model>`) is the one choice every terminal run uses, and a GUI session starts on it; a terminal run with none uses the only provider with a key and says so, asks at a terminal when several have keys, or is refused ([First run](models.md#first-run)). CLI runs choose their model with `--provider` and `--model` for one run instead; `uv run refactory runtime` shows the route a run would use and where it came from.
 
-New coding workers default to **Skip permission checks**, including full native sandbox bypass for DSH/Codex. Their tools can access what your OS account can access. To retain backend checks, choose **Native permission policy** in the Modes panel or pass `--permission-mode default` in the CLI. Existing saved profiles and runs preserve their policy. [Worker permissions](models.md#model-provider-versus-coding-agent)
+New coding workers default to **Skip permission checks**, including full native sandbox bypass for DSH/Codex. Their tools can access what your OS account can access; on Linux, refactory's own wall still hides the listed key locations from these agents' commands. To keep the backend's own checks instead, choose **Native permission policy** in the Modes panel or pass `--permission-mode default` in the CLI. `--permission-mode default` does not hide your credentials from the agents: refactory's key cover applies only in the standard mode (`skip`, the default). Use `default` only in an environment that holds no secrets. Existing saved profiles and runs preserve their policy. [Worker permissions](models.md#model-provider-versus-coding-agent)
 
 ## Targets, uncommitted changes and worktrees
 
@@ -143,7 +143,7 @@ uv run refactory task from data/questions.jsonl --out my_task.toml
 uv run refactory task check my_task.toml
 ```
 
-`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Optimize your own task"](../../README.md#optimize-your-own-task) section for a worked example.
+`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Your own task, end to end"](../../README.md#your-own-task-end-to-end) section for a worked example.
 
 ### Create mode
 
@@ -163,6 +163,40 @@ uv run refactory run "Also report the average time per puzzle" \
 ```
 
 Both require a project folder; create writes a new one, edit works in an existing one. See the [authoring tutorial](tutorials/03-author-with-a-model.md).
+
+Create shows what each new mode will take and give at its design gate, and checks the built package against it. `uv run refactory mode card <package>/<mode>` prints any mode's card; see [Contracts](contracts.md). Edit mode is a preview in this release; see [Known gaps](known-gaps.md).
+
+### Safe by default: model-written code is kept from the usual key locations
+
+A package that create or edit built is code a model wrote. On Linux, refactory runs that code walled off from your keys, however the mode is run: its steps, its agents' shell commands, and loading it (in a run, in create and design, in create's checks, and in `refactory package smoke`). Three exceptions: `refactory optimize`, `refactory adopt` (writing the winner back) and resuming an optimize run still load such a package's code (its module and `build()`) in your own process, without the wall; the steps a search runs stay walled off ([Known gaps](known-gaps.md)). A model-written package's declared tools are not run outside the wall: their version check is skipped, and their declared environment cannot change PATH, loading or confinement variables. The agents of create, design and edit get the same cover for their shell commands when they run on DSH, the agent harness refactory uses by default.
+
+Walled off means:
+
+- the usual places keys are kept read as empty: the model tools' keys and settings (`~/.dsh` and any other DSH home, `~/.claude`, `~/.codex`, `~/.config/anthropic`, `~/.config/openai`), `~/.ssh` and `~/.gnupg`, cloud and container tools (`~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`), git and package-registry logins (`~/.git-credentials`, `~/.netrc`, `~/.config/gh`, `~/.npmrc`, `~/.pypirc`), files directly in your home named like `.env`, `.*-key`, `.*token*`, `.*secret*` or `.*credential*`, a `.env` one folder below your home, and the file a variable like `GOOGLE_APPLICATION_CREDENTIALS` names. This is a fixed list, not every key you have: shell startup files and history (`~/.bashrc`, `~/.zshrc`, `~/.bash_history`), a `.env` deeper than one folder below your home (such as `~/work/project/.env`), and tools not on the list stay readable. Keep keys in the listed places, not in a project's `.env` or your shell startup files;
+- variables that look like credentials are dropped from the environment of the package's code and of agents' shell commands. The model client keeps the run's own model key, which it needs; a built package's agents get it too, and so do their shell commands. A package can also ask for named variables with `SECRETS = (...)` in its `__init__.py`, and gets them if they are set (see [Known gaps](known-gaps.md));
+- the package's code writes only inside its run folder, with one exception: a model-built step can read or write other runs' files and refactory's own platform source, including other runs' working copies ([Known gaps](known-gaps.md#safety));
+- the network is off unless the package declares `NETWORK = True` and the design document listed the same access (the `access` field in `design-contract.json`, so the driver recorded an approval hash at install), or you pass `--network`; a run of a package whose `NETWORK` was not approved is refused.
+
+The wall uses [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`), or, when bubblewrap is missing, the Landlock launcher that `./install.sh` installs with DSH. Where user namespaces are off as well, the wall is Landlock alone, which is weaker: the network stays on, unix sockets such as a running ssh-agent stay reachable, and agents' commands can read files under `/tmp`; see [Known gaps](known-gaps.md). If neither works on your machine, refactory refuses rather than run the code with your full access:
+
+```text
+refactory did not run my_pack: a model wrote its code, and nothing on this machine can keep that code and its agents away from your keys and inside the run folder <run folder> (neither bubblewrap nor DSH's Landlock launcher can confine a command on this machine). Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; or set REFACTORY_WORKSPACE_SANDBOX=unconfined to run it with your account's full access
+```
+
+An agent of create, design or edit is refused the same way (`refactory did not start this agent: its commands could read your keys, ...`). Install bubblewrap and run again:
+
+```bash
+sudo apt install bubblewrap     # Debian, Ubuntu
+sudo dnf install bubblewrap     # Fedora, RHEL, CentOS
+```
+
+To run without the wall anyway, set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. The code and agents then run with your account's full access and **can read your keys**. Each run says so in one warning:
+
+```text
+refactory: run warning: REFACTORY_WORKSPACE_SANDBOX=unconfined is set: my_pack's code and agents run with your account's full access and can read your keys
+```
+
+Packages create built with an earlier release (their `.origin.json` says `"trust": "generated"`) and a run's delivered draft (`"draft": true`) are code a model wrote too. They are now walled off the same way, and refused where no wall is possible unless you set `REFACTORY_WORKSPACE_SANDBOX=unconfined`. Unchanged, and not walled off: the packages refactory ships, a package with no `.origin.json`, and a package you promoted (`"trust": "trusted"`). A package refactory didn't create that you bring in with `refactory package add` or `import` runs with your account's full access, like any code you install; read it before you run it. Packages create or edit built, and their drafts, stay behind the wall. macOS has no credential shield yet: credential variables are dropped, but key files are not hidden. See [Known gaps](known-gaps.md).
 
 ## 5. Stay involved
 
@@ -184,5 +218,7 @@ git pull
 `install.sh` points the DSH profiles at the checkout it runs in, and a machine has one set per DSH home. Re-run it in whichever checkout you want to use, and don't run it in a second clone while a run is live in the first: it refuses while a registered run is live there, saying which run, and `REFACTORY_INSTALL_FORCE_RELINK=1` overrides that. To keep two checkouts side by side, give the second its own DSH home — `DSH_HOME=~/.dsh-<name> ./install.sh` — and export the same `DSH_HOME` whenever you use that checkout.
 
 If a run stops with `Workflow engine build is out of date … Run pnpm run build`, the source was updated without rebuilding. Run `./install.sh` (or `pnpm run build`) and restart.
+
+What stays the same through 1.x, and what may change, is in the [stability promise](stability.md).
 
 Next: [command reference](cli.md) · [optimization tutorial](tutorials/02-optimize-it.md) · [write your own mode](tutorials/01-write-a-mode.md).

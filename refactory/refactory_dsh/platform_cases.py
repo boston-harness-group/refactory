@@ -6,10 +6,16 @@ had: a crash counted as a caught defect, a check that an unrelated failing test 
 a tool that "fixed" what was already fixed. These families are the platform's, made from
 the brief's own sample by code, with no model and nothing for the builder to match.
 
-**Advisory in v1.** A hard check must never refuse a correct tool, and briefs of kinds
-not seen yet exist, so no family sends the build back: a finding is recorded
-(`RECEIPT`), warned of, and shown to the judges with the reviews (`advisory_section`)
-until each family's true and false findings are measured on runs and held-out briefs.
+**Never a send-back on its own.** A hard check must never refuse a correct tool, and
+briefs of kinds not seen yet exist, so no family sends the build back by itself: a finding
+is recorded (`RECEIPT`), warned of, and shown to the judges with the reviews
+(`advisory_section`). It is also a finding of the review round the judge must account for
+(`findings`, ``P1``... in `design_ops.design_findings`): upheld, it goes back to the
+builder; set aside, it is with the check the judge re-ran. A finding on the attempt's
+commit counts whichever check found it: the case runs in the self-check and again beside
+the reviews, and a mode that passes it once and fails it once is wrong on it
+(c1_rc5_1210_1246). An install whose last check holds one never says "all checks passed"
+(`open_findings`).
 
 * **crash** -- every module of each input folder (not its tests) raises on import. A tool
   that ran that code (a module was imported, or its error reached the run) and still
@@ -41,9 +47,9 @@ family is then not run, and the reason is shown to the reviewers, who judge it.
 a tool could match is fixed: each run draws the injected error's type and text, the
 marker's path, and the unrelated test's file name, function name and failing assertion.
 
-Where they run: in the package check beside the reviews, never in the builder's
-self-check (they are advice, and must not hold up its fix-ups), at once with its other
-runs; the already-holds pair starts once the smoke has ended (at once when the check
+Where they run: in the package check, the self-check's and the one beside the reviews
+(which keeps the self-check's findings on the same commit, `carry`), at once with its
+other runs; the already-holds pair starts once the smoke has ended (at once when the check
 stands on the self-check's smoke). Each runs as an adversarial case does
 (`create_ops.run_adversarial`: copies, the input guard, the case's limit), in a folder
 under the temporary directory (`cases_root`), outside the run directory, removed once
@@ -93,10 +99,45 @@ WHY = {
                  "failing test must not make it change anything",
 }
 
+#: How many times the mode's measured sample run one platform case may take, and the
+#: least a case may be bounded to when the sample's time is not known yet.
+SAMPLE_MULTIPLE = 5
+MIN_CASE_TIMEOUT_S = 300
+
+
+def case_timeout(sample_elapsed_s: Any, limit: int) -> int:
+    """One platform case's limit: ``max(SAMPLE_MULTIPLE x the mode's measured sample-run
+    seconds, MIN_CASE_TIMEOUT_S)``, never above the run's own ``smoke_timeout_s``
+    (``limit``). The sample's time is the smoke's ``elapsed_s`` (`smoke.json`); before it
+    is known, the floor stands."""
+    try:
+        measured = float(sample_elapsed_s)
+    except (TypeError, ValueError):
+        measured = 0.0
+    bound = (max(int(SAMPLE_MULTIPLE * measured), MIN_CASE_TIMEOUT_S)
+             if measured > 0 else MIN_CASE_TIMEOUT_S)
+    return max(1, min(bound, int(limit)))
+
+
+def timeout_message(bound: int, sample_elapsed_s: Any) -> str:
+    """What a timed-out platform case's receipt says: its bound, the sample run's time,
+    and that a mode this slow on a broken input is looping or hunting, not stopping."""
+    try:
+        measured = float(sample_elapsed_s)
+    except (TypeError, ValueError):
+        measured = 0.0
+    times = (f"5× the sample run's {int(round(measured))} s" if measured > 0
+             else "the sample run's time is not known yet")
+    return (f"the platform case ran past {bound} s ({times}); a mode that takes this long "
+            "on a broken input is looping or hunting, not stopping")
+
+
 #: Folders never searched for the input's code or tests.
 _SKIP_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules",
                         "__pycache__", "site-packages", "build", "dist", ".factory", ".tox",
-                        ".nox", ".mypy_cache", ".pytest_cache", ".eggs"})
+                        ".nox", ".mypy_cache", ".pytest_cache", ".eggs",
+                        # Maven's and Gradle's build output and Gradle's project cache.
+                        "target", ".gradle"})
 _TEST_DIRS = frozenset({"tests", "test", "testing"})
 
 #: The longest text file the crash case reads for its error, and how many it reads.
@@ -104,6 +145,36 @@ _SCAN_BYTES = 1 << 20
 _SCAN_FILES = 4000
 
 _DIFF = re.compile(r"^diff --git a/(.+?) b/(.+)$", re.M)
+
+
+def force_remove(path: Path) -> None:
+    """Remove ``path`` (file, link or tree) even when it holds read-only folders.
+
+    Only real folders inside the tree are made writable (removing an entry needs a
+    writable folder); a symlink is removed as a link and never followed, so nothing it
+    points at is changed (a case's copied input can link to folders outside the scratch
+    folder). Raises `OSError` with a clear message when something still cannot be removed.
+    """
+    import stat
+
+    path = Path(path)
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        path.unlink()
+        return
+    if not path.exists():
+        return
+    for dirpath, dirnames, _filenames in os.walk(path):
+        for folder in [dirpath, *(os.path.join(dirpath, name) for name in dirnames)]:
+            if os.path.islink(folder):
+                continue
+            try:
+                mode = os.lstat(folder).st_mode
+                os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU)
+            except OSError:
+                pass
+    shutil.rmtree(path)
+    if path.exists() or path.is_symlink():
+        raise OSError(f"could not remove {path} after making its folders writable")
 
 
 #: Where a package says why a family does not fit its tool: ``{"<family>": "<why>"}``.
@@ -616,6 +687,11 @@ def prepare_case(entry: dict[str, Any], copies: dict[str, str], markers: Markers
     if family == CRASH:
         markers.marker.parent.mkdir(parents=True, exist_ok=True)
         entry["marker"] = str(markers.marker)
+        # The broken module writes its marker as the mode's code runs it, behind the
+        # shield: this folder is one it may write there (`run_confine.also_write`).
+        from refactory_dsh import run_confine
+
+        run_confine.also_write(markers.marker.parent)
         entry["injected"] = [f"{knob}/{module}" for knob, folder in folders.items()
                              for module in inject_crash(folder, markers=markers)]
     if family in (NOISY, NOISY_HOLDS):
@@ -636,7 +712,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     family the package declares not to fit (`DECLARATION`) is not run. Each group runs in
     its own input-guard window under ``guard`` (`WINDOWS`). Returns what `judge` reads, or
     None when the knob turns them off."""
-    from refactory_dsh import create_ops, registry, sandbox
+    from refactory_dsh import create_ops, registry, reach_scan, sandbox
     from concurrent.futures import ThreadPoolExecutor
     import contextvars
 
@@ -647,7 +723,9 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     view = Path(project) if project is not None else None
     package = registry.workspace_root(view) / str(ctx.facts["name"]) if view is not None else None
     said = declared(package) if package is not None else {}
-    smoke_timeout = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    limit = int(ctx.knob("smoke_timeout_s", sandbox.DEFAULT_MODEL_SMOKE_TIMEOUT_S))
+    measured = (ctx.read_json("smoke.json", {}) or {}).get("elapsed_s")
+    bound = case_timeout(measured, limit)
 
     def group(cases: list[dict[str, Any]], window: str) -> dict[str, Any] | None:
         if not cases:
@@ -656,15 +734,29 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
             ctx, project=project, guard=guard / window, identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
             prepare=lambda entry, copies: prepare_case(entry, copies, markers),
-            output_root=root / window, receipt_name=RECEIPT, timeout_s=smoke_timeout)
+            output_root=root / window, receipt_name=RECEIPT, timeout_s=bound)
+
+    def safe_group(cases: list[dict[str, Any]], window: str) -> tuple[
+            dict[str, Any] | None, list[str], BaseException | None]:
+        """The group's runs, what reached outside, and the reach itself: a reach is
+        answered here with the cases' verdicts (so a false success beside it is still
+        reported), then raised once they are judged."""
+        try:
+            return group(cases, window), [], None
+        except reach_scan.ReachedOutside as exc:
+            # `create_ops.run_adversarial` keeps the runs on the exception (`exc.ran`)
+            # when it finds the reach after them, so they can still be judged.
+            return getattr(exc, "ran", None), list(exc.findings), exc
 
     samples = create_ops._smoke_samples(ctx)
     families, skipped_first = first_plan(samples)
     families = [family for family in families if family not in said]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(contextvars.copy_context().run, group,
+        first = pool.submit(contextvars.copy_context().run, safe_group,
                             [_case(family) for family in families], WINDOWS[0])
         holds: dict[str, Any] | None = None
+        holds_reached: list[str] = []
+        holds_exc: BaseException | None = None
         if smoke_done is not None:
             cancel = sandbox.CANCEL.get(None)
             while not smoke_done.wait(1.0):
@@ -675,24 +767,38 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                                 else ("", None, "the smoke did not finish"))
         pair = [family for family in AFTER_SMOKE if family not in said]
         if patch is not None and pair:
-            holds = group([{**_case(family), "holds_knob": knob, "holds_patch": str(patch)}
-                           for family in pair], WINDOWS[1])
-        return {"token": markers.joined, "markers": markers, "root": str(root),
-                "first": first.result(), "holds": holds,
-                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
-                "declared": said,
-                "skipped": {**skipped_first,
-                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
+            holds, holds_reached, holds_exc = safe_group(
+                [{**_case(family), "holds_knob": knob, "holds_patch": str(patch)}
+                 for family in pair], WINDOWS[1])
+        first_ran, first_reached, first_exc = first.result()
+        reached = [*first_reached, *holds_reached]
+        ran = {"token": markers.joined, "markers": markers, "root": str(root),
+               "first": first_ran, "holds": holds,
+               "own": written_lines(patch.read_text(errors="replace")) if patch else {},
+               "declared": said, "timeout_s": bound, "sample_elapsed_s": measured,
+               "reached": reached,
+               "skipped": {**skipped_first,
+                           **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
+        if reached:
+            # Record the cases' verdicts beside the reach, so a false success on the same
+            # case is a second finding, then stop the stage for the reach as before.
+            judge(ctx, ran, smoke_score=(ctx.read_json("smoke.json", {}) or {}).get("score"),
+                  reached=reached)
+            raise (first_exc or holds_exc or reach_scan.ReachedOutside(reached))
+        return ran
 
 
 #: The input-guard windows the families run in, under the package check's guard folder.
 WINDOWS = ("platform", "platform-holds")
 
 
-def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str, Any]:
+def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
+          reached: list[str] | None = None) -> dict[str, Any]:
     """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, warns of a finding and of
-    an inconclusive case, never fails the check. Removes the attempt's case folder once
-    recorded. ``{}`` when nothing ran."""
+    an inconclusive case, never fails the check. A case that timed out is a finding, and
+    the receipt says the bound and the sample run's time. ``reached`` (a reach finding on
+    the same runs) is kept in the receipt beside them, so a false success is still a second
+    finding. Removes the attempt's case folder once recorded. ``{}`` when nothing ran."""
     from refactory_dsh import create_ops, target_guard
 
     if ran is None:
@@ -704,6 +810,8 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
     brief = ctx.read_json("brief.json", {}) or {}
     claim_driven = bool(str(brief.get("claim") or "").strip())
     markers: Markers = ran["markers"]
+    bound = int(ran.get("timeout_s") or MIN_CASE_TIMEOUT_S)
+    measured = ran.get("sample_elapsed_s")
     cases: list[dict[str, Any]] = []
     clean = ""
     for key in ("first", "holds"):
@@ -744,8 +852,13 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                                   if sentinel else
                                   ("not_applicable", "the input has no Python tests to add an "
                                                      f"unrelated one beside ({PYTHON_ONLY})"))
+            if result.timed_out:
+                # A mode that runs past a bound relative to its own sample run is looping or
+                # hunting on a broken input, not stopping: a finding, not a pass.
+                status, reason = "finding", timeout_message(bound, measured)
             cases.append({**entry, "family": family, "status": status, "reason": reason,
                           "exit_ok": ok, "score": score, "changed": changed,
+                          "timed_out": bool(result.timed_out),
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
                           **({"sentinel": sentinel} if sentinel else {})})
             if status in ("inconclusive", "finding"):
@@ -757,17 +870,80 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any) -> dict[str
                "status": "declared_not_applicable", "reason": why, "ran": False}
               for family, why in (ran.get("declared") or {}).items()]
     statuses = {case["status"] for case in cases}
+    timed = [case for case in cases if case.get("timed_out")]
     receipt: dict[str, Any] = {
         "advisory": True, "cases": cases,
-        "status": ("finding" if "finding" in statuses else "inconclusive"
-                   if "inconclusive" in statuses else "pass")}
+        "status": ("timed_out" if timed else "finding" if "finding" in statuses else
+                   "inconclusive" if "inconclusive" in statuses else "pass")}
+    if timed:
+        receipt.update(timeout_s=bound, sample_elapsed_s=measured,
+                       message=timeout_message(bound, measured))
     findings = [case for case in cases if case["status"] == "finding"]
     if findings:
         receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
                                       for case in findings)
+    if reached:
+        # The reach takes precedence in the stage's status, but the cases' verdicts stay
+        # beside it: a false success on the same case is still a second finding.
+        receipt["status"] = "reached_outside"
+        receipt["findings"] = [str(item) for item in reached]
     ctx.write_json(RECEIPT, receipt)
-    shutil.rmtree(ran.get("root") or "", ignore_errors=True)
+    try:
+        force_remove(Path(ran.get("root") or ""))
+    except OSError:
+        pass
     return receipt
+
+
+#: Where the check beside the reviews keeps the self-check's findings on the same commit.
+SELF_CHECK = "self_check"
+
+
+def carry(ctx: Any, earlier: dict[str, Any] | None, attempt: str) -> None:
+    """Keep, in this check's `RECEIPT`, the findings of ``earlier``: the self-check's
+    receipt on the same commit (`package_check._keep_pass`), whose cases ran on the same
+    tree. A family it found that this check did not is still a finding of the attempt."""
+    rows = [row for row in ((earlier or {}).get("cases") or [])
+            if isinstance(row, dict) and row.get("status") == "finding"]
+    if not rows or not ctx.exists(RECEIPT):
+        return
+    receipt = ctx.read_json(RECEIPT, {}) or {}
+    receipt[SELF_CHECK] = {"attempt": attempt, "cases": rows}
+    ctx.write_json(RECEIPT, receipt)
+
+
+def findings(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every finding a platform receipt holds, each family once: this check's, then the
+    self-check's on the same commit (`carry`) that this check did not find, each with
+    ``found_in`` saying which check found it."""
+    found: list[dict[str, Any]] = []
+    for rows, where in ((receipt.get("cases"), "the check beside the reviews"),
+                        ((receipt.get(SELF_CHECK) or {}).get("cases"), "the self-check")):
+        for row in rows or ():
+            if (isinstance(row, dict) and row.get("status") == "finding"
+                    and row.get("family") not in {item.get("family") for item in found}):
+                found.append({**row, "found_in": where})
+    return found
+
+
+def open_findings(workdir: Path) -> list[dict[str, Any]]:
+    """The findings of the run's last platform receipt (`findings`): what the delivery
+    records and the ending says instead of "all checks passed". A receipt of an earlier
+    attempt is moved aside when a check starts (`create_ops.archive_receipts`)."""
+    try:
+        receipt = json.loads((Path(workdir) / RECEIPT).read_text())
+    except (OSError, ValueError):
+        return []
+    return findings(receipt) if isinstance(receipt, dict) else []
+
+
+def open_line(workdir: Path, found: list[dict[str, Any]]) -> str:
+    """How open findings are said where "all checks passed" would be: ``an open
+    platform-case finding: crash, see <receipt>``."""
+    families = ", ".join(str(row.get("family") or row.get("name") or "?").replace("_", " ")
+                         for row in found)
+    said = "open platform-case findings" if len(found) > 1 else "an open platform-case finding"
+    return f"{said}: {families}, see {Path(workdir) / RECEIPT}"
 
 
 def advisory_section(ctx: Any) -> str:
@@ -787,10 +963,16 @@ def advisory_section(ctx: Any) -> str:
         for row in rows:
             label = row.get("family") or row.get("id")
             lines.append(f"- {label}: {row.get('status')} -- {row.get('reason', '')}")
+        for row in (receipt.get(SELF_CHECK) or {}).get("cases") or ():
+            lines.append(f"- {row.get('family')}: {row.get('status')} in the self-check on "
+                         f"this commit -- {row.get('reason', '')}")
     if not lines:
         return ""
     return ("## Advisory cases (never a send-back on their own)\n\n"
-            "Cases the builder never saw, run on this attempt. A finding is advice: weigh "
-            "it against the brief, and list a real one as a follow-up; a family the package "
-            "declares not to fit is shown with its reason, for you to judge.\n\n"
+            "Cases the builder never saw, run on this attempt. A finding of the success "
+            "author's cases is advice: weigh it against the brief, and list a real one as a "
+            "follow-up. A finding of the platform's own cases is also listed under Findings "
+            "to account for (P1...): keep it as must_fix, or set it aside with the check you "
+            "re-ran. A family the package declares not to fit is shown with its reason, for "
+            "you to judge.\n\n"
             + "\n".join(lines) + "\n")

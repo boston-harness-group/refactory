@@ -2661,7 +2661,10 @@ export function apply(ctx: Context, config: Config): void {
       // text, so the question is the gate's ask -- the prompt's last paragraph -- with the
       // reloops left, and what comes before it (design mode's card) and the CEO's notes
       // are the detail (dm-163, dm-141).
-      const { ask, detail } = splitGatePrompt(withFacts(view.gate_prompt ?? '', workdir) || `Gate ${gate}`)
+      const filledPrompt = withFacts(view.gate_prompt ?? '', workdir) || `Gate ${gate}`
+      const { ask: splitAsk, detail: splitDetail } = splitGatePrompt(filledPrompt)
+      const ask = view.gate_ask ?? splitAsk
+      const detail = view.gate_ask !== undefined ? filledPrompt : splitDetail
       const left = reloopsLeft(spine, gate)
       const questionText = left === undefined ? ask : `${ask} ${left}`
       const details = detail === undefined ? [] : [detail]
@@ -2671,6 +2674,13 @@ export function apply(ctx: Context, config: Config): void {
       if (noted.length > 0) {
         details.push('--- Your corrections so far (applied when you approve) ---\n'
           + noted.map(item => `- ${item}`).join('\n'))
+      }
+      // The questions the person asked here, each with its one answer: never a verdict,
+      // so the same question is put again with them shown (`reply.answered_at_gate`).
+      const answered = Array.isArray(prior?.answered) ? (prior.answered as unknown[]).map(String) : []
+      if (answered.length > 0) {
+        details.push('--- Your questions, answered (nothing was decided; the question is still yours) ---\n'
+          + answered.map(item => `- ${item}`).join('\n'))
       }
       if (config.steerCommand !== '' && workdir !== undefined) {
         try {

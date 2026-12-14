@@ -73,16 +73,16 @@ from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
 )
-from refactory_dsh.paths import project_for_nodes, project_root
+from refactory_dsh.paths import project_for_nodes
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import EXIT_INTERRUPTED, EpochSummary, EvaluationInterrupted, HOLDOUT_FILE, INCIDENT_RERUNS, INCIDENT_RERUN_DIR, INTERRUPTED_RETRY_WAITS_S, INTERRUPTION_CAP, JOURNAL, LoopConfig, LoopError, NOT_APPLIED, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, OVERFIT_THRESHOLD, PENDING, PORTFOLIOS, SEED_WINNER_NOTE, SELECTIONS, SMOKE_CODE, _UNSET, _candidate_rank_key, _cost_per_item, _item_sources, _new_steps, _speed_per_item, _tiebreak_key, _tiebreak_reason, _train_key, _values_before, default_selection, gap_standard_error, item_time_spread, opaque_item_key, single_parent
+from refactory_dsh.loop.config import EXIT_INTERRUPTED, EpochSummary, EvaluationInterrupted, ChainRefused, HOLDOUT_FILE, INCIDENT_RERUNS, INCIDENT_RERUN_DIR, INTERRUPTED_RETRY_WAITS_S, INTERRUPTION_CAP, JOURNAL, LoopConfig, LoopError, NOT_APPLIED, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, OVERFIT_THRESHOLD, PENDING, PORTFOLIOS, SEED_WINNER_NOTE, SELECTIONS, SMOKE_CODE, _UNSET, _candidate_rank_key, _cost_per_item, _item_sources, _new_steps, _speed_per_item, _tiebreak_key, _tiebreak_reason, _train_key, _values_before, default_selection, gap_standard_error, item_time_spread, opaque_item_key, single_parent
 from refactory_dsh.loop.context import _ContextMixin
 from refactory_dsh.loop.evaluate import _EvaluateMixin, _new_wiring_warnings, _other_value, _wiring_warnings
 from refactory_dsh.loop.forward import _ForwardMixin
 from refactory_dsh.loop.incidents import _IncidentsMixin
 from refactory_dsh.loop.parts import _PartsMixin
-from refactory_dsh.loop.report import REPORT_ANALYST_FINDINGS, _DISPATCH_RECORDS, _ReportMixin, _analysts_report, _analysts_section, _changes_cell, _codes, _considered_lines, _edit_record, _headline, _holdout_line, _holdout_sentence, _incident_lines, _integrity_section, _markdown_text, _md_table, _portfolio_section, _selection_section, _strategy_report_section, _trim, _uncapped_lines, _yield, node_count, uncapped_sealed_steps
+from refactory_dsh.loop.report import REPORT_ANALYST_FINDINGS, _DISPATCH_RECORDS, _ReportMixin, _analysts_report, _analysts_section, _changes_cell, _codes, _considered_lines, _edit_record, _headline, _holdout_line, _holdout_sentence, _next_step, _incident_lines, _integrity_section, _markdown_text, _md_table, _portfolio_section, _selection_section, _strategy_report_section, _trim, _uncapped_lines, _yield, node_count, uncapped_sealed_steps
 from refactory_dsh.loop.resume import _ResumeMixin
 from refactory_dsh.loop.selection import _SelectionMixin
 
@@ -114,7 +114,57 @@ def _coerce_strategy_value(raw: str) -> Any:
         pass
     return raw
 
+def _refuse_secrets(package: str, project: Path | None) -> None:
+    """A package that declares SECRETS is not searched, whoever wrote it: said before the
+    refusal of a package a model wrote (`shielded_package.for_outer_loop`), which is the
+    less specific of the two. Read from the package's source; nothing is imported."""
+    from refactory_dsh import secrets as _secrets
+
+    if _secrets.declared(registry.where(package, project)):
+        raise LoopError(
+            f"{package} declares SECRETS; the outer loop refuses to run "
+            f"proposer-written code with live keys (a future version could run "
+            f"with dummy values and the network off)")
+
+
+def _start_failure(mode: str, exc: BaseException) -> str:
+    """What a person is told when the search could not be set up for a reason nothing
+    here expected: one sentence naming the failure and where it was raised (what a report
+    of it needs), in place of a traceback. The exit status stays the one a crash had."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = f" (at {Path(frames[-1].filename).name}:{frames[-1].lineno})" if frames else ""
+    return (f"refactory: optimize could not start on {mode}: {type(exc).__name__}: {exc}{where}. "
+            "Nothing was run. This is a fault in refactory or in the mode's package, not in "
+            "your settings")
+
+
 def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
+    """``python -m refactory_dsh.loop <package>/<mode> [options]``.
+
+    The command itself is `_main`; the project it settles on is stated in the environment
+    while it runs, and what was there is put back after. So is the limit on what the
+    process imports while it searches a package a model wrote (`shielded_package.hold`)."""
+    import os
+
+    from refactory_dsh import shielded_package
+
+    before = os.environ.get("REFACTORY_PROJECT")
+    held: list[Any] = []
+    try:
+        return _main(argv, _client_factory=_client_factory, _held=held)
+    finally:
+        for one in held:
+            shielded_package.release(one)
+        if before is None:
+            os.environ.pop("REFACTORY_PROJECT", None)
+        else:
+            os.environ["REFACTORY_PROJECT"] = before
+
+
+def _main(argv: list[str] | None = None, *, _client_factory: Any = None,
+          _held: list[Any]) -> int:
     """``python -m refactory_dsh.loop <package>/<mode> [options]``.
 
     ``_client_factory`` replaces ``DshModelClient`` when given: it receives the
@@ -132,10 +182,19 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
     from refactory_dsh import profiles, strategies
     # `refactory optimize`'s own short list: every other setting comes from a profile.
     profiles.add_cli_arguments(parser)
-    parser.set_defaults(project=str(project_root()), runs_root=".factory/loop")
+    # The project `refactory run` and `package smoke` use (`person_project`): a trusted
+    # project you stand in, so a package create installed there, and its workers file,
+    # are found; else REFACTORY_PROJECT or this checkout.
+    from refactory_dsh.paths import person_project
+    parser.set_defaults(project=str(person_project()), runs_root=".factory/loop")
     parser.add_argument("--resolved-config", default="", help="exact resolved snapshot prepared by the console")
     args = parser.parse_args(argv)
     project = Path(args.project)
+    # Each candidate's run and its node commands resolve the mode's package against the
+    # project this command found (a trusted project you stand in, or --project), as
+    # `refactory run` states it for its own run: their working directory is the run's.
+    import os
+    os.environ["REFACTORY_PROJECT"] = str(project.expanduser().resolve())
     from refactory_dsh.model import DshModelClient, ModelChoiceError, require_model_choice
 
     def settle() -> dict[str, Any]:
@@ -167,6 +226,16 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
             **{key: settings[key] for key in _WC_FIELDS if key in settings})
 
     try:
+        # Said before anything is settled or asked (`Loop` refuses it too, for a library
+        # caller): a package a model wrote is not loaded in this process by default.
+        from refactory_dsh import shielded_package
+        _refuse_secrets(args.mode.split("/", 1)[0], project)
+        # Held until the command ends (`main`): settling the profile loads the package too.
+        _held.append(shielded_package.hold(registry.where(args.mode.split("/", 1)[0], project)))
+    except (LoopError, shielded_package.OuterLoopRefused) as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 2
+    try:
         snapshot = settle()
         model = client(snapshot)
         # A search whose graph or optimizer calls a model settles its route before the
@@ -192,26 +261,43 @@ def main(argv: list[str] | None = None, *, _client_factory: Any = None) -> int:
         print(f"refactory: {exc}", file=sys.stderr)
         return 1
     except (profiles.ProfileError, ValueError, OSError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        # On stderr, as a sentence: stdout's one JSON object is the result, never an error.
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 - said in a sentence, never as a traceback
+        print(_start_failure(args.mode, exc), file=sys.stderr)
+        return 1
     try:
-        loop = strategies.create(
-            config.strategy, args.mode, config,
-            strategy_options=config.strategy_options,
-            project=project, model=model,
-        )
+        try:
+            loop = strategies.create(
+                config.strategy, args.mode, config,
+                strategy_options=config.strategy_options,
+                project=project, model=model,
+            )
+        except (EvaluationInterrupted, ChainRefused, LoopError, profiles.ProfileError, ValueError):
+            # A refusal, or a setting that is wrong: each leaves as it always did, with
+            # its own message, never as a fault of refactory or the package.
+            raise
+        except Exception as exc:  # noqa: BLE001 - as above: nothing has run yet
+            print(_start_failure(args.mode, exc), file=sys.stderr)
+            return 1
         report = loop.run()
     except EvaluationInterrupted as exc:
         # Not a refused configuration: the run is whole and resumable.
         print(json.dumps({"error": str(exc), "resumable": True}), file=sys.stderr)
         return EXIT_INTERRUPTED
+    except ChainRefused as exc:
+        print(f"refactory: {exc}", file=sys.stderr)
+        return 2
     except LoopError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        print(f"refactory: {exc}", file=sys.stderr)
         return 2
     audit = report.get("holdout") or {}
     # One line a person reads without opening the run directory. On stderr, because
     # everything this command prints on stdout is the one JSON object a caller parses.
     print(_holdout_line(audit), file=sys.stderr)
+    if report["exit_ok"]:
+        print(_next_step(report, loop.root), file=sys.stderr)
     print(
         json.dumps(
             {
@@ -280,6 +366,17 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         self.evaluator.budget = budget
 
     def run(self) -> dict[str, Any]:
+        """`_run_limited`, with what this process imports limited for as long as it searches a
+        package a model wrote (`shielded_package.searching`), and no longer."""
+        from refactory_dsh import shielded_package
+
+        try:
+            with shielded_package.searching(registry.where(self.package.name, self.project)):
+                return self._run_limited()
+        except shielded_package.OuterLoopRefused as exc:
+            raise LoopError(str(exc)) from exc
+
+    def _run_limited(self) -> dict[str, Any]:
         """Own strategy execution; a report-only replay does not start a search."""
         from concurrent.futures import CancelledError
 
@@ -385,21 +482,29 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         # the search goes, and a library caller prints nothing at all.
         self._printer = events.Printer(verbose=self.config.verbose) if self.config.print_events else None
 
+        # The loop edits the mode's source and runs each candidate's code in this process,
+        # so a stand-in for a built package's mode will not do: a package a model wrote is
+        # searched only when the person opted out of the shield (`shielded_package`).
+        from refactory_dsh import shielded_package
+
+        _refuse_secrets(mode_id.split("/", 1)[0], self.project)
         try:
-            package, self.mode_class = registry.resolve(self.project, mode_id)
-        except PackageError as exc:
+            # What this process imports is limited while the package loads, and again
+            # while the search runs (`run`), not for the life of the process.
+            with shielded_package.searching(registry.where(mode_id.split("/", 1)[0], self.project)):
+                package, self.mode_class = registry.resolve(self.project, mode_id)
+                mode = self.mode_class()
+        except (PackageError, shielded_package.OuterLoopRefused) as exc:
             # A mode that cannot be resolved is a loop that cannot be set up, so
             # it is reported as one rather than as a registry error.
             raise LoopError(str(exc)) from exc
         self.package = package
-        self.mode = self.mode_class()
-        from refactory_dsh import secrets as _secrets
-        _pkg_root = registry.where(package.name, self.project)
-        if _secrets.declared(_pkg_root):
-            raise LoopError(
-                f"{package.name} declares SECRETS; the outer loop refuses to run "
-                f"proposer-written code with live keys (a future version could run "
-                f"with dummy values and the network off)")
+        self.mode = mode
+        from refactory_dsh.nn.chain import chain_stages, refuse_chain
+        stages = chain_stages(self.mode.graph())
+        if stages:
+            raise ChainRefused(refuse_chain(mode_id, stages, verb="optimize"))
+        _refuse_secrets(package.name, self.project)
         if callable(getattr(model, "context", None)):
             # A Claude Code too old for a node's model is refused here, before the run
             # directory exists, not at the first candidate's first call: each seed node

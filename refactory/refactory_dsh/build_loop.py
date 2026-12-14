@@ -6,8 +6,8 @@ attempt (`BUILDER_WORKSPACE`), ``materialise``, ``prepare_check`` (the self-chec
 review fork (``fork_qa``: the code reviewer, which also runs the artifact, the QA
 director's live runs and the binding check), ``join_qa`` and
 ``gate_check``, the judged QA (`wire_judged_qa`), ``pick_corrections`` and
-``apply_corrections``, then ``report``, delivery and ``done``, with every edge back to
-the builder.
+``apply_corrections`` (and ``show_corrections``, which prints what it wrote), then
+``report``, delivery and ``done``, with every edge back to the builder.
 
 `wire_build_loop` adds it to a graph. A mode keeps its own front (research, strategy,
 the design and its approval gate) and connects its approval to `ENTRY`. What differs
@@ -33,8 +33,9 @@ from typing import Any, Mapping
 from refactory_dsh import judges, repo_change
 from refactory_dsh.code_graph import GRAPH_CONTEXT
 from refactory_dsh.authoring_evidence import CORRECTION_SITES
-from refactory_dsh.create_ops import MARKER_RULE, SEVERITY_RULE
-from refactory_dsh.design_ops import CORRECTIONS_PICKED, FINDINGS_FILE, UPDATED_TESTS
+from refactory_dsh.create_ops import API_FILE, MARKER_RULE, SEVERITY_RULE
+from refactory_dsh.design_ops import (CORRECTIONS_PICKED, CORRECTIONS_SHOWN_FACT, FINDINGS_FILE,
+                                      UPDATED_TESTS)
 from refactory_dsh.invocations import CHECK_PREP, CHECK_VERDICT, EVIDENCE, SELF_CHECK_RECORD
 from refactory_dsh.model import DEFAULT_INACTIVITY_S
 from refactory_dsh.nn import Graph, Knob, Node
@@ -60,17 +61,17 @@ PACKAGE_CHECK_KNOBS = ("smoke_timeout_s", "smoke_items", "sample_knobs", "profil
 
 #: The receipts a package check writes in the run directory (`package_check.check`): the
 #: smoke's, an edit's comparison, the empty-input run's, the adversarial cases', the input
-#: probe's (`input_probe`), the claim check's (`claim_check`), and the input guard's record
-#: of damage to the person's input.
+#: probe's (`input_probe`), the claim check's (`claim_check`), the input guard's record
+#: of damage to the person's input, and the QA director's live runs' (`qa_cases`).
 PACKAGE_CHECK_WRITES = ("smoke.json", "revision.json", "empty-input.json", "adversarial.json",
                         "probe.json", "input-damage.json", "platform-cases.json",
                         "authored-cases.json", "authored-cases/", "adversarial-locks.json",
-                        "package-advice.md", "claim-check.json")
+                        "package-advice.md", "claim-check.json", "qa-live-runs.json")
 
 #: What design mode's builder reads (`wire_build_loop`'s ``emit_reads``). A declared input
 #: must exist on the spine, so a mode whose front writes no code map leaves it out.
-DESIGN_EMIT_READS = ("brief.json", "design.md", "strategy.json", "check.txt",
-                     "check-record.json", GRAPH_CONTEXT)
+DESIGN_EMIT_READS = ("brief.json", "design.md", "strategy.json",
+                     "check.txt", "check-record.json", GRAPH_CONTEXT)
 
 #: The reviewers whose prompts a mode may add its own rules to (`wire_build_loop`'s
 #: ``review_notes``).
@@ -115,6 +116,18 @@ HEALTH_DUTIES = (
     "is a finding.\n"
 )
 
+#: A package's code reviewer does not run or re-check the README's command (X29): its
+#: shell has no model (`workspace.in_tool_shell`); the package check already holds the
+#: command to the package, a mode it has and the knobs that mode declares
+#: (`create_ops.readme_command_problems`, C33, a send-back); and the command is the QA
+#: director's first live run (`QA_LIVE_RUN_PACKAGE`). A comparison with the smoke's values
+#: flagged correct commands (the smoke runs on a sample, the README names a placeholder).
+PACKAGE_HEALTH_DUTIES = HEALTH_DUTIES.replace(
+    "2. The README's run command works as written: run it exactly as the README gives it.\n",
+    "2. The README's run command is not yours to run or re-check: the package check holds "
+    "it to the package's modes and their declared knobs, and QA runs it as its first live "
+    "case.\n")
+
 #: The QA director runs the built pipeline itself (C62, owner: "the key thing is that QA
 #: does run the pipeline so we know it works end to end"): one or two live runs, never
 #: bounded by time, and the self-check's own runs read rather than redone.
@@ -126,6 +139,29 @@ QA_LIVE_RUN = (
     "adversarial runs are already in `smoke.json`, `empty-input.json` and "
     "`adversarial.json` in the run directory when the artifact is a package, and the "
     "check's result arrives beside you: read them instead of redoing them.\n\n"
+)
+
+#: A package's QA director chooses its live runs and the platform runs them (X29): its
+#: shell has no model (`workspace.in_tool_shell`), and the mode may run only behind the
+#: shield, so the check beside it runs QA's cases (`qa_cases`) and QA judges the output.
+QA_LIVE_RUN_PACKAGE = (
+    "## Run it end to end on inputs you choose\n"
+    "As your first act, write one or two live-run inputs of your own in the run directory, "
+    "one folder each: `qa-cases/<id>/case.json` with `id`, `knobs` (the mode's knobs; a "
+    "path is relative to the case folder and lies in its `input/` folder, so copy the "
+    "files the run reads into `qa-cases/<id>/input/`; a plain value has no `/`) and "
+    "`expect` (what a right result is, in words). The first case is the README's command "
+    "as written, its inputs copied into `input/`. Then write the empty file "
+    "`qa-cases/ready`. The run executes the pipeline end to end on each case beside you, "
+    "behind the shield, and writes `qa-live-runs.json` in the run directory with each "
+    "run's status and its `folder`. Carry on with your other checks meanwhile; when "
+    "`status` is no longer `waiting` or `running`, read each case's `folder` (what it "
+    "produced, its logs) and judge it against your `expect` in your report, citing the "
+    "folder. Do not call `refactory run` or `sandbox.smoke`: your shell has no model. If "
+    "the receipt is missing or says the run did not happen when you finish, say so in "
+    "your report; the judge reads the receipt. The run's own smoke, empty-input and "
+    "adversarial runs are already in `smoke.json`, `empty-input.json` and "
+    "`adversarial.json` in the run directory: read them instead of redoing them.\n\n"
 )
 
 #: PR CI's per-test time budget (`--time-budget` in `.github/workflows/ci.yml`): a test
@@ -376,6 +412,26 @@ CORRECTION_SITES_RULE = (
     "`design` with the design.md `heading`. The correction audit reverts each site and runs "
     "its tests, as evidence for the judges. With none, leave the object out.\n"
 )
+
+#: A package's code reviewer reviews the package, not the library it is built on: in the
+#: rc3 wave it spent 1.4-4.9 min per run in partial reads of refactory_dsh's source and
+#: found nothing blocking there. What the library gives is `API_FILE`.
+PLATFORM_LIBRARY_RULE = (
+    "The platform library (refactory_dsh) is given and not under review: review the "
+    f"package's use of it; for an API's behaviour read `{API_FILE}` in the run directory, "
+    f"not the library's source. A call to a refactory_dsh name that {API_FILE} does not "
+    "document is a finding.\n"
+)
+
+#: The review nodes (code reviewer, QA director, overwatch) write their findings to their
+#: own report or verdict; to-do and goal tools cost them 4-7 calls each and fed nothing. A
+#: node's completion has no goal tools at all (`patches/agent-node.yml`), so only the to-do
+#: tool is named.
+REVIEW_TOOLS_RULE = (
+    "\nUse no to-do tool (todo_write).\n"
+)
+#: The nodes `REVIEW_TOOLS_RULE` goes to.
+REVIEW_NODES = (*REVIEWERS, "overwatch")
 
 
 #: The ``dismissed`` list both judges write (`judges.Judgment.dismissed`).
@@ -872,9 +928,7 @@ def wire_build_loop(
         # (`design_ops._draft_for_stop`). updated-tests.json: what the builder says it
         # updated (`design_ops.note_updated_tests`).
         writes=("changes.diff", "changed-functions.json", "check.txt", UPDATED_TESTS),
-        produces=("artifact", "files", "commit", "change", "emission_refused",
-                  "changed_functions", "consecutive_refusals", "draft_delivery",
-                  "updated_tests", "empty_emission_fingerprint"),
+        produces=(*repo_change.MATERIALISE_FACTS, "draft_delivery", "updated_tests"),
         knobs=("refusal_attempts",),
     ))
     # ── the check, beside the reviews ──
@@ -882,7 +936,8 @@ def wire_build_loop(
     # check runs as a branch of the review fork and records its decision; gate_check
     # routes on it once the reviews are done, because a node inside a fork may not
     # send the run outside it.
-    check_produces = ("validation", "check_attempts_used", "review_attempts_used",
+    check_produces = ("validation", "validation_commit", "check_attempts_used",
+                      "review_attempts_used",
                       "attempts_used", "runtime_evidence", "base_unavailable",
                       "check_failures_history", "check_blocker_history",
                       "convergence_extras_used", "convergence_granted", "inherited_failures",
@@ -977,10 +1032,10 @@ def wire_build_loop(
             # An artifact's input parsing (f622c6beef); a repository change has its own
             # review instructions (`authoring_evidence.REPO_CHANGE_REVIEW_INSTRUCTIONS`).
             "{% if deliverable_kind != 'repository_change' %}Trace input values through "
-            "parsing to the delivered artifact: count/role binding, signs, units, and "
-            "unsupported input must preserve the request or explicitly reject it. "
-            "A matching number elsewhere in prose is not evidence for the requested "
-            "field.\n\n{% endif %}" + HEALTH_DUTIES +
+            "parsing to the delivered artifact: each must reach it as requested or be "
+            "explicitly rejected. A matching value elsewhere is not evidence for the "
+            "requested field.\n\n{% endif %}"
+            + (PACKAGE_HEALTH_DUTIES if acceptance == "package" else HEALTH_DUTIES) +
             "Record findings, and every command with its exact output, in "
             "`reviews/code-review.md`. A defect that would stop the artifact working, or "
             "anything above that fails, is written as BLOCKING: <path>: <description> "
@@ -989,11 +1044,12 @@ def wire_build_loop(
             + PROBE_LIST_RULE
             + "{{review_instructions}}\n"
             "Changed functions:\n{{changed_functions}}\n"
-            + CORRECTION_SITES_RULE + "\n"
+            + CORRECTION_SITES_RULE
+            + (PLATFORM_LIBRARY_RULE if acceptance == "package" else "") + "\n"
             + extra.get("code_reviewer", "")
         ),
         reads=("brief.json", "design.md", "emit.txt", *(("pitfalls.json",) if pitfalls else ()),
-               "changed-functions.json"),
+               "changed-functions.json", *((API_FILE,) if acceptance == "package" else ())),
         writes=("reviews/code-review.md",),
         produces=("code_review",),
         notes="review the emitted files against the design, and run them: the person's "
@@ -1010,13 +1066,13 @@ def wire_build_loop(
             "## The plan\nRead the synthesis strategy from `strategy.json` in the run directory.\n\n"
             + REVIEWER_BASELINE
             + UPDATED_TESTS_NOTE
-            + QA_LIVE_RUN
+            + (QA_LIVE_RUN_PACKAGE if acceptance == "package" else QA_LIVE_RUN)
             + "You are the QA director. Design adversarial checks on the artifact — "
             "the cases a friendly reviewer would not try — and run them. Vary one "
             "semantic property at a time and inspect the actual output, not just "
             "the exit code. {% if deliverable_kind != 'repository_change' %}Include "
-            "conflicting nearby numbers, unsupported counts, and alternative sign/unit "
-            "encodings when the interface parses them. {% endif %}"
+            "inputs the request does not support or that conflict; each must fail clearly "
+            "or be rejected, never silently become a different valid request. {% endif %}"
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
             "Coverage rule: every core requirement in the brief, and every runtime when the "
@@ -1060,6 +1116,9 @@ def wire_build_loop(
               "from the ledger, after the approval and on every send-back to the builder; "
               "skip the agent when none is new",
     ))
+    from refactory_dsh import package_contract
+
+    corrected = (package_contract.DRAFT,) if acceptance == "package" else ()
     graph.add(Node(
         "apply_corrections", "agent",
         prompt_template=(
@@ -1079,11 +1138,21 @@ def wire_build_loop(
             "per correction, quoting it and naming the section(s) of the design that "
             "now carry it. Write the updated `design.md`. "
             + (CODESPEC_CORRECTIONS if codespec else "")
+            + (package_contract.CORRECTIONS_TASK if acceptance == "package" else "")
             + "Return a short message listing what was changed."
         ),
-        reads=("design.md",),
-        writes=("design.md",),
+        # A package's contract draft is corrected with its design (`package_contract`).
+        reads=("design.md", *corrected),
+        writes=("design.md", *corrected),
         notes="revise design.md with the person's corrections before the builder runs",
+    ))
+    # The person sees how their note was taken: the section apply_corrections wrote, in
+    # the run output, once (`design_ops.show_corrections`, `narration.CORRECTIONS_SHOWN`).
+    graph.add(Node(
+        "show_corrections", "op", call=f"{OPS}:show_corrections",
+        reads=("design.md",), produces=(CORRECTIONS_SHOWN_FACT,),
+        notes="print the design's ## Corrections at approval to the run output, so the "
+              "person sees how their note at the approval was taken",
     ))
     # The delivery nodes are the mode's (design's open a pull request): the gate after them
     # routes `reloop` back to the builder and `proceed` to done.
@@ -1098,6 +1167,7 @@ def wire_build_loop(
     # person gives after the approval is applied to design.md before the builder's next
     # round (dm-226); with nothing new it skips straight to emit.
     graph.connect("pick_corrections", "apply_corrections", condition="proceed")
+    graph.connect("apply_corrections", "show_corrections")
     if acceptance == "package":
         # The success author (C55, advisory) starts before the builder's first round, from
         # the success condition as the person approved it, corrections applied, and works
@@ -1112,11 +1182,11 @@ def wire_build_loop(
                   "design's success check, never the package",
         ))
         graph.connect("pick_corrections", "start_success_author", condition="skip")
-        graph.connect("apply_corrections", "start_success_author")
+        graph.connect("show_corrections", "start_success_author")
         graph.connect("start_success_author", "emit")
     else:
         graph.connect("pick_corrections", "emit", condition="skip")
-        graph.connect("apply_corrections", "emit")
+        graph.connect("show_corrections", "emit")
     graph.connect("emit", "materialise")
     graph.connect("materialise", "prepare_check")
     graph.connect("prepare_check", ENTRY, condition="reloop")
@@ -1135,11 +1205,17 @@ def wire_build_loop(
     graph.connect(delivery_gate.id, ENTRY, condition="reloop")
     graph.connect(delivery_gate.id, "done", condition="proceed")
     from refactory_dsh.authoring_evidence import wire_reviews
-    wire_reviews(graph, check_beside=True, audit_node="overwatch", judge_nodes=("overwatch",))
-    narrow_reviews(graph)
+    wire_reviews(graph, check_beside=True, audit_node="overwatch", judge_nodes=("overwatch",),
+                 qa_live_runs=acceptance == "package")
+    narrow_reviews(graph, acceptance=acceptance)
+    from dataclasses import replace
+    # After the narrow and delta wrappers, so that every round's prompt carries it.
+    for name in REVIEW_NODES:
+        graph.nodes[name] = replace(graph.nodes[name], prompt_template=(
+            graph.nodes[name].prompt_template + REVIEW_TOOLS_RULE))
 
 
-def narrow_reviews(graph: Graph) -> None:
+def narrow_reviews(graph: Graph, *, acceptance: str = "tests") -> None:
     """In a narrow round (C51, `fix_tier`), each reviewer re-reviews only the items it
     raised, against the fix diff. In a delta round, reviewers get their prior findings
     by ID and must answer fixed/not_fixed/rebutted.
@@ -1152,7 +1228,8 @@ def narrow_reviews(graph: Graph) -> None:
 
     for name in fix_tier.REVIEWERS:
         node = graph.nodes[name]
-        extra = QA_LIVE_RUN if name == "qa_director" else ""
+        live = QA_LIVE_RUN_PACKAGE if acceptance == "package" else QA_LIVE_RUN
+        extra = live if name == "qa_director" else ""
         fix_wrapped = fix_tier.reviewer_template(
             name, node.prompt_template, node.writes[0], fix_extra=extra)
         graph.nodes[name] = replace(node, prompt_template=delta_reviewer_prompt_full(

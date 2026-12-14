@@ -56,6 +56,7 @@
       "evaluator_command": "python -m refactory_dsh.run refactory_packages.spreadsheetbench.ops:has_case",
       "command_timeout_s": 3600,
       "gate_prompt": "an item with no test case skips the call",
+      "gate_ask": "",
       "max_iterations": 1,
       "on_exhausted": "continue",
       "_type": "GateNode"

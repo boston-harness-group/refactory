@@ -28,6 +28,20 @@ from refactory_dsh.nn import Graph, GraphError, Node
 from refactory_dsh.nn.executor import Executor, RunContext
 from tests_support import git, git_repo
 
+#: These tests state what confinement does by default, with a runner they stand in for
+#: (`conftest.default_confinement`).
+pytestmark = pytest.mark.usefixtures("default_confinement")
+
+
+@pytest.fixture(autouse=True)
+def _no_credential_cover(monkeypatch):
+    """These tests stand a runner in for the machine's (`workspace._sandbox_runner`) and a
+    script in for DSH, so nothing here runs a command through a real shield: the cover every
+    agent's commands get (`run_confine.agent_cover`) has its own tests in test_run_confine."""
+    from refactory_dsh import run_confine
+
+    monkeypatch.setattr(run_confine, "agent_cover", lambda route, runtime_root, root, **kw: None)
+
 ANSWER = "answer.txt"
 
 
@@ -1145,3 +1159,19 @@ def test_the_contract_tells_the_builder_which_files_it_must_not_edit():
     assert "You may run the generate command to test" in said, (
         "running it is how a builder tests docs; only its output is not carried")
     assert "not carried" in said
+
+
+def test_copy_file_preserves_the_owner_execute_bit(tmp_path):
+    """workspace._copy_file preserves owner-exec from the source descriptor."""
+    import os
+    source = tmp_path / "build.sh"
+    source.write_text("#!/bin/sh\necho ok\n")
+    source.chmod(0o755)
+    fd = os.open(str(source), os.O_RDONLY)
+    dest = tmp_path / "copy" / "build.sh"
+    dest.parent.mkdir()
+    try:
+        workspace._copy_file(fd, dest)
+    finally:
+        os.close(fd)
+    assert dest.stat().st_mode & 0o100, f"owner-execute lost: {oct(dest.stat().st_mode)}"

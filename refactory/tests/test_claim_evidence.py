@@ -134,6 +134,15 @@ def test_a_tool_that_keeps_no_before_run_goes_back(tmp_path, project, plates, mo
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.payload["stage"] == "smoke"
     assert "kept no before-run" in result.stdout
+    # The run on the sample passed; the headline names the check that did not, never
+    # "the mode failed when run on the brief's samples" above a claim finding. It is the
+    # send-back's own (in memory): the smoke's receipt is as the smoke wrote it.
+    headline = result.payload["headline"]
+    assert headline.startswith("the mode ran on the brief's samples, but its evidence for "
+                               "its claim was missing or wrong: ")
+    assert "kept no before-run" in headline and "failed when run" not in headline
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["status"] == "pass" and "after_smoke" not in smoke
 
 
 def test_a_tool_that_changes_things_on_a_satisfied_claim_goes_back(tmp_path, project, plates,
@@ -179,14 +188,15 @@ def _fake_satisfied(monkeypatch, *, deterministic: bool, calls: int):
     monkeypatch.setattr(sandbox, "smoke", fake_smoke)
 
 
-def test_a_model_call_before_a_deterministic_reproduction_is_a_finding(tmp_path, project,
-                                                                      plates, monkeypatch):
-    """(d) A reproduction that is a test or a script runs before any paid agent call: on a
-    satisfied claim the run makes none."""
+def test_a_model_call_before_a_check_that_was_not_given_is_allowed(tmp_path, project,
+                                                                   plates, monkeypatch):
+    """(d) Only a GIVEN reproduction (a file the platform copied in) must run before any
+    paid agent call; a test or script of the mode's own may follow one (an agent may
+    write it). Fails on fe9183c270, which refused a check that named no agent's file."""
     ctx = _claim_run(tmp_path, monkeypatch, KEEPS, plates)
     _fake_satisfied(monkeypatch, deterministic=True, calls=2)
-    with pytest.raises(claim_check.Finding, match="made 2 model call"):
-        claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False)
+    receipt = claim_check.run_satisfied(ctx, identifier=f"{NAME}/plate", check_input=False)
+    assert receipt["status"] == "pass" and receipt["reproduction"] == {"given": []}
 
 
 def test_a_claim_only_a_model_can_judge_may_call_one(tmp_path, project, plates, monkeypatch):
@@ -276,7 +286,8 @@ def test_one_holding_before_run_among_a_runs_passes_and_a_crashed_one_does_not(t
     smoke = tmp_path / "smoke"
     ctx.write_json("smoke.json", {"workdir": str(smoke)})
     _signed_before(smoke / "item-1", monkeypatch, "k", outcomes.ClaimRun(holds=False))
-    _signed_before(smoke / "item-2", monkeypatch, "k", outcomes.ClaimRun(holds=True))
+    _signed_before(smoke / "item-2", monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True, detail="checked"))
     _signed_before(smoke / "input-copies" / "x", monkeypatch, "k",
                    outcomes.ClaimRun(holds=False, crashed=True))
     assert claim_check.check_before(ctx, key="k")      # advice: it cannot be run again
@@ -285,6 +296,34 @@ def test_one_holding_before_run_among_a_runs_passes_and_a_crashed_one_does_not(t
     _signed_before(crashed, monkeypatch, "k", outcomes.ClaimRun(holds=True, crashed=True))
     with pytest.raises(claim_check.Finding, match="its check crashed"):
         claim_check.check_before(ctx, key="k")
+
+
+def test_a_before_run_with_nothing_behind_it_goes_back(tmp_path, monkeypatch):
+    """A before-run that holds=True but has no invocation, no output, and no detail is
+    rejected: it ran nothing and kept no evidence. A model-judged claim (one with
+    detail) passes through as advice.
+
+    Mutation: remove the ran_nothing+no-detail branch in check_before → the empty
+    ClaimRun passes instead of raising Finding."""
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "input_dir"})
+    smoke = tmp_path / "smoke-empty"
+    ctx.write_json("smoke.json", {"workdir": str(smoke)})
+    # A before-run with holds=True but nothing behind it.
+    _signed_before(smoke, monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True))
+    with pytest.raises(claim_check.Finding, match="no evidence"):
+        claim_check.check_before(ctx, key="k")
+
+    # A model-judged claim: holds=True, has detail but no invocation → passes (advice).
+    smoke2 = tmp_path / "smoke-model"
+    ctx.write_json("smoke.json", {"workdir": str(smoke2)})
+    _signed_before(smoke2, monkeypatch, "k",
+                   outcomes.ClaimRun(holds=True, detail="model says the bug is there"))
+    advice = claim_check.check_before(ctx, key="k")
+    assert advice  # returns advice, not a Finding
 
 
 def test_not_reproducible_needs_a_before_check_that_did_not_hold(tmp_path):
@@ -500,6 +539,20 @@ def test_run_script_keeps_only_relative_files_inside_its_folder(tmp_path):
     assert set(ran.invocation.get("files") or {}) == {"ok.py"}
 
 
+def test_run_script_keeps_a_file_named_in_full_inside_its_folder_by_its_path_there(tmp_path):
+    """A script run by its full path inside the folder it runs in is kept as if named
+    relatively, so a removed throwaway copy's check can still be read (`claim_check`).
+
+    Mutation: skip absolute paths again → nothing is kept."""
+    import sys
+
+    (tmp_path / "w" / "checks").mkdir(parents=True)
+    (tmp_path / "w" / "checks" / "c.py").write_text("pass\n")
+    ran = outcomes.run_script([sys.executable, str(tmp_path / "w" / "checks" / "c.py")],
+                              tmp_path / "w")
+    assert ran.invocation.get("files") == {"checks/c.py": "pass\n"}
+
+
 def test_rerun_falls_back_to_baseline_when_no_input_copy(tmp_path):
     """When input-copies/knob-{knob} does not exist, the re-run uses claim-baseline.
 
@@ -665,3 +718,151 @@ def test_run_sandboxed_prepends_pythonpath(tmp_path):
     parts = pp.split(":")
     assert "/fake/target/repo" in parts, f"existing PYTHONPATH entry lost: {pp}"
     assert "/other/path" in parts, f"existing PYTHONPATH entry lost: {pp}"
+
+
+def test_a_check_run_again_keeps_a_jvm_s_files_in_its_own_folder(tmp_path):
+    """The kept check is run again outside the run's shield. A check that starts a JVM (a
+    Maven build) then read the person's ``~/.m2/settings.xml`` and wrote their repository.
+    It gets the folders a confined run's JVM gets, in the re-run's own folder. As in the
+    smoke, only the check of a package that declares tools has no address-space cap.
+
+    Mutation: drop ``forwarded`` from `claim_check._rerun` → no JAVA_TOOL_OPTIONS names it."""
+    import sys
+
+    from refactory_dsh import claim_check
+
+    probe = ("import os, resource, sys; print(os.environ.get('JAVA_TOOL_OPTIONS')); "
+             "print('AS', resource.getrlimit(resource.RLIMIT_AS)[0]); sys.exit(1)")
+    invocation = {"kind": "script", "cmd": [sys.executable, "-c", probe], "cwd": str(tmp_path)}
+    where = tmp_path / "claim-rerun" / "before"
+    again = claim_check._rerun(invocation, where, tools=True)
+    assert again["holds"] and not again["crashed"], again
+    for option in (f"-Djava.io.tmpdir={where / 'tmp'}", f"-Duser.home={where / 'cache' / 'jvm-home'}",
+                   f"-Dmaven.repo.local={where / 'cache' / 'm2' / 'repository'}", "-Xmx"):
+        assert option in again["output"], (option, again["output"])
+    if sys.platform == "linux":
+        assert "AS -1" in again["output"], again["output"]
+        capped = claim_check._rerun(invocation, tmp_path / "claim-rerun" / "python")
+        assert f"AS {sandbox.DEFAULT_MEMORY_MB * 1024 * 1024}" in capped["output"], capped["output"]
+
+
+# ── given reproduction scoped to claim input ──────────────────────────────────────
+
+def test_given_reproduction_scoped_to_claim_input(tmp_path):
+    """A runner inside another input (e.g. target) is not the given reproduction: only
+    files in the brief's claim input count. A reproduction inside the claim input still
+    counts.
+
+    Mutation: remove ``claim`` filtering in given_reproduction → the runner in target
+    is wrongly flagged as given."""
+    import hashlib
+
+    copies = tmp_path / "input-copies"
+    # Set up two inputs: bug_report (the claim) and target (another input).
+    claim_dir = copies / "knob-bug_report"
+    claim_dir.mkdir(parents=True)
+    (claim_dir / "report.txt").write_text("the bug is here\n")
+
+    target_dir = copies / "knob-target"
+    target_dir.mkdir(parents=True)
+    runner = target_dir / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 0\n")
+    runner.chmod(0o755)
+
+    def sha(text):
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    snapshot = {
+        "knob-bug_report/report.txt": f"{sha('the bug is here\n')}:644",
+        "knob-target/build.sh": f"{sha('#!/bin/bash\nexit 0\n')}:755",
+    }
+
+    # An invocation that ran build.sh from the target input.
+    invocation_runner = {
+        "kind": "script",
+        "cmd": ["bash", str(runner)],
+        "cwd": str(target_dir),
+    }
+    # With claim scoping: the runner is NOT in the claim input → not given.
+    result = claim_check.given_reproduction(
+        [invocation_runner], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run", claim="bug_report")
+    assert result == [], f"runner in target must not be given, got {result}"
+
+    # Without claim scoping (legacy): the runner IS in the copies → given.
+    result_legacy = claim_check.given_reproduction(
+        [invocation_runner], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run")
+    assert result_legacy, "without claim scoping, runner in copies should be given"
+
+    # An invocation that ran a file from the claim input → still given.
+    repro = claim_dir / "repro.sh"
+    repro.write_text("#!/bin/bash\nexit 1\n")
+    snapshot["knob-bug_report/repro.sh"] = f"{sha('#!/bin/bash\nexit 1\n')}:755"
+    invocation_claim = {
+        "kind": "script",
+        "cmd": ["bash", str(repro)],
+        "cwd": str(claim_dir),
+    }
+    result_claim = claim_check.given_reproduction(
+        [invocation_claim], copies=copies, snapshot=snapshot,
+        run_dir=tmp_path / "run", claim="bug_report")
+    assert result_claim, "reproduction in claim input must still be given"
+
+
+def test_claim_scoping_through_the_probe(tmp_path, project, plates, monkeypatch):
+    """J1 through run_satisfied: a directory input's runner is not given; the same
+    file as its own declared input is.
+
+    Mutation: change ``claim=knob`` to ``claim=''`` in run_satisfied → the runner
+    in target is wrongly flagged as given, and the probe raises Finding."""
+    import sys
+    from unittest import mock
+
+    from test_claim_reproduction import _probe, _run_and_stop, _satisfied
+
+    target = tmp_path / "target-dir"
+    target.mkdir()
+    runner = target / "build.sh"
+    runner.write_text("#!/bin/bash\nexit 1\n")
+    runner.chmod(0o755)
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    brief = ctx.read_json("brief.json")
+    ctx.write_json("brief.json", {
+        **brief,
+        "claim": "input_dir",
+        "requires_input": [*brief["requires_input"], "target"],
+        "samples": {**brief["samples"], "target": str(target)},
+    })
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["target"]),
+                      ["bash", knobs["target"] + "/build.sh"])
+
+    _probe(monkeypatch, act, calls=1)
+    receipt = _satisfied(ctx)
+    assert receipt["status"] == "pass", receipt.get("reason")
+    assert receipt["reproduction"]["given"] == []
+
+    # The same file as its own declared (file) input → still given.
+    runner2 = tmp_path / "given-runner" / "build.sh"
+    runner2.parent.mkdir()
+    runner2.write_text("#!/bin/bash\nexit 1\n")
+    runner2.chmod(0o755)
+    ctx2 = _run(tmp_path / "r2", monkeypatch, plate_files(NAME, KEEPS), plates)
+    brief2 = ctx2.read_json("brief.json")
+    ctx2.write_json("brief.json", {
+        **brief2,
+        "claim": "input_dir",
+        "requires_input": [*brief2["requires_input"], "runner"],
+        "samples": {**brief2["samples"], "runner": str(runner2)},
+    })
+
+    def act2(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]),
+                      ["bash", knobs["runner"]])
+
+    _probe(monkeypatch, act2, calls=1)
+    with pytest.raises(claim_check.Finding, match="was given"):
+        _satisfied(ctx2)
