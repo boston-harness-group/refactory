@@ -2,6 +2,11 @@
 
 Each release lists what changed, and the behaviour changes a user would notice. Release candidates are measured on a fresh clone before they are tagged (the README's commands, plus the outer-loop runs in its Results table).
 
+## v0.6.1 — 2026-12-14
+
+### Fixed
+- **The outer loop's overfit guard no longer refuses a winner that lost no test score.** When the starting mode scored higher on test than on validation, a winner that closed that gap was counted as overfit. The gap the search added now counts from the starting gap or zero, whichever is larger. `refactory adopt`'s refusal now names the added gap it checks.
+
 ## v0.6.0 — first stable release (date set when tagged)
 
 ### Highlights
