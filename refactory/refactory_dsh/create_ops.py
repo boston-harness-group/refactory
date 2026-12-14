@@ -3984,7 +3984,9 @@ def smoke(ctx: Any, *, project: Path | None = None, guard: Path | None = None,
         "sandboxed": True, "model": "used" if agent_nodes else "none",
         "timeout_s": timeout_s, "elapsed_s": result.elapsed_s,
         "timed_out": result.timed_out, "returncode": result.returncode,
-        "stdout": result.stdout, "stderr": result.stderr, "error": error,
+        "stdout": _mask_smoke_field(result.stdout),
+        "stderr": _mask_smoke_field(result.stderr),
+        "error": _mask_smoke_field(error),
         "sample_knobs": samples,
         # The mode as described for the input guard, for the adversarial cases to reuse.
         "described": described,
@@ -4196,6 +4198,13 @@ def _check_reach(ctx: Any, receipt: str, workdir: Path, *, identifier: str,
                              **({"error": failed} if failed else {}),
                              "workdir": str(Path(workdir).resolve())})
     raise reach_scan.ReachedOutside(found, run=workdir)
+
+
+def _mask_smoke_field(value: str | None) -> str | None:
+    if not value:
+        return value
+    from refactory_dsh.secrets import mask, mask_shaped
+    return mask_shaped(mask(value))
 
 
 def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
