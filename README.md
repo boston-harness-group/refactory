@@ -65,7 +65,7 @@ uv run refactory doctor
 
 </details>
 
-## Build a tool from one sentence (design)
+## 1. Build a tool from one sentence (design)
 
 The quickest real result: describe a small tool and a check it must pass. Design researches, plans, builds it on its own branch and reviews it (30–60 minutes). The target must be a git repository with one commit.
 
@@ -79,7 +79,7 @@ uv run refactory run \
 
 With a GitHub remote and `gh auth login` it opens a pull request; otherwise the work stays on the run's branch and `delivery.json` lists the commands that publish it. It stops once at the design for your approval, then ends with a `Results:` line naming the branch and folder; `cd` there and run `python wordcount.py sample.txt`. Add `--approve gate_strategy=proceed` to run it unattended. On a machine where git has never been used, set `git config --global user.name` and `user.email` first. [More on design, create and edit →](refactory/docs/getting-started.md)
 
-## Build a harness from a description (create)
+## 2. Build a harness from a description (create)
 
 Create builds a whole harness: describe the job in a sentence, point it at a Task (the items and how each is scored), and it researches the task, plans the steps, writes the code, runs it on the items and reviews its own work (60–120 minutes). You get a package you can run, read, edit and improve with the outer loop.
 
@@ -91,7 +91,7 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
 
 It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
 
-## Improve a harness automatically (outer loop, no model key needed)
+## 3. Improve a harness automatically (outer loop, no model key needed)
 
 Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best:
 
