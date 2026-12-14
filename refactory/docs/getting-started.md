@@ -1,8 +1,8 @@
 # Get started
 
-> **Quick version:** the [README quickstart](../../README.md#quickstart) walks through
-> install, a first design run, the outer loop, and creating a harness — four copy-paste
-> commands. This page is the extended reference.
+> **Quick version:** the [README](../../README.md#1-build-a-tool-from-one-sentence-design) walks through
+> install, a first design run, the outer loop, and your own task end to end. This page is
+> the extended reference.
 
 Start with a small offline search, then connect a model for authoring and interactive work. Run commands from the repository root.
 
@@ -122,9 +122,10 @@ The knobs supply the operation's inputs; prose intent does not change determinis
 To author a small artifact:
 
 ```bash
+(mkdir -p ~/wordcount && cd ~/wordcount && git init -q && git commit -q --allow-empty -m init)
 uv run refactory run \
   "Build wordcount.py, which prints a file's line, word and character counts as wc -l -w -m counts them, as three numbers separated by spaces, and a plain-ASCII sample.txt." \
-  --mode design --name wordcount \
+  --mode design --name wordcount --target ~/wordcount \
   --check 'test "$(python wordcount.py sample.txt)" = "$(wc -l -w -m < sample.txt | xargs)"'
 ```
 
@@ -143,7 +144,7 @@ uv run refactory task from data/questions.jsonl --out my_task.toml
 uv run refactory task check my_task.toml
 ```
 
-`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Your own task, end to end"](../../README.md#your-own-task-end-to-end) section for a worked example.
+`task from` infers fields and writes a TOML card; `task check` validates the scorer, splits, IDs and leak resistance. See the [README's "Your own task, end to end"](../../README.md#4-your-own-task-end-to-end) section for a worked example.
 
 ### Create mode
 
