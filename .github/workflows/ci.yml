@@ -37,6 +37,56 @@ permissions:
   contents: read
 
 jobs:
+  # ── docs-only detection ────────────────────────────────────────────────────────
+  # Pull requests that change only documentation skip the Python shards, macOS,
+  # install+TS and the shard-aggregate jobs — only fast-checks runs (plus the
+  # doc-content tests).  Push to main and workflow_dispatch always run the full
+  # suite.  Fail-closed: any error in detection → docs_only stays unset → every
+  # downstream job runs.
+  changes:
+    name: Detect docs-only changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: |
+          set -euo pipefail
+
+          # Only pull_request events can be docs-only.
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          git fetch origin "$BASE" "$HEAD"
+
+          CHANGED=$(git diff --name-only --no-renames "$BASE" "$HEAD")
+          if [ -z "$CHANGED" ]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          docs_only=true
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              README.md|CHANGELOG.md) ;;
+              refactory/docs/*) ;;
+              refactory/refactory_dsh/data/documentation.json) ;;
+              packages/refactory/tool-refactory/src/generated-help.ts) ;;
+              *) docs_only=false; break ;;
+            esac
+          done <<< "$CHANGED"
+
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   # Seconds, not the half hour the suites take: the checks that catch most red runs
   # before they cost a suite. `install.sh` runs `docs:check` and `typecheck` (through
   # `pnpm run build`); ruff looks for syntax errors and undefined names; the boundary,
@@ -44,6 +94,8 @@ jobs:
   # command list. It runs beside the suites rather than in front of them, so it adds
   # nothing to the wall time.
   fast-checks:
+    needs: changes
+    if: ${{ !cancelled() }}
     name: Fast checks (docs, typecheck, ruff, boundary)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -83,9 +135,22 @@ jobs:
           REFACTORY_REQUIRE_MIGRATION_TESTS: "1"
           REFACTORY_REQUIRE_CODE_SANDBOX: "1"
         run: uv run python scripts/check-shards.py 4
+      - name: Doc-content tests (docs-only path)
+        if: needs.changes.outputs.docs_only == 'true'
+        run: >-
+          uv run python -m pytest -q -rfEs --timeout=300
+          refactory/tests/test_first_run_docs.py
+          refactory/tests/test_docs_api.py
+          refactory/tests/test_ship_ready.py
+          refactory/tests/test_discovery.py
+          refactory/tests/test_docs_tutorial.py
+          refactory/tests/test_docs_english_only.py
+          "refactory/tests/test_draft_ending.py::test_the_exit_status_is_one_text_in_the_help_the_cli_docs_and_the_readme"
 
   # The TypeScript side and the harness pin, once, beside the Python shards.
   typescript:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: install.sh + TypeScript suite + web acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -167,6 +232,8 @@ jobs:
   # model credential. A test that hangs fails alone after `--timeout` instead of
   # holding the job to its limit, and `-rfEs` lists failures and errors at the end.
   python:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: Python suite (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -243,8 +310,8 @@ jobs:
   # test unrun. Standard library only, so no install: seconds after the last shard.
   shards-ran-the-suite:
     name: Shards ran the whole suite once
-    needs: python
-    if: ${{ !cancelled() }}
+    needs: [changes, python]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -265,6 +332,8 @@ jobs:
   # breaks the Mac or adds launches to the agent-step path fails here. The full Python
   # suite stays on Linux.
   macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     name: macOS (TypeScript suite + Python launch budget)
     runs-on: macos-latest
     timeout-minutes: 60
