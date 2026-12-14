@@ -3682,7 +3682,9 @@ def _check_empty_required_inputs(
         value = samples.get(wanted)
         matched_knob = False
         if not value:
-            for knob, knob_val in values.items():
+            # An exact name wins over a suffix match, whatever the dict order.
+            ordered = sorted(values.items(), key=lambda kv: kv[0].lower() != slug)
+            for knob, knob_val in ordered:
                 if knob.lower() == slug or knob.lower().endswith("_" + slug):
                     value = samples.get(knob) or knob_val
                     matched_knob = True
