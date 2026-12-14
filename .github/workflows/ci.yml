@@ -67,7 +67,7 @@ jobs:
           HEAD="${{ github.event.pull_request.head.sha }}"
           git fetch origin "$BASE" "$HEAD"
 
-          CHANGED=$(git diff --name-only "$BASE" "$HEAD")
+          CHANGED=$(git diff --name-only --no-renames "$BASE" "$HEAD")
           if [ -z "$CHANGED" ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -138,11 +138,14 @@ jobs:
       - name: Doc-content tests (docs-only path)
         if: needs.changes.outputs.docs_only == 'true'
         run: >-
-          uv run python -m pytest -q -rfEs -x --timeout=300
+          uv run python -m pytest -q -rfEs --timeout=300
           refactory/tests/test_first_run_docs.py
           refactory/tests/test_docs_api.py
           refactory/tests/test_ship_ready.py
-          refactory/tests/test_draft_ending.py -k exit_status
+          refactory/tests/test_discovery.py
+          refactory/tests/test_docs_tutorial.py
+          refactory/tests/test_docs_english_only.py
+          "refactory/tests/test_draft_ending.py::test_the_exit_status_is_one_text_in_the_help_the_cli_docs_and_the_readme"
 
   # The TypeScript side and the harness pin, once, beside the Python shards.
   typescript:
