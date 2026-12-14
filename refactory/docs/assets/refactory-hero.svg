@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="410" viewBox="0 0 1200 410" role="img" aria-labelledby="title desc">
-  <title id="title">Refactory — agentic harnesses, built to improve</title>
+  <title id="title">Refactory — agent harnesses, optimized for your task</title>
   <desc id="desc">Create a reusable mode, run its explicit graph, and optimize it with measured feedback. Stay involved through conversation, steering and approval gates.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101e35"/><stop offset="1" stop-color="#162c43"/></linearGradient>
@@ -10,10 +10,10 @@
   <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
     <rect x="44" y="43" width="9" height="26" rx="4" fill="#7de2d1"/>
     <text x="67" y="65" fill="#e4efff" font-size="27" font-weight="700" letter-spacing="1">refactory</text>
-    <text x="45" y="143" fill="#fff" font-size="45" font-weight="750">Agentic harnesses,</text>
-    <text x="45" y="201" fill="url(#accent)" font-size="45" font-weight="750">built to improve.</text>
-    <text x="47" y="248" fill="#c1d1e7" font-size="20">Explicit graphs. Interactive execution.</text>
-    <text x="47" y="279" fill="#c1d1e7" font-size="20">Configurable optimization.</text>
+    <text x="45" y="143" fill="#fff" font-size="45" font-weight="750">Agent harnesses,</text>
+    <text x="45" y="201" fill="url(#accent)" font-size="45" font-weight="750">optimized for your task.</text>
+    <text x="47" y="248" fill="#c1d1e7" font-size="20">A Python language for agent workflows.</text>
+    <text x="47" y="279" fill="#c1d1e7" font-size="20">Build one from a sentence, then improve it on your data.</text>
     <rect x="46" y="327" width="155" height="35" rx="17" fill="#223a55"/>
     <text x="123" y="350" text-anchor="middle" fill="#dcecff" font-size="14">TERMINAL + GUI</text>
     <rect x="212" y="327" width="146" height="35" rx="17" fill="#223a55"/>

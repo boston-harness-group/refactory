@@ -1,6 +1,6 @@
 # Refactory
 
-![Refactory — agentic harnesses, built to improve](refactory/docs/assets/refactory-hero.svg)
+![Refactory — agent harnesses, optimized for your task](refactory/docs/assets/refactory-hero.svg)
 
 **A language for building agent harnesses, and an outer loop that improves them.**
 
@@ -91,7 +91,9 @@ uv run --project ~/refactory refactory run "A harness that solves Game of 24 puz
 
 It ends `refactory: Done. Package game24_pack installed (…)`; `refactory list` shows its mode. The code it writes runs walled off from your keys. To change the harness later, describe the change with `--mode edit` (a preview). Your own data works the same way: see [Your own task, end to end](#your-own-task-end-to-end). [Create and edit →](refactory/docs/tutorials/03-author-with-a-model.md)
 
-## 3. Improve a harness automatically (outer loop, no model key needed)
+## 3. Improve a harness automatically (outer loop)
+
+No model key needed for this one.
 
 Watch the outer loop improve a harness. The task: place 26 circles in a square so their radii add up to as much as possible. The harness is a small search program with settings (how fine its placement grid is, what order it places circles in, how much budget it gets); the outer loop tries different settings, scores each version on the task, and keeps the best:
 
