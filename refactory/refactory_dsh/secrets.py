@@ -281,7 +281,7 @@ def mask(text: str) -> str:
 # ── shape-based masking ─────────────────────────────────────────────────
 
 _CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@\s]*:[^/@\s]+@")
-_PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+_PEM_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY[A-Z ]*-----")
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+")
 _SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")
 _GHP_RE = re.compile(r"\bghp_[A-Za-z0-9]{30,}")
@@ -289,12 +289,18 @@ _GITHUB_PAT_RE = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")
 _AKIA_RE = re.compile(r"\bAKIA[A-Z0-9]{12,}")
 _XOX_RE = re.compile(r"\bxox[bparo]-[A-Za-z0-9_-]{10,}")
 _BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9_.-]{20,}")
-_PASSWORD_EQ_RE = re.compile(r"\b(password|passwd|api_key|apikey)[:=]\s*(\S+)", re.IGNORECASE)
+_PASSWORD_EQ_RE = re.compile(
+    r"\b(password|passwd|api_key|apikey|secret|token)[:=]\s*(\S+)", re.IGNORECASE,
+)
 _NAME_EQ_VALUE_RE = re.compile(
     r"(?:^|(?<=[\s(]))([A-Z][A-Z0-9_]{2,63})=(\S+)", re.MULTILINE,
 )
 _NAME_COLON_VALUE_RE = re.compile(
     r"(?:^|(?<=[\s]))([A-Z][A-Z0-9_]{2,63}):\s+(\S+)", re.MULTILINE,
+)
+_JSON_CREDENTIAL_RE = re.compile(
+    r'"([^"]*(?:key|token|secret|password|passwd|pwd)[^"]*)"\s*:\s*"([^"]{6,})"',
+    re.IGNORECASE,
 )
 
 
@@ -316,7 +322,7 @@ def mask_shaped(text: str) -> str:
 
     def _mask_password_eq(m: re.Match[str]) -> str:
         value = m.group(2)
-        if len(value) < 6 or value.strip().isdigit() or value.strip().isalpha():
+        if len(value) < 6 or value.strip().isdigit():
             return m.group(0)
         matched = m.group(0)
         sep = ":" if ":" in matched.split(value)[0] else "="
@@ -326,22 +332,28 @@ def mask_shaped(text: str) -> str:
     text = _PASSWORD_EQ_RE.sub(_mask_password_eq, text)
 
     def _mask_name_eq(m: re.Match[str]) -> str:
-        value = m.group(2)
-        if (is_credential_name(m.group(1)) and len(value) >= 8
-                and not value.strip().isdigit() and not value.strip().isalpha()):
-            return f"{m.group(1)}=***MASKED***"
-        return m.group(0)
+        name, value = m.group(1), m.group(2)
+        if not is_credential_name(name) or len(value) < 8 or value.strip().isdigit():
+            return m.group(0)
+        return f"{name}=***MASKED***"
 
     text = _NAME_EQ_VALUE_RE.sub(_mask_name_eq, text)
 
     def _mask_name_colon(m: re.Match[str]) -> str:
-        value = m.group(2)
-        if (is_credential_name(m.group(1)) and len(value) >= 8
-                and not value.strip().isdigit() and not value.strip().isalpha()):
-            return f"{m.group(1)}: ***MASKED***"
-        return m.group(0)
+        name, value = m.group(1), m.group(2)
+        if not is_credential_name(name) or len(value) < 8 or value.strip().isdigit():
+            return m.group(0)
+        return f"{name}: ***MASKED***"
 
     text = _NAME_COLON_VALUE_RE.sub(_mask_name_colon, text)
+
+    def _mask_json_credential(m: re.Match[str]) -> str:
+        value = m.group(2)
+        if value.strip().isdigit():
+            return m.group(0)
+        return f'"{m.group(1)}": "***MASKED***"'
+
+    text = _JSON_CREDENTIAL_RE.sub(_mask_json_credential, text)
     return text
 
 

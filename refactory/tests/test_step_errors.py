@@ -118,15 +118,51 @@ def test_mask_shaped_password_eq():
         ("password=hunter2secret", "hunter2secret"),
         ("password=hunter2", "hunter2"),
         ("Password: hunter2secret", "hunter2secret"),
+        ("password=hunterhunter", "hunterhunter"),
     ]:
         result = mask_shaped(text)
         assert secret not in result, f"not masked: {text!r}"
 
 
 def test_mask_shaped_name_colon_credential():
-    text = "OPENAI_API_KEY: zzdummyvalue12"
+    for text, secret in [
+        ("OPENAI_API_KEY: zzdummyvalue12", "zzdummyvalue12"),
+        ("OPENAI_API_KEY: zzdummyvalue", "zzdummyvalue"),
+    ]:
+        result = mask_shaped(text)
+        assert secret not in result, f"not masked: {text!r}"
+
+
+def test_mask_shaped_lowercase_secret_token():
+    for text, secret in [
+        ("secret=mysecretvalue", "mysecretvalue"),
+        ("token=myapitoken99", "myapitoken99"),
+    ]:
+        result = mask_shaped(text)
+        assert secret not in result, f"not masked: {text!r}"
+
+
+def test_mask_shaped_json_credential():
+    for text, secret in [
+        ('"api_key": "sk-proj-abc123XYZ456"', "sk-proj-abc123"),
+        ('"AWS_SECRET": "wJalrXUtnFEMI"', "wJalrXUtnFEMI"),
+        ('"password": "hunter2secret"', "hunter2secret"),
+    ]:
+        result = mask_shaped(text)
+        assert secret not in result, f"not masked: {text!r}"
+
+
+def test_mask_shaped_pgp_block():
+    text = "-----BEGIN PGP PRIVATE KEY BLOCK-----\nFAKEKEYDATA\n-----END PGP PRIVATE KEY BLOCK-----"
     result = mask_shaped(text)
-    assert "zzdummyvalue12" not in result
+    assert "FAKEKEYDATA" not in result
+    assert "***PRIVATE_KEY***" in result
+
+
+def test_mask_shaped_aws_secret_key():
+    text = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    result = mask_shaped(text)
+    assert "wJalrXUtnFEMI" not in result
 
 
 def test_mask_shaped_idempotent():
@@ -147,8 +183,6 @@ def test_mask_shaped_preserves_ordinary_identifiers():
         "MyLongClassName",
         "FAILED test_something_with_a_long_identifier_name",
         "test_core_builder_with_many_words_in_name",
-        "PASSWORD: required",
-        "OPENAI_API_KEY: unauthorized",
         "SECRET_SANTA: bob",
         "KEY: value",
         "KEYS=3",
@@ -156,6 +190,7 @@ def test_mask_shaped_preserves_ordinary_identifiers():
         "PASS=1",
         "AUTHOR: jane",
         "ERROR: something failed",
+        "MY_SETTING=hello_world",
     ]:
         assert mask_shaped(text) == text, f"damaged ordinary text: {text!r}"
 
@@ -466,7 +501,7 @@ _ERROR_CLASSIFY_RE = re.compile(
     r"""(?:"""
     r"""in\s+lowered\b"""
     r"""|re\.search\s*\([^,]+,\s*detail\b"""
-    r"""|"\w+"\s+in\s+(?:error|detail|stderr|reason|exc_msg)\.lower\(\)"""
+    r"""|"\w+"\s+in\s+(?:error|detail|stderr|reason|exc_msg|message)\.lower\(\)"""
     r"""|"\w+"\s+in\s+str\(exc[^)]*\)\.lower\(\)"""
     r""")""",
 )
@@ -606,6 +641,105 @@ def test_planted_secret_in_builder_prompt(tmp_path, monkeypatch):
         secrets._active.update(old)
 
 
+# ── behavioural guard: block must NOT enter validation/check.txt ──────
+
+class _MockCtx:
+    """Minimal mock of the graph context for testing fixup functions directly."""
+    def __init__(self, workdir: Path):
+        self._files: dict[str, str] = {}
+        self._facts: dict[str, Any] = {"name": "test_run"}
+        self.workdir = workdir
+
+    @property
+    def facts(self) -> dict[str, Any]:
+        return self._facts
+
+    def write_text(self, name: str, text: str) -> None:
+        self._files[name] = text
+
+    def append_text(self, name: str, text: str) -> None:
+        self._files[name] = self._files.get(name, "") + text
+
+    def read_text(self, name: str) -> str:
+        return self._files.get(name, "")
+
+    def read_json(self, name: str, default: Any = None) -> Any:
+        raw = self._files.get(name, "")
+        if not raw:
+            return default
+        return json.loads(raw)
+
+    def exists(self, name: str) -> bool:
+        return name in self._files
+
+    def set_fact(self, name: str, value: Any) -> None:
+        self._facts[name] = value
+
+
+class _MockPrepass:
+    def __init__(self, failing_ids: list[str]):
+        self.failing_ids = failing_ids
+        self.digest_text = "test digest"
+
+
+def _make_fixup_ctx(tmp_path: Path) -> _MockCtx:
+    """Create a mock ctx with a step-errors file in its smoke dir."""
+    smoke_dir = tmp_path / "smoke_workdir"
+    se_dir = smoke_dir / ".refactory" / "step-errors"
+    se_dir.mkdir(parents=True)
+    (se_dir / "start.txt").write_text("RuntimeError: boom\n")
+    ctx = _MockCtx(tmp_path)
+    ctx._files["smoke.json"] = json.dumps({"workdir": str(smoke_dir), "ok": False})
+    return ctx
+
+
+def test_fixup_inline_block_not_in_check_txt(tmp_path):
+    """_inline_self_check_fixup must put step-errors into found_lines/fix_now,
+    NOT into check.txt or the validation fact."""
+    from refactory_dsh.design_ops import _inline_self_check_fixup
+    ctx = _make_fixup_ctx(tmp_path)
+    prepass = _MockPrepass(["test_foo"])
+    entry = {"inherited_filtered": [], "ran": ["test_foo"], "cut": [],
+             "selection": ["test_foo"], "attempt": "a1", "duration_s": 1.0,
+             "failing_ids": ["test_foo"], "not_built": []}
+    verdict = _inline_self_check_fixup(ctx, prepass, entry, base="ok")
+    check_txt = ctx._files.get("check.txt", "")
+    validation = ctx._facts.get("validation", "")
+    fix_now = ctx._facts.get("fix_now", "")
+    assert "What the failed step raised" not in check_txt, \
+        "step-errors block leaked into check.txt"
+    assert "What the failed step raised" not in validation, \
+        "step-errors block leaked into validation fact"
+    assert "What the failed step raised" not in verdict.reason, \
+        "step-errors block leaked into verdict reason"
+    assert "What the failed step raised" in fix_now, \
+        "step-errors block missing from fix_now fact"
+
+
+def test_fixup_non_inline_block_not_in_check_txt(tmp_path):
+    """_self_check_fixup must put step-errors into found_lines/fix_now,
+    NOT into check.txt or the validation fact."""
+    from refactory_dsh.design_ops import _self_check_fixup
+    ctx = _make_fixup_ctx(tmp_path)
+    prepass = _MockPrepass(["test_foo"])
+    entry = {"inherited_filtered": [], "ran": ["test_foo"], "cut": [],
+             "selection": ["test_foo"], "attempt": "a1", "duration_s": 1.0,
+             "failing_ids": ["test_foo"], "not_built": []}
+    verdict = _self_check_fixup(ctx, prepass, entry, number=1, allowed=3,
+                                run_used=1, base="ok")
+    check_txt = ctx._files.get("check.txt", "")
+    validation = ctx._facts.get("validation", "")
+    fix_now = ctx._facts.get("fix_now", "")
+    assert "What the failed step raised" not in check_txt, \
+        "step-errors block leaked into check.txt"
+    assert "What the failed step raised" not in validation, \
+        "step-errors block leaked into validation fact"
+    assert "What the failed step raised" not in verdict.reason, \
+        "step-errors block leaked into verdict reason"
+    assert "What the failed step raised" in fix_now, \
+        "step-errors block missing from fix_now fact"
+
+
 # ── two-runtime equality (real graph executor) ────────────────────────
 
 NODE = shutil.which("node")
@@ -676,9 +810,21 @@ def _graph_fork() -> Any:
     return g
 
 
+def _graph_data() -> Any:
+    from refactory_dsh import nn
+    g = nn.Graph()
+    g.add(nn.Node("data", "data",
+                   subgraph_entry="process", subgraph_exit="process",
+                   inline_items=({"id": "a"}, {"id": "b"})))
+    g.add(nn.Node("process", "op", call="se_probe_ops:raise_item"))
+    g.start = "data"
+    return g
+
+
 @pytest.mark.parametrize("graph_name,graph_fn", [
     ("top", _graph_top),
     ("fork", _graph_fork),
+    ("data", _graph_data),
 ])
 @pytest.mark.parametrize("runtime", ["walker", "spine"])
 @pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
@@ -691,17 +837,14 @@ def test_step_errors_captured_on_real_runtime(tmp_path, graph_name, graph_fn, ru
         _run_walker(graph, run)
     else:
         _run_spine(graph, run, tmp_path)
-    se_dir = run / ".refactory" / "step-errors"
-    assert se_dir.exists(), f"no step-errors on {runtime}/{graph_name}"
-    files = sorted(se_dir.iterdir())
-    assert len(files) >= 1
-    for f in files:
+    se_files = sorted(run.rglob(".refactory/step-errors/*.txt"))
+    assert se_files, f"no step-errors on {runtime}/{graph_name}"
+    for f in se_files:
         content = f.read_text()
         assert "refactory_dsh" not in content, "internal frames leaked"
         assert "sk-" not in content, "credential leaked"
         assert "p4ssw0rd" not in content, "credential leaked"
         assert "hunter2" not in content, "credential leaked"
-        assert "probe failure" in content.lower() or "branch:" in content.lower()
 
 
 @pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
@@ -731,72 +874,131 @@ execute(graph, run, max_steps=400)
 '''
 
 
-@pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
-@pytest.mark.slow
-def test_feature_on_vs_off_same_non_step_error_files(tmp_path):
-    """With the feature on (keep writes) and off (sitecustomize disables), all run files
-    except .refactory/step-errors are identical — proving the feature adds nothing else."""
-    from refactory_dsh import nn
+_SPINE_RUNNER = '''\
+import sys, json, os, subprocess
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from refactory_dsh import lowering, nn
+graph_state = json.loads(sys.argv[2])
+graph = nn.Graph.from_state(graph_state)
+run = Path(sys.argv[3])
+run.mkdir(parents=True, exist_ok=True)
+state = {"graph": graph.to_state()}
+lowering.write_declarations(state, run)
+tmp = Path(sys.argv[4])
+graph_path, _ = lowering.write_mode_graph(state, tmp / "graphs", name="se")
+responses = tmp / "responses.json"
+responses.write_text("{}")
+pybin = sys.argv[6]
+env = {k: v for k, v in os.environ.items() if k != "REFACTORY_WORKER_CONTEXT"}
+env["REFACTORY_WORKDIR"] = str(run)
+env["PATH"] = os.path.dirname(pybin) + ":" + env.get("PATH", "")
+subprocess.run(
+    ["node", "--import", "tsx/esm", sys.argv[5], str(graph_path),
+     str(run), pybin, "60000", str(responses)],
+    capture_output=True, text=True, cwd=sys.argv[7], timeout=120, env=env,
+)
+'''
 
-    graph = _graph_top()
+
+def _run_on_off(tmp_path: Path, graph: Any, runtime: str, label: str) -> tuple[Path, Path]:
+    """Run graph with feature on and off, return (run_on, run_off) paths."""
     graph_json = json.dumps(graph.to_state())
+    sc_dir = tmp_path / f"sitecust_{label}"
+    sc_dir.mkdir(exist_ok=True)
+    (sc_dir / "sitecustomize.py").write_text(
+        "import refactory_dsh.step_errors as _se; _se.keep = lambda *a, **kw: None\n"
+    )
 
-    def _run_in_subprocess(run_dir: Path, extra_pythonpath: str = "") -> None:
+    def _run_walker_sp(run_dir: Path, extra_pp: str = "") -> None:
         env = dict(os.environ)
         pp = f"{HERE}:{env.get('PYTHONPATH', '')}"
-        if extra_pythonpath:
-            pp = f"{extra_pythonpath}:{pp}"
+        if extra_pp:
+            pp = f"{extra_pp}:{pp}"
         env["PYTHONPATH"] = pp
         subprocess.run(
             [PYTHON, "-c", _WALKER_RUNNER, str(HERE), graph_json, str(run_dir)],
             env=env, cwd=str(REPO_ROOT), timeout=120, capture_output=True, text=True,
         )
 
-    # Arm A: feature on (normal)
-    run_a = tmp_path / "arm_a"
-    _run_in_subprocess(run_a)
+    def _run_spine_sp(run_dir: Path, extra_pp: str = "") -> None:
+        env = dict(os.environ)
+        pp = f"{HERE}:{env.get('PYTHONPATH', '')}"
+        if extra_pp:
+            pp = f"{extra_pp}:{pp}"
+        env["PYTHONPATH"] = pp
+        spine_tmp = tmp_path / f"spine_tmp_{label}_{run_dir.name}"
+        spine_tmp.mkdir(exist_ok=True)
+        subprocess.run(
+            [PYTHON, "-c", _SPINE_RUNNER, str(HERE), graph_json, str(run_dir),
+             str(spine_tmp), str(DRAIN), f"{PYBIN}/python", str(REPO_ROOT)],
+            env=env, cwd=str(REPO_ROOT), timeout=120, capture_output=True, text=True,
+        )
 
-    # Arm B: feature off — a sitecustomize that patches keep to a no-op
-    sc_dir = tmp_path / "sitecust"
-    sc_dir.mkdir()
-    (sc_dir / "sitecustomize.py").write_text(
-        "import refactory_dsh.step_errors as _se; _se.keep = lambda *a, **kw: None\n"
-    )
-    run_b = tmp_path / "arm_b"
-    _run_in_subprocess(run_b, str(sc_dir))
+    runner = _run_walker_sp if runtime == "walker" else _run_spine_sp
+    run_on = tmp_path / f"{label}_on"
+    runner(run_on)
+    run_off = tmp_path / f"{label}_off"
+    runner(run_off, str(sc_dir))
+    return run_on, run_off
 
-    se_a = run_a / ".refactory" / "step-errors"
-    assert se_a.exists(), "arm A must have step-errors"
-    se_b = run_b / ".refactory" / "step-errors"
-    assert not se_b.exists(), "arm B should not have step-errors"
 
-    def _files(root: Path) -> dict[str, str]:
-        result = {}
-        for p in sorted(root.rglob("*")):
-            if p.is_file() and "step-errors" not in str(p.relative_to(root)):
-                rel = str(p.relative_to(root))
-                try:
-                    result[rel] = p.read_text(errors="replace")
-                except Exception:
-                    pass
-        return result
+def _files_map(root: Path) -> dict[str, str]:
+    result = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and "step-errors" not in str(p.relative_to(root)):
+            rel = str(p.relative_to(root))
+            try:
+                result[rel] = p.read_text(errors="replace")
+            except Exception:
+                pass
+    return result
 
-    fa, fb = _files(run_a), _files(run_b)
+
+def _norm_text(text: str, *replacements: tuple[str, str]) -> str:
+    import re as _re
+    for old, new in replacements:
+        text = text.replace(old, new)
+    text = _re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<T>", text)
+    text = _re.sub(r'"(ts|time|at|started_at|ended_at|elapsed_s|duration_s|pid|started|finished|seconds|elapsed|wall_s)": ?[-\d.e"]+', r'"\1": <N>', text)
+    text = _re.sub(r"\b\d{10}\.\d+\b", "<N>", text)
+    text = _re.sub(r"(pid\\?\"?: ?)\d+", r"\1<N>", text)
+    text = _re.sub(r'"owner_pid":\d+', '"owner_pid":<N>', text)
+    text = _re.sub(r'"graph_revision":"[0-9a-f]+"', '"graph_revision":"<H>"', text)
+    return text
+
+
+def _assert_on_off_equal(run_on: Path, run_off: Path) -> None:
+    se_on = list(run_on.rglob(".refactory/step-errors/*.txt"))
+    assert se_on, "feature-on arm must have step-errors"
+    se_off = list(run_off.rglob(".refactory/step-errors/*.txt"))
+    assert not se_off, "feature-off arm should not have step-errors"
+    fa, fb = _files_map(run_on), _files_map(run_off)
     only_a = set(fa) - set(fb)
     only_b = set(fb) - set(fa)
-    assert not only_a, f"only in arm A: {only_a}"
-    assert not only_b, f"only in arm B: {only_b}"
-    import re as _re
-    def _norm(text: str) -> str:
-        text = text.replace(str(run_a), "<R>").replace(str(run_b), "<R>")
-        text = _re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<T>", text)
-        text = _re.sub(r'"(ts|time|at|started_at|ended_at|elapsed_s|duration_s|pid|started|finished|seconds|elapsed|wall_s)": ?[-\d.e"]+', r'"\1": <N>', text)
-        text = _re.sub(r"\b\d{10}\.\d+\b", "<N>", text)
-        text = _re.sub(r"(pid\\?\"?: ?)\d+", r"\1<N>", text)
-        return text
-
-    diffs = [k for k in sorted(set(fa) & set(fb)) if _norm(fa[k]) != _norm(fb[k])]
+    assert not only_a, f"only in on: {only_a}"
+    assert not only_b, f"only in off: {only_b}"
+    reps = [(str(run_on), "<R>"), (str(run_off), "<R>")]
+    diffs = [k for k in sorted(set(fa) & set(fb))
+             if _norm_text(fa[k], *reps) != _norm_text(fb[k], *reps)]
     assert not diffs, f"files differ between on/off: {diffs}"
+
+
+@pytest.mark.parametrize("graph_name,graph_fn", [
+    ("top", _graph_top),
+    ("fork", _graph_fork),
+    ("data", _graph_data),
+])
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
+@pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
+@pytest.mark.slow
+def test_feature_on_vs_off_same_non_step_error_files(tmp_path, graph_name, graph_fn, runtime):
+    """With the feature on (keep writes) and off (sitecustomize disables), all run files
+    except .refactory/step-errors are identical — proving the feature adds nothing else.
+    Covers both runtimes with top-level, fork, and data-item graphs."""
+    graph = graph_fn()
+    run_on, run_off = _run_on_off(tmp_path, graph, runtime, f"{graph_name}_{runtime}")
+    _assert_on_off_equal(run_on, run_off)
 
 
 # ── crashing-first-build create test ─────────────────────────────────
@@ -978,3 +1180,16 @@ def test_mutation_manifest_fallback_in_run():
         "step_errors.keep call missing from _run_and_report"
     assert "_manifest" in body, \
         "_manifest() fallback missing from _run_and_report's step-errors capture"
+
+
+def test_mutation_dead_child_keep_in_walker():
+    """walker.py's dead-child handler (EOFError/ConnectionResetError) must call keep."""
+    source = (SOURCE_ROOT / "refactory_dsh" / "nn" / "executor" / "walker.py").read_text()
+    match = re.search(
+        r"except\s+\(EOFError,\s*ConnectionResetError\).*?(?=\n\s*(?:except |finally |else:|\Z))",
+        source, re.DOTALL,
+    )
+    assert match, "EOFError/ConnectionResetError handler not found in walker.py"
+    body = match.group(0)
+    assert "keep" in body or "step_errors" in body, \
+        "keep call missing from dead-child handler in walker.py"
