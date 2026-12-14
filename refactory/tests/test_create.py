@@ -4005,6 +4005,31 @@ def test_loose_knob_matching_pins_substring(monkeypatch, tmp_path):
         create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
 
 
+def test_check_empty_required_inputs_uses_sample_knobs(monkeypatch, tmp_path):
+    """R2: a required knob whose default is empty but whose value is supplied by
+    sample_knobs (fuzzy-matched by knob name) passes the check."""
+    from refactory_dsh.nn import RunContext
+
+    monkeypatch.setattr(
+        "refactory_dsh.empty_input.describe",
+        lambda ident, proj, **kw: {
+            "knobs": ["research_conjecture"], "values": {"research_conjecture": ""},
+            "required": [], "writes": [],
+        },
+    )
+    brief = {"requires_input": ["conjecture"]}
+    (tmp_path / "brief.json").write_text(json.dumps(brief))
+    ctx = RunContext(tmp_path, knobs={}, facts={"name": NAME}, task={})
+    ctx._declared = ("smoke.json",)
+    ctx._declared_facts = ("smoke_score", "smoke_ok")
+    # With sample_knobs supplying the value, the check must pass.
+    create_ops._check_empty_required_inputs(
+        f"{NAME}/counter", {"research_conjecture": "hypothesis text"}, ctx)
+    # Without sample_knobs, the same knob with an empty default must still raise.
+    with pytest.raises(ValueError, match="required input knob"):
+        create_ops._check_empty_required_inputs(f"{NAME}/counter", {}, ctx)
+
+
 # ── C18 round 7: incident re-run knobs, source-mode copies ──
 
 

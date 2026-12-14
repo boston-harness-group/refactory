@@ -3684,7 +3684,7 @@ def _check_empty_required_inputs(
         if not value:
             for knob, knob_val in values.items():
                 if slug in knob.lower() or knob.lower() in slug:
-                    value = knob_val
+                    value = samples.get(knob) or knob_val
                     matched_knob = True
                     break
         else:
