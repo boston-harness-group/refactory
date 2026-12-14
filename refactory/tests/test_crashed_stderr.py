@@ -128,8 +128,7 @@ def test_trigger_in_concatenated_stderr_changes_classification(phrase, expected)
     changes failure_kind's result to the trigger's category.
 
     This demonstrates why fix/sendback-msgs must carry stderr in a separate
-    field. Mutation: change failure_kind to ignore stderr → this fails (and the
-    xfail tests below pass, which is the goal)."""
+    field. Mutation: change failure_kind to ignore stderr → this fails."""
     base = "OpenBLAS error: Memory allocation still failed after a retry"
     assert failure_kind(base) == "code_failure"
     combined = f"{base}\n\nstderr:\n{phrase}"
