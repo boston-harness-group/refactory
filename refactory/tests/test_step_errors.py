@@ -10,11 +10,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from refactory_dsh import secrets
+from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.secrets import mask_shaped
 from refactory_dsh.step_errors import block, keep
 
@@ -42,6 +46,13 @@ def test_mask_shaped_sk_whole_token():
     assert "sk-" not in result
     assert "abc123" not in result
     assert "***MASKED***" in result
+
+
+def test_mask_shaped_sk_short_key():
+    text = "key sk-ant-api03-abcdefghij"
+    result = mask_shaped(text)
+    assert "sk-" not in result
+    assert "abcdefghij" not in result
 
 
 def test_mask_shaped_ghp_whole_token():
@@ -76,6 +87,19 @@ def test_mask_shaped_pem_block():
     assert "***PRIVATE_KEY***" in result
 
 
+def test_mask_shaped_pem_openssh():
+    text = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----"
+    result = mask_shaped(text)
+    assert "b3BlbnNzaC1rZXk" not in result
+    assert "***PRIVATE_KEY***" in result
+
+
+def test_mask_shaped_pem_bare():
+    text = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBg\n-----END PRIVATE KEY-----"
+    result = mask_shaped(text)
+    assert "MIIEvgIBADANBg" not in result
+
+
 def test_mask_shaped_name_eq_credential():
     text = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
     result = mask_shaped(text)
@@ -87,6 +111,22 @@ def test_mask_shaped_xox_token():
     text = "SLACK_TOKEN=" + "xoxb" + "-not-a-real-token-placeholder"
     result = mask_shaped(text)
     assert "xoxb" not in result
+
+
+def test_mask_shaped_password_eq():
+    for text, secret in [
+        ("password=hunter2secret", "hunter2secret"),
+        ("password=hunter2", "hunter2"),
+        ("Password: hunter2secret", "hunter2secret"),
+    ]:
+        result = mask_shaped(text)
+        assert secret not in result, f"not masked: {text!r}"
+
+
+def test_mask_shaped_name_colon_credential():
+    text = "OPENAI_API_KEY: zzdummyvalue12"
+    result = mask_shaped(text)
+    assert "zzdummyvalue12" not in result
 
 
 def test_mask_shaped_idempotent():
@@ -107,6 +147,15 @@ def test_mask_shaped_preserves_ordinary_identifiers():
         "MyLongClassName",
         "FAILED test_something_with_a_long_identifier_name",
         "test_core_builder_with_many_words_in_name",
+        "PASSWORD: required",
+        "OPENAI_API_KEY: unauthorized",
+        "SECRET_SANTA: bob",
+        "KEY: value",
+        "KEYS=3",
+        "TOKEN_COUNT=5",
+        "PASS=1",
+        "AUTHOR: jane",
+        "ERROR: something failed",
     ]:
         assert mask_shaped(text) == text, f"damaged ordinary text: {text!r}"
 
@@ -118,6 +167,16 @@ def test_mask_shaped_preserves_hex_commit():
 
 def test_mask_shaped_preserves_non_credential_name_value():
     text = "MY_SETTING=hello_world"
+    assert mask_shaped(text) == text
+
+
+def test_mask_shaped_preserves_java_stacktrace():
+    text = "at com.example.app.OrderServiceImplTest2.shouldRejectWhenInventoryIsEmpty(OrderServiceImplTest2.java:42)"
+    assert mask_shaped(text) == text
+
+
+def test_mask_shaped_preserves_camel_case():
+    text = "MyVeryLongCamelCaseClassNameForTesting2Things_and_more"
     assert mask_shaped(text) == text
 
 
@@ -141,6 +200,50 @@ def test_keep_drops_caret_lines(tmp_path):
     assert "^^^^" not in content
     assert "line 1" in content
     assert "line 2" in content
+
+
+def test_keep_drops_chained_tracebacks(tmp_path):
+    text = (
+        "Traceback (most recent call last):\n"
+        "  File \"a.py\", line 1, in first\n"
+        "    raise ValueError('original')\n"
+        "ValueError: original\n"
+        "\n"
+        "During handling of the above exception, another exception occurred:\n"
+        "\n"
+        "Traceback (most recent call last):\n"
+        "  File \"b.py\", line 2, in second\n"
+        "    raise RuntimeError('wrapped')\n"
+        "RuntimeError: wrapped\n"
+    )
+    keep(tmp_path, "node1", text)
+    content = (tmp_path / ".refactory" / "step-errors" / "node1.txt").read_text()
+    assert "wrapped" in content
+    assert "original" not in content
+
+
+def test_keep_drops_internal_frames(tmp_path):
+    text = (
+        "Traceback (most recent call last):\n"
+        '  File "refactory_dsh/nn/executor/op_child.py", line 425, in _op_child_target\n'
+        "    result = fn(ctx)\n"
+        '  File "user_ops.py", line 5, in my_op\n'
+        "    raise RuntimeError('boom')\n"
+        "RuntimeError: boom\n"
+    )
+    keep(tmp_path, "node1", text)
+    content = (tmp_path / ".refactory" / "step-errors" / "node1.txt").read_text()
+    assert "boom" in content
+    assert "refactory_dsh" not in content
+    assert "user_ops.py" in content
+
+
+def test_keep_overlong_line_marker(tmp_path):
+    long_msg = "A" * 600
+    keep(tmp_path, "node1", f"RuntimeError: {long_msg}\n")
+    content = (tmp_path / ".refactory" / "step-errors" / "node1.txt").read_text()
+    assert "more characters)" in content
+    assert "RuntimeError" in content
 
 
 def test_keep_max_lines(tmp_path):
@@ -257,6 +360,18 @@ def test_block_truncation_closes_fence(tmp_path):
     assert result.count("```") % 2 == 0, "truncation left an open code fence"
 
 
+def test_block_truncation_at_line_boundary(tmp_path):
+    folder = tmp_path / ".refactory" / "step-errors"
+    folder.mkdir(parents=True)
+    lines = "\n".join(f"line-{i:04d}-{'x' * 80}" for i in range(50))
+    (folder / "node1.txt").write_text(lines + "\n")
+    result = block(tmp_path)
+    for line in result.splitlines():
+        if line.startswith("line-"):
+            assert line.startswith("line-") and line.endswith("x" * 10), \
+                f"line truncated mid-way: {line!r}"
+
+
 def test_block_masks_secrets(tmp_path):
     old = dict(secrets._active)
     try:
@@ -341,26 +456,23 @@ _KNOWN_ERROR_READERS: set[tuple[str, str]] = {
     ("model.py", "is_infrastructure_failure"),
     ("model.py", "is_transport_failure"),
     ("optim/analysts.py", "context_overflow"),
+    ("worktree.py", "commit_attempt"),
 }
 _KNOWN_TS_ERROR_READERS: set[str] = {
     "workflow/workflow-spine/src/index.ts",
 }
 
-# Patterns that classify error text: a string literal tested against an
-# error-related variable's lowered form, or a regex applied to one.
-# `word in lowered` is the `failure_kind` pattern.
-# `re.search(r"...", detail)` is the import-failure pattern.
-# `"word" in <error_var>.lower()` catches new readers.
 _ERROR_CLASSIFY_RE = re.compile(
     r"""(?:"""
     r"""in\s+lowered\b"""
     r"""|re\.search\s*\([^,]+,\s*detail\b"""
     r"""|"\w+"\s+in\s+(?:error|detail|stderr|reason|exc_msg)\.lower\(\)"""
+    r"""|"\w+"\s+in\s+str\(exc[^)]*\)\.lower\(\)"""
     r""")""",
 )
 
 _TS_ERROR_CLASSIFY_RE = re.compile(
-    r"""\.(?:error|stderr)\b[^;]*\.includes\s*\(""",
+    r"""\.(?:error|stderr|message)\b[^;]*\.includes\s*\(""",
 )
 
 
@@ -415,6 +527,7 @@ _DUMMY_REGISTERED = "registered_secret_value_xyz123"
 _DUMMY_USERINFO = "https://user:p4ssw0rd@secret.host.example.com/api"
 _DUMMY_PEM = "-----BEGIN RSA PRIVATE KEY-----\nFAKEKEYDATA123\n-----END RSA PRIVATE KEY-----"
 _DUMMY_PASSWORD_EQ = "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI_FAKE"
+_DUMMY_PASSWORD_COLON = "password: hunter2secret"
 
 
 def test_planted_secret_keep(tmp_path, monkeypatch):
@@ -448,7 +561,7 @@ def test_planted_secret_block(tmp_path, monkeypatch):
         folder.mkdir(parents=True)
         (folder / "node1.txt").write_text(
             f"RuntimeError: {_DUMMY_SK} and {_DUMMY_REGISTERED} and {_DUMMY_USERINFO}\n"
-            f"{_DUMMY_PEM}\n{_DUMMY_PASSWORD_EQ}\n"
+            f"{_DUMMY_PEM}\n{_DUMMY_PASSWORD_EQ}\n{_DUMMY_PASSWORD_COLON}\n"
         )
         result = block(tmp_path)
         assert _DUMMY_SK not in result
@@ -457,6 +570,7 @@ def test_planted_secret_block(tmp_path, monkeypatch):
         assert "p4ssw0rd" not in result
         assert "FAKEKEYDATA" not in result
         assert "wJalrXUtnFEMI" not in result
+        assert "hunter2" not in result
     finally:
         secrets._active.clear()
         secrets._active.update(old)
@@ -469,7 +583,6 @@ def test_planted_secret_in_builder_prompt(tmp_path, monkeypatch):
     old = dict(secrets._active)
     try:
         secrets.add_masked("REG_SECRET", _DUMMY_REGISTERED)
-        # Write a step error with secrets
         smoke_dir = tmp_path / "smoke_run"
         smoke_dir.mkdir()
         folder = smoke_dir / ".refactory" / "step-errors"
@@ -477,7 +590,6 @@ def test_planted_secret_in_builder_prompt(tmp_path, monkeypatch):
         (folder / "check_node.txt").write_text(
             f"RuntimeError: {_DUMMY_SK} and {_DUMMY_REGISTERED}\n"
         )
-        # Simulate block → self_check_facts → fix_now
         from refactory_dsh import fix_tier
         from refactory_dsh.step_errors import block as step_block
         se_text = step_block(smoke_dir)
@@ -494,55 +606,307 @@ def test_planted_secret_in_builder_prompt(tmp_path, monkeypatch):
         secrets._active.update(old)
 
 
-# ── two-runtime equality (feature on vs off) ──────────────────────────
+# ── two-runtime equality (real graph executor) ────────────────────────
 
-def test_keep_on_vs_off_produces_same_run_files(tmp_path):
-    """Feature on (keep writes) vs off (keep is a no-op): all run files
-    except the step-errors directory and fix_now fact must be identical."""
-    # Arm A: feature on — keep writes the file
+NODE = shutil.which("node")
+PYTHON = str(REPO_ROOT / ".venv/bin/python")
+PYBIN = str(REPO_ROOT / ".venv/bin")
+DRAIN = REPO_ROOT / "packages/workflow/workflow-spine/tests/fixtures/data-drain-agent.mts"
+_HAVE_SPINE = (
+    NODE is not None
+    and (REPO_ROOT / "packages/workflow/workflow-spine/node_modules/@deepseek-ai/cordis").exists()
+    and Path(PYTHON).exists()
+)
+
+_slow_spine = [
+    pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv"),
+    pytest.mark.slow,
+]
+
+
+def _run_walker(graph: Any, workdir: Path) -> None:
+    from refactory_dsh.nn.executor import execute
+    execute(graph, workdir, max_steps=400)
+
+
+def _run_spine(graph: Any, workdir: Path, tmp: Path) -> None:
+    from refactory_dsh import lowering
+    workdir.mkdir(parents=True, exist_ok=True)
+    state = {"graph": graph.to_state()}
+    lowering.write_declarations(state, workdir)
+    graph_path, _ = lowering.write_mode_graph(state, tmp / "graphs", name="se")
+    responses = tmp / "responses.json"
+    responses.write_text("{}")
+    env = {k: v for k, v in os.environ.items() if k != "REFACTORY_WORKER_CONTEXT"}
+    env.update(
+        REFACTORY_WORKDIR=str(workdir),
+        PYTHONPATH=f"{HERE}:{env.get('PYTHONPATH', '')}",
+        PATH=f"{PYBIN}:{env.get('PATH', '')}",
+    )
+    subprocess.run(
+        ["node", "--import", "tsx/esm", str(DRAIN), str(graph_path),
+         str(workdir), f"{PYBIN}/python", "60000", str(responses)],
+        capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=120, env=env,
+    )
+
+
+def _graph_top() -> Any:
+    from refactory_dsh import nn
+    g = nn.Graph()
+    g.add(nn.Node("start", "op", call="se_probe_ops:ok", writes=("ok.txt",)))
+    g.add(nn.Node("bad", "op", call="se_probe_ops:raise_top"))
+    g.connect("start", "bad")
+    return g
+
+
+def _graph_fork() -> Any:
+    from refactory_dsh import nn
+    g = nn.Graph()
+    g.add(nn.Node("start", "op", call="loop_ops:noop"))
+    g.add(nn.Node("fork", "fork", targets=("a", "b")))
+    g.add(nn.Node("a", "op", call="se_probe_ops:ok", writes=("ok.txt",)))
+    g.add(nn.Node("b", "op", call="se_probe_ops:raise_branch"))
+    g.add(nn.Node("join", "join", sources=("a", "b")))
+    g.add(nn.Node("end", "op", call="loop_ops:noop"))
+    g.connect("start", "fork")
+    g.connect("fork", "join")
+    g.connect("a", "join")
+    g.connect("b", "join")
+    g.connect("join", "end")
+    return g
+
+
+@pytest.mark.parametrize("graph_name,graph_fn", [
+    ("top", _graph_top),
+    ("fork", _graph_fork),
+])
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
+@pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
+@pytest.mark.slow
+def test_step_errors_captured_on_real_runtime(tmp_path, graph_name, graph_fn, runtime):
+    """Both runtimes capture step-errors files with identical content."""
+    graph = graph_fn()
+    run = tmp_path / "run"
+    if runtime == "walker":
+        _run_walker(graph, run)
+    else:
+        _run_spine(graph, run, tmp_path)
+    se_dir = run / ".refactory" / "step-errors"
+    assert se_dir.exists(), f"no step-errors on {runtime}/{graph_name}"
+    files = sorted(se_dir.iterdir())
+    assert len(files) >= 1
+    for f in files:
+        content = f.read_text()
+        assert "refactory_dsh" not in content, "internal frames leaked"
+        assert "sk-" not in content, "credential leaked"
+        assert "p4ssw0rd" not in content, "credential leaked"
+        assert "hunter2" not in content, "credential leaked"
+        assert "probe failure" in content.lower() or "branch:" in content.lower()
+
+
+@pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
+@pytest.mark.slow
+def test_two_runtime_step_errors_identical(tmp_path):
+    """Walker and spine produce identical step-errors content for the same graph."""
+    graph = _graph_top()
+    walker_run = tmp_path / "walker"
+    _run_walker(graph, walker_run)
+    spine_run = tmp_path / "spine"
+    _run_spine(graph, spine_run, tmp_path / "spine_tmp")
+    wc = (walker_run / ".refactory" / "step-errors" / "bad.txt").read_text()
+    sc = (spine_run / ".refactory" / "step-errors" / "bad.txt").read_text()
+    assert wc == sc, f"walker vs spine differ:\nWALKER:\n{wc}\nSPINE:\n{sc}"
+
+
+_WALKER_RUNNER = '''\
+import sys, json
+sys.path.insert(0, sys.argv[1])
+from pathlib import Path
+from refactory_dsh import nn
+from refactory_dsh.nn.executor import execute
+graph_state = json.loads(sys.argv[2])
+graph = nn.Graph.from_state(graph_state)
+run = Path(sys.argv[3])
+execute(graph, run, max_steps=400)
+'''
+
+
+@pytest.mark.skipif(not _HAVE_SPINE, reason="spine needs Node + pnpm install + venv")
+@pytest.mark.slow
+def test_feature_on_vs_off_same_non_step_error_files(tmp_path):
+    """With the feature on (keep writes) and off (sitecustomize disables), all run files
+    except .refactory/step-errors are identical — proving the feature adds nothing else."""
+    from refactory_dsh import nn
+
+    graph = _graph_top()
+    graph_json = json.dumps(graph.to_state())
+
+    def _run_in_subprocess(run_dir: Path, extra_pythonpath: str = "") -> None:
+        env = dict(os.environ)
+        pp = f"{HERE}:{env.get('PYTHONPATH', '')}"
+        if extra_pythonpath:
+            pp = f"{extra_pythonpath}:{pp}"
+        env["PYTHONPATH"] = pp
+        subprocess.run(
+            [PYTHON, "-c", _WALKER_RUNNER, str(HERE), graph_json, str(run_dir)],
+            env=env, cwd=str(REPO_ROOT), timeout=120, capture_output=True, text=True,
+        )
+
+    # Arm A: feature on (normal)
     run_a = tmp_path / "arm_a"
-    run_a.mkdir()
-    try:
-        raise ValueError("test failure for equality check")
-    except ValueError as exc:
-        keep(run_a, "my_node", exc)
-    # Arm B: feature off — no keep call
+    _run_in_subprocess(run_a)
+
+    # Arm B: feature off — a sitecustomize that patches keep to a no-op
+    sc_dir = tmp_path / "sitecust"
+    sc_dir.mkdir()
+    (sc_dir / "sitecustomize.py").write_text(
+        "import refactory_dsh.step_errors as _se; _se.keep = lambda *a, **kw: None\n"
+    )
     run_b = tmp_path / "arm_b"
-    run_b.mkdir()
-    # Both runs produce the same "regular" files
-    for run_dir in (run_a, run_b):
-        (run_dir / "status.json").write_text('{"ok": false}\n')
-        (run_dir / "smoke.json").write_text('{"ok": false, "error": "my_node: all 1 items failed"}\n')
-        (run_dir / "check.txt").write_text("1 test fails\n")
-    # The step-errors file is the ONLY difference
+    _run_in_subprocess(run_b, str(sc_dir))
+
     se_a = run_a / ".refactory" / "step-errors"
-    assert se_a.exists(), "arm A should have step-errors"
+    assert se_a.exists(), "arm A must have step-errors"
     se_b = run_b / ".refactory" / "step-errors"
-    assert not se_b.exists(), "arm B should NOT have step-errors"
-    # All other files are byte-equal
-    for name in ("status.json", "smoke.json", "check.txt"):
-        assert (run_a / name).read_bytes() == (run_b / name).read_bytes(), f"{name} differs"
+    assert not se_b.exists(), "arm B should not have step-errors"
+
+    def _files(root: Path) -> dict[str, str]:
+        result = {}
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and "step-errors" not in str(p.relative_to(root)):
+                rel = str(p.relative_to(root))
+                try:
+                    result[rel] = p.read_text(errors="replace")
+                except Exception:
+                    pass
+        return result
+
+    fa, fb = _files(run_a), _files(run_b)
+    only_a = set(fa) - set(fb)
+    only_b = set(fb) - set(fa)
+    assert not only_a, f"only in arm A: {only_a}"
+    assert not only_b, f"only in arm B: {only_b}"
+    import re as _re
+    def _norm(text: str) -> str:
+        text = text.replace(str(run_a), "<R>").replace(str(run_b), "<R>")
+        text = _re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<T>", text)
+        text = _re.sub(r'"(ts|time|at|started_at|ended_at|elapsed_s|duration_s|pid|started|finished|seconds|elapsed|wall_s)": ?[-\d.e"]+', r'"\1": <N>', text)
+        text = _re.sub(r"\b\d{10}\.\d+\b", "<N>", text)
+        text = _re.sub(r"(pid\\?\"?: ?)\d+", r"\1<N>", text)
+        return text
+
+    diffs = [k for k in sorted(set(fa) & set(fb)) if _norm(fa[k]) != _norm(fb[k])]
+    assert not diffs, f"files differ between on/off: {diffs}"
 
 
-def test_keep_fork_data_item_files_match(tmp_path):
-    """Fork branches and data items each get their own file; no overwriting."""
-    # Top-level op
-    keep(tmp_path, "top_op", RuntimeError("top error"))
-    # Fork branch ops
-    keep(tmp_path, "fork_a", RuntimeError("branch a error"))
-    keep(tmp_path, "fork_b", RuntimeError("branch b error"))
-    # Data item passes
-    for item in ("item_0", "item_1"):
-        pass_dir = tmp_path / "passes" / "data_node" / item
-        pass_dir.mkdir(parents=True)
-        keep(pass_dir, "data_node", RuntimeError(f"{item} error"))
-    # Verify: 3 top-level files, 2 pass files
-    top_files = sorted((tmp_path / ".refactory" / "step-errors").iterdir())
-    assert len(top_files) == 3
-    # block() finds all of them
-    result = block(tmp_path)
-    assert "top error" in result or "branch" in result or "item" in result
-    assert result.count("```") % 2 == 0
+# ── crashing-first-build create test ─────────────────────────────────
+
+OWNER = REPO_ROOT / "packages/workflow/workflow-spine/tests/fixtures/graph-owner.mjs"
+REFACTORY = str(REPO_ROOT / ".venv/bin/refactory")
+FAKE_DSH = HERE / "parity_dsh.py"
+
+_HAVE_CREATE = (
+    _HAVE_SPINE
+    and Path(REFACTORY).exists()
+    and OWNER.exists()
+    and FAKE_DSH.exists()
+    and (REPO_ROOT / "packages/workflow/workflow-spine/lib/index.js").exists()
+)
+
+_SK = "sk-" + "0123456789abcdef0123456789abcdef"
+_SK2 = "sk-proj-" + "FakeTestKey123ABCdef456GHIjkl789"
+_CRASH_MSG = (
+    f"probe boom {_SK} and {_SK2} at https://user:p4ssw0rd@secret.example.com/api "
+    "password=hunter2secret"
+)
+
+
+def _make_crash_world(base: Path, runtime: str) -> tuple[Any, dict[str, list[Any]]]:
+    """Build a World whose first emit crashes and second succeeds."""
+    from test_create_runtimes import (BRIEF, FILES, NAME, SCRIPT, World,
+                                      render)
+    bad_files = dict(FILES)
+    bad_ops = FILES["ops.py"].replace(
+        "def start(ctx):\n",
+        f"def start(ctx):\n    raise RuntimeError({_CRASH_MSG!r})\n",
+        1,
+    )
+    assert bad_ops != FILES["ops.py"]
+    bad_files["ops.py"] = bad_ops
+    crash_script = {**SCRIPT, "emit": [render(bad_files), render(FILES)]}
+    world = World(base / runtime)
+    (world.dsh / "scenario.json").write_text(json.dumps(crash_script))
+    return world, crash_script
+
+
+@pytest.mark.skipif(not _HAVE_CREATE, reason="needs spine + refactory CLI")
+@pytest.mark.slow
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
+def test_crashing_first_build_step_errors_in_next_emit(tmp_path, runtime):
+    """A create run where the first build's op raises: the second emit prompt
+    carries the step-errors block; check.txt and validation do not."""
+    from test_create_runtimes import BRIEF, NAME
+    world, _ = _make_crash_world(tmp_path, runtime)
+    if runtime == "walker":
+        done = world.call([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
+                           "--name", NAME, "--single", "--workdir", str(world.run),
+                           "--omit-steering", "--verdict", "gate_strategy=proceed"])
+    else:
+        done = world.call([REFACTORY, "run", BRIEF, "--mode", "create", "--headless",
+                           "--name", NAME, "--single", "--workdir", str(world.run),
+                           "--omit-steering"])
+    calls = world.calls()
+    emit_calls = [c for c in calls if c["node"] == "emit"]
+    assert len(emit_calls) >= 2, (
+        f"expected >=2 emit calls, got {len(emit_calls)}; "
+        f"rc={done.returncode}\nstderr: {done.stderr[-3000:]}"
+    )
+    second_emit = emit_calls[1]
+    prompt = second_emit["prompt"]
+    assert "What the failed step raised" in prompt, \
+        f"step-errors block missing from second emit prompt\nPrompt tail:\n{prompt[-2000:]}"
+    # check.txt and validation must NOT contain the step-errors block
+    check_txt = world.run / "check.txt"
+    if check_txt.exists():
+        assert "What the failed step raised" not in check_txt.read_text()
+    validation = world.run / "validation.txt"
+    if validation.exists():
+        assert "What the failed step raised" not in validation.read_text()
+
+
+@pytest.mark.skipif(not _HAVE_CREATE, reason="needs spine + refactory CLI")
+@pytest.mark.slow
+def test_crashing_first_build_planted_secret(tmp_path):
+    """Secrets planted in a crashing build must not appear in the step-errors
+    file or the step-errors block in the builder's next prompt."""
+    from test_create_runtimes import BRIEF, NAME
+    world, _ = _make_crash_world(tmp_path, "walker")
+    world.call([PYTHON, "-m", "refactory_dsh.create", "--brief", BRIEF,
+                "--name", NAME, "--single", "--workdir", str(world.run),
+                "--omit-steering", "--verdict", "gate_strategy=proceed"])
+    # Check step-errors files
+    for se_file in (world.run / "smoke").rglob("step-errors/*.txt"):
+        content = se_file.read_text()
+        assert _SK not in content, f"sk token leaked into {se_file}"
+        assert "sk-" not in content, f"sk- prefix leaked into {se_file}"
+        assert "p4ssw0rd" not in content, f"password leaked into {se_file}"
+        assert "hunter2" not in content, f"password value leaked into {se_file}"
+    # Check the step-errors block in the second emit prompt
+    calls = world.calls()
+    emit_calls = [c for c in calls if c["node"] == "emit"]
+    if len(emit_calls) >= 2:
+        prompt = emit_calls[1]["prompt"]
+        se_start = prompt.find("What the failed step raised")
+        assert se_start >= 0, "step-errors block not found in second emit prompt"
+        # Scope to just the step-errors block (ends at last ``` fence before next section)
+        tail = prompt[se_start:]
+        last_fence = tail.rfind("```", 0, 2000)
+        se_end = last_fence + 3 if last_fence > 0 else 2000
+        se_block = tail[:se_end]
+        assert _SK not in se_block, "sk token leaked into step-errors block"
+        assert "sk-" not in se_block, "sk- prefix leaked into step-errors block"
+        assert "p4ssw0rd" not in se_block, "password leaked into step-errors block"
+        assert "hunter2" not in se_block, "password value leaked into step-errors block"
 
 
 # ── mutations ─────────────────────────────────────────────────────────
@@ -550,7 +914,6 @@ def test_keep_fork_data_item_files_match(tmp_path):
 def test_mutation_block_call_in_both_fixup_functions():
     """The block call must be present in BOTH _self_check_fixup and _inline_self_check_fixup."""
     source = (SOURCE_ROOT / "refactory_dsh" / "design_ops.py").read_text()
-    # Find both functions
     self_check = re.search(r"def _self_check_fixup\(.*?\n(?=\ndef |\Z)", source, re.DOTALL)
     inline = re.search(r"def _inline_self_check_fixup\(.*?\n(?=\ndef |\Z)", source, re.DOTALL)
     assert self_check, "_self_check_fixup not found"
@@ -573,13 +936,10 @@ def test_mutation_block_not_in_validation():
         assert func_match, f"{func_name} not found"
         body = func_match.group(0)
         assert "step_errors" in body, f"step_errors missing from {func_name}"
-        # step_errors must appear after found_lines, not in the parts→detail→validation section
         assert "found_lines" in body, f"found_lines not in {func_name}"
         fl_pos = body.index("found_lines")
         se_pos = body.index("step_errors")
-        # Must be in the found_lines section
         assert se_pos > fl_pos, f"step_errors before found_lines in {func_name}"
-        # Must NOT be between parts=[lead] and detail="\n".join(parts)
         if 'parts = [lead]' in body and 'detail = "\\n".join(parts)' in body:
             parts_pos = body.index('parts = [lead]')
             detail_pos = body.index('detail = "\\n".join(parts)')
@@ -597,3 +957,24 @@ def test_mutation_no_smoke_masking():
     """create_ops must NOT mask smoke.json fields (owner ruling: dropped)."""
     source = (SOURCE_ROOT / "refactory_dsh" / "create_ops.py").read_text()
     assert "_mask_smoke_field" not in source, "smoke.json masking should be removed"
+
+
+def test_mutation_keep_in_op_child():
+    """keep must be called from op_child.py's except BaseException handler."""
+    source = (SOURCE_ROOT / "refactory_dsh" / "nn" / "executor" / "op_child.py").read_text()
+    assert "step_errors" in source, "step_errors import missing from op_child.py"
+    match = re.search(r"except BaseException as exc:.*?(?=\n\s*(?:def |class |\Z))", source, re.DOTALL)
+    assert match, "except BaseException as exc: handler not found in op_child.py"
+    assert "keep" in match.group(0), "keep not called in except BaseException as exc: handler"
+
+
+def test_mutation_manifest_fallback_in_run():
+    """run.py's spine capture must fall back to _manifest().get('id') for the node id."""
+    source = (SOURCE_ROOT / "refactory_dsh" / "run.py").read_text()
+    match = re.search(r"def _run_and_report\(.*?\n(?=\ndef |\Z)", source, re.DOTALL)
+    assert match, "_run_and_report not found"
+    body = match.group(0)
+    assert "step_errors" in body or "keep" in body, \
+        "step_errors.keep call missing from _run_and_report"
+    assert "_manifest" in body, \
+        "_manifest() fallback missing from _run_and_report's step-errors capture"

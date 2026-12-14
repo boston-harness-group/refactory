@@ -14,20 +14,46 @@ from collections import defaultdict
 from pathlib import Path
 
 _MAX_LINES = 20
+_MAX_LINE_LEN = 500
 _MAX_BLOCK_CHARS = 1500
 _MAX_GROUPS = 3
 _MAX_TEXT_BYTES = 64 * 1024
 
 _CARET_ONLY_RE = re.compile(r"^\s*\^+~*\s*$")
+_CHAIN_RE = re.compile(
+    r"^\s*(?:During handling of the above exception"
+    r"|The above exception was the direct cause of the following exception)"
+    r"[^\n]*\n\s*\n?",
+    re.MULTILINE,
+)
+_INTERNAL_FRAME_RE = re.compile(r'^\s+File ".*refactory_dsh/')
 
 
-def _normalise(text: str) -> str:
-    """Keep only the traceback's last N lines, dropping internal frames and
-    caret-only lines so both runtimes produce the same content."""
+def _normalise(text: str, workdir: str = "") -> str:
+    """Keep only the last traceback's user-visible frames.
+
+    Drops chained tracebacks (keeps only the last one), ``refactory_dsh``
+    internal frames, caret-only lines, and makes paths relative to *workdir*.
+    A single overlong line is capped with an explicit marker.
+    """
+    chunks = _CHAIN_RE.split(text)
+    last_chunk = chunks[-1]
     lines: list[str] = []
-    for line in text.splitlines():
+    skip_next = False
+    for line in last_chunk.splitlines():
         if _CARET_ONLY_RE.match(line):
             continue
+        if _INTERNAL_FRAME_RE.match(line):
+            skip_next = True
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        if workdir:
+            line = line.replace(workdir, ".")
+        if len(line) > _MAX_LINE_LEN:
+            remaining = len(line) - _MAX_LINE_LEN
+            line = line[:_MAX_LINE_LEN] + f"\n… ({remaining} more characters)"
         lines.append(line)
     return "\n".join(lines[-_MAX_LINES:])
 
@@ -43,7 +69,7 @@ def keep(workdir: str | Path, node_id: str, exc: BaseException | str) -> None:
             text = "".join(traceback_mod.format_exception(exc))
         text = text[-_MAX_TEXT_BYTES:]
         text = mask_shaped(mask(text))
-        body = _normalise(text) + "\n"
+        body = _normalise(text, str(workdir)) + "\n"
         folder = Path(workdir) / ".refactory" / "step-errors"
         folder.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^\w.-]", "_", node_id)
@@ -92,7 +118,15 @@ def block(run_dir: str | Path) -> str:
         if total + len(entry) > _MAX_BLOCK_CHARS:
             remaining = _MAX_BLOCK_CHARS - total
             if remaining > 100:
-                entry = entry[:remaining - 20].rstrip()
+                cut_lines = entry.split("\n")
+                kept: list[str] = []
+                used = 0
+                for cl in cut_lines:
+                    if used + len(cl) + 1 > remaining - 30:
+                        break
+                    kept.append(cl)
+                    used += len(cl) + 1
+                entry = "\n".join(kept).rstrip()
                 if entry.count("```") % 2 == 1:
                     entry += "\n```"
                 entry += "\n… (truncated)"
