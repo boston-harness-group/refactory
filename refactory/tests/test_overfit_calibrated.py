@@ -70,6 +70,14 @@ def test_a_gap_the_seed_already_had_is_not_overfitting(tmp_path):
     assert audit["overfit"] is False
 
 
+def test_closing_a_negative_seed_gap_is_not_overfitting(tmp_path):
+    """Live finding: seed val 0.75 / test 1.0 (gap -0.25), winner val 1.0 / test 1.0
+    (gap 0). The winner did not overfit; the seed's negative gap is no headroom."""
+    audit = _audit(tmp_path, seed=(0.75, 1.0), winner=(1.0, 1.0), val_items=4, test_items=4)
+    assert audit["seed_gap"] == pytest.approx(-0.25) and audit["added_gap"] == pytest.approx(0.0)
+    assert audit["overfit"] is False
+
+
 def test_the_standard_error_is_reported_and_does_not_move_the_threshold(tmp_path):
     """An added gap of 0.40 on 5-item parts is overfitting: the threshold stays 0.15;
     the standard error is there for a reader."""

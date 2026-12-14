@@ -208,7 +208,9 @@ class _PartsMixin:
                                + ("test" if seed_val is not None else "val")
                                + " score is missing, so the gap the search added is unknown"))
             return audit
-        added = gap - seed_gap
+        # A seed that scored higher on test than on val (a negative gap) gives the
+        # search no headroom to "use up": a winner that closes that gap is not overfit.
+        added = gap - max(seed_gap, 0.0)
         audit.update(added_gap=added, overfit=added > OVERFIT_THRESHOLD)
         return audit
 
