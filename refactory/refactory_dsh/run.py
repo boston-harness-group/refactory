@@ -776,8 +776,9 @@ def _run_and_report(target: str, node_id: str) -> int:
         try:
             from refactory_dsh.step_errors import keep as _keep_step_error
             _workdir = os.environ.get(WORKDIR_ENV) or ""
-            if _workdir:
-                _keep_step_error(_workdir, node_id, exc)
+            _nid = node_id or _manifest().get("id") or ""
+            if _workdir and _nid:
+                _keep_step_error(_workdir, _nid, exc)
         except Exception:
             pass
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)

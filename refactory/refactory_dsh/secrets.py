@@ -280,49 +280,44 @@ def mask(text: str) -> str:
 
 # ── shape-based masking ─────────────────────────────────────────────────
 
-_CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@\s]+:[^/@\s]+@")
-_NAME_VALUE_RE = re.compile(
-    r"(?:^|(?<=\s))([A-Z][A-Z0-9_]{2,63})\s*[:=]\s*(\S+)", re.MULTILINE,
-)
-_KNOWN_PREFIXES = re.compile(
-    r"(?:sk-|ghp_|github_pat_|AKIA[A-Z0-9]{12,}|xoxb-|xoxp-|xoxa-|xoxr-|Bearer\s+\S{20,})",
-)
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+")
+_CREDENTIAL_USERINFO_RE = re.compile(r"://[^/:@\s]*:[^/@\s]+@")
 _PEM_RE = re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----")
-_LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,}")
-
-
-def _has_mixed_case_and_digit(s: str) -> bool:
-    return bool(re.search(r"[a-z]", s) and re.search(r"[A-Z]", s) and re.search(r"[0-9]", s))
+_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+")
+_SK_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")
+_GHP_RE = re.compile(r"\bghp_[A-Za-z0-9]{30,}")
+_GITHUB_PAT_RE = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")
+_AKIA_RE = re.compile(r"\bAKIA[A-Z0-9]{12,}")
+_XOX_RE = re.compile(r"\bxox[bparo]-[A-Za-z0-9_-]{10,}")
+_BEARER_RE = re.compile(r"\bBearer\s+[A-Za-z0-9_.-]{20,}")
+_NAME_EQ_VALUE_RE = re.compile(
+    r"(?:^|(?<=[\s(]))([A-Z][A-Z0-9_]{2,63})=(\S+)", re.MULTILINE,
+)
 
 
 def mask_shaped(text: str) -> str:
-    """Replace credential-shaped tokens with ``***MASKED***`` by pattern, not by value."""
+    """Replace credential-shaped tokens with ``***MASKED***`` by pattern, not by value.
+
+    Masks whole tokens (prefix + body together), not just the prefix.
+    Does NOT mask ordinary identifiers, test ids, hyphenated names, or short values.
+    """
     text = _CREDENTIAL_USERINFO_RE.sub("://***:***@", text)
     text = _PEM_RE.sub("***PRIVATE_KEY***", text)
     text = _JWT_RE.sub("***JWT***", text)
+    text = _SK_RE.sub("***MASKED***", text)
+    text = _GHP_RE.sub("***MASKED***", text)
+    text = _GITHUB_PAT_RE.sub("***MASKED***", text)
+    text = _AKIA_RE.sub("***MASKED***", text)
+    text = _XOX_RE.sub("***MASKED***", text)
+    text = _BEARER_RE.sub("Bearer ***MASKED***", text)
 
-    def _mask_known(m: re.Match[str]) -> str:
-        return "***MASKED***"
-
-    text = _KNOWN_PREFIXES.sub(_mask_known, text)
-
-    def _mask_name_value(m: re.Match[str]) -> str:
-        name = m.group(1)
+    def _mask_name_eq(m: re.Match[str]) -> str:
         from refactory_dsh.sandbox import is_credential_name
-        if is_credential_name(name):
-            return f"{name}=***MASKED***"
+        value = m.group(2)
+        if is_credential_name(m.group(1)) and len(value) >= 8 and not value.strip().isdigit():
+            return f"{m.group(1)}=***MASKED***"
         return m.group(0)
 
-    text = _NAME_VALUE_RE.sub(_mask_name_value, text)
-
-    def _mask_long_token(m: re.Match[str]) -> str:
-        token = m.group(0)
-        if _has_mixed_case_and_digit(token):
-            return "***MASKED***"
-        return token
-
-    text = _LONG_TOKEN_RE.sub(_mask_long_token, text)
+    text = _NAME_EQ_VALUE_RE.sub(_mask_name_eq, text)
     return text
 
 

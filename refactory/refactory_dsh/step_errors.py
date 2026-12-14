@@ -12,33 +12,24 @@ import re
 import traceback as traceback_mod
 from collections import defaultdict
 from pathlib import Path
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
 
 _MAX_LINES = 20
-_MAX_LINE_CHARS = 200
 _MAX_BLOCK_CHARS = 1500
 _MAX_GROUPS = 3
 _MAX_TEXT_BYTES = 64 * 1024
 
-_REFACTORY_DSH_RE = re.compile(r'^\s*File ".*refactory_dsh/')
+_CARET_ONLY_RE = re.compile(r"^\s*\^+~*\s*$")
 
 
-def _trim_frames(text: str) -> str:
-    lines = text.splitlines(keepends=True)
-    out: list[str] = []
-    skip_next = False
-    for line in lines:
-        if _REFACTORY_DSH_RE.match(line):
-            skip_next = True
+def _normalise(text: str) -> str:
+    """Keep only the traceback's last N lines, dropping internal frames and
+    caret-only lines so both runtimes produce the same content."""
+    lines: list[str] = []
+    for line in text.splitlines():
+        if _CARET_ONLY_RE.match(line):
             continue
-        if skip_next:
-            skip_next = False
-            continue
-        out.append(line)
-    return "".join(out)
+        lines.append(line)
+    return "\n".join(lines[-_MAX_LINES:])
 
 
 def keep(workdir: str | Path, node_id: str, exc: BaseException | str) -> None:
@@ -51,11 +42,8 @@ def keep(workdir: str | Path, node_id: str, exc: BaseException | str) -> None:
         else:
             text = "".join(traceback_mod.format_exception(exc))
         text = text[-_MAX_TEXT_BYTES:]
-        text = _trim_frames(text)
         text = mask_shaped(mask(text))
-        lines = text.splitlines()[-_MAX_LINES:]
-        lines = [line[:_MAX_LINE_CHARS] for line in lines]
-        body = "\n".join(lines) + "\n"
+        body = _normalise(text) + "\n"
         folder = Path(workdir) / ".refactory" / "step-errors"
         folder.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^\w.-]", "_", node_id)
@@ -104,7 +92,10 @@ def block(run_dir: str | Path) -> str:
         if total + len(entry) > _MAX_BLOCK_CHARS:
             remaining = _MAX_BLOCK_CHARS - total
             if remaining > 100:
-                entry = entry[:remaining - 20] + "\n… (truncated)"
+                entry = entry[:remaining - 20].rstrip()
+                if entry.count("```") % 2 == 1:
+                    entry += "\n```"
+                entry += "\n… (truncated)"
             else:
                 break
         sections.append(entry)
