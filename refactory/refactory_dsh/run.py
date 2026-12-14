@@ -576,6 +576,11 @@ def run_node(
                         ctx.facts.pop(fact, None)
             _write_facts()
             if decl.get("optional") or fell:
+                try:
+                    from refactory_dsh.step_errors import keep as _keep_step_error
+                    _keep_step_error(directory, node_id, retry_exc)
+                except Exception:
+                    pass
                 reviews_dir = directory / "reviews"
                 reviews_dir.mkdir(parents=True, exist_ok=True)
                 (reviews_dir / f"{node_id}-missing.txt").write_text(
