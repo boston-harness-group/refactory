@@ -896,7 +896,7 @@ Running code we did not write.
 | function | `scrub` | `(env: 'dict[str, str] \| None' = None) -> 'dict[str, str]'` |
 | function | `smoke` | `(identifier: 'str', workdir: 'Path', *, project: 'Path \| None' = None, model: 'bool' = False, knobs: 'dict[str, Any] \| None' = None, model_context: 'dict[str, str] \| None' = None, smoke_items: 'int' = 0, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, env: 'dict[str, str] \| None' = None, **kwargs: 'Any') -> 'SandboxResult'` |
 | function | `smoke_backstop_s` | `(timeout_s: 'float') -> 'float'` |
-| function | `smoke_sample` | `(mode: 'Any', workdir: 'Path', items: 'int', *, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None) -> 'dict[str, Any]'` |
+| function | `smoke_sample` | `(mode: 'Any', workdir: 'Path', items: 'int', *, holdout: 'float \| None' = None, parts_manifest: 'Path \| str \| None' = None, timeout_s: 'int \| float \| None' = None) -> 'dict[str, Any]'` |
 | function | `smoke_wall_s` | `(timeout_s: 'float') -> 'float'` |
 | function | `timeout_output` | `(result: 'SandboxResult', n: 'int' = 200) -> 'str'` |
 | function | `usage` | `() -> 'str'` |

@@ -1,20 +1,19 @@
 """A smoke's item listing for a Task the package itself defines, behind the shield.
 
 When a package under construction defines its own Task and binds it to a data node,
-``smoke_sample`` loads that Task's items behind the shield instead of calling
-``full_items`` → ``load_task`` in-process (which the guard refuses).  The in-process
-refusal stays everywhere else; this bypass applies only in ``smoke_sample``.
+``smoke_sample`` reads that Task's items behind the shield instead of calling
+``full_items`` → ``load_task`` in-process (which the guard refuses). The listing is a
+question to the package, answered through a file the way every shielded question is
+(``shielded_package.ask``): whatever the Task prints cannot reach the answer, and the
+child answers the keys it computes with the same ``full_items`` the run uses. The
+in-process refusal stays everywhere else; this bypass applies only in ``smoke_sample``.
 
 PIT-001/002/003: no change to ``load_task``, the guard, ``wanted``,
 ``_under_construction``, ``full_items`` or any other caller.
-
-Known limit: where no shield runner exists (non-Linux / no bwrap), today's refusal
-is kept unchanged.
 """
 from __future__ import annotations
 
 import json
-import os
 import sys
 import uuid
 from pathlib import Path
@@ -24,6 +23,7 @@ import pytest
 
 from refactory_dsh import nn, registry, run_confine, shielded_package
 from refactory_dsh import sandbox
+from refactory_dsh.nn.graph import Node
 from refactory_dsh.task import TaskError, _item_key  # noqa: SLF001
 
 # A stand-in runner that does nothing: it shifts and execs the remaining args unchanged.
@@ -36,13 +36,73 @@ _PKG_NAME_PREFIX = "smoke_own_"
 # ── helpers ────────────────────────────────────────────────────────────────
 
 
+def _package_files(name: str, items_body: str, declares: str = "") -> dict[str, str]:
+    """A package's files: its manifest, a mode whose data node binds its own Task, and
+    the Task itself. The same text makes the model-written package and its plain copy."""
+    return {
+        "__init__.py": (
+            f'from refactory_dsh.nn import Package\n'
+            f'from .mode import OwnMode\n\n'
+            f'PACKAGE = Package(name="{name}", description="a mode with its own Task",\n'
+            f'                  modes=(OwnMode,))\n'
+        ),
+        "mode.py": (
+            f'from refactory_dsh import nn\n\n'
+            f'class OwnMode(nn.Mode):\n'
+            f'    name = "own"\n'
+            f'    description = "run each item"\n\n'
+            f'    def build(self):\n'
+            f'        graph = nn.Graph()\n'
+            f'        graph.add(nn.Node("data", "data", subgraph_entry="work",\n'
+            f'                          subgraph_exit="work",\n'
+            f'                          task_ref="refactory_packages.{name}.tasks:OwnTask",\n'
+            f'                          writes=("current_item.json",),\n'
+            f'                          produces=("item_scores",)))\n'
+            f'        graph.add(nn.Node("work", "op",\n'
+            f'                          call="refactory_packages.{name}.mode:work",\n'
+            f'                          reads=("current_item.json",),\n'
+            f'                          writes=("answer.txt",),\n'
+            f'                          produces=("answered",)))\n'
+            f'        return graph\n\n'
+            f'def work(ctx):\n'
+            f'    ctx.write_text("answer.txt", "done")\n'
+            f'    return {{"answered": 1}}\n'
+        ),
+        "tasks.py": (
+            'from refactory_dsh.task import Task, TaskInstance, VerifyResult\n\n'
+            'class OwnTask(Task):\n'
+            '    name = "own_task"\n'
+            f'{declares}\n'
+            '    def instances(self, **kw):\n'
+            f'{items_body}\n\n'
+            '    def setup(self, instance, workspace, **kw):\n'
+            '        pass\n\n'
+            '    def verify(self, instance, workspace, **kw):\n'
+            '        return VerifyResult(passed=True, score=1.0)\n'
+        ),
+    }
+
+
+_DEFAULT_ITEMS = (
+    '        return [TaskInstance(id="i0", metadata={"want": 1}),\n'
+    '                TaskInstance(id="i1", metadata={"want": 2})]'
+)
+
+
+def _write_package(root: Path, files: dict[str, str]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (root / name).write_text(text)
+
+
 def _make_package(tmp_path: Path, project: Path, *, origin: dict[str, Any] | None = None,
-                  items: str | None = None) -> str:
+                  items: str | None = None, declares: str = "") -> str:
     """A package under construction with its own Task and a data node that binds it.
 
     ``origin``: when None, no .origin.json (the first build, before any file is committed);
     when given, written as .origin.json.
     ``items``: the Task's instances() body; defaults to two simple items.
+    ``declares``: extra class-level lines of the Task (``_dataset_api`` and the like).
     """
     name = f"{_PKG_NAME_PREFIX}{uuid.uuid4().hex[:8]}"
     run_dir = tmp_path / "create-run"
@@ -51,52 +111,7 @@ def _make_package(tmp_path: Path, project: Path, *, origin: dict[str, Any] | Non
     (run_dir / ".refactory" / run_confine.RUN_MARKERS[0]).write_text("{}")
 
     pkg_dir = run_dir / ".factory" / "packages" / name
-    pkg_dir.mkdir(parents=True, exist_ok=True)
-
-    items_body = items or (
-        '        return [TaskInstance(id="i0", metadata={"want": 1}),\n'
-        '                TaskInstance(id="i1", metadata={"want": 2})]'
-    )
-
-    (pkg_dir / "__init__.py").write_text(
-        f'from refactory_dsh.nn import Package\n'
-        f'from .mode import OwnMode\n\n'
-        f'PACKAGE = Package(name="{name}", description="a mode with its own Task",\n'
-        f'                  modes=(OwnMode,))\n'
-    )
-    (pkg_dir / "mode.py").write_text(
-        f'from refactory_dsh import nn\n\n'
-        f'class OwnMode(nn.Mode):\n'
-        f'    name = "own"\n'
-        f'    description = "run each item"\n\n'
-        f'    def build(self):\n'
-        f'        graph = nn.Graph()\n'
-        f'        graph.add(nn.Node("data", "data", subgraph_entry="work",\n'
-        f'                          subgraph_exit="work",\n'
-        f'                          task_ref="refactory_packages.{name}.tasks:OwnTask",\n'
-        f'                          writes=("current_item.json",),\n'
-        f'                          produces=("item_scores",)))\n'
-        f'        graph.add(nn.Node("work", "op",\n'
-        f'                          call="refactory_packages.{name}.mode:work",\n'
-        f'                          reads=("current_item.json",),\n'
-        f'                          writes=("answer.txt",),\n'
-        f'                          produces=("answered",)))\n'
-        f'        return graph\n\n'
-        f'def work(ctx):\n'
-        f'    ctx.write_text("answer.txt", "done")\n'
-        f'    return {{"answered": 1}}\n'
-    )
-    (pkg_dir / "tasks.py").write_text(
-        'from refactory_dsh.task import Task, TaskInstance, VerifyResult\n\n'
-        'class OwnTask(Task):\n'
-        '    name = "own_task"\n\n'
-        '    def instances(self, **kw):\n'
-        f'{items_body}\n\n'
-        '    def setup(self, instance, workspace, **kw):\n'
-        '        pass\n\n'
-        '    def verify(self, instance, workspace, **kw):\n'
-        '        return VerifyResult(passed=True, score=1.0)\n'
-    )
+    _write_package(pkg_dir, _package_files(name, items or _DEFAULT_ITEMS, declares))
     if origin is not None:
         (pkg_dir / registry.ORIGIN).write_text(json.dumps(origin))
 
@@ -106,6 +121,22 @@ def _make_package(tmp_path: Path, project: Path, *, origin: dict[str, Any] | Non
     target = ws_root / name
     if not target.exists():
         target.symlink_to(pkg_dir)
+    registry.install_workspace(project)
+    return name
+
+
+def _make_plain_package(project: Path, source_name: str, *, name: str) -> str:
+    """An unshielded copy of ``source_name``: the same files in the project's workspace,
+    with no record that a model wrote it. Its Task loads in-process, so it is the
+    reference the shielded listing must equal."""
+    source = registry.workspace_root(project) / source_name
+    files = {path.name: path.read_text() for path in source.glob("*.py")}
+    files = {key: value.replace(f"refactory_packages.{source_name}.",
+                                f"refactory_packages.{name}.")
+             for key, value in files.items()}
+    files["__init__.py"] = files["__init__.py"].replace(
+        f'name="{source_name}"', f'name="{name}"')
+    _write_package(registry.workspace_root(project) / name, files)
     registry.install_workspace(project)
     return name
 
@@ -132,6 +163,11 @@ def _mode_for(name: str) -> nn.Mode:
 
     OwnMode.name = "own"
     return OwnMode()
+
+
+def _node(name: str, **fields: Any) -> Node:
+    return Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                task_ref=f"refactory_packages.{name}.tasks:OwnTask", **fields)
 
 
 # ── fixtures ───────────────────────────────────────────────────────────────
@@ -167,41 +203,126 @@ def shield_env(monkeypatch):
     monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
 
 
-# ── test: smoke_sample with a model-written Task, both runtimes ────────────
+# ── the listing works for a model-written Task ─────────────────────────────
 
 
-@pytest.mark.parametrize("runtime", ["walker", "spine"])
-def test_model_smoke_with_own_task(tmp_path, project, shield_env, runtime):
-    """A package under construction whose mode binds its own Task with a data node,
-    whose smoke runs with model=True: smoke_sample loads the items behind the shield.
+def test_model_smoke_with_own_task(tmp_path, project, shield_env):
+    """A package under construction whose mode binds its own Task with a data node:
+    smoke_sample reads the items behind the shield, so the walker's in-process refusal
+    never fires.
 
-    FAILS on the base (TaskError from the import guard), passes with the fix.
-
-    Both runtimes: the fix applies whenever the smoke is unshielded (model=True, either
-    runtime).  smoke_sample is called the same way by both; the parametrisation is a
-    documentation that neither is special.
-
-    Mutation-check: removing the helper's shielded branch (_smoke_task_items returning
-    None unconditionally) must make this test fail.
-    """
+    Behavioural mutation check: make `smoke_sample` load the Task in-process again
+    (`_smoke_item_keys` returning None unconditionally) and this test fails with the
+    guard's TaskError."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project)
-    mode = _mode_for(name)
-    workdir = tmp_path / f"smoke-{runtime}"
+    workdir = tmp_path / "smoke"
     workdir.mkdir()
-    # Install the guard so load_task would refuse the model-written Task in-process.
     shielded_package.install_guard()
-    # smoke_sample should succeed: _smoke_task_items detects the model-written Task and
-    # spawns a shielded child that loads it.
-    sample = sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
+    sample = sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
     assert sample["nodes"] == ["data"]
-    assert len(sample["per_node"]["data"]) <= 2
-    # The items come back with their ids.
-    assert "i0" in sample["items"]
+    assert sample["per_node"]["data"] == ["i0", "i1"]
 
 
-# ── test: in-process path still refuses ────────────────────────────────────
+def test_a_task_that_prints_does_not_break_the_listing(tmp_path, project, shield_env):
+    """Whatever the Task prints is not the answer: the child answers through a file
+    (`shielded_package.ask`), so a print in ``instances()`` is harmless.
+
+    This is the behavioural mutation target for the file answer: parse the child's
+    stdout again and this test fails on the Task's own text."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _make_package(
+        tmp_path, project,
+        items=('        print("loading dataset...")\n'
+               '        return [TaskInstance(id="i0"), TaskInstance(id="i1")]'))
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    sample = sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+    assert sample["per_node"]["data"] == ["i0", "i1"]
+
+
+def test_a_task_cannot_forge_the_answer_on_stdout(tmp_path, project, shield_env):
+    """A Task that writes a plausible answer to stdout is ignored, not believed."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _make_package(
+        tmp_path, project,
+        items=('        import os\n'
+               '        os.write(1, b\'["forged"]\\n\')\n'
+               '        return [TaskInstance(id="real")]'))
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    sample = sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+    assert sample["per_node"]["data"] == ["real"]
+
+
+# ── the same items as the in-process loader ────────────────────────────────
+
+_RICH_ITEMS = (
+    '        from pathlib import Path\n'
+    '        return [\n'
+    '            TaskInstance(id=1),\n'
+    '            TaskInstance(id="s"),\n'
+    '            TaskInstance(id=None),\n'
+    '            TaskInstance(id=("a", 1)),\n'
+    '            TaskInstance(id=Path("/x/y")),\n'
+    '            TaskInstance(id=[1, [2, 3]]),\n'
+    '            TaskInstance(id={"k": {"n": 1}}),\n'
+    '            TaskInstance(id="meta", metadata={"id": ("x", 2)}),\n'
+    '            TaskInstance(id="intkeys", metadata={1: "x"}),\n'
+    '            TaskInstance(id="seed-" + str(kw.get("seed"))),\n'
+    '        ]'
+)
+
+
+def test_item_keys_match_an_unshielded_reference_load(tmp_path, project, shield_env):
+    """The shielded listing's keys are exactly the ones an in-process load of the same
+    Task yields: ints, strings, None, tuples, ``Path`` values, nested lists and dicts,
+    and a dict with int keys all name their item the same way. The reference is a plain,
+    NON-model-written copy of the same Task, loaded by ``full_items`` in this process."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _make_package(tmp_path, project, items=_RICH_ITEMS)
+    plain = _make_plain_package(project, name, name=f"{name}_plain")
+    workdir = tmp_path / "fidelity"
+    workdir.mkdir()
+    # A part and a seed the Task's items may depend on: both loads must see them.
+    (workdir / "subset.json").write_text(
+        json.dumps({"part": "train", "holdout": 0.0, "seed": 7}))
+    shielded_package.install_guard()
+
+    shielded = sandbox._smoke_item_keys(_node(name), workdir)  # noqa: SLF001
+    from refactory_dsh.nn.executor import full_items
+
+    reference = [_item_key(item, index)
+                 for index, item in enumerate(full_items(_node(plain), workdir))]
+    assert shielded == reference
+    # The values that a JSON round trip would have changed are all here.
+    assert "('a', 1)" in shielded and "/x/y" in shielded
+    assert "[1, [2, 3]]" in shielded and "{'k': {'n': 1}}" in shielded
+    assert "('x', 2)" in shielded
+    # The run's seed reached both loads, not just the in-process one.
+    assert "seed-7" in shielded
+
+
+def test_the_tasks_own_limit_applies_behind_the_shield(tmp_path, project, shield_env):
+    """The child runs ``full_items``, so a dataset API's ``node.limit`` cuts the items
+    exactly as the run's own loader does: a sample cannot name an id the run never yields."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    items = '        return [TaskInstance(id=f"i{n}") for n in range(5)]'
+    name = _make_package(tmp_path, project, items=items, declares="    _dataset_api = True")
+    workdir = tmp_path / "limits"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    assert sandbox._smoke_item_keys(_node(name, limit=2), workdir) == ["i0", "i1"]  # noqa: SLF001
+
+
+# ── the in-process path still refuses ──────────────────────────────────────
 
 
 def test_in_process_load_still_refuses(tmp_path, project, shield_env):
@@ -217,160 +338,158 @@ def test_in_process_load_still_refuses(tmp_path, project, shield_env):
         load_task(f"refactory_packages.{name}.tasks:OwnTask")
 
 
-# ── test: item round-trip fidelity ─────────────────────────────────────────
-
-
-def test_item_round_trip_fidelity(tmp_path, project, shield_env):
-    """Item keys are identical in-process (with the guard bypassed) vs via the shielded
-    child, for a Task with ints, strings, None, nested lists/dicts.  No silent stringify.
-    """
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
-    items_body = (
-        '        return [\n'
-        '            TaskInstance(id="str_key", metadata={"x": 42, "y": "hello"}),\n'
-        '            TaskInstance(id="none_key", metadata={"val": None}),\n'
-        '            TaskInstance(id="nested", metadata={"a": [1, 2, [3]], "b": {"c": {"d": 4}}}),\n'
-        '        ]'
-    )
-    name = _make_package(tmp_path, project, items=items_body)
-    task_ref = f"refactory_packages.{name}.tasks:OwnTask"
-
-    # Items via the shielded child (the fix).
-    shielded_package.install_guard()
-    mode = _mode_for(name)
-    workdir = tmp_path / "roundtrip"
-    workdir.mkdir()
-    sample = sandbox.smoke_sample(mode, workdir, 10, holdout=0.0)
-
-    # Items loaded in-process (with the guard temporarily bypassed for comparison).
-    shielded_package._in_process.add(name)
-    try:
-        from refactory_dsh.task import load_task
-        task = load_task(task_ref, workdir)
-        from refactory_dsh.nn.executor.items import task_items
-        in_process_items = task_items(task)
-    finally:
-        shielded_package._in_process.discard(name)
-        for key in [k for k in sys.modules if k.startswith(f"refactory_packages.{name}")]:
-            del sys.modules[key]
-
-    # The keys from both paths must be identical.
-    in_process_keys = [_item_key(item, idx) for idx, item in enumerate(in_process_items)]
-    # smoke_sample records the chosen items in sample["items"].
-    shielded_keys = sorted(sample["items"])
-    assert sorted(in_process_keys) == shielded_keys
-
-    # The metadata must round-trip through JSON without silent stringify.
-    # Verify the item dicts themselves are JSON-faithful.
-    for item in in_process_items:
-        for key, value in item.items():
-            if key == "id":
-                continue
-            roundtripped = json.loads(json.dumps(value))
-            assert roundtripped == value, (
-                f"field {key!r} did not round-trip through JSON: {value!r} → {roundtripped!r}"
-            )
-
-
-# ── test: no shield runner keeps today's refusal ───────────────────────────
-
-
-def test_no_shield_runner_keeps_refusal(tmp_path, project, monkeypatch):
-    """Where no shield runner exists (non-Linux / no bwrap), today's refusal is kept
-    unchanged.  _smoke_task_items returns None, and full_items raises via the guard."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
+def test_linux_without_a_shield_keeps_the_refusal(tmp_path, project, monkeypatch):
+    """On Linux where nothing can shield the child (no bubblewrap, no Landlock launcher),
+    the sample is refused as it always was: a TaskError naming the shield, not a bare
+    confinement error and not a silent in-process load."""
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "_linux", lambda: True)
-    # code_shield returns None → code_runner raises ConfinementRefused, BUT
-    # since code_runner raises ConfinementRefused when shield is unavailable and
-    # _smoke_task_items catches it... actually let me re-check.
-    # Actually, _smoke_task_items calls code_runner which may raise ConfinementRefused.
-    # Let me check: when code_shield returns (None, why), code_runner raises ConfinementRefused.
-    # But _smoke_task_items doesn't catch that — it propagates.
-    # Wait, let me re-check: when no shield runner exists, _linux() could return False.
-    # In that case, code_runner returns None, and _smoke_task_items returns None,
-    # then full_items is called and raises TaskError.
-    # On Linux with no bwrap: code_shield returns (None, why), code_runner raises.
-    # So let me test the non-Linux path.
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "code_shield",
+                        lambda confinement, **kw: (None, "no bubblewrap here"))
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
     monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
 
     name = _make_package(tmp_path, project)
-    mode = _mode_for(name)
     workdir = tmp_path / "no-shield"
     workdir.mkdir()
-    # _smoke_task_items returns None (not Linux → task_package returns None → not model-written)
-    # and full_items calls load_task which succeeds because wanted() returns False on non-Linux.
-    # So on non-Linux, the existing behavior is that it loads in-process (no refusal).
-    # That IS the existing behavior and the known limit says "keep today's refusal unchanged".
-    # On non-Linux, today's behavior is: load_task succeeds because wanted() returns False.
-    # So the test should verify that smoke_sample succeeds on non-Linux.
-    sample = sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
-    assert sample["nodes"] == ["data"]
+    shielded_package.install_guard()
+    with pytest.raises(TaskError, match="only behind the shield"):
+        sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
 
 
-# ── test: mutation check — removing shielded branch breaks the fix ─────────
+# ── the answer is checked ─────────────────────────────────────────────────
 
 
-def test_mutation_removing_shielded_branch_fails(tmp_path, project, shield_env, monkeypatch):
-    """Mutation-check: when _smoke_task_items is bypassed (returns None unconditionally),
-    full_items → load_task raises TaskError."""
+@pytest.mark.parametrize("answer", [{"keys": "i0"}, {"keys": [1, 2]}, {}, ["i0"]])
+def test_the_answer_must_be_a_list_of_item_keys(tmp_path, project, shield_env, monkeypatch,
+                                                answer):
+    """A child that answers anything but a list of key strings is refused with a
+    TaskError naming the Task, never left to fail later on the answer's shape."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project)
-    mode = _mode_for(name)
-    workdir = tmp_path / "mutation"
+    workdir = tmp_path / "shape"
     workdir.mkdir()
     shielded_package.install_guard()
-    # Bypass the helper: it returns None, so full_items is called in-process.
-    monkeypatch.setattr(sandbox, "_smoke_task_items", lambda node, workdir, timeout_s=None: None)
-    with pytest.raises(TaskError, match="only behind the shield"):
-        sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
-
-
-# ── test: child stderr on failure ──────────────────────────────────────────
+    monkeypatch.setattr(shielded_package, "ask", lambda *a, **kw: answer)
+    with pytest.raises(TaskError, match="no list of item keys"):
+        sandbox._smoke_item_keys(_node(name), workdir)  # noqa: SLF001
 
 
 def test_zero_item_task_does_not_fall_through_to_full_items(tmp_path, project, shield_env):
     """A Task whose instances() returns [] must not fall through to full_items.
 
-    ``_smoke_task_items`` returns ``[]`` (not ``None``), so the sentinel check
+    ``_smoke_item_keys`` returns ``[]`` (not ``None``), so the sentinel check
     ``is not None`` keeps it; the old ``or`` truthiness would have let ``[]``
     fall through to ``full_items`` → ``load_task`` → TaskError from the guard.
     With zero items the smoke correctly returns an empty result.
     """
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
-    items_body = '        return []'
-    name = _make_package(tmp_path, project, items=items_body)
-    mode = _mode_for(name)
+    name = _make_package(tmp_path, project, items='        return []')
     workdir = tmp_path / "zero"
     workdir.mkdir()
     shielded_package.install_guard()
-    # Must NOT raise TaskError from the guard.  With zero items smoke_sample raises
-    # SampleRefused (a data-issue, not a security refusal), which is the correct
-    # existing behaviour for any Task with no items.
     with pytest.raises(sandbox.SampleRefused, match="has no train item to run"):
-        sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
+        sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
 
 
-# ── test: child stderr on failure ──────────────────────────────────────────
-
-
-def test_child_failure_reports_stderr(tmp_path, project, shield_env):
-    """A non-zero exit from the shielded child is reported with the child's last stderr
-    lines, not a bare failure message."""
+def test_the_tasks_failure_is_reported_in_its_own_words(tmp_path, project, shield_env):
+    """A Task that raises while listing its items is a TaskError with the Task's own
+    message, not a bare exit code."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
-    # A Task that always fails on import.
-    items_body = '        raise RuntimeError("deliberate test failure")'
-    name = _make_package(tmp_path, project, items=items_body)
-    mode = _mode_for(name)
+    name = _make_package(tmp_path, project,
+                         items='        raise RuntimeError("deliberate test failure")')
     workdir = tmp_path / "fail"
     workdir.mkdir()
     shielded_package.install_guard()
     with pytest.raises(TaskError, match="deliberate test failure"):
-        sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
+        sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+
+
+# ── caps and the smoke's own timeout ──────────────────────────────────────
+
+
+def test_the_listing_is_bounded_by_the_smokes_timeout(tmp_path, project, shield_env):
+    """The listing child gets the smoke's own limit, not a fixed 300 s."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _make_package(
+        tmp_path, project,
+        items=('        import time\n'
+               '        time.sleep(30)\n'
+               '        return [TaskInstance(id="i0")]'))
+    workdir = tmp_path / "timeout"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    with pytest.raises(TaskError, match="within 1s"):
+        sandbox._smoke_item_keys(_node(name), workdir, timeout_s=1)  # noqa: SLF001
+
+
+def test_the_listing_is_capped(tmp_path, project, shield_env, monkeypatch):
+    """The size cap is enforced: a Task whose keys exceed it is refused, on both sides."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.setattr(sandbox, "_SMOKE_TASK_ITEMS_CAP", 20)
+    name = _make_package(
+        tmp_path, project,
+        items=('        return [TaskInstance(id="aaaa"), TaskInstance(id="bbbb"),\n'
+               '                TaskInstance(id="cccc")]'))
+    workdir = tmp_path / "cap"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    with pytest.raises(TaskError, match="cap"):
+        sandbox._smoke_item_keys(_node(name), workdir)  # noqa: SLF001
+
+
+# ── the model smoke takes the sandboxed path ──────────────────────────────
+
+
+def test_model_smoke_runs_a_model_written_package_through_the_sandboxed_path(
+        tmp_path, project, shield_env, monkeypatch):
+    """`registry.smoke(model=True)` of a package a model wrote runs on `sandbox.smoke` --
+    the path create's check takes, whose spine runs the Task behind the shield
+    (`items.main`) -- instead of the walker, which loads the Task in this process and is
+    refused by the guard.
+
+    Behavioural mutation check: drop the sandboxed branch and the walker runs (the
+    `Mode.evaluate` guard raises), or the run fails on the guard's TaskError."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    name = _make_package(tmp_path, project, origin={"created_by": "create"})
+    calls: dict[str, Any] = {}
+
+    class Ran:
+        ok = True
+        payload = {"exit_ok": True, "score": 1.0, "iterations": 1,
+                   "sample": {"items": ["i0"], "item_limit": 3,
+                              "per_node": {"data": ["i0"]}}}
+
+        def problem(self):
+            return ""
+
+    def sandboxed(identifier: str, workdir: Path, **kwargs: Any) -> Any:
+        calls.update(identifier=identifier, kwargs=kwargs)
+        (Path(workdir) / "item_records.json").write_text(
+            json.dumps([{"id": "i0", "score": 1.0}]))
+        return Ran()
+
+    class Client:
+        def route(self):
+            return {"provider": "dummy", "model": "dummy"}
+
+        def context(self):
+            return {"provider": "dummy", "model": "dummy"}
+
+    def no_walker(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("the walker ran: a model-written Task was loaded in-process")
+
+    monkeypatch.setattr(sandbox, "smoke", sandboxed)
+    monkeypatch.setattr(nn.Mode, "evaluate", no_walker)
+    result = registry.smoke(project, f"{name}/own", model=True, client=Client())
+    assert calls["identifier"] == f"{name}/own"
+    assert calls["kwargs"]["model"] is True
+    assert calls["kwargs"]["model_context"] == {"provider": "dummy", "model": "dummy"}
+    assert result["exit_ok"] is True
+    assert result["item_scores"] == {"i0": 1.0}
