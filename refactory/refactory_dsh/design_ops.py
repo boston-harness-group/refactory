@@ -5659,15 +5659,22 @@ def _correction_audit_summary(audit: Any, problems: list[str], map_problems: lis
             for cid, text in multi:
                 lines.append(f"- {cid}: {text}")
             lines.append("")
+            listed_ids = {cid for cid, _ in multi}
         else:
             lines = []
+            listed_ids = set()
     else:
         lines = []
+        listed_ids = set()
     items = [item for item in audit if isinstance(item, dict)] if isinstance(audit, list) else []
     if not items:
         lines.append("No correction or constraint from the person has sites to audit.")
     for item in items:
-        lines.append(f"### {item.get('id', '?')}: {item.get('text_preview', '')}")
+        item_id = item.get("id", "?")
+        has_sites = any(isinstance(c, dict) and c.get("sites") for c in item.get("clauses", []))
+        if item_id in listed_ids and not has_sites:
+            continue
+        lines.append(f"### {item_id}: {item.get('text_preview', '')}")
         for number, clause in enumerate(item.get("clauses", []), 1):
             if not isinstance(clause, dict):
                 continue
@@ -5734,8 +5741,8 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
         missing_entries: list[dict[str, Any]] = []
         req_texts = {req["id"]: req.get("text", "") for req in all_correction_reqs}
         for cid, item_text in split_items.items():
-            if cid not in audited_ids:
-                note_id = cid.split("#")[0] if "#" in cid else cid
+            note_id = cid.split("#")[0] if "#" in cid else cid
+            if cid not in audited_ids and note_id not in audited_ids:
                 text = item_text or req_texts.get(note_id, "")
                 missing_entries.append({
                     "id": cid,

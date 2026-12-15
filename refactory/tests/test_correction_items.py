@@ -128,17 +128,17 @@ def test_code_split_continuation_lines():
     assert "Second item" in items[1]
 
 
-def test_code_split_preamble_kept_as_own_item():
-    """A non-heading lead-in before the first list marker becomes its own item."""
+def test_code_split_preamble_stays_at_note_level():
+    """A lead-in before the list is not numbered as item #1 — items start
+    from the person's first marker so numbering is not shifted."""
     text = "Never call the network.\n1. drop X\n2. add Y"
     items = judges.split_correction_items(text)
-    assert len(items) == 3
-    assert items[0] == "Never call the network."
-    assert "drop X" in items[1]
-    assert "add Y" in items[2]
+    assert len(items) == 2
+    assert "drop X" in items[0]
+    assert "add Y" in items[1]
 
 
-def test_code_split_heading_preamble_dropped():
+def test_code_split_heading_preamble_stays_at_note_level():
     """A heading ending in ':' before the first marker is not kept as its own item."""
     text = "Changes:\n1. drop X\n2. add Y"
     items = judges.split_correction_items(text)
@@ -150,10 +150,9 @@ def test_code_split_ignores_fenced_code_blocks():
     """List markers inside fenced code blocks are not split as items."""
     text = "Use this:\n```\n- name: x\n- name: y\n```\n1. do A\n2. do B"
     items = judges.split_correction_items(text)
-    assert len(items) == 3
-    assert "- name: x" in items[0], "code block content stays in the preamble"
-    assert "do A" in items[1]
-    assert "do B" in items[2]
+    assert len(items) == 2
+    assert "do A" in items[0]
+    assert "do B" in items[1]
 
 
 def test_code_split_nested_stays_inside_parent():
@@ -164,6 +163,41 @@ def test_code_split_nested_stays_inside_parent():
     assert "a1" in items[0]
     assert "a2" in items[0]
     assert items[1].strip() == "2. b"
+
+
+def test_code_split_indented_list_splits():
+    """A list whose markers are uniformly indented still splits (N2)."""
+    text = "Changes:\n  1. drop X\n  2. add Y"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "drop X" in items[0]
+    assert "add Y" in items[1]
+
+
+def test_code_split_tab_indented_list_splits():
+    """A tab-indented list splits on the tab-level markers."""
+    text = "Changes:\n\t- drop X\n\t- add Y"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "drop X" in items[0]
+    assert "add Y" in items[1]
+
+
+def test_code_split_nested_under_indented_stays():
+    """Deeper-indented markers under an indented list stay inside their parent."""
+    text = "Changes:\n  1. first\n    - sub A\n    - sub B\n  2. second"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "sub A" in items[0]
+    assert "sub B" in items[0]
+
+
+def test_code_split_single_marker_no_split():
+    """Wrapped prose with one marker-like line stays as one item (N3)."""
+    text = "Use at most\n3. retries for the flaky endpoint"
+    items = judges.split_correction_items(text)
+    assert len(items) == 1
+    assert items[0] == text
 
 
 # ── 7-item correction sends back naming each unmet clause ─────────────
@@ -335,6 +369,29 @@ def test_audit_no_corrections_unchanged(tmp_path):
     assert audit == []
 
 
+def test_audit_measured_note_not_duplicated_as_unmeasured(tmp_path, monkeypatch):
+    """When correction_audit_problems writes a note-level entry (ledger-2),
+    audit_corrections must not add not_measured entries for compound ids
+    (ledger-2#1, ledger-2#2, ledger-2#3) (N1).
+
+    Mutation: remove note_id check in missing-entries loop → this fails."""
+    text = "1. print built\n2. print it twice\n3. add a test for it"
+    key = _seed_with_correction(tmp_path, text)
+    ctx = nn.RunContext(tmp_path, facts={"brief": "a tool"})
+    note_entry = {"id": key, "text_preview": text[:80], "status": "fail",
+                  "clauses": [{"clause": text, "sites": [], "status": "fail"}]}
+
+    def fake_audit_problems(ctx, **kw):
+        ctx.write_json("correction-audit.json", [note_entry])
+        return []
+    monkeypatch.setattr(evidence, "correction_audit_problems", fake_audit_problems)
+    design_ops.audit_corrections(ctx)
+    audit = json.loads((tmp_path / "correction-audit.json").read_text())
+    not_measured = [e["id"] for e in audit
+                    if isinstance(e, dict) and e.get("status") == "not_measured"]
+    assert not not_measured, f"measured note spawned not_measured items: {not_measured}"
+
+
 def test_audit_adds_not_measured_for_missing_corrections(tmp_path):
     """When the reviewer sites only one of two corrections, the other gets
     a not_measured entry in correction-audit.json."""
@@ -355,6 +412,24 @@ def test_audit_adds_not_measured_for_missing_corrections(tmp_path):
     # The second correction should have a not_measured entry
     missing_ids = [eid for eid, st in statuses.items() if st == "not_measured"]
     assert len(missing_ids) > 0, f"expected not_measured entries but got: {statuses}"
+
+
+def test_audit_summary_no_duplicate_items(tmp_path):
+    """When the reviewer gave no sites, each compound id appears once in the
+    judge's summary (in the items list), not again as its own ### block (N4)."""
+    text = "1. do A\n2. do B"
+    key = _seed_with_correction(tmp_path, text)
+    ctx = nn.RunContext(tmp_path, facts={"brief": "a tool"})
+    design_ops.audit_corrections(ctx)
+    summary = ctx.read_json("correction-audit.json", [])
+    from refactory_dsh.design_ops import _correction_audit_summary, _split_correction_map
+    reqs = evidence.requirements(ctx)
+    split_items = _split_correction_map(reqs)
+    text_out = _correction_audit_summary(summary, [], [], [], split_items=split_items)
+    for cid in split_items:
+        if "#" in cid:
+            assert text_out.count(cid) == 1, (
+                f"{cid} appears {text_out.count(cid)} times in summary (expected 1)")
 
 
 def test_delivery_report_mentions_unmeasured_corrections(tmp_path):
@@ -479,6 +554,32 @@ def test_delivery_report_does_not_say_audit_passed_with_unmet(tmp_path):
     line = _reviews_line(ctx, check_passed=True, left=[])
     assert "audit passed" not in line.lower(), f"should not say audit passed: {line}"
     assert "not all review steps" in line.lower(), f"should say reviews incomplete: {line}"
+
+
+def test_draft_report_unmet_items_in_body(tmp_path, monkeypatch):
+    """The draft delivery PR body lists each unmet item with its text in the
+    unresolved section at the top of the report."""
+    from refactory_dsh.delivery import _draft_preamble
+
+    text = "1. Add error handling\n2. Log the result\n3. Return None on failure"
+    corrections = [
+        {"id": "ledger-2#1", "met": True, "evidence": "mode.py:10"},
+        {"id": "ledger-2#2", "met": False, "evidence": "no logging found"},
+        {"id": "ledger-2#3", "met": False, "evidence": "returns empty string"},
+    ]
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
+                    monkeypatch)
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": text}])
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop"
+    draft_delivery = ctx.facts.get(design_ops.OVERWATCH_UNRESOLVED)
+    assert draft_delivery is not None
+    draft_fact = {"reason": "reloop", "unresolved": draft_delivery}
+    body = _draft_preamble(draft_fact)
+    assert "ledger-2#2" in body, f"unmet item #2 not in draft body"
+    assert "ledger-2#3" in body, f"unmet item #3 not in draft body"
+    assert "Log the result" in body or "NOT met" in body
 
 
 # ── correction_line shows clause text ─────────────────────────────────────

@@ -115,43 +115,51 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
-#: Detects top-level numbered (``1.``, ``2)``) or bulleted (``-``, ``*``) list
-#: items in a correction note, so that each item becomes a separate requirement
-#: the judge must give a verdict for.  Indented markers are continuation of
-#: their parent item, not new top-level items.
-_ITEM_RE = re.compile(r"^(?:\d+[.)]\s|[-*]\s)")
+_ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*]\s)")
 
 
 def split_correction_items(text: str) -> list[str]:
     """Split a correction note into items by numbered/bulleted lines.
 
-    Each matched line and its continuation lines (until the next matched line
-    or end) become one item.  A note with no matching lines returns ``[text]``
-    (one item = the whole note, as today).  Lines before the first marker that
-    are not just a heading ending in ``:`` become their own item.  List markers
-    inside fenced code blocks (````` ``` `````) are ignored.
+    The first marker line's indentation is the top level; deeper markers stay
+    inside their parent.  Requires at least two top-level markers to split.
+    A lead-in before the first marker stays at note level (not numbered as
+    item #1).  Lines inside fenced code blocks are never treated as markers.
     """
     lines = text.splitlines()
+    top_indent: str | None = None
+    top_count = 0
+    in_fence = False
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _ITEM_RE.match(line)
+        if m:
+            if top_indent is None:
+                top_indent = m.group(1)
+                top_count = 1
+            elif m.group(1) == top_indent:
+                top_count += 1
+    if top_count < 2:
+        return [text]
+    assert top_indent is not None
     items: list[str] = []
-    preamble: list[str] = []
     current: list[str] = []
     in_fence = False
     for line in lines:
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
-        if not in_fence and _ITEM_RE.match(line):
+        m = _ITEM_RE.match(line) if not in_fence else None
+        is_top = m is not None and m.group(1) == top_indent
+        if is_top:
             if current:
                 items.append("\n".join(current).strip())
-            elif preamble:
-                joined = "\n".join(preamble).strip()
-                if joined and not joined.endswith(":"):
-                    items.append(joined)
-                preamble = []
             current = [line]
         elif current:
             current.append(line)
-        else:
-            preamble.append(line)
     if current:
         items.append("\n".join(current).strip())
     return items if items else [text]
