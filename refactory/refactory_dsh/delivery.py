@@ -2376,23 +2376,14 @@ def _audit_passed(ctx: Any) -> bool:
 
     if ctx.exists(judges.OVERWATCH_VERDICT):
         try:
-            ow_pass = judges.read(ctx, judges.OVERWATCH_VERDICT,
-                                  judges.OVERWATCH_VERDICTS).verdict == "pass"
+            ow = judges.read(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS)
         except judges.Unreadable:
             return False
-        if ow_pass:
-            audit = ctx.read_json("correction-audit.json", [])
-            # Secondary defense: block when a future code path writes an
-            # explicitly "unmet" or "not_judged" correction-audit entry.
-            # Today correction_audit_problems writes "pass"/"fail" and the
-            # fallback writes "not_measured"; the primary defense is
-            # gate_judges, which reloops on unmet/unjudged corrections.
-            # "not_measured" does not block (correction 2).
-            blocking = [e for e in audit
-                        if e.get("status") in ("unmet", "not_judged")]
-            if blocking:
-                return False
-        return ow_pass
+        if ow.verdict != "pass":
+            return False
+        if ow.unmet or ow.unjudged:
+            return False
+        return True
     try:
         audit_data = json.loads(ctx.read_text(evidence.AUDIT)) if ctx.exists(evidence.AUDIT) else None
     except (OSError, ValueError, KeyError, TypeError):
@@ -2505,6 +2496,14 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
         if by_hand:
             lines.append("**Correction-audit checks to confirm by hand (advisory):** "
                          + "; ".join(_flat(note) for note in by_hand))
+    if ctx.exists("correction-audit.json"):
+        unmeasured = [e for e in ctx.read_json("correction-audit.json", [])
+                      if isinstance(e, dict) and e.get("status") == "not_measured"]
+        if unmeasured:
+            ids = ", ".join(e.get("id", "?") for e in unmeasured)
+            lines.append(f"**Unmeasured corrections (advisory):** {ids} had no "
+                         "sites from the code review; the judge decided them from "
+                         "the code and the diff alone.")
     sections.append("## Verification\n\n" + "\n".join(f"- {line}" for line in lines if line))
 
     if left:

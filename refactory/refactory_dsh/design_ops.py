@@ -5424,6 +5424,25 @@ def _fix_round(ctx: Any, items: list[dict[str, str]], *, others: list[str]) -> t
     return narrow, why
 
 
+def _split_correction_map(reqs: list[dict[str, Any]]) -> dict[str, str | None]:
+    """Build a {compound_id → item_text} map from correction requirements.
+
+    Single-item corrections map to ``{req_id: None}``.  Multi-item corrections
+    map each item to ``{req_id#n: item_text}``.
+    """
+    from refactory_dsh import judges
+
+    result: dict[str, str | None] = {}
+    for req in reqs:
+        items = judges.split_correction_items(req.get("text", ""))
+        if len(items) == 1:
+            result[req["id"]] = None
+        else:
+            for i, item_text in enumerate(items, 1):
+                result[f"{req['id']}#{i}"] = item_text
+    return result
+
+
 def gate_judges(ctx: Any) -> Any:
     """Gate after the judge (C62: one judge, `read_overwatch` before it): decide from its
     verdict, never from the reviews' prose.
@@ -5497,27 +5516,22 @@ def gate_judges(ctx: Any) -> Any:
     # ── per-item correction tracking (split in code, not by the model) ──
     correction_reqs = [item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
                        if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
-    correction_items: dict[str, str | None] = {}  # compound_id → clause text
-    for req in correction_reqs:
-        items = judges.split_correction_items(req.get("text", ""))
-        if len(items) == 1:
-            correction_items[req["id"]] = None  # single item, original id
-        else:
-            for i, item_text in enumerate(items, 1):
-                correction_items[f"{req['id']}#{i}"] = item_text
+    correction_items = _split_correction_map(correction_reqs)
     raw_judged_ids = {item["id"] for item in (ow.corrections if ow is not None else ())}
-    # Annotate model's corrections with clause text
+    # Annotate model's corrections with the code-split item text
     annotated_corrections: list[dict[str, Any]] = []
     for item in (ow.corrections if ow is not None else ()):
-        clause = correction_items.get(item["id"])
-        annotated_corrections.append({**item, "clause": clause} if clause else dict(item))
-    # Add not-judged entries for split items the model did not judge individually
-    for cid, clause_text in correction_items.items():
-        if "#" not in cid:
-            continue
-        if cid not in raw_judged_ids:
-            annotated_corrections.append({"id": cid, "met": None, "clause": clause_text,
-                                          "evidence": ""})
+        split_text = correction_items.get(item["id"])
+        annotated_corrections.append({**item, "item_text": split_text} if split_text else dict(item))
+    # Add not-judged entries for split items the model did not judge individually;
+    # only when a verdict exists — without one, read_overwatch re-asks the judge.
+    if ow is not None:
+        for cid, split_text in correction_items.items():
+            if "#" not in cid:
+                continue
+            if cid not in raw_judged_ids:
+                annotated_corrections.append({"id": cid, "met": None, "item_text": split_text,
+                                              "evidence": ""})
     unmet = [item for item in annotated_corrections if item.get("met") is False]
     unjudged_model = ([item for item in annotated_corrections if item.get("met") is None]
                       if ow is not None and ow.verdict == "redo" else [])
@@ -5532,8 +5546,7 @@ def gate_judges(ctx: Any) -> Any:
     unread = (_quoting(ctx, note + "; acceptance was not judged, so check each ask and "
                        "correction by hand", judges.OVERWATCH_VERDICT) if ow is None else "")
     required = [req["id"] for req in correction_reqs]
-    judged_raw = {item["id"] for item in (ow.corrections if ow is not None else ())}
-    judged = judged_raw | {cid.split("#")[0] for cid in judged_raw if "#" in cid}
+    judged = raw_judged_ids | {cid.split("#")[0] for cid in raw_judged_ids if "#" in cid}
     # On pass, single-item unjudged corrections go to follow-ups (backward compat);
     # compound items already went to send-back via unjudged above.
     pass_unjudged = [item for item in annotated_corrections
@@ -5636,10 +5649,21 @@ def gate_judges(ctx: Any) -> Any:
 
 
 def _correction_audit_summary(audit: Any, problems: list[str], map_problems: list[str],
-                              advisories: list[str]) -> str:
+                              advisories: list[str], *,
+                              split_items: dict[str, str | None] | None = None) -> str:
     """The correction audit as both judges read it in their prompts."""
+    if split_items:
+        multi = [(cid, text) for cid, text in split_items.items() if text is not None]
+        if multi:
+            lines = ["### Correction items (give a verdict for each id)"]
+            for cid, text in multi:
+                lines.append(f"- {cid}: {text}")
+            lines.append("")
+        else:
+            lines = []
+    else:
+        lines = []
     items = [item for item in audit if isinstance(item, dict)] if isinstance(audit, list) else []
-    lines: list[str] = []
     if not items:
         lines.append("No correction or constraint from the person has sites to audit.")
     for item in items:
@@ -5694,38 +5718,35 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
         ctx.write_json("site-revert-results.json", {})
     unread = [f"the code review's correction sites could not be read ({problem}), so no "
               "site was measured"] if problem else []
-    if not rows and not problem and not unread:
-        correction_reqs = [row for row in evidence.requirements(ctx)
+    # Build the split-items map so the judge sees each item with its compound id.
+    all_correction_reqs = [row for row in evidence.requirements(ctx)
                            if row.get("kind") in ("correction", "constraint")]
-        if correction_reqs:
-            current_audit = ctx.read_json("correction-audit.json", [])
-            if not current_audit:
-                from refactory_dsh import judges as _judges
+    split_items = _split_correction_map(all_correction_reqs)
 
-                fallback_entries: list[dict[str, Any]] = []
-                for req in correction_reqs:
-                    items = _judges.split_correction_items(req.get("text", ""))
-                    if len(items) == 1:
-                        fallback_entries.append({
-                            "id": req["id"],
-                            "text_preview": req.get("text", "")[:80],
-                            "status": "not_measured",
-                            "clauses": [{"clause": req.get("text", ""),
-                                         "sites": [], "status": "not_measured"}],
-                        })
-                    else:
-                        for i, item_text in enumerate(items, 1):
-                            fallback_entries.append({
-                                "id": f"{req['id']}#{i}",
-                                "text_preview": item_text[:80],
-                                "status": "not_measured",
-                                "clauses": [{"clause": item_text,
-                                             "sites": [], "status": "not_measured"}],
-                            })
-                ctx.write_json("correction-audit.json", fallback_entries)
-            unread = ["the code reviewer did not report correction_sites, so no "
-                      "correction site was measured; the judge must decide each "
-                      "correction from the code and the diff alone"]
+    if not rows and not problem and not unread and all_correction_reqs:
+        unread = ["the code reviewer did not report correction_sites, so no "
+                  "correction site was measured; the judge must decide each "
+                  "correction from the code and the diff alone"]
+    # Add not_measured entries for any correction still missing from the audit.
+    if all_correction_reqs:
+        current_audit = ctx.read_json("correction-audit.json", [])
+        audited_ids = {e["id"] for e in current_audit if isinstance(e, dict)}
+        missing_entries: list[dict[str, Any]] = []
+        req_texts = {req["id"]: req.get("text", "") for req in all_correction_reqs}
+        for cid, item_text in split_items.items():
+            if cid not in audited_ids:
+                note_id = cid.split("#")[0] if "#" in cid else cid
+                text = item_text or req_texts.get(note_id, "")
+                missing_entries.append({
+                    "id": cid,
+                    "text_preview": text[:80],
+                    "status": "not_measured",
+                    "clauses": [{"clause": text,
+                                 "sites": [], "status": "not_measured"}],
+                })
+        if missing_entries:
+            ctx.write_json("correction-audit.json", current_audit + missing_entries)
     summary = _correction_audit_summary(ctx.read_json("correction-audit.json", []), problems,
-                                        unread, evidence.correction_audit_advisories(ctx))
+                                        unread, evidence.correction_audit_advisories(ctx),
+                                        split_items=split_items)
     return {"correction_audit": summary}

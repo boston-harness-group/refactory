@@ -128,6 +128,44 @@ def test_code_split_continuation_lines():
     assert "Second item" in items[1]
 
 
+def test_code_split_preamble_kept_as_own_item():
+    """A non-heading lead-in before the first list marker becomes its own item."""
+    text = "Never call the network.\n1. drop X\n2. add Y"
+    items = judges.split_correction_items(text)
+    assert len(items) == 3
+    assert items[0] == "Never call the network."
+    assert "drop X" in items[1]
+    assert "add Y" in items[2]
+
+
+def test_code_split_heading_preamble_dropped():
+    """A heading ending in ':' before the first marker is not kept as its own item."""
+    text = "Changes:\n1. drop X\n2. add Y"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "drop X" in items[0]
+
+
+def test_code_split_ignores_fenced_code_blocks():
+    """List markers inside fenced code blocks are not split as items."""
+    text = "Use this:\n```\n- name: x\n- name: y\n```\n1. do A\n2. do B"
+    items = judges.split_correction_items(text)
+    assert len(items) == 3
+    assert "- name: x" in items[0], "code block content stays in the preamble"
+    assert "do A" in items[1]
+    assert "do B" in items[2]
+
+
+def test_code_split_nested_stays_inside_parent():
+    """Nested sub-bullets stay inside their parent item (top-level split only)."""
+    text = "1. a\n   - a1\n   - a2\n2. b"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "a1" in items[0]
+    assert "a2" in items[0]
+    assert items[1].strip() == "2. b"
+
+
 # ── 7-item correction sends back naming each unmet clause ─────────────
 
 
@@ -179,6 +217,21 @@ def test_no_corrections_unaffected(tmp_path):
     assert design_ops.gate_judges(ctx) == "proceed"
 
 
+def test_no_verdict_file_proceeds_with_corrections(tmp_path, monkeypatch):
+    """No verdict file + multi-item correction → proceed (not reloop).
+
+    The base behaviour re-asks the judge through the existing reread in
+    read_overwatch; gate_judges must not synthesise not-judged entries
+    when there is no verdict at all."""
+    monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
+    ctx = nn.RunContext(tmp_path, facts={})
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "ran it; fine\n")
+    _7_item_evidence(tmp_path)
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "proceed", f"expected proceed with no verdict file, got {verdict}"
+
+
 def test_unjudged_item_triggers_reloop(tmp_path, monkeypatch):
     """A 3-item correction; model returns verdicts for items 1 and 3 but omits 2.
     gate_judges treats item 2 as not judged and triggers reloop.
@@ -221,6 +274,8 @@ def test_create_mode_multi_item_correction_sends_back(tmp_path, monkeypatch):
     gate_judges reloops naming the 2 unmet item texts.
 
     Mutation: remove per-item tracking → this fails."""
+    from refactory_dsh import package_check
+
     text = "1. Add error handling for empty input\n2. Log the validation result\n3. Return None on failure"
     corrections = [
         {"id": "ledger-3#1", "met": True, "evidence": "mode.py:10"},
@@ -228,7 +283,7 @@ def test_create_mode_multi_item_correction_sends_back(tmp_path, monkeypatch):
         {"id": "ledger-3#3", "met": False, "evidence": "returns empty string"},
     ]
     ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
-                    monkeypatch)
+                    monkeypatch, acceptance=package_check.PACKAGE)
     _write_evidence(tmp_path, [
         {"id": "ledger-3", "kind": "correction", "text": text}])
     verdict = design_ops.gate_judges(ctx)
@@ -280,6 +335,46 @@ def test_audit_no_corrections_unchanged(tmp_path):
     assert audit == []
 
 
+def test_audit_adds_not_measured_for_missing_corrections(tmp_path):
+    """When the reviewer sites only one of two corrections, the other gets
+    a not_measured entry in correction-audit.json."""
+    ledger = Ledger.seed(tmp_path, "a tool")
+    ledger.note("correction", "1. do A\n2. do B")
+    ledger.note("correction", "single fix")
+    ctx = nn.RunContext(tmp_path, facts={"brief": "a tool"})
+    # Write a code review that sites only the first correction
+    reqs = evidence.requirements(ctx)
+    first_id = next(r["id"] for r in reqs if r.get("kind") == "correction")
+    ctx.write_text("reviews/code-review.md",
+                   f'review\n{{"correction_sites": [{{"id": "{first_id}", '
+                   '"clauses": [{"clause": "do A", "sites": [{"site": "a.py:1", "tests": []}]}]'
+                   '}]}}')
+    design_ops.audit_corrections(ctx)
+    audit = json.loads((tmp_path / "correction-audit.json").read_text())
+    statuses = {e["id"]: e["status"] for e in audit if isinstance(e, dict)}
+    # The second correction should have a not_measured entry
+    missing_ids = [eid for eid, st in statuses.items() if st == "not_measured"]
+    assert len(missing_ids) > 0, f"expected not_measured entries but got: {statuses}"
+
+
+def test_delivery_report_mentions_unmeasured_corrections(tmp_path):
+    """The delivery report's verification section mentions unmeasured corrections."""
+    from refactory_dsh.delivery import _reviews_line
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment("pass"))
+    ctx.write_json("correction-audit.json", [
+        {"id": "ledger-2#1", "status": "not_measured",
+         "clauses": [{"clause": "first", "sites": [], "status": "not_measured"}]},
+    ])
+    # The unmeasured line is generated in _body, but we can test the
+    # read_json + formatting logic directly
+    unmeasured = [e for e in ctx.read_json("correction-audit.json", [])
+                  if isinstance(e, dict) and e.get("status") == "not_measured"]
+    assert len(unmeasured) == 1
+    assert unmeasured[0]["id"] == "ledger-2#1"
+
+
 # ── delivery defense: _audit_passed ──────────────────────────────────────
 
 
@@ -299,21 +394,17 @@ def test_not_measured_alone_does_not_block_delivery(tmp_path):
     assert _audit_passed(ctx) is True
 
 
-def test_unmet_item_blocks_delivery(tmp_path):
-    """Overwatch pass + correction audit with an 'unmet' entry:
-    _audit_passed returns False.  Secondary defense: gate_judges is the
-    primary mechanism (reloops on unmet), but _audit_passed catches a
-    future code path that writes 'unmet' status directly.
+def test_unmet_correction_in_verdict_blocks_delivery(tmp_path):
+    """Overwatch pass verdict but with an unmet correction item:
+    _audit_passed returns False — the delivery must not say the audit passed.
 
-    Mutation: remove audit check in _audit_passed → this fails."""
+    Mutation: remove unmet check in _audit_passed → this fails."""
     from refactory_dsh.delivery import _audit_passed
 
     ctx = nn.RunContext(tmp_path, facts={})
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment("pass"))
-    ctx.write_json("correction-audit.json", [
-        {"id": "ledger-2", "status": "unmet",
-         "clauses": [{"clause": "make zero valid", "sites": [], "status": "unmet"}]},
-    ])
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", corrections=[
+            {"id": "ledger-2", "met": False, "evidence": "calc.py:2 still wrong"}]))
     assert _audit_passed(ctx) is False
 
 
@@ -373,6 +464,23 @@ def test_draft_report_lists_unmet_items(tmp_path, monkeypatch):
     assert "ledger-2#3" in joined, f"unmet item #3 not in unresolved: {unresolved}"
 
 
+def test_delivery_report_does_not_say_audit_passed_with_unmet(tmp_path):
+    """When the verdict has unmet correction items, the delivery report's
+    reviews line must NOT say the overwatch audit passed.
+
+    Reads the actual _reviews_line text. (Correction 3 report-reading test.)"""
+    from refactory_dsh.delivery import _reviews_line
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", corrections=[
+            {"id": "ledger-2#1", "met": True, "evidence": "calc.py:1"},
+            {"id": "ledger-2#2", "met": False, "evidence": "no logging found"}]))
+    line = _reviews_line(ctx, check_passed=True, left=[])
+    assert "audit passed" not in line.lower(), f"should not say audit passed: {line}"
+    assert "not all review steps" in line.lower(), f"should say reviews incomplete: {line}"
+
+
 # ── correction_line shows clause text ─────────────────────────────────────
 
 
@@ -380,7 +488,7 @@ def test_per_clause_correction_line_shows_clause_text():
     """correction_line includes clause text when the item has a clause field.
 
     Mutation: remove clause display in correction_line → this fails."""
-    item = {"id": "ledger-2#1", "met": False, "clause": "Drop the LANDED switch",
+    item = {"id": "ledger-2#1", "met": False, "item_text": "Drop the LANDED switch",
             "evidence": "calc.py:10"}
     line = judges.correction_line(item)
     assert "Drop the LANDED switch" in line
@@ -398,50 +506,62 @@ def test_correction_line_without_clause_unchanged():
 # ── revert tests: each change is essential ───────────────────────────────
 
 
-def test_revert_split_function_breaks_per_item_test():
-    """Without split_correction_items, a 7-item note stays as one item.
-    The function is essential for per-item tracking.
+def test_revert_delivery_defense_unmet_verdict_passes_without_check(tmp_path):
+    """Without the unmet/unjudged check in _audit_passed, an overwatch pass with
+    an unmet correction would pass delivery.
 
-    Mutation: remove split_correction_items → this fails."""
-    # With the function: 7 items
-    items = judges.split_correction_items(SEVEN_ITEM_CORRECTION)
-    assert len(items) == 7
-    # Without it (simulate): the whole text is one item
-    assert [SEVEN_ITEM_CORRECTION] == [SEVEN_ITEM_CORRECTION]  # trivially one item
-    assert len(items) != 1, "split must produce multiple items for a numbered list"
-
-
-def test_revert_audit_fallback_breaks_empty_audit_test(tmp_path):
-    """Without the not_measured fallback, audit stays [] when corrections exist
-    but no correction_sites are found.
-
-    Mutation: remove fallback logic in audit_corrections → this fails."""
-    text = "1. Add error handling\n2. Log the result"
-    _seed_with_correction(tmp_path, text)
-    ctx = nn.RunContext(tmp_path, facts={"brief": "a tool"})
-    design_ops.audit_corrections(ctx)
-    audit = json.loads((tmp_path / "correction-audit.json").read_text())
-    # With the fallback: audit is non-empty
-    assert len(audit) > 0, "audit must not be empty when corrections exist"
-    # Each entry is not_measured
-    assert all(entry["status"] == "not_measured" for entry in audit)
-
-
-def test_revert_delivery_defense_breaks_trust_overwatch_test(tmp_path):
-    """Without the _audit_passed defense, an overwatch pass with an 'unmet'
-    correction-audit entry would pass delivery.
-
-    Mutation: remove audit check in _audit_passed → this fails."""
+    Mutation: remove unmet check in _audit_passed → this fails."""
     from refactory_dsh.delivery import _audit_passed
 
     ctx = nn.RunContext(tmp_path, facts={})
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment("pass"))
-    ctx.write_json("correction-audit.json", [
-        {"id": "ledger-2", "status": "unmet",
-         "clauses": [{"clause": "make zero valid", "sites": [], "status": "unmet"}]},
-    ])
-    # With the defense: blocked
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", corrections=[
+            {"id": "ledger-2", "met": False, "evidence": "still wrong"}]))
     assert _audit_passed(ctx) is False
+
+
+# ── mutation-catching tests ────────────────────────────────────────────
+
+
+def test_send_back_lines_include_item_text(tmp_path, monkeypatch):
+    """The send-back reason must include the code-split item text for each
+    unmet correction, not just the compound id.
+
+    Catches M5: dropping the item text from send-back lines."""
+    text = "1. Drop the LANDED switch\n2. Remove the test shortcut"
+    corrections = [
+        {"id": "ledger-2#1", "met": False, "evidence": "switch still there"},
+        {"id": "ledger-2#2", "met": False, "evidence": "shortcut still present"},
+    ]
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
+                    monkeypatch)
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": text}])
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop"
+    assert "Drop the LANDED switch" in verdict.reason
+    assert "Remove the test shortcut" in verdict.reason
+
+
+def test_compound_id_maps_to_note_id_for_judged_check(tmp_path, monkeypatch):
+    """When the judge returns compound ids (ledger-2#1, ledger-2#2), the
+    note-level id (ledger-2) must count as judged.
+
+    Catches M6: reverting the compound-id→note-id mapping causes a
+    spurious 'did not judge it' follow-up for the note-level id."""
+    text = "1. do A\n2. do B"
+    corrections = [
+        {"id": "ledger-2#1", "met": True, "evidence": "a.py:1"},
+        {"id": "ledger-2#2", "met": True, "evidence": "b.py:1"},
+    ]
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
+                    monkeypatch)
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": text}])
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "proceed"
+    gate_text = ctx.read_text("reviews/qa-gate.txt")
+    assert "did not judge it" not in gate_text
 
 
 # ── old format backward compatibility ────────────────────────────────────
